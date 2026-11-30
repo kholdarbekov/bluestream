@@ -1,0 +1,149 @@
+{
+ "case": "order_edit_preview_trip",
+ "request": {
+  "body": {
+   "items": [
+    {
+     "orderItemId": 1,
+     "productId": 2,
+     "quantity": 5
+    },
+    {
+     "orderItemId": 2,
+     "productId": 3,
+     "quantity": 1
+    }
+   ],
+   "reason": "Customer changed the order at the door"
+  },
+  "method": "POST",
+  "path": "/api/v1/admin/orders/1/edit-preview"
+ },
+ "response": {
+  "blocking_reasons": [],
+  "cascade_summary": {
+   "bottle_balance": {
+    "changes": [
+     {
+      "delta_bottles": 2.0,
+      "product_id": 2,
+      "product_name": "19 litrlik suv"
+     }
+    ]
+   },
+   "corporate": {},
+   "loyalty": {
+    "diff": -336,
+    "new_points_earned": 336,
+    "old_points_earned": 0
+   },
+   "payment": {
+    "action": "totals_only",
+    "direction": "increase",
+    "payment_method_original": "cash",
+    "total_delta": 21000.0
+   },
+   "session_reopened": {},
+   "trip_effect": {
+    "bottles": 2.0,
+    "lines": [
+     {
+      "delta": 2.0,
+      "product_id": 2,
+      "product_name": "19 litrlik suv"
+     },
+     {
+      "delta": -1,
+      "product_id": 3,
+      "product_name": "10 Litr suv"
+     }
+    ],
+    "reopen_refusal": null,
+    "reopens": false,
+    "session_id": 1,
+    "units": [
+     {
+      "delta": -1,
+      "product_id": 3,
+      "product_name": "10 Litr suv"
+     }
+    ]
+   }
+  },
+  "is_post_delivery": true,
+  "items_after": [
+   {
+    "courtesy_quantity": null,
+    "courtesy_unit_price": null,
+    "discount_amount": 0.0,
+    "order_item_id": 1,
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "quantity": 5,
+    "regular_quantity": null,
+    "total_price": 75000.0,
+    "unit_price": 15000.0
+   },
+   {
+    "courtesy_quantity": null,
+    "courtesy_unit_price": null,
+    "discount_amount": 0.0,
+    "order_item_id": 2,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "quantity": 1,
+    "regular_quantity": null,
+    "total_price": 9000.0,
+    "unit_price": 9000.0
+   }
+  ],
+  "items_before": [
+   {
+    "contract_id": null,
+    "courtesy_quantity": null,
+    "courtesy_unit_price": null,
+    "discount_amount": 0.0,
+    "id": 1,
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "quantity": 3,
+    "regular_quantity": null,
+    "total_price": 45000.0,
+    "unit_price": 15000.0
+   },
+   {
+    "contract_id": null,
+    "courtesy_quantity": null,
+    "courtesy_unit_price": null,
+    "discount_amount": 0.0,
+    "id": 2,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "quantity": 2,
+    "regular_quantity": null,
+    "total_price": 18000.0,
+    "unit_price": 9000.0
+   }
+  ],
+  "totals_after": {
+   "delivery_fee": 0.0,
+   "discount_amount": 0.0,
+   "loyalty_discount": 0.0,
+   "loyalty_points_refunded": 0,
+   "loyalty_points_used": 0,
+   "subtotal": 84000.0,
+   "tier_discount": 0.0,
+   "total_amount": 84000.0
+  },
+  "totals_before": {
+   "delivery_fee": 0.0,
+   "discount_amount": 0.0,
+   "loyalty_discount": 0.0,
+   "subtotal": 63000.0,
+   "tier_discount": 0.0,
+   "total_amount": 63000.0
+  },
+  "warnings": []
+ },
+ "status": 200
+}

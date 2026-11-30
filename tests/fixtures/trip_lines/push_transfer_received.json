@@ -1,0 +1,72 @@
+{
+ "case": "push_transfer_received",
+ "request": {
+  "body": {
+   "empty_quantity": 3,
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 5
+    },
+    {
+     "product_id": 3,
+     "quantity": 2
+    }
+   ],
+   "receiver_driver_id": 2
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/transfers"
+ },
+ "response": {
+  "event": "transfer_received",
+  "payload": {
+   "declared_empty_quantity": 3,
+   "declared_quantity": 5,
+   "id": 1,
+   "lines": [
+    {
+     "asked": true,
+     "confirmed": null,
+     "declared": 5,
+     "empties": {
+      "asked": true,
+      "confirmed": null,
+      "declared": 3,
+      "resolved": null
+     },
+     "kind": "full",
+     "product_id": 2,
+     "product_name": "19 litrlik suv",
+     "resolved": null,
+     "returnable": true
+    },
+    {
+     "asked": true,
+     "confirmed": null,
+     "declared": 3,
+     "kind": "empty",
+     "product_id": null,
+     "product_name": null,
+     "resolved": null,
+     "returnable": true
+    },
+    {
+     "asked": true,
+     "confirmed": null,
+     "declared": 2,
+     "empties": null,
+     "kind": "product",
+     "product_id": 3,
+     "product_name": "10 Litr suv",
+     "resolved": null,
+     "returnable": false
+    }
+   ],
+   "sender_name": "Aziz",
+   "transfer_ref": "TRF-0001-0000"
+  },
+  "telegram_id": 900000002
+ },
+ "status": 201
+}

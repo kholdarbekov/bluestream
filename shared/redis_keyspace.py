@@ -169,6 +169,16 @@ class RedisKeyspace:
     def staff_bot_route_card(telegram_id: int) -> str:
         return f"staff_bot:route_card:{telegram_id}"
 
+    # Tier: CACHE. The new-order push messages of one delivery, a hash of
+    # telegram id -> message id written by the webhook's new-order handler.
+    # After a successful accept the bot edits every other copy to "already
+    # taken" and deletes the key (button audit B-15). 24h TTL: a pool order is
+    # taken or moved within the day. A miss only leaves a stale Accept, which
+    # the accept endpoint still refuses.
+    @staticmethod
+    def staff_bot_new_order_pushes(delivery_id: int) -> str:
+        return f"staff_bot:new_order_pushes:{delivery_id}"
+
     # ---- Backend (business_app) ------------------------------------------
 
     # Tier: SECURITY. Per-provider webhook replay guard.
@@ -341,6 +351,7 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'staff_bot_active_flow':             RedisUsageTier.TIER_CACHE,
     'staff_bot_pool_suggestion_queue':   RedisUsageTier.TIER_CACHE,
     'staff_bot_route_card':              RedisUsageTier.TIER_CACHE,
+    'staff_bot_new_order_pushes':        RedisUsageTier.TIER_CACHE,
     'webhook_provider_rate':             RedisUsageTier.TIER_SECURITY,
     'webhook_replay_nonce':              RedisUsageTier.TIER_SECURITY,
     'inventory_reservation':             RedisUsageTier.TIER_RESERVATION,

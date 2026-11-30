@@ -5,7 +5,7 @@ Handles staff authentication, delivery operations, and operator actions.
 
 from decimal import Decimal
 
-from flask import Blueprint, request, current_app
+from flask import Blueprint, current_app, g, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from pydantic import ValidationError as PydanticValidationError
 
@@ -90,7 +90,22 @@ def staff_refresh_token():
 @jwt_required()
 @require_staff_roles("delivery_driver", "operator")
 def get_order_pool():
-    """Get unassigned orders available for pickup"""
+    """Get unassigned orders available for pickup.
+
+    Each row's `accept_block_code` is the refusal Accept would get for the calling driver before capacity
+    (`DeliveryAssignmentService.accept_block`: STAFF_DRIVER_COD_BLOCKED, BOTTLE_SESSION_REQUIRED or null; null for an
+    operator), so the bot draws the remedy instead of Accept (B-16). `data.joinable` says whether the caller has a trip
+    to join (`BottleTrackingService.any_joinable_for`, B-18). `can_mark_preparing` says whether "Mark preparing" would
+    be accepted for the caller (`StaffService.can_mark_preparing`, B-17): for a driver, only on a row they can still
+    claim.
+    """
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+    from business_app.services.delivery_assignment_service import DeliveryAssignmentService, DriverAcceptState
+
+    current_user_id = int(get_jwt_identity())
+    # The driver's parts of the block (COD block, trip) are read once for the page, not once per row.
+    accept_state = DriverAcceptState(current_user_id) if "delivery_driver" in g.current_staff_roles else None
+    preparing_needs_claim = StaffService.preparing_needs_claim(g.current_staff_roles)
     page = request.args.get("page", 1, type=int)
     per_page = request.args.get("per_page", 20, type=int)
     order_id = request.args.get("order_id", type=int)
@@ -146,6 +161,16 @@ def get_order_pool():
                 # False. Published here, never re-derived from `delivery_status`
                 # in the bot: a RESCHEDULED row is driverless yet unclaimable.
                 "is_claimable": StaffService.is_delivery_claimable(delivery),
+                # One function with `mark_order_preparing`'s refusals (B-17).
+                "can_mark_preparing": bool(
+                    order
+                    and StaffService.can_mark_preparing(order, needs_claim=preparing_needs_claim, delivery=delivery)
+                ),
+                "accept_block_code": (
+                    DeliveryAssignmentService.accept_block(delivery, current_user_id, state=accept_state)
+                    if accept_state is not None
+                    else None
+                ),
                 "customer_name": (
                     f"{order.user.first_name} {order.user.last_name or ''}".strip() if order and order.user else ""
                 ),
@@ -190,6 +215,7 @@ def get_order_pool():
     return success_response(
         {
             "items": items,
+            "joinable": BottleTrackingService().any_joinable_for(current_user_id),
             "pagination": pool.get(
                 "pagination",
                 {
@@ -413,9 +439,19 @@ def _place_cod_context(order) -> dict:
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_active_deliveries():
-    """Get my active deliveries"""
+    """Get my active deliveries.
+
+    Each row's `progress_block_code` is the refusal the stop's next forward step would get from the progress guard
+    (`StaffService.progress_block_code`: BOTTLE_SESSION_REQUIRED, BOTTLE_SESSION_CAPACITY_EXCEEDED or null), so the
+    bot draws the remedy instead of that step (B-21). The driver's trip and its free figures are read once for the
+    whole list (`DriverTripState`), not once per stop. `data.joinable` says whether the driver has a trip to join
+    (`BottleTrackingService.any_joinable_for`, B-18).
+    """
+    from business_app.services.bottle_tracking_service import BottleTrackingService, DriverTripState
+
     current_user_id = get_jwt_identity()
     deliveries = StaffService.get_active_deliveries(current_user_id)
+    trip_state = DriverTripState(int(current_user_id))
 
     items = []
     for delivery in deliveries:
@@ -441,6 +477,7 @@ def get_active_deliveries():
                 "customer_id": order.user_id if order else None,
                 "order_number": order.order_number if order else None,
                 "status": delivery.status.value if hasattr(delivery.status, "value") else delivery.status,
+                "progress_block_code": StaffService.progress_block_code(delivery, state=trip_state),
                 "customer_name": (
                     f"{order.user.first_name} {order.user.last_name or ''}".strip() if order and order.user else ""
                 ),
@@ -518,6 +555,7 @@ def get_active_deliveries():
         {
             "items": items,
             "total": len(items),
+            "joinable": BottleTrackingService().any_joinable_for(int(current_user_id)),
             "location_status": route_svc.location_status(int(current_user_id)),
             "route_summary": route_svc.build_route_summary(int(current_user_id), len(items)),
         }
@@ -679,7 +717,7 @@ def manual_optimize_route():
             412,
         )
 
-    route = service.optimize_for_driver(current_user_id, trigger="manual")
+    service.optimize_for_driver(current_user_id, trigger="manual")
 
     # Reuse /delivery/active's response shape for a consistent UX, plus one
     # flag: when dispatch has locked the route the optimiser deliberately did
@@ -687,7 +725,7 @@ def manual_optimize_route():
     # that looks like a failed tap.
     response, status_code = get_active_deliveries()
     payload = response.get_json()
-    payload.setdefault("data", {})["route_locked"] = bool(route is not None and route.manual_override)
+    payload.setdefault("data", {})["route_locked"] = service.route_locked(current_user_id)
     return jsonify(payload), status_code
 
 
@@ -799,9 +837,10 @@ def record_cash_collection():
         # switch for the whole place feature (plan C0): with it off, PLACE scope
         # must be unreachable, and forwarding a client-supplied address made it
         # reachable from a direct API call or any future client — a scope input
-        # no gate and no published ceiling authorises. The shipped staff bot
-        # already sends None here when the gate is off (`_scoped_ceiling`), so
-        # this closes the non-bot paths rather than changing bot behaviour.
+        # no gate and no published ceiling authorises. The staff bot posts the
+        # scope the statement publishes (`collect_scope_address_id`, from
+        # `resolve_collect_scope`), which is None when the gate is off, so this
+        # closes the non-bot paths rather than changing bot behaviour.
         delivery_address_id=(
             data.get("delivery_address_id") if current_app.config.get("PLACE_COD_COLLECTION_ENABLED") else None
         ),
@@ -876,6 +915,34 @@ def submit_reconciliation_session():
     return success_response(payload)
 
 
+@staff_bp.route("/driver/hub", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def get_driver_hub():
+    """What the driver's 💰 hub and trip menu may draw, in one read (`BottleTrackingService.trip_menu`).
+
+    200: `{trip: {role, session, owner_name, actions: {load, close, hand_over, invite, join, leave},
+    incoming_pending}, add_expense}`. `role` is "owner" (their own open trip), "co_driver" (the trip they co-drive) or
+    "none"; `session` is that trip's session payload (with its `lines`), null for "none"; `owner_name` is the trip
+    owner's name for a co-driver, else null. `actions`: `load` (no trip: the Load screen has no refusal), `close` and
+    `invite` (owner), `hand_over` (owner with anything on board to hand over, `transferable_any`), `join` (no trip and
+    another driver's trip is open), `leave` (co-driver). `incoming_pending` counts the transfers waiting for their
+    count. `add_expense` is true when they have an active cash trip with cash above 0 to claim against
+    (`DriverExpenseClaims.can_add_expense`). Read-only, no lock.
+    """
+    from business_app.serializers.bottle_serializers import serialize_driver_hub
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+
+    driver_id = int(get_jwt_identity())
+    return success_response(
+        serialize_driver_hub(
+            BottleTrackingService().trip_menu(driver_id),
+            add_expense=DriverExpenseClaims.can_add_expense(driver_id),
+        )
+    )
+
+
 @staff_bp.route("/expenses/options", methods=["GET"])
 @handle_api_exception
 @jwt_required()
@@ -924,9 +991,10 @@ def get_staff_customer_cod_statement(customer_id):
     Served through StaffService, not the engine directly, because the driver's
     collect ceiling must be the SAME figure their debtor row advertises (owner
     ruling A6/R-B) and that union is composed outside the frozen engine. Gate
-    off, this is a verbatim pass-through of ``get_customer_cod_statement``.
+    off, this is ``get_customer_cod_statement`` plus two fields: ``collectible_now`` (what Collect may offer
+    now, 0 for a PENDING-only debt) and ``collect_scope_address_id`` (the address that collection posts, or null).
     """
-    statement = StaffService().get_customer_cod_statement_for_staff(customer_id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(customer_id)
     return success_response(statement)
 
 
@@ -1011,7 +1079,8 @@ def create_client_user():
 @jwt_required()
 @require_staff_roles("operator")
 def search_clients():
-    """Search for client users"""
+    """Search for client users. Each row says whether an order can be placed for it (`can_place_phone_order`,
+    with `phone_order_blocked_reason`: "entity_subtype_unassigned" or null)."""
     query = request.args.get("q", "")
     search_type = request.args.get("type", "phone")
 
@@ -1019,6 +1088,7 @@ def search_clients():
 
     items = []
     for user in users:
+        block = StaffService.phone_order_block(user)
         items.append(
             {
                 "id": user.id,
@@ -1027,6 +1097,8 @@ def search_clients():
                 "phone": user.phone,
                 "address_count": len(user.addresses) if hasattr(user, "addresses") and user.addresses else 0,
                 "order_count": len(user.orders) if hasattr(user, "orders") and user.orders else 0,
+                "can_place_phone_order": block is None,
+                "phone_order_blocked_reason": block,
             }
         )
 
@@ -1205,9 +1277,12 @@ def get_client_corporate_balance(user_id):
 @jwt_required()
 @require_staff_roles("delivery_driver", "operator")
 def mark_order_preparing(order_id):
-    """Mark order as preparing"""
+    """Mark order as preparing. A driver (not also an operator) may mark only an order they can still claim
+    (STAFF_PREPARING_NOT_CLAIMABLE); the pool's `can_mark_preparing` reads the same refusal (B-17)."""
     current_user_id = get_jwt_identity()
-    order = StaffService.mark_order_preparing(order_id, current_user_id)
+    order = StaffService.mark_order_preparing(
+        order_id, current_user_id, needs_claim=StaffService.preparing_needs_claim(g.current_staff_roles)
+    )
 
     return success_response(
         {
@@ -1351,7 +1426,11 @@ def create_bottle_fine_staff():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_my_bottle_accountability():
-    """Get driver's current open session or most recent closed session."""
+    """Get driver's current open session or most recent closed session.
+
+    200: the session payload (or `{}` when the driver has never had a trip), with the trip's `lines` (`empties` on
+    the returnable line) beside the old keys (`bottles_loaded`, `units`, `current_inventory`, ...).
+    """
     from business_app.serializers.bottle_serializers import serialize_bottle_session
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
@@ -1378,12 +1457,19 @@ def get_my_bottle_accountability():
 def open_bottle_session():
     """Driver opens a new trip session by loading bottles from the warehouse.
 
-    Body: `{bottles_loaded, units: [{product_id, quantity}], notes}`. Each number is 0 to MAX_BOTTLES_PER_SESSION;
-    `units` names each product the trip counts (`GET /bottles/session/load-screen`) at most once, an omitted one is 0.
-    201: the session payload, with one `units` line per counted product.
-    400: BOTTLE_SESSION_EMPTY_LOAD (every number 0), TRIP_UNIT_NOT_COUNTED (`details.product_id`), or a number out of
-    bounds. 409: BOTTLE_SESSION_ALREADY_OPEN or BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE, `details` =
-    `{session_id, owner_user_id, owner_name}` of the trip he is already on.
+    Body, one of two shapes, never both (400 "Send lines, or the old fields, never both", `trip_lines_mixed`):
+    - `{lines: [{product_id, quantity}], notes}`: one line per line of `GET /bottles/session/load-screen`'s `lines`,
+      each product at most once, an omitted one is 0. The returnable product's line is the trip's 18.9 L bottles: the
+      service sorts the lines by today's returnability, read under the trips-table lock a returnability save waits on.
+    - The old body `{bottles_loaded, units: [{product_id, quantity}], notes}`: `units` names each product the trip
+      counts at most once, an omitted one is 0. `units` without `bottles_loaded` is refused.
+    Each number is 0 to MAX_BOTTLES_PER_SESSION.
+    201: the session payload, with one `units` line per counted product, and the trip's `lines` (`empties` on the
+    returnable line) beside the old keys.
+    400: BOTTLE_SESSION_EMPTY_LOAD (every number 0), TRIP_UNIT_NOT_COUNTED (`details.product_id`),
+    TRIP_LINE_DUPLICATE (`details.product_ids`: two returnable products in one `lines`), no load at all, or a number
+    out of bounds. 409: BOTTLE_SESSION_ALREADY_OPEN or BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE, `details` =
+    `{session_id, owner_user_id, owner_name}` of the trip they are already on.
     """
     from business_app.serializers.bottle_serializers import (
         DriverBottleSessionOpenRequest,
@@ -1402,13 +1488,12 @@ def open_bottle_session():
     except PydanticValidationError as exc:
         return validation_error_response(exc.errors())
 
-    service = BottleTrackingService()
-    session = service.open_bottle_session(
-        current_user_id,
-        payload.bottles_loaded,
-        units=unit_counts(payload.units),
-        actor_user_id=current_user_id,
-        notes=payload.notes,
+    if payload._shape == "lines":
+        load = {"bottles_loaded": None, "loaded_lines": unit_counts(payload.lines)}
+    else:
+        load = {"bottles_loaded": payload.bottles_loaded, "units": unit_counts(payload.units)}
+    session = BottleTrackingService().open_bottle_session(
+        current_user_id, **load, actor_user_id=current_user_id, notes=payload.notes
     )
     return success_response(serialize_bottle_session(session), status_code=201)
 
@@ -1418,7 +1503,8 @@ def open_bottle_session():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_current_bottle_session():
-    """Get driver's current open session, or null if none."""
+    """Get driver's current open session, or null if none. The session payload carries the trip's `lines`
+    (`empties` on the returnable line) beside the old keys."""
     from business_app.serializers.bottle_serializers import serialize_bottle_session
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
@@ -1433,12 +1519,16 @@ def get_current_bottle_session():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_bottle_load_screen():
-    """The driver's Load screen, in one read: what he types a load for, and whether he may open a trip.
+    """The driver's Load screen, in one read: what they type a load for, and whether they may open a trip.
 
-    200: `{products: [{product_id, product_name}], refusal: null | {error_code, owner_name, session_id,
-    bottles_on_board, units}, open_session: <session payload> | null}`. `refusal.error_code` is
-    BOTTLE_SESSION_ALREADY_OPEN (his own trip, also given as `open_session`) or BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE
-    (the trip he co-drives); `units` are that trip's lines in the session payload's shape.
+    200: `{lines: [{product_id, product_name, returnable}], products: [{product_id, product_name}],
+    refusal: null | {error_code, owner_name, session_id, bottles_on_board, units, lines},
+    open_session: <session payload, with its `lines`> | null}`. `lines` are the
+    lines the open's `lines` answer: the returnable line
+    first (left out when no product is returnable), then each product the trip counts; `products` (the counted
+    products) is kept for the old bot. `refusal.error_code` is BOTTLE_SESSION_ALREADY_OPEN (their own trip, also given
+    as `open_session`) or BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE (the trip they co-drive); `refusal.lines` and
+    `refusal.units` are that trip's lines in the session payload's shape.
     """
     from business_app.serializers.bottle_serializers import serialize_load_screen
     from business_app.services.bottle_tracking_service import BottleTrackingService
@@ -1453,12 +1543,26 @@ def get_bottle_load_screen():
 def close_bottle_session():
     """Driver closes the active session by returning bottles to the warehouse.
 
-    Body: `{bottles_returned_to_warehouse, units_returned: [{product_id, quantity}], notes}`. Each number is 0 to
-    BOTTLE_RETURN_COLUMN_CEILING; `units_returned` answers every line on the trip (the session payload's `units`), each
-    product once.
-    200: the closed session payload, with both discrepancies (`discrepancy`, each `units` line's) and `has_discrepancy`.
-    400: BOTTLE_SESSION_RETURN_INCOMPLETE (`details.missing_product_ids`: the lines left out), TRIP_UNIT_NOT_COUNTED
-    (`details.product_id`: no line on the trip), or a number out of bounds. 404: BOTTLE_SESSION_NOT_FOUND.
+    Body, one of two shapes (never both: 400 `trip_lines_mixed`; neither: 400 `trip_lines_missing`). Both write the
+    same columns: the returnable product counts full bottles and empties together, one number.
+      - `{lines: [{product_id, quantity}], notes}`: one line per line of the session payload's `lines` whose
+        `asked_at_close` is true (something came in on it: loaded or received; for the returnable line also empties
+        collected or received). The returnable line's quantity is the one combined count of full bottles and empties,
+        written to `bottles_returned_to_warehouse`. A line shown but not asked is written 0 returned: it may be left
+        out or sent as 0. A line for something the trip does not have may be sent as 0. Each line is sorted by the
+        trip's own lines, not by today's product settings: a product with a one-way line on the trip is that line
+        (even if it is returnable now); any other returnable product is the returnable line.
+      - `{bottles_returned_to_warehouse, units_returned: [{product_id, quantity}], notes}` (the running staff bot's):
+        the one combined count of full bottles and empties plus each `units` line's return. Not checked against
+        `asked_at_close`.
+    Each number is 0 to BOTTLE_RETURN_COLUMN_CEILING; each product once.
+    200: the closed session payload, with every discrepancy and `has_discrepancy`: the trip's `lines` (each with
+    `returned` and `discrepancy`; the returnable line's are the combined `bottles_returned_to_warehouse` and
+    `discrepancy`, and its `empties`) beside the old keys.
+    400: BOTTLE_SESSION_RETURN_INCOMPLETE (`details.missing_product_ids`: the asked lines left out, the returnable
+    line's id first), TRIP_LINE_NOT_ASKED (`details.product_id`: a number above 0 for a line not asked),
+    TRIP_UNIT_NOT_COUNTED (`details.product_id`: no line on the trip), TRIP_LINE_DUPLICATE (two lines in `lines`
+    naming the trip's returnable line), or a number out of bounds. 404: BOTTLE_SESSION_NOT_FOUND.
     """
     from business_app.serializers.bottle_serializers import (
         DriverBottleSessionCloseRequest,
@@ -1477,13 +1581,15 @@ def close_bottle_session():
     except PydanticValidationError as exc:
         return validation_error_response(exc.errors())
 
-    service = BottleTrackingService()
-    session = service.close_bottle_session(
-        current_user_id,
-        payload.bottles_returned_to_warehouse,
-        units_returned=unit_counts(payload.units_returned),
-        actor_user_id=current_user_id,
-        notes=payload.notes,
+    if payload._shape == "lines":
+        returns = {"returned_lines": unit_counts(payload.lines or [])}
+    else:
+        returns = {
+            "bottles_returned_to_warehouse": payload.bottles_returned_to_warehouse,
+            "units_returned": unit_counts(payload.units_returned),
+        }
+    session = BottleTrackingService().close_bottle_session(
+        current_user_id, **returns, actor_user_id=current_user_id, notes=payload.notes
     )
     return success_response(serialize_bottle_session(session))
 
@@ -1493,7 +1599,8 @@ def close_bottle_session():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def list_my_bottle_sessions():
-    """Get paginated session history for the calling driver."""
+    """Get paginated session history for the calling driver. Each item is the session payload, with the trip's
+    `lines` (`empties` on the returnable line) beside the old keys."""
     from business_app.serializers.bottle_serializers import serialize_bottle_session
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
@@ -1505,9 +1612,10 @@ def list_my_bottle_sessions():
         per_page=request.args.get("per_page", 20, type=int),
         status=request.args.get("status"),
     )
+    head = BottleTrackingService.returnable_line_head()  # once per request, not once per row
     return success_response(
         {
-            "items": [serialize_bottle_session(s) for s in result["items"]],
+            "items": [serialize_bottle_session(s, head=head) for s in result["items"]],
             "total": result["total"],
             "page": result["page"],
             "per_page": result["per_page"],
@@ -1524,14 +1632,16 @@ def list_my_bottle_sessions():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def list_joinable_bottle_sessions():
-    """Return all open bottle sessions the calling driver can join as a co-driver."""
+    """Return all open bottle sessions the calling driver can join as a co-driver, each with the owner's trip
+    `lines` (`empties` on the returnable line) beside the old keys."""
     from business_app.serializers.bottle_serializers import serialize_joinable_session
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
     current_user_id = get_jwt_identity()
     service = BottleTrackingService()
     sessions = service.get_joinable_sessions(excluding_driver_id=current_user_id)
-    return success_response([serialize_joinable_session(s) for s in sessions])
+    head = BottleTrackingService.returnable_line_head()  # once per request, not once per row
+    return success_response([serialize_joinable_session(s, head=head) for s in sessions])
 
 
 @staff_bp.route("/bottles/session/join-request", methods=["POST"])
@@ -1539,7 +1649,11 @@ def list_joinable_bottle_sessions():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def request_to_join_bottle_session():
-    """A driver with no session asks a colleague to let them join theirs."""
+    """A driver with no session asks a colleague to let them join theirs.
+
+    Body: `{session_id}`. 200: the joinable session (`serialize_joinable_session`), with the owner's trip `lines`
+    (`empties` on the returnable line) beside the old keys.
+    """
     from business_app.serializers.bottle_serializers import JoinSessionRequest, serialize_joinable_session
     from business_app.services.bottle_tracking_service import BottleTrackingService
     from pydantic import ValidationError as PydanticValidationError
@@ -1630,7 +1744,8 @@ def leave_bottle_session():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_current_session_membership():
-    """Return current co-driver membership info, or 404 if not a member of any session."""
+    """Return current co-driver membership info, or 404 if not a member of any session. It carries the owner's trip
+    `lines` (`empties` on the returnable line) beside the old keys."""
     from business_app.serializers.bottle_serializers import serialize_membership_session_info
     from business_app.services.bottle_tracking_service import BottleTrackingService
     from business_app.utils.exceptions import NotFoundError
@@ -1713,14 +1828,19 @@ def list_bottle_transfer_recipients():
 @jwt_required()
 @require_staff_roles("delivery_driver")
 def get_pending_bottle_transfers():
-    """Get transfers pending confirmation by the calling driver (receiver inbox)."""
+    """Get transfers pending confirmation by the calling driver (receiver inbox).
+
+    200: a list of transfers (`serialize_bottle_transfer`), each with `units` and `lines` (full, empty, then each
+    unit; each with `returnable` and `asked`, the full line named by the returnable product).
+    """
     from business_app.serializers.bottle_serializers import serialize_bottle_transfer
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
     current_user_id = get_jwt_identity()
     service = BottleTrackingService()
     transfers = service.get_pending_transfers_for_driver(current_user_id)
-    return success_response([serialize_bottle_transfer(t) for t in transfers])
+    head = service.returnable_line_head()
+    return success_response([serialize_bottle_transfer(t, head=head) for t in transfers])
 
 
 @staff_bp.route("/bottles/transfers", methods=["POST"])
@@ -1730,11 +1850,18 @@ def get_pending_bottle_transfers():
 def initiate_bottle_transfer():
     """Driver hands full bottles, empties and one-way units to another driver mid-route (or sends all).
 
-    Body: `{receiver_driver_id, full_quantity, empty_quantity, units: [{product_id, quantity}], notes}`, or
-    `{receiver_driver_id, send_all: true}` with no amounts. `units` names each line of the sender's trip at most once;
-    a line left out sends none.
+    Body, one of two shapes, never both (400 "Send lines, or the old fields, never both", `trip_lines_mixed`):
+    - `{receiver_driver_id, lines: [{product_id, quantity}], empty_quantity, notes}`: one line per water line of the
+      sender's trip (the session payload's `lines`), each product at most once, an omitted one sends none. Each line
+      is sorted by the sender's trip's own lines, not by today's product settings: a product with a one-way line on the
+      trip is that line (even if it is returnable now); any other returnable product's line is the full bottles.
+    - The old body `{receiver_driver_id, full_quantity, empty_quantity, units: [{product_id, quantity}], notes}`:
+      `units` names each one-way line of the sender's trip at most once, a line left out sends none.
+    Or `{receiver_driver_id, send_all: true}` with no amounts. Each number is 0 to BOTTLE_RETURN_COLUMN_CEILING.
     201: the transfer (`serialize_bottle_transfer`), with `units` (one per line on the sender's trip, declared 0 when
-    not sent) and `lines` (full, empty, then each unit). 400: BOTTLE_TRANSFER_NOTHING_TO_SEND (every line 0),
+    not sent) and `lines` (full, empty, then each unit; each with `returnable` and `asked`, the full line named by the
+    returnable product). 400: BOTTLE_TRANSFER_NOTHING_TO_SEND (every line 0), TRIP_LINE_DUPLICATE
+    (`details.product_ids`: two lines in one `lines` naming the trip's full bottles),
     BOTTLE_TRANSFER_EXCEEDS_INVENTORY (`details.kind` = `full`, `empty` or `product` with `product_id` and
     `product_name`; `requested`, `available`), TRIP_UNIT_NOT_COUNTED (`details.product_id`),
     BOTTLE_TRANSFER_RECEIVER_INVALID, or a body out of bounds. 404: BOTTLE_SESSION_NOT_FOUND (no open trip).
@@ -1756,13 +1883,15 @@ def initiate_bottle_transfer():
     except PydanticValidationError as exc:
         return validation_error_response(exc.errors())
 
-    service = BottleTrackingService()
-    transfer = service.initiate_bottle_transfer(
+    if payload._shape == "lines":
+        amounts = {"sent_lines": unit_counts(payload.lines)}
+    else:
+        amounts = {"full_quantity": payload.full_quantity, "units": unit_counts(payload.units)}
+    transfer = BottleTrackingService().initiate_bottle_transfer(
         sender_driver_id=current_user_id,
         receiver_driver_id=payload.receiver_driver_id,
-        full_quantity=payload.full_quantity,
         empty_quantity=payload.empty_quantity,
-        units=unit_counts(payload.units),
+        **amounts,
         send_all=payload.send_all,
         notes=payload.notes,
     )
@@ -1776,17 +1905,30 @@ def initiate_bottle_transfer():
 def confirm_bottle_transfer(transfer_id: int):
     """Receiver confirms (or disputes) a pending bottle transfer.
 
-    Body: `{confirm_as_declared: true}` (every line as declared), or `{confirmed_full, confirmed_empty, units:
-    [{product_id, quantity}]}` with one count for every one-way unit line the transfer carries (its `lines` of kind
-    `product`). Every line matching confirms; any line differing disputes.
+    Body: `{confirm_as_declared: true}` (every line as declared), or other numbers in one of two shapes, never both
+    (400 "Send lines, or the old fields, never both", `trip_lines_mixed`):
+    - `{lines: [{product_id, quantity}], confirmed_empty}`: one count per `asked` line of the transfer's `lines` (the
+      returnable product's line is the full bottles); `confirmed_empty` when the empties line is asked. A line that is
+      not asked may be left out (0). `lines: []` is a count too; `lines` beside `confirm_as_declared` is refused.
+      Each line is sorted by the transfer's own lines, not by today's product settings: a product with a one-way line
+      on the transfer is that line; any other returnable product is the full line.
+    - The old body `{confirmed_full, confirmed_empty, units: [{product_id, quantity}]}` with one count for every
+      one-way unit line the transfer carries (its `lines` of kind `product`), asked or not.
+    Each number is 0 to BOTTLE_RETURN_COLUMN_CEILING. Every line matching confirms; any line differing disputes.
+    The receiver's trip (their own, the one they co-drive, or one this count opens) gains a line only for a product
+    counted above 0.
     200: `data` is the counted transfer (`serialize_bottle_transfer`) plus `admins_alerted` (bool): True only when the
     count was disputed and the admins' Slack alerts channel took the dispute alert; False for a confirmed count, and
     for a dispute Slack did not take (no webhook configured, or the post failed). The receiver's reply says an admin
     was notified only when it is True (spec 2026-11-09 §4.4). Once the count has committed this answers 200 with it,
     whatever the steps after the commit (auto-close, messages, alert, pool re-offer) did.
     400: BOTTLE_TRANSFER_COUNT_INCOMPLETE (`details.missing_product_ids`, `details.extra_product_ids`: a line left out,
-    or one the transfer does not carry), or a body with no count, both counts or one out of bounds. 404:
-    BOTTLE_TRANSFER_NOT_FOUND. 409: BOTTLE_TRANSFER_NOT_RECEIVER, BOTTLE_TRANSFER_NOT_PENDING.
+    or one the transfer does not carry, which `lines` may send as 0; with `lines` also `details.missing_empties`: the
+    asked empties left out, and the full line is named by the returnable line's id), TRANSFER_LINE_NOT_ASKED
+    (`lines` only: `details.kind` = `full`, `empty` or `product`, `details.product_id`: a line that was not asked
+    counted above 0), TRIP_LINE_DUPLICATE (`details.product_ids`: two lines in one `lines` naming the transfer's full
+    line), or a body with no count, both counts or one out of bounds. 404: BOTTLE_TRANSFER_NOT_FOUND. 409:
+    BOTTLE_TRANSFER_NOT_RECEIVER, BOTTLE_TRANSFER_NOT_PENDING.
     """
     from business_app.serializers.bottle_serializers import (
         DriverBottleTransferConfirmRequest,
@@ -1805,17 +1947,25 @@ def confirm_bottle_transfer(transfer_id: int):
     except PydanticValidationError as exc:
         return validation_error_response(exc.errors())
 
+    # `lines` goes to the service as sent: it sorts them by the transfer's own lines under the transfer's lock.
+    new_shape = payload._shape == "lines"
     service = BottleTrackingService()
     counted = service.confirm_bottle_transfer(
         transfer_id=transfer_id,
         receiver_driver_id=current_user_id,
-        confirmed_full=payload.confirmed_full,
+        confirmed_full=None if new_shape else payload.confirmed_full,
         confirmed_empty=payload.confirmed_empty,
-        confirmed_units=unit_counts(payload.units),
+        confirmed_units=None if new_shape else unit_counts(payload.units),
         confirm_as_declared=payload.confirm_as_declared,
         notes=payload.notes,
+        confirmed_lines=unit_counts(payload.lines) if new_shape else None,
     )
-    return success_response({**serialize_bottle_transfer(counted.transfer), "admins_alerted": counted.admins_alerted})
+    return success_response(
+        {
+            **serialize_bottle_transfer(counted.transfer, head=counted.line_head),
+            "admins_alerted": counted.admins_alerted,
+        }
+    )
 
 
 @staff_bp.route("/bottles/transfers/<int:transfer_id>/reject", methods=["POST"])
@@ -1839,7 +1989,10 @@ def reject_bottle_transfer(transfer_id: int):
 
     rejected = BottleTrackingService().reject_bottle_transfer(transfer_id, get_jwt_identity())
     return success_response(
-        {**serialize_bottle_transfer(rejected.transfer), "sender_trip_was_closed": rejected.sender_trip_was_closed}
+        {
+            **serialize_bottle_transfer(rejected.transfer, head=rejected.line_head),
+            "sender_trip_was_closed": rejected.sender_trip_was_closed,
+        }
     )
 
 

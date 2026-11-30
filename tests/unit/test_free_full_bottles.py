@@ -218,12 +218,18 @@ def test_no_session_returns_none(db, svc, driver):
 
 
 @pytest.mark.unit
-def test_capacity_error_details_use_free_full(db, svc, driver):
+def test_capacity_error_details_use_free_full(db, svc, driver, returnable_19l):
     session = _session(db, driver, loaded=3, collected=15)
     with pytest.raises(ValidationError) as excinfo:
         svc.assert_order_within_session_capacity(session, TripUnits(Decimal(8), {}))
     assert excinfo.value.error_code == "BOTTLE_SESSION_CAPACITY_EXCEEDED"
-    assert excinfo.value.details == {"available": 3, "required": 8, "shortfall": 5}
+    assert excinfo.value.details == {
+        "product_id": returnable_19l.id,
+        "product_name": returnable_19l.name,
+        "available": 3,
+        "required": 8,
+        "shortfall": 5,
+    }
 
 
 @pytest.mark.unit

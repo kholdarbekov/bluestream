@@ -539,7 +539,7 @@ UI_SALES_TRANSLATIONS = {
         "metrics.new_outlets_activated": "Yangi faollashgan nuqtalar",
         "metrics.orders_placed": "Berilgan buyurtmalar",
         "metrics.orders_delivered_paid": "Joylashtirilgan buyurtmalardan yetkazilgan va to'langanlari",
-        "metrics.bottles_delivered_paid": "Joylashtirilgan buyurtmalardan yetkazilgan va to'langan ballonlar",
+        "metrics.bottles_delivered_paid": "Joylashtirilgan buyurtmalardan yetkazilgan va to'langan idishlar",  # NATIVE-READ
         "metrics.revenue_delivered_paid": "Joylashtirilgan buyurtmalardan yetkazilgan va to'langan tushum",
         "metrics.agent_orders_cancelled": "Bekor qilingan buyurtmalar",
         "metrics.suggested_vs_accepted_pct": "Tavsiyadan qabul qilingan %",

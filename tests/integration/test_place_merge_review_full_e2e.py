@@ -3332,7 +3332,10 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # (staff.get_bottle_load_screen). Unrelated to place-merge; only the estate-wide count moved.
     # 681 -> 682: the same plan's Task 18 added POST /api/v1/staff/bottles/transfers/<int:transfer_id>/reject
     # (staff.reject_bottle_transfer), the receiver's Reject. Unrelated to place-merge; only the estate-wide count moved.
-    assert len(routes) == 682
+    # 682 -> 683: the trip-products revision 2 (2026-11-25, Task 4) added GET /api/v1/staff/driver/hub
+    # (staff.get_driver_hub), the staff bot's state-aware 💰 hub and My trip. Unrelated to place-merge; only the
+    # estate-wide count moved.
+    assert len(routes) == 683
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

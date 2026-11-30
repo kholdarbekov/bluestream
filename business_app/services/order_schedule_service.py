@@ -409,17 +409,22 @@ class OrderScheduleService:
         return is_online_rail(rail) == payment_confirmed and cls.customer_delivery_expectation(order)["show_statement"]
 
     @classmethod
+    def can_advance(cls, order: Order) -> bool:
+        """The non-raising twin of `assert_can_advance`: False while the order awaits a new date (F18)."""
+        return not cls.awaiting_new_date(order)
+
+    @classmethod
     def assert_can_advance(cls, order: Order) -> None:
         """Refuse to move an order that awaits a new date forward (F18).
 
         Operator "Mark preparing", the admin status route and bulk `process` call this
         before they write. Each of them queues a customer status message once it has
         written, and "preparing" for a delivery nobody has re-dated is a promise nobody
-        keeps.
+        keeps. `can_advance` is the non-raising twin the staff bot's buttons read.
 
         Raises ValidationError(ORDER_AWAITING_NEW_DATE).
         """
-        if not cls.awaiting_new_date(order):
+        if cls.can_advance(order):
             return
         from business_app.utils.exceptions import ValidationError
 

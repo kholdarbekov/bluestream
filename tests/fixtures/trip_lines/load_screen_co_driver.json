@@ -1,0 +1,91 @@
+{
+ "case": "load_screen_co_driver",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/bottles/session/load-screen"
+ },
+ "response": {
+  "lines": [
+   {
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "returnable": true
+   },
+   {
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returnable": false
+   }
+  ],
+  "open_session": null,
+  "products": [
+   {
+    "product_id": 3,
+    "product_name": "10 Litr suv"
+   }
+  ],
+  "refusal": {
+   "bottles_on_board": 40,
+   "error_code": "BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE",
+   "lines": [
+    {
+     "asked_at_close": true,
+     "delivered": 0,
+     "discrepancy": null,
+     "empties": {
+      "collected": 0,
+      "on_board": 0,
+      "transferable": 0,
+      "transferred_in": 0,
+      "transferred_out": 0
+     },
+     "free": 40,
+     "loaded": 40,
+     "on_board": 40,
+     "product_id": 2,
+     "product_name": "19 litrlik suv",
+     "returnable": true,
+     "returned": null,
+     "transferable": 40,
+     "transferred_in": 0,
+     "transferred_out": 0
+    },
+    {
+     "asked_at_close": true,
+     "delivered": 0,
+     "discrepancy": null,
+     "empties": null,
+     "free": 12,
+     "loaded": 12,
+     "on_board": 12,
+     "product_id": 3,
+     "product_name": "10 Litr suv",
+     "returnable": false,
+     "returned": null,
+     "transferable": 12,
+     "transferred_in": 0,
+     "transferred_out": 0
+    }
+   ],
+   "owner_name": "Ahmad",
+   "session_id": 1,
+   "units": [
+    {
+     "delivered": 0,
+     "discrepancy": null,
+     "free": 12,
+     "loaded": 12,
+     "on_board": 12,
+     "product_id": 3,
+     "product_name": "10 Litr suv",
+     "returned": null,
+     "transferable": 12,
+     "transferred_in": 0,
+     "transferred_out": 0
+    }
+   ]
+  }
+ },
+ "status": 200
+}

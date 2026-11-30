@@ -757,7 +757,8 @@ async def test_the_summary_prints_every_figure_the_backend_published(monkeypatch
         "staff_sales_earn_s_202608", "staff_sales_earn_h", "staff_sales_earn", "staff_profile",
     ]
     assert card.button_labels() == [
-        "🧾 Credited orders 10.2026", "⏳ Not counted yet", "⚠️ Penalties",
+        # B-46: each with how many it holds (`pipeline.count`, the penalty rows).
+        "🧾 Credited orders 10.2026", "⏳ Not counted yet (7)", "⚠️ Penalties (1)",
         "📄 Statement 08.2026", "📚 Past statements", "🔄 Refresh", "⬅️ Back",
     ]
 

@@ -14,6 +14,7 @@ from shared.staff_constants import (
     DRIVER_EXPENSE_EVENTS,
     DRIVER_EXPENSE_STATUSES,
     FAILED_DELIVERY_REASONS,
+    PHONE_ORDER_BLOCK_REASONS,
     RECONCILIATION_RISK_FLAGS,
     SALES_EVENTS,
     SALES_PAY_DIFFERENCE_CAUSES,
@@ -258,6 +259,7 @@ class Translation:
         from staff_bot.keyboards.sales import (
             NEXT_VISIT_CHOICES,
             NO_ORDER_REASONS,
+            ORDER_BLOCKED_REASONS,
             PAY_METHODS,
             PHOTO_KINDS,
             REJECT_REASONS,
@@ -267,6 +269,11 @@ class Translation:
 
         for reason in REJECT_REASONS:
             keys.add(f"staff.sales.approvals.reason.{reason}")
+
+        # The visit's order step names why it cannot order (B-43) from the backend's
+        # `order_blocked_reason`, one key per reason `VisitHandler._order_text` prints.
+        for reason in ORDER_BLOCKED_REASONS:
+            keys.add(f"staff.sales.order_blocked.{reason}")
 
         # The visit conversation's four picker families, from the SAME tuples
         # `SalesKeyboards.close_outcome` / `.no_order_reasons` /
@@ -335,6 +342,11 @@ class Translation:
 
         for reason in FAILED_DELIVERY_REASONS:
             keys.add(f"staff.delivery.reason.{reason}")
+
+        # The operator's client card names why no phone order can be placed (B-36) with
+        # f'staff.operator.phone_order_blocked.{reason}', from the shared tuple the backend publishes from.
+        for reason in PHONE_ORDER_BLOCK_REASONS:
+            keys.add(f"staff.operator.phone_order_blocked.{reason}")
 
         for payment in PaymentMethod:
             keys.add(f"staff.delivery.payment.{payment.value}")

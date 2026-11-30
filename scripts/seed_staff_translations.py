@@ -354,6 +354,25 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Manzil qidirish hozir ishlamayapti. Uning o'rniga joylashuv pinini yuboring — unga qidiruv kerak emas.",
         "ru": "Поиск адреса сейчас не работает. Отправьте геометку — ей поиск не нужен.",
     },
+    # The client search list is cut at ten cards; its one trailing message says so (button audit B-35).
+    "staff.operator.showing_n_of_total": {
+        "en": "Showing {shown} of {total}. Type a longer name or the phone to narrow the search.",
+        "uz": "{total} tadan {shown} tasi ko'rsatilmoqda. Qidiruvni toraytirish uchun ismni to'liqroq yoki telefonni yozing.",  # NATIVE-READ
+        "ru": "Показано {shown} из {total}. Чтобы сузить поиск, введите имя полнее или телефон.",  # NATIVE-READ
+    },
+    # Why a client card has no 📦 Create order for: the backend's `phone_order_blocked_reason` (button audit B-36).
+    # The call site prefixes ⚠️.
+    "staff.operator.phone_order_blocked.entity_subtype_unassigned": {
+        "en": "No order can be placed for this client yet: ask an admin to set the customer type.",
+        "uz": "Bu mijozga hozircha buyurtma berib bo'lmaydi: adminga mijoz turini belgilashni so'rang.",  # NATIVE-READ
+        "ru": "Для этого клиента пока нельзя оформить заказ: попросите администратора указать тип клиента.",  # NATIVE-READ
+    },
+    # A `phone_order_blocked_reason` this bot has no copy for (a reason added to the backend later).
+    "staff.operator.phone_order_blocked_generic": {
+        "en": "No order can be placed for this client yet: ask an admin why.",
+        "uz": "Bu mijozga hozircha buyurtma berib bo'lmaydi: sababini admindan so'rang.",  # NATIVE-READ
+        "ru": "Для этого клиента пока нельзя оформить заказ: уточните причину у администратора.",  # NATIVE-READ
+    },
     "staff.back": {"en": "Back", "uz": "Orqaga", "ru": "Назад"},
     "staff.confirm": {"en": "Confirm", "uz": "Tasdiqlash", "ru": "Подтвердить"},
     "staff.cancel": {"en": "Cancel", "uz": "Bekor qilish", "ru": "Отмена"},
@@ -384,11 +403,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "vaqti nomalum",
         "ru": "время неизвестно",
     },
-    # One inbox row per pending transfer: who sent it, then every line as declared (`format_transfer_lines`).
+    # One inbox row per pending transfer: who sent it, then every line as declared (`format_transfer_lines`), then
+    # the transfer's first eight characters (spec 2026-11-25 §7.1 "Receive").
     "staff.delivery.pending_transfer_lines_line": {
-        "en": "📥 {sender} sent you: {lines}  [ref: {ref}]",
-        "uz": "📥 {sender} sizga yubordi: {lines}  [ref: {ref}]",  # NATIVE-READ
-        "ru": "📥 {sender} передал вам: {lines}  [ref: {ref}]",  # NATIVE-READ
+        "en": "📥 {sender} sent you: {lines} [#{ref}]",
+        "uz": "📥 {sender} sizga yubordi: {lines} [#{ref}]",  # NATIVE-READ
+        "ru": "📥 {sender} передал вам: {lines} [#{ref}]",  # NATIVE-READ
     },
     "staff.tryout.default_label": {
         "en": "Try-out",
@@ -1111,9 +1131,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Не удалось выполнить: {reason}",
     },
     "staff.error.api.bottle_session_required": {
-        "en": "You have no open bottle session. Open a new session to continue delivering this order.",
-        "uz": "Sizda ochiq idish sessiyasi yoq. Bu buyurtmani davom ettirish uchun yangi sessiya oching.",
-        "ru": "У вас нет открытой сессии по таре. Откройте новую сессию, чтобы продолжить доставку этого заказа.",
+        "en": "You have no open trip. Open a new trip to continue delivering this order.",
+        "uz": "Sizda ochiq reys yo'q. Bu buyurtmani davom ettirish uchun yangi reys oching.",  # NATIVE-READ
+        "ru": "У вас нет открытого рейса. Откройте новый рейс, чтобы продолжить доставку этого заказа.",  # NATIVE-READ
     },
     # There is no "add bottles to an open session" in the bot: "Log bottles
     # loaded" OPENS a session and refuses while one is open
@@ -1126,59 +1146,59 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.error.api.bottle_session_capacity_exceeded": {
         "en": "You don't have enough free full bottles for this order. Return to the warehouse to reload.",
         "uz": "Bu buyurtma uchun band qilinmagan to'la idishlaringiz yetarli emas. Qayta yuklash uchun omborga qayting.",
-        "ru": "Для этого заказа не хватает свободных полных бутылок. Вернитесь на склад и загрузитесь заново.",
+        "ru": "Для этого заказа не хватает свободных полных бутылей. Вернитесь на склад и загрузитесь заново.",  # NATIVE-READ
     },
     "staff.error.api.bottle_session_capacity_exceeded_detail": {
         "en": "You have {available} free full bottles; this order needs {required}.",
         "uz": "Sizda {available} ta band qilinmagan to'la idish bor; bu buyurtmaga {required} ta kerak.",
-        "ru": "У вас {available} свободных полных бутылок; для этого заказа нужно {required}.",
+        "ru": "У вас {available} свободных полных бутылей; для этого заказа нужно {required}.",  # NATIVE-READ
     },
     "staff.error.api.bottle_session_capacity_exceeded_unit_detail": {
-        "en": "You don't have enough {product} on your trip: {available} free, {required} needed.",
-        "uz": "Reysingizda {product} yetarli emas: bo'sh {available} ta, kerak {required} ta.",  # NATIVE-READ
-        "ru": "В вашем рейсе не хватает товара «{product}»: свободно {available}, нужно {required}.",  # NATIVE-READ
+        "en": "Not enough {product} on your trip: {available} free, {required} needed.",
+        "uz": "Reysingizda {product} yetarli emas: joy bor {available} ta, kerak {required} ta.",  # NATIVE-READ
+        "ru": "В вашем рейсе недостаточно {product}: свободно {available}, нужно {required}.",  # NATIVE-READ
     },
     # Bottle sessions, co-drivers and transfers (2026-09-24 audit): one sentence
     # per refusal code, mapped in staff_bot/handlers/base.py.
     "staff.error.api.no_open_bottle_session": {
-        "en": "You don't have an open bottle session right now. Open one from your bottle session screen.",
-        "uz": "Hozir ochiq idish sessiyangiz yo'q. Uni idish sessiyasi ekranidan oching.",
-        "ru": "Сейчас у вас нет открытой сессии по таре. Откройте её на экране сессии.",
+        "en": "You don't have an open trip right now. Open one with Load water.",
+        "uz": "Hozir ochiq reysingiz yo'q. Uni «Suv yuklash» orqali oching.",  # NATIVE-READ
+        "ru": "Сейчас у вас нет открытого рейса. Откройте его через «Загрузить воду».",  # NATIVE-READ
     },
     "staff.error.api.bottle_session_gone": {
-        "en": "That session no longer exists. Pick another one from the list.",
-        "uz": "Bu sessiya endi mavjud emas. Ro'yxatdan boshqasini tanlang.",
-        "ru": "Этой сессии больше нет. Выберите другую из списка.",
+        "en": "That trip no longer exists. Pick another one from the list.",
+        "uz": "Bu reys endi mavjud emas. Ro'yxatdan boshqasini tanlang.",  # NATIVE-READ
+        "ru": "Этого рейса больше нет. Выберите другой из списка.",  # NATIVE-READ
     },
     "staff.error.api.bottle_session_closed": {
-        "en": "That session has just been closed. Pick another one from the list.",
-        "uz": "Bu sessiya hozirgina yopildi. Ro'yxatdan boshqasini tanlang.",
-        "ru": "Эта сессия только что закрыта. Выберите другую из списка.",
+        "en": "That trip has just been closed. Pick another one from the list.",
+        "uz": "Bu reys hozirgina yopildi. Ro'yxatdan boshqasini tanlang.",  # NATIVE-READ
+        "ru": "Этот рейс только что закрыт. Выберите другой из списка.",  # NATIVE-READ
     },
     "staff.error.api.joined_session_closed": {
-        "en": "The session you joined has been closed by its owner.",
-        "uz": "Siz qo'shilgan sessiyani uning egasi yopdi.",
-        "ru": "Сессию, к которой вы присоединились, закрыл её владелец.",
+        "en": "The trip you joined has been closed by its owner.",
+        "uz": "Siz qo'shilgan reysni uning egasi yopdi.",  # NATIVE-READ
+        "ru": "Рейс, к которому вы присоединились, закрыл его владелец.",  # NATIVE-READ
     },
     "staff.error.api.open_session_to_invite": {
-        "en": "Open your own bottle session before inviting co-drivers.",
-        "uz": "Hamkor haydovchilarni taklif qilishdan oldin o'z idish sessiyangizni oching.",
-        "ru": "Откройте свою сессию по таре, прежде чем приглашать напарников.",
+        "en": "Open your own trip before inviting co-drivers.",
+        "uz": "Hamkor haydovchilarni taklif qilishdan oldin o'z reysingizni oching.",  # NATIVE-READ
+        "ru": "Откройте свой рейс, прежде чем приглашать напарников.",  # NATIVE-READ
     },
     "staff.error.api.close_own_session_to_join": {
-        "en": "Close your own bottle session before joining another driver's.",
-        "uz": "Boshqa haydovchining sessiyasiga qo'shilishdan oldin o'z idish sessiyangizni yoping.",
-        "ru": "Закройте свою сессию по таре, прежде чем присоединяться к чужой.",
+        "en": "Close your own trip before joining another driver's.",
+        "uz": "Boshqa haydovchining reysiga qo'shilishdan oldin o'z reysingizni yoping.",  # NATIVE-READ
+        "ru": "Закройте свой рейс, прежде чем присоединяться к чужому.",  # NATIVE-READ
     },
     "staff.error.api.invitee_has_session": {
-        "en": "This driver has their own open session, so they can't join yours.",
-        "uz": "Bu haydovchining o'z ochiq sessiyasi bor, shuning uchun u sizning sessiyangizga qo'shila olmaydi.",
-        "ru": "У этого водителя есть своя открытая сессия, поэтому он не может присоединиться к вашей.",
+        "en": "This driver has their own open trip, so they can't join yours.",
+        "uz": "Bu haydovchining o'z ochiq reysi bor, shuning uchun u sizning reysingizga qo'shila olmaydi.",  # NATIVE-READ
+        "ru": "У этого водителя есть свой открытый рейс, поэтому он не может присоединиться к вашему.",  # NATIVE-READ
     },
     "staff.error.api.invitee_in_other_session": {
-        "en": "This driver is already in another driver's session.",
-        "uz": "Bu haydovchi allaqachon boshqa haydovchining sessiyasida.",
-        "ru": "Этот водитель уже в сессии другого водителя.",
+        "en": "This driver is already on another driver's trip.",
+        "uz": "Bu haydovchi allaqachon boshqa haydovchining reysida.",  # NATIVE-READ
+        "ru": "Этот водитель уже в рейсе другого водителя.",  # NATIVE-READ
     },
     "staff.error.api.join_request_stale": {
         "en": "This join request is no longer valid.",
@@ -1186,19 +1206,19 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Этот запрос на присоединение больше не действителен.",
     },
     "staff.error.api.join_request_already_member": {
-        "en": "This driver is already in your session.",
-        "uz": "Bu haydovchi allaqachon sizning sessiyangizda.",
-        "ru": "Этот водитель уже в вашей сессии.",
+        "en": "This driver is already on your trip.",
+        "uz": "Bu haydovchi allaqachon sizning reysingizda.",  # NATIVE-READ
+        "ru": "Этот водитель уже в вашем рейсе.",  # NATIVE-READ
     },
     "staff.error.api.already_in_session": {
-        "en": "You're already in another driver's session. Leave it before joining a new one.",
-        "uz": "Siz allaqachon boshqa haydovchining sessiyasidasiz. Yangisiga qo'shilishdan oldin undan chiqing.",
-        "ru": "Вы уже в сессии другого водителя. Выйдите из неё, прежде чем присоединяться к новой.",
+        "en": "You're already on another driver's trip. Leave it before joining a new one.",
+        "uz": "Siz allaqachon boshqa haydovchining reysidasiz. Yangisiga qo'shilishdan oldin undan chiqing.",  # NATIVE-READ
+        "ru": "Вы уже в рейсе другого водителя. Выйдите из него, прежде чем присоединяться к новому.",  # NATIVE-READ
     },
     "staff.error.api.not_in_session": {
-        "en": "You're not in anyone's bottle session right now.",
-        "uz": "Hozir siz hech kimning idish sessiyasida emassiz.",
-        "ru": "Сейчас вы не состоите ни в чьей сессии по таре.",
+        "en": "You're not on anyone's trip right now.",
+        "uz": "Hozir siz hech kimning reysida emassiz.",  # NATIVE-READ
+        "ru": "Сейчас вы не состоите ни в чьём рейсе.",  # NATIVE-READ
     },
     # The trip open (spec 2026-11-18 §6.3, §6.14). A co-driver at Load is told whose trip he is on (`{owner}`, the
     # open's `details.owner_name`); a load of all zeros and a product the trip no longer counts are the service's.
@@ -1213,7 +1233,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Введите, сколько вы загрузили: хотя бы одно число должно быть больше 0.",  # NATIVE-READ
     },
     "staff.error.api.trip_unit_not_counted": {
-        "en": "This product is not counted on the bottle trip. Open the load screen again.",
+        "en": "This product is not counted on the trip. Open the load screen again.",
         "uz": "Bu mahsulot reysda hisobga olinmaydi. Yuklash ekranini qayta oching.",  # NATIVE-READ
         "ru": "Этот товар не учитывается в рейсе. Откройте экран загрузки заново.",  # NATIVE-READ
     },
@@ -1227,14 +1247,14 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     # bottles promised from the owner's truck (spec 2026-11-09 A8). The second sentence
     # names how many, from the refusal's `count`.
     "staff.error.api.leave_has_promised_stops": {
-        "en": "Deliver the orders you have on the way before leaving this session.",
-        "uz": "Bu sessiyadan chiqishdan oldin yo'ldagi buyurtmalaringizni yetkazib bering.",
-        "ru": "Прежде чем выйти из этой сессии, доставьте заказы, которые у вас в пути.",
+        "en": "Deliver the orders you have on the way before leaving this trip.",
+        "uz": "Bu reysdan chiqishdan oldin yo'ldagi buyurtmalaringizni yetkazib bering.",  # NATIVE-READ
+        "ru": "Прежде чем выйти из этого рейса, доставьте заказы, которые у вас в пути.",  # NATIVE-READ
     },
     "staff.error.api.leave_has_promised_stops_detail": {
-        "en": "You have {count} order(s) on the way. Deliver them before leaving this session.",
-        "uz": "Sizda yo'lda {count} ta buyurtma bor. Sessiyadan chiqishdan oldin ularni yetkazib bering.",
-        "ru": "У вас в пути заказов: {count}. Доставьте их, прежде чем выйти из сессии.",
+        "en": "You have {count} order(s) on the way. Deliver them before leaving this trip.",
+        "uz": "Sizda yo'lda {count} ta buyurtma bor. Reysdan chiqishdan oldin ularni yetkazib bering.",  # NATIVE-READ
+        "ru": "У вас в пути заказов: {count}. Доставьте их, прежде чем выйти из рейса.",  # NATIVE-READ
     },
     "staff.error.api.customer_left_address": {
         "en": "This customer is no longer linked to that address. Search for the customer again.",
@@ -1247,9 +1267,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Эта запись уже отправлена с другими числами. Начните её заново.",
     },
     "staff.error.api.transfer_exceeds_inventory": {
-        "en": "You don't have that many bottles on the truck. Check your bottle session and enter a smaller number.",
-        "uz": "Mashinada buncha idish yo'q. Idish sessiyangizni tekshirib, kichikroq son kiriting.",
-        "ru": "В машине нет столько тары. Проверьте сессию и введите меньшее число.",
+        "en": "You don't have that many bottles on the truck. Check your trip and enter a smaller number.",
+        "uz": "Mashinada buncha idish yo'q. Reysingizni tekshirib, kichikroq son kiriting.",  # NATIVE-READ
+        "ru": "В машине нет столько бутылей. Проверьте рейс и введите меньшее число.",  # NATIVE-READ
     },
     "staff.error.api.transfer_exceeds_inventory_detail": {
         "en": "You have {available} bottle(s) on the truck, so you can't transfer {requested}.",
@@ -1261,12 +1281,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.error.api.transfer_exceeds_full_detail": {
         "en": "You have only {available} full bottles.",
         "uz": "Sizda faqat {available} ta to'la idish bor.",
-        "ru": "У вас только {available} полных бутылок.",
+        "ru": "У вас только {available} полных бутылей.",  # NATIVE-READ
     },
     "staff.error.api.transfer_exceeds_empty_detail": {
         "en": "You have only {available} empty bottles.",
         "uz": "Sizda faqat {available} ta bo'sh idish bor.",
-        "ru": "У вас только {available} пустых бутылок.",
+        "ru": "У вас только {available} пустых бутылей.",  # NATIVE-READ
     },
     # A one-way unit line (e.g. 10 L water) that was too high (spec 2026-11-18 §6.7): `kind` is `product`.
     "staff.error.api.transfer_exceeds_unit_detail": {
@@ -1279,7 +1299,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.error.api.transfer_nothing_to_send": {
         "en": "Nothing to transfer. Choose at least one bottle to send.",
         "uz": "O'tkazadigan hech narsa yo'q. Yuborish uchun kamida bitta idishni tanlang.",  # NATIVE-READ
-        "ru": "Нечего передавать. Выберите хотя бы одну бутылку для отправки.",  # NATIVE-READ
+        "ru": "Нечего передавать. Выберите хотя бы одну бутыль для отправки.",  # NATIVE-READ
     },
     "staff.error.api.transfer_not_found": {
         "en": "This transfer no longer exists.",
@@ -1305,7 +1325,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.error.api.transfer_receiver_invalid": {
         "en": "This driver can't receive bottles right now.",
         "uz": "Bu haydovchi hozir idish qabul qila olmaydi.",
-        "ru": "Этот водитель сейчас не может принять бутылки.",
+        "ru": "Этот водитель сейчас не может принять бутыли.",  # NATIVE-READ
     },
     # Referenced at staff_bot/handlers/tryouts.py:138 since the delivery-zone
     # SSOT check landed, but never seeded under the `staff_bot` CATEGORY. It
@@ -1361,7 +1381,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.outstanding": {
         "en": "Outstanding bottles",
-        "uz": "Qaytishi kerak bolgan butilkalar",
+        "uz": "Qaytishi kerak bo'lgan idishlar",  # NATIVE-READ
         "ru": "Невозвращенная тара",
     },
     "staff.tryout.accept_task": {
@@ -1411,7 +1431,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.pickup_prompt": {
         "en": "Send returned bottle quantities one per line.",
-        "uz": "Qaytgan butilkalarni har qatorda yuboring.",
+        "uz": "Qaytgan idishlarni har qatorda yuboring.",  # NATIVE-READ
         "ru": "Отправьте возвращенную тару по одной строке.",
     },
     "staff.tryout.pickup_invalid_format": {
@@ -1421,7 +1441,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.pickup_recorded": {
         "en": "Bottle pickup recorded.",
-        "uz": "Butilka qaytarilishi qayd etildi.",
+        "uz": "Idish qaytarilishi qayd etildi.",  # NATIVE-READ
         "ru": "Возврат тары зафиксирован.",
     },
     "staff.tryout.pickup_select_product": {
@@ -1441,7 +1461,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.pickup_select_quantity": {
         "en": "Select how many bottles were returned for {product}.",
-        "uz": "{product} uchun nechta butilka qaytganini tanlang.",
+        "uz": "{product} uchun nechta idish qaytganini tanlang.",  # NATIVE-READ
         "ru": "Выберите, сколько бутылей вернули по товару {product}.",
     },
     "staff.tryout.pickup_current_quantity": {
@@ -1451,7 +1471,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.pickup_submit": {
         "en": "Record Selected Bottles",
-        "uz": "Tanlangan butilkalarni qayd etish",
+        "uz": "Tanlangan idishlarni qayd etish",  # NATIVE-READ
         "ru": "Зафиксировать выбранную тару",
     },
     "staff.tryout.pickup_clear_selection": {
@@ -1476,12 +1496,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.tryout.pickup_no_outstanding": {
         "en": "There are no outstanding bottles left for this try-out.",
-        "uz": "Bu sinov bo'yicha qaytishi kerak bo'lgan butilkalar qolmagan.",
+        "uz": "Bu sinov bo'yicha qaytishi kerak bo'lgan idishlar qolmagan.",  # NATIVE-READ
         "ru": "По этой пробной выдаче не осталось невозвращенной тары.",
     },
     "staff.tryout.pickup_use_buttons": {
         "en": "Use the buttons below to record bottle returns.",
-        "uz": "Butilka qaytarilishini qayd etish uchun pastdagi tugmalardan foydalaning.",
+        "uz": "Idish qaytarilishini qayd etish uchun pastdagi tugmalardan foydalaning.",  # NATIVE-READ
         "ru": "Используйте кнопки ниже, чтобы зафиксировать возврат тары.",
     },
     "staff.tryout.enter_phone": {
@@ -1674,6 +1694,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "The date on this button couldn't be read, so nothing was saved. Open the failed deliveries again and pick a date.",
         "uz": "Bu tugmadagi sanani o'qib bo'lmadi, shuning uchun hech narsa saqlanmadi. Muvaffaqiyatsiz yetkazishlarni qayta oching va sana tanlang.",
         "ru": "Не удалось прочитать дату на этой кнопке, поэтому ничего не сохранено. Откройте неудачные доставки заново и выберите дату.",
+    },
+    # STAFF_PREPARING_NOT_CLAIMABLE: 🛠️ on a driver's pool card drawn before the order was moved or taken (B-17).
+    "staff.error.api.preparing_not_claimable": {
+        "en": "This order is no longer in the pool — another driver may have taken it, or it was moved to another day. Refresh the list.",
+        "uz": "Bu buyurtma endi ro'yxatda yo'q — uni boshqa haydovchi olgan yoki boshqa kunga ko'chirilgan bo'lishi mumkin. Ro'yxatni yangilang.",  # NATIVE-READ
+        "ru": "Этого заказа больше нет в списке — его мог взять другой водитель, или он перенесён на другой день. Обновите список.",  # NATIVE-READ
     },
     "staff.error.api.not_preparable": {
         "en": "Only confirmed orders can be marked as preparing — this one has already moved on. Refresh the list.",
@@ -2080,9 +2106,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
 
     # --- Bottle tracking translations ---
     "staff.menu.bottle_collection": {
-        "en": "Bottle Collection",
-        "uz": "Idish yigish",
-        "ru": "Сбор тары",
+        "en": "Collect empties",
+        "uz": "Bo'sh idish yig'ish",  # NATIVE-READ
+        "ru": "Сбор пустых бутылей",  # NATIVE-READ
     },
     # The statement lists one line per distinct PLACE (the address group when one
     # exists, else the address), and its header total is the signed sum over
@@ -2173,14 +2199,15 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "{count} ta mijoz topildi. Joylaridagi idishlarni korish uchun bosing:",
         "ru": "Найдено клиентов: {count}. Нажмите, чтобы увидеть тару по их местам:",
     },
-    # The fine quantity's slip: a fine is for one bottle or more, so 0 is refused here too.
+    # A slip where 0 is refused: the fine quantity (a fine is for one bottle or more), and a Load or Send number on
+    # the trip picker (a line loaded or handed over is 1 or more; a line with none is left untyped).
     "staff.delivery.invalid_bottle_count": {
         "en": "Please enter a valid positive number.",
         "uz": "Iltimos, musbat son kiriting.",
         "ru": "Пожалуйста, введите положительное число.",
     },
-    # A slip at a count step where 0 is a real answer: Load and Return (18.9 L and each trip line), the Send
-    # numbers, the receiver's count, the empties back at a door.
+    # A slip at a count step where 0 is a real answer: Return (each trip line), the receiver's count, the empties
+    # back at a door. Not Load or the Send numbers: 0 is refused there (`staff.delivery.invalid_bottle_count`).
     "staff.delivery.invalid_count_zero_ok": {
         "en": "Send a whole number, 0 or more.",
         "uz": "Butun son yuboring: 0 yoki undan ko'p.",  # NATIVE-READ
@@ -2251,9 +2278,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     # Warehouse accountability flows
     "staff.menu.log_bottles_loaded": {
-        "en": "Log Bottles Loaded (18.9 L)",
-        "uz": "Yuklangan (18,9 l) idishlarni kiritish",
-        "ru": "Внести загруженные бутылки (18,9 л)",
+        "en": "Load water",
+        "uz": "Suv yuklash",  # NATIVE-READ
+        "ru": "Загрузить воду",  # NATIVE-READ
     },
     "staff.menu.return_to_warehouse": {
         "en": "Return to Warehouse",
@@ -2261,45 +2288,41 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Возврат на склад",
     },
     "staff.menu.my_bottle_accountability": {
-        "en": "My Bottle Accountability (18.9 L)",
-        "uz": "Mening (18,9 l) idish hisobotim",
-        "ru": "Мой учёт тары (18,9 л)",
+        "en": "My trip",
+        "uz": "Mening reysim",  # NATIVE-READ
+        "ru": "Мой рейс",  # NATIVE-READ
     },
     "staff.delivery.enter_bottles_loaded_qty": {
         "en": "Enter the number of bottles (18.9 L) you loaded from the warehouse:",
         "uz": "Ombordan nechta (18,9 l) idish yuklab olganingizni kiriting:",
-        "ru": "Введите количество бутылок (18,9 л), загруженных со склада:",
-    },
-    "staff.delivery.bottles_loaded_recorded": {
-        "en": "\u2705 Recorded: {quantity} (18.9 L) bottle(s) loaded from warehouse.",
-        "uz": "\u2705 Qayd etildi: ombordan {quantity} ta (18,9 l) idish yuklandi.",
-        "ru": "\u2705 Записано: {quantity} ед. тары (18,9 л) загружено со склада.",
+        "ru": "Введите количество бутылей (18,9 л), загруженных со склада:",  # NATIVE-READ
     },
     "staff.delivery.enter_bottles_returned_qty": {
         "en": "Enter the number of bottles (18.9 L) you returned to the warehouse:",
         "uz": "Omborga nechta (18,9 l) idish qaytarganingizni kiriting:",
-        "ru": "Введите количество бутылок (18,9 л), возвращённых на склад:",
-    },
-    "staff.delivery.bottles_returned_wh_recorded": {
-        "en": "\u2705 Recorded: {quantity} (18.9 L) bottle(s) returned to warehouse.",
-        "uz": "\u2705 Qayd etildi: {quantity} ta (18,9 l) idish omborga qaytarildi.",
-        "ru": "\u2705 Записано: {quantity} ед. тары (18,9 л) возвращено на склад.",
+        "ru": "Введите количество бутылей (18,9 л), возвращённых на склад:",  # NATIVE-READ
     },
     "staff.delivery.bottle_accountability_no_data": {
-        "en": "No (18.9 L) bottle accountability data yet.",
-        "uz": "(18,9 l) Idish hisobi yo'q.",
-        "ru": "Данных по учёту тары (18,9 л) нет.",
+        "en": "No trip yet.",
+        "uz": "Hozircha reys yo'q.",  # NATIVE-READ
+        "ru": "Рейсов пока нет.",  # NATIVE-READ
     },
     # Bottle session menu buttons
     "staff.menu.transfer_bottles_to_driver": {
-        "en": "Transfer (18.9 L) bottles to other driver",
-        "uz": "Boshqa haydovchiga (18,9 l) idish o'tkazish",
-        "ru": "Передать (18,9 л) бутылки другому водителю",
+        "en": "Hand over to another driver",
+        "uz": "Boshqa haydovchiga berish",  # NATIVE-READ
+        "ru": "Передать другому водителю",  # NATIVE-READ
     },
     "staff.menu.incoming_transfers": {
         "en": "Incoming transfers",
         "uz": "Kiruvchi o'tkazmalar",
         "ru": "Входящие передачи",
+    },
+    # My trip's 📥 row while transfers wait (B-7); it is hidden at 0.
+    "staff.menu.incoming_transfers_count": {
+        "en": "Incoming transfers ({n})",
+        "uz": "Kiruvchi o'tkazmalar ({n})",  # NATIVE-READ
+        "ru": "Входящие передачи ({n})",  # NATIVE-READ
     },
     # Bottle session state messages
     # Load refused on the driver's own open trip: this header with the 18.9 L loaded figure, the trip's one-way unit
@@ -2310,15 +2333,246 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "🚫 <b>Yangi yuklash boshlash mumkin emas.</b>\n\nSizda allaqachon <b>{started}</b> da boshlangan va <b>{loaded}</b> ta (18,9 l) idish yuklangan faol sessiya mavjud.",  # NATIVE-READ
         "ru": "🚫 <b>Нельзя начать новую загрузку.</b>\n\nУ вас уже есть активная сессия, начатая в <b>{started}</b> с <b>{loaded}</b> (18,9 л) бутылками.",  # NATIVE-READ
     },
+    # The already-open refusal for the new bot (Task 14): a new key, because the old key carries the 18.9 L load
+    # through `{loaded}` and the HEAD bot keeps using it until the cleanup.
+    "staff.trip.already_open_header": {
+        "en": "🚫 Can't start a new load. You have a trip opened at {started}:",
+        "uz": "🚫 Yangi yuklash mumkin emas. Sizda {started} da ochilgan reys bor:",  # NATIVE-READ
+        "ru": "🚫 Нельзя начать новую загрузку. У вас есть рейс, открытый в {started}:",  # NATIVE-READ
+    },
+    # The trip picker (spec 2026-11-25 §7.1): one message, a button per line with its number, a typed number per
+    # tapped line. The button texts get their icons in code (💧 a water line, ♻️ the empties, ✅, ❌, ⬅️).
+    "staff.trip.load_title": {
+        "en": "📦 What did you load from the warehouse?\nTap a product and type its number.",
+        "uz": "📦 Ombordan nima yukladingiz?\nMahsulotni bosing va sonini yozing.",  # NATIVE-READ
+        "ru": "📦 Что вы загрузили на складе?\nНажмите на товар и введите количество.",  # NATIVE-READ
+    },
+    "staff.trip.load_prompt": {
+        "en": "{product}: how many did you load? Type a number.",
+        "uz": "{product}: nechta yukladingiz? Son yozing.",  # NATIVE-READ
+        "ru": "{product}: сколько загрузили? Введите число.",  # NATIVE-READ
+    },
+    # Above the load picker the bot has just redrawn after `TRIP_UNIT_NOT_COUNTED` (a product unticked since the load
+    # screen was read), and above the close picker redrawn after `TRIP_UNIT_NOT_COUNTED` / `TRIP_LINE_NOT_ASKED` (a
+    # typed line no longer on the trip, or no longer asked at close). The generic
+    # `staff.error.api.trip_unit_not_counted` says to reopen the load screen; here the fresh picker under it already
+    # is the up-to-date list.
+    "staff.trip.unit_not_counted_redrawn": {
+        "en": "This product is no longer counted on the trip. The list below is up to date.",
+        "uz": "Bu mahsulot endi reysda hisobga olinmaydi. Quyidagi ro'yxat yangilangan.",  # NATIVE-READ
+        "ru": "Этот товар больше не учитывается в рейсе. Список ниже обновлён.",  # NATIVE-READ
+    },
+    # The returnable line where a screen asks for full bottles only (Send, the receiver's count, a transfer's lines).
+    "staff.trip.line_full": {
+        "en": "{product} (full)",
+        "uz": "{product} (to'la)",  # NATIVE-READ
+        "ru": "{product} (полные)",  # NATIVE-READ
+    },
+    # The returnable line at Close: one number, full and empty bottles counted together (spec 2026-11-25 §16.1, V7).
+    "staff.trip.line_full_and_empty": {
+        "en": "{product} (full + empty)",
+        "uz": "{product} (to'la + bo'sh)",  # NATIVE-READ
+        "ru": "{product} (полные + пустые)",  # NATIVE-READ
+    },
+    # The returnable product's empties, named by the product they belong to and drawn right under its full bottles
+    # (Send, the receiver's count, a transfer's lines; spec 2026-11-25 §16.2 R2). Staged-only key, reworded freely.
+    "staff.trip.empties_label": {
+        "en": "{product} (empties)",
+        "uz": "{product} (bo'sh idish)",  # NATIVE-READ
+        "ru": "{product} (пустые бутыли)",  # NATIVE-READ
+    },
+    # After a line's number on the receiver's count: what the sender sent.
+    "staff.trip.sent_suffix": {
+        "en": "(sent {n})",
+        "uz": "(yuborilgan {n})",  # NATIVE-READ
+        "ru": "(отправлено {n})",  # NATIVE-READ
+    },
+    "staff.trip.picker_confirm": {
+        "en": "Confirm",
+        "uz": "Tasdiqlash",  # NATIVE-READ
+        "ru": "Подтвердить",  # NATIVE-READ
+    },
+    "staff.trip.picker_send": {
+        "en": "Send",
+        "uz": "Yuborish",  # NATIVE-READ
+        "ru": "Отправить",  # NATIVE-READ
+    },
+    "staff.trip.picker_cancel": {
+        "en": "Cancel",
+        "uz": "Bekor qilish",  # NATIVE-READ
+        "ru": "Отмена",  # NATIVE-READ
+    },
+    # A number typed while the picker shows its buttons (no line tapped): the picker stays, every number kept.
+    "staff.trip.tap_a_line_first": {
+        "en": "Tap a product first, then type its number.",
+        "uz": "Avval mahsulotni bosing, keyin sonini yozing.",  # NATIVE-READ
+        "ru": "Сначала нажмите на товар, затем введите количество.",  # NATIVE-READ
+    },
+    # A tap on an earlier message of a picker that is still open (it was drawn anew below): the toast points down.
+    "staff.trip.use_latest_message": {
+        "en": "Use the buttons on the latest message.",
+        "uz": "Eng oxirgi xabardagi tugmalardan foydalaning.",  # NATIVE-READ
+        "ru": "Используйте кнопки в последнем сообщении.",  # NATIVE-READ
+    },
+    # A driver edited an earlier message while a trip picker is open: the edit changes no number (Close has moved on
+    # to the next line by then). Only the fix of a slip just refused for the line still asked is read. The current
+    # prompt is repeated under it while a line is asked.
+    "staff.trip.edit_not_read": {
+        "en": "Edited messages aren't read. To change a number, tap its product in the list.",
+        "uz": "Tahrirlangan xabar hisobga olinmaydi. Sonni o'zgartirish uchun ro'yxatdan mahsulotni bosing.",  # NATIVE-READ
+        "ru": "Исправленное сообщение не учитывается. Чтобы изменить число, нажмите на товар в списке.",  # NATIVE-READ
+    },
+    # Under a line's typing prompt: back to the buttons, every number kept.
+    "staff.trip.picker_back": {
+        "en": "Back to the list",
+        "uz": "Ro'yxatga qaytish",  # NATIVE-READ
+        "ru": "Назад к списку",  # NATIVE-READ
+    },
+    # One line of a trip's amounts (the trip just opened, the already-open and co-driver refusals at Load).
+    "staff.trip.line_amount": {
+        "en": "💧 {product}: {n}",
+        "uz": "💧 {product}: {n}",  # NATIVE-READ
+        "ru": "💧 {product}: {n}",  # NATIVE-READ
+    },
+    # The returnable product's empties as an amount line; {product} is the product's `staff.trip.empties_label`
+    # ("19 litrlik suv (bo'sh idish)"), so the line names whose empties they are, like the picker (spec §16.2 R2).
+    "staff.trip.empties_amount": {
+        "en": "♻️ {product}: {n}",
+        "uz": "♻️ {product}: {n}",  # NATIVE-READ
+        "ru": "♻️ {product}: {n}",  # NATIVE-READ
+    },
+    # The trip screen ("Mening reysim", and above the close picker), spec 2026-11-25 §16.7: one block per trip line by
+    # one template, the empties inside the returnable line's block. The code indents each figure line under its title.
+    "staff.trip.screen_header": {
+        "en": "🚚 Trip #{ref} [{status}]",
+        "uz": "🚚 Reys #{ref} [{status}]",  # NATIVE-READ
+        "ru": "🚚 Рейс #{ref} [{status}]",  # NATIVE-READ
+    },
+    "staff.trip.line_title": {
+        "en": "💧 {product}",
+        "uz": "💧 {product}",  # NATIVE-READ
+        "ru": "💧 {product}",  # NATIVE-READ
+    },
+    "staff.trip.line_loaded_delivered": {
+        "en": "Loaded {loaded} · Delivered {delivered}",
+        "uz": "Yuklangan {loaded} · Yetkazilgan {delivered}",  # NATIVE-READ
+        "ru": "Загружено {loaded} · Доставлено {delivered}",  # NATIVE-READ
+    },
+    # Left out of a line, and after the empties, when both are 0.
+    "staff.trip.line_sent_received": {
+        "en": "Sent {sent} · Received {received}",
+        "uz": "Berilgan {sent} · Olingan {received}",  # NATIVE-READ
+        "ru": "Передано {sent} · Получено {received}",  # NATIVE-READ
+    },
+    "staff.trip.line_on_board_free": {
+        "en": "On board {on_board} · free {free}",
+        "uz": "Mashinada {on_board} · joy bor {free}",  # NATIVE-READ
+        "ru": "В машине {on_board} · свободно {free}",  # NATIVE-READ
+    },
+    # The returnable line's empties, a figure line of its block (spec 2026-11-25 §16.7); the code adds
+    # " · " + `line_sent_received` when either empties transfer is not 0.
+    # After the empties' figures on the same line, when one is not 0: lower case, as the line's other labels.
+    "staff.trip.empties_sent_received": {
+        "en": "sent {sent} · received {received}",
+        "uz": "berilgan {sent} · olingan {received}",  # NATIVE-READ
+        "ru": "передано {sent} · получено {received}",  # NATIVE-READ
+    },
+    "staff.trip.line_empties": {
+        "en": "♻️ Empties: collected {collected} · on board {on_board}",
+        "uz": "♻️ Bo'sh idish: yig'ilgan {collected} · mashinada {on_board}",  # NATIVE-READ
+        "ru": "♻️ Пустые бутыли: собрано {collected} · в машине {on_board}",  # NATIVE-READ
+    },
+    # A closed one-way line's return; {mark} is ✅ at a 0 discrepancy, ⚠️ otherwise.
+    "staff.trip.line_returned": {
+        "en": "Returned {returned} · Discrepancy {d} {mark}",
+        "uz": "Qaytarildi {returned} · Farq {d} {mark}",  # NATIVE-READ
+        "ru": "Возвращено {returned} · Расхождение {d} {mark}",  # NATIVE-READ
+    },
+    # The closed returnable line's return: full and empty bottles together (spec 2026-11-25 §16.1).
+    "staff.trip.line_returned_full_and_empty": {
+        "en": "Returned (full + empty) {returned} · Discrepancy {d} {mark}",
+        "uz": "Qaytarildi (to'la + bo'sh) {returned} · Farq {d} {mark}",  # NATIVE-READ
+        "ru": "Возвращено (полные + пустые) {returned} · Расхождение {d} {mark}",  # NATIVE-READ
+    },
+    # Close: the trip screen, this question, the close picker (every line starts at "—").
+    "staff.trip.close_title": {
+        "en": "🏢 What did you return to the warehouse?",
+        "uz": "🏢 Omborga nima qaytardingiz?",  # NATIVE-READ
+        "ru": "🏢 Что вы вернули на склад?",  # NATIVE-READ
+    },
+    "staff.trip.close_prompt": {
+        "en": "{product}: how many did you return? Type a number (0 is fine).",
+        "uz": "{product}: nechta qaytardingiz? Son yozing (0 ham bo'ladi).",  # NATIVE-READ
+        "ru": "{product}: сколько вернули? Введите число (можно 0).",  # NATIVE-READ
+    },
+    # The returnable line's close prompt: one number, full and empty bottles together (spec 2026-11-25 §16.7).
+    "staff.trip.close_prompt_returnable": {
+        "en": "{product}: count full and empty bottles together. How many did you return?",
+        "uz": "{product}: to'la va bo'sh idishlarni birga sanang. Nechta qaytardingiz?",  # NATIVE-READ
+        "ru": "{product}: посчитайте полные и пустые бутыли вместе. Сколько вернули?",  # NATIVE-READ
+    },
+    # ✅ on the close picker while a line has no number yet.
+    "staff.trip.close_every_line": {
+        "en": "Type a number on every line.",
+        "uz": "Har bir qatorga son yozing.",  # NATIVE-READ
+        "ru": "Введите число в каждой строке.",  # NATIVE-READ
+    },
+    # The answer to a close: the header, then one line per trip line (the returnable one full and empty together).
+    "staff.trip.closed_header": {
+        "en": "✅ Trip closed (#{ref})",
+        "uz": "✅ Reys yopildi (#{ref})",  # NATIVE-READ
+        "ru": "✅ Рейс закрыт (#{ref})",  # NATIVE-READ
+    },
+    "staff.trip.closed_line": {
+        "en": "💧 {product}: returned {returned} · discrepancy {d} {mark}",
+        "uz": "💧 {product}: qaytarildi {returned} · farq {d} {mark}",  # NATIVE-READ
+        "ru": "💧 {product}: возвращено {returned} · расхождение {d} {mark}",  # NATIVE-READ
+    },
+    "staff.trip.closed_line_returnable": {
+        "en": "💧 {product}: returned {returned} (full + empty) · discrepancy {d} {mark}",
+        "uz": "💧 {product}: qaytarildi {returned} (to'la + bo'sh) · farq {d} {mark}",  # NATIVE-READ
+        "ru": "💧 {product}: возвращено {returned} (полные + пустые) · расхождение {d} {mark}",  # NATIVE-READ
+    },
+    # Send → Choose amounts: the send picker over the lines with something to hand over, each capped at what the
+    # backend says can go ({max}, the line's `transferable`); {receiver} is the colleague picked.
+    "staff.trip.send_title": {
+        "en": "📦 What are you handing over? ({receiver})",
+        "uz": "📦 Nimani berasiz? ({receiver})",  # NATIVE-READ
+        "ru": "📦 Что вы передаёте? ({receiver})",  # NATIVE-READ
+    },
+    "staff.trip.send_prompt": {
+        "en": "{product}: how many are you handing over? Type a number (up to {max}).",
+        "uz": "{product}: nechta berasiz? Son yozing (ko'pi bilan {max}).",  # NATIVE-READ
+        "ru": "{product}: сколько передаёте? Введите число (не больше {max}).",  # NATIVE-READ
+    },
+    # The receiver's "Enter other numbers": the count picker over the lines the sender asked about, each pre-filled
+    # with the sent number ({n} in the prompt, `sent_suffix` on the button).
+    "staff.trip.count_title": {
+        "en": "✏️ How many did you receive?",
+        "uz": "✏️ Nechta oldingiz?",  # NATIVE-READ
+        "ru": "✏️ Сколько вы получили?",  # NATIVE-READ
+    },
+    "staff.trip.count_prompt": {
+        "en": "{product}: how many did you receive? Type a number (sent {n}, 0 is fine).",
+        "uz": "{product}: nechta oldingiz? Son yozing (yuborilgan {n}, 0 ham bo'ladi).",  # NATIVE-READ
+        "ru": "{product}: сколько вы получили? Введите число (отправлено {n}, можно 0).",  # NATIVE-READ
+    },
+    # A Hand over tapped on an old My trip message after the trip closed, or by a driver without a trip of his own
+    # (audit S1): today's "Nothing to close" was the Return answer.
+    "staff.trip.hand_over_no_trip": {
+        "en": "You have no open trip to hand over from.",
+        "uz": "Sizda berish uchun ochiq reys yo'q.",  # NATIVE-READ
+        "ru": "У вас нет открытого рейса для передачи.",  # NATIVE-READ
+    },
     "staff.delivery.bottle_session_already_open_close_first": {
-        "en": "Return to the warehouse and close your current session first.",
-        "uz": "Avval omborga qayting va joriy sessiyangizni yoping.",  # NATIVE-READ
-        "ru": "Вернитесь на склад и закройте текущую сессию.",  # NATIVE-READ
+        "en": "Return to the warehouse and close your trip first.",
+        "uz": "Avval omborga qayting va reysni yoping.",  # NATIVE-READ
+        "ru": "Сначала вернитесь на склад и закройте рейс.",  # NATIVE-READ
     },
     "staff.delivery.bottle_session_already_open_short": {
-        "en": "🚫 You already have an open session. Close it before loading new (18.9 L) bottles.",
-        "uz": "🚫 Sizda allaqachon ochiq sessiya bor. Yangi (18,9 l) idish yuklashdan oldin uni yoping.",
-        "ru": "🚫 У вас уже есть открытая сессия. Закройте её перед загрузкой новых (18,9 л) бутылок.",
+        "en": "🚫 You already have an open trip. Close it before loading again.",
+        "uz": "🚫 Sizda allaqachon ochiq reys bor. Yangi suv yuklashdan oldin uni yoping.",  # NATIVE-READ
+        "ru": "🚫 У вас уже есть открытый рейс. Закройте его перед новой загрузкой.",  # NATIVE-READ
     },
     # The trip just opened (spec 2026-11-18 §6.3): a header with the trip's ref, the 18.9 L number, then one line per
     # product the trip counts, every number as the open's answer carries it.
@@ -2343,14 +2597,14 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Введите, сколько «{product}» вы загрузили со склада:",  # NATIVE-READ
     },
     "staff.delivery.no_active_bottle_session": {
-        "en": "ℹ️ You have no active bottle session. Nothing to close.",
-        "uz": "ℹ️ Sizda faol idish sessiyasi yo'q. Yopish uchun hech narsa yo'q.",
-        "ru": "ℹ️ У вас нет активной сессии бутылок. Нечего закрывать.",
+        "en": "ℹ️ You have no active trip. Nothing to close.",
+        "uz": "ℹ️ Sizda faol reys yo'q. Yopish uchun hech narsa yo'q.",  # NATIVE-READ
+        "ru": "ℹ️ У вас нет активного рейса. Нечего закрывать.",  # NATIVE-READ
     },
     "staff.delivery.bottle_session_closed": {
-        "en": "✅ <b>Session closed.</b>\n\n🏢 Returned to WH: <b>{count}</b>\n{disc_line}\nRef: <code>{ref}</code>",
-        "uz": "✅ <b>Sessiya yopildi.</b>\n\n🏢 Omborga qaytarildi: <b>{count}</b>\n{disc_line}\nRaqam: <code>{ref}</code>",
-        "ru": "✅ <b>Сессия закрыта.</b>\n\n🏢 Возвращено на склад: <b>{count}</b>\n{disc_line}\nНомер: <code>{ref}</code>",
+        "en": "✅ <b>Trip closed.</b>\n\n🏢 Returned to WH: <b>{count}</b>\n{disc_line}\nRef: <code>{ref}</code>",
+        "uz": "✅ <b>Reys yopildi.</b>\n\n🏢 Omborga qaytarildi: <b>{count}</b>\n{disc_line}\nRaqam: <code>{ref}</code>",  # NATIVE-READ
+        "ru": "✅ <b>Рейс закрыт.</b>\n\n🏢 Возвращено на склад: <b>{count}</b>\n{disc_line}\nНомер: <code>{ref}</code>",  # NATIVE-READ
     },
     "staff.delivery.discrepancy_zero": {
         "en": "✅ Discrepancy: <b>0</b>  🎯",
@@ -2360,7 +2614,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.delivery.discrepancy_nonzero": {
         "en": "⚠️ Discrepancy: <b>{discrepancy}</b> (18.9 L) bottles unaccounted",
         "uz": "⚠️ Farq: <b>{discrepancy}</b> ta (18,9 l) idish hisoblanmagan",
-        "ru": "⚠️ Расхождение: <b>{discrepancy}</b> (18,9 л) бутылок не учтено",
+        "ru": "⚠️ Расхождение: <b>{discrepancy}</b> (18,9 л) бутылей не учтено",  # NATIVE-READ
     },
     # The close (spec 2026-11-18 §6.8): one return number per line on the trip, then one line per product on the
     # reply, the number being what the backend published as that line's discrepancy.
@@ -2383,20 +2637,20 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.delivery.no_bottles_to_transfer": {
         "en": "🚫 You have no bottles available to transfer.",
         "uz": "🚫 O'tkazish uchun idishlaringiz yo'q.",
-        "ru": "🚫 У вас нет бутылок для передачи.",
+        "ru": "🚫 У вас нет бутылей для передачи.",  # NATIVE-READ
     },
     "staff.delivery.no_active_drivers": {
         "en": "No other active drivers found.",
         "uz": "Boshqa faol haydovchilar topilmadi.",
         "ru": "Других активных водителей не найдено.",
     },
-    # The sender's screens (spec 2026-11-09 §4.4, 2026-11-18 §6.7): pick a colleague, then send everything or choose
-    # the numbers, one per line (full, empties, each one-way unit line). They are the backend's transferable numbers;
-    # the backend caps each one.
+    # The sender's screens (spec 2026-11-09 §4.4, 2026-11-25 §7.1): pick a colleague, then send everything or choose
+    # the numbers on the send picker, one per line with something to hand over (each water line, the empties). They
+    # are the backend's transferable numbers; the backend caps each one.
     "staff.delivery.select_transfer_receiver": {
-        "en": "Select the driver to transfer bottles to.\n\n🚚 has a session · 🤝 co-driver · 👤 no session yet",
-        "uz": "Idish o'tkazish uchun haydovchini tanlang.\n\n🚚 sessiyasi bor · 🤝 hamkor haydovchi · 👤 hali sessiyasi yo'q",
-        "ru": "Выберите водителя для передачи бутылок.\n\n🚚 есть сессия · 🤝 напарник · 👤 сессии пока нет",
+        "en": "Select the driver to hand over to.\n\n🚚 has a trip · 🤝 co-driver · 👤 no trip yet",
+        "uz": "Berish uchun haydovchini tanlang.\n\n🚚 reysi bor · 🤝 hamkor haydovchi · 👤 hali reysi yo'q",  # NATIVE-READ
+        "ru": "Выберите водителя, которому передать.\n\n🚚 есть рейс · 🤝 напарник · 👤 рейса пока нет",  # NATIVE-READ
     },
     "staff.delivery.transfer_send_prompt": {
         "en": "📦 What are you handing over?",
@@ -2408,17 +2662,19 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Hammasini yuborish ({lines})",  # NATIVE-READ
         "ru": "Отправить всё ({lines})",  # NATIVE-READ
     },
-    # The one renderer of a transfer's lines (`format_transfer_lines`), joined with " · ": the full bottles, the
-    # empties, then one fragment per one-way unit line.
+    # The one renderer of a transfer's lines (`format_transfer_lines`), joined with " · ": every water line by its
+    # product (`transfer_line_product`); the returnable product's full bottles and its nested empties each by the
+    # product too (`staff.trip.line_full`, `staff.trip.empties_label`, spec 2026-11-25 §16.2). A push queued before the
+    # deploy names its empties by their own word, and a full line with no product name by the full-bottles fragment.
     "staff.delivery.transfer_line_full": {
         "en": "18.9 L full {n}",
         "uz": "18,9 L to'la {n}",  # NATIVE-READ
         "ru": "18,9 л полных {n}",  # NATIVE-READ
     },
     "staff.delivery.transfer_line_empty": {
-        "en": "empty {n}",
-        "uz": "bo'sh {n}",  # NATIVE-READ
-        "ru": "пустых {n}",  # NATIVE-READ
+        "en": "empties {n}",
+        "uz": "bo'sh idish {n}",  # NATIVE-READ
+        "ru": "пустые бутыли {n}",  # NATIVE-READ
     },
     "staff.delivery.transfer_line_product": {
         "en": "{product} {n}",
@@ -2430,15 +2686,17 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Sonini tanlash",
         "ru": "Указать количество",
     },
+    # The old bot's typed counts, one prompt per kind. The bot now asks on the send picker (`staff.trip.send_*`); these
+    # stay seeded for the old bot in the restart window, until the cleanup.
     "staff.delivery.enter_transfer_full_qty": {
         "en": "How many full bottles? (max {max})",
         "uz": "Nechta to'la idish? (ko'pi bilan {max})",
-        "ru": "Сколько полных бутылок? (макс. {max})",
+        "ru": "Сколько полных бутылей? (макс. {max})",  # NATIVE-READ
     },
     "staff.delivery.enter_transfer_empty_qty": {
         "en": "How many empty bottles? (max {max})",
         "uz": "Nechta bo'sh idish? (ko'pi bilan {max})",
-        "ru": "Сколько пустых бутылок? (макс. {max})",
+        "ru": "Сколько пустых бутылей? (макс. {max})",  # NATIVE-READ
     },
     # One prompt per one-way unit line (e.g. 10 L water), after the empties; `{max}` is the line's `transferable`.
     "staff.delivery.enter_transfer_unit_qty": {
@@ -2462,17 +2720,18 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "📥 <b>Kutilayotgan kiruvchi o'tkazmalar:</b>",
         "ru": "📥 <b>Ожидающие входящие передачи:</b>",
     },
-    # The receiver's "Enter other numbers": one number per line of the transfer, full first, then empties, then each
-    # one-way unit line; `{n}` is what the sender declared on that line.
+    # The old bot's "Enter other numbers": one number per line of the transfer, full first, then empties, then each
+    # one-way unit line; `{n}` is what the sender declared on that line. The bot now asks on the count picker
+    # (`staff.trip.count_*`); these stay seeded for the old bot in the restart window, until the cleanup.
     "staff.delivery.enter_received_full_qty": {
         "en": "✏️ How many full bottles did you receive? (sent: {n})",
         "uz": "✏️ Nechta to'la idish oldingiz? (yuborilgan: {n})",  # NATIVE-READ
-        "ru": "✏️ Сколько полных бутылок вы получили? (отправлено: {n})",  # NATIVE-READ
+        "ru": "✏️ Сколько полных бутылей вы получили? (отправлено: {n})",  # NATIVE-READ
     },
     "staff.delivery.enter_received_empty_qty": {
         "en": "✏️ How many empty bottles did you receive? (sent: {n})",
         "uz": "✏️ Nechta bo'sh idish oldingiz? (yuborilgan: {n})",  # NATIVE-READ
-        "ru": "✏️ Сколько пустых бутылок вы получили? (отправлено: {n})",  # NATIVE-READ
+        "ru": "✏️ Сколько пустых бутылей вы получили? (отправлено: {n})",  # NATIVE-READ
     },
     "staff.delivery.enter_received_unit_qty": {
         "en": "✏️ How many {product} did you receive? (sent: {n})",
@@ -2505,9 +2764,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     # Session display labels (used in _format_session)
     "staff.delivery.session_ref_label": {
-        "en": "Session",
-        "uz": "Sessiya",
-        "ru": "Сессия",
+        "en": "Trip",
+        "uz": "Reys",  # NATIVE-READ
+        "ru": "Рейс",  # NATIVE-READ
     },
     "staff.delivery.session_started_label": {
         "en": "Started",
@@ -2557,39 +2816,76 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
 
     # --- Co-driver session membership ---
     "staff.bottles.session_required_to_accept": {
-        "en": "⚠️ A bottle session is required to accept this order.\nPlease start your own session or join a colleague's.",
-        "uz": "⚠️ Buyurtmani qabul qilish uchun shisha sessiyasi kerak.\nO'z sessiyangizni boshlang yoki hamkasbingiznikiga qo'shiling.",
-        "ru": "⚠️ Для принятия заказа требуется сессия бутылок.\nНачните свою сессию или присоединитесь к сессии коллеги.",
+        "en": "You need a trip to take this order. Open your own or join a colleague's.",
+        "uz": "Buyurtmani olish uchun reys kerak. O'z reysingizni oching yoki hamkasbingiz reysiga qo'shiling.",  # NATIVE-READ
+        "ru": "Чтобы взять заказ, нужен рейс. Откройте свой или присоединитесь к рейсу коллеги.",  # NATIVE-READ
+    },
+    # The accept refused for want of a trip where no colleague's trip is open to join (B-18): only ▶️ Open trip.
+    "staff.bottles.session_required_to_accept_open": {
+        "en": "You need a trip to take this order. Open one first.",
+        "uz": "Buyurtmani olish uchun reys kerak. Avval reys oching.",  # NATIVE-READ
+        "ru": "Чтобы взять заказ, нужен рейс. Сначала откройте рейс.",  # NATIVE-READ
+    },
+    # B-15: a new-order push another driver took first, edited in place; it keeps which order it was. The call site
+    # prefixes ❌.
+    "staff.delivery.already_taken_order": {
+        "en": "Order #{order_number} is already taken.",
+        "uz": "#{order_number} buyurtma allaqachon olingan.",  # NATIVE-READ
+        "ru": "Заказ #{order_number} уже принят.",  # NATIVE-READ
+    },
+    # The new-order push and the pool row of a driver with no trip (button audit B-14, B-16): why there is no Accept,
+    # above the ▶️ Open trip / 🤝 Join row. The call site prefixes ⚠️.
+    "staff.delivery.push_needs_trip": {
+        "en": "Open or join a trip to accept this order.",
+        "uz": "Bu buyurtmani qabul qilish uchun reys oching yoki reysga qo'shiling.",  # NATIVE-READ
+        "ru": "Чтобы принять этот заказ, откройте рейс или присоединитесь к рейсу.",  # NATIVE-READ
+    },
+    # The same line where 🤝 Join is not drawn (nothing open to join, B-18): only ▶️ Open trip is offered.
+    "staff.delivery.push_needs_trip_open": {
+        "en": "Open a trip to accept this order.",
+        "uz": "Bu buyurtmani qabul qilish uchun reys oching.",  # NATIVE-READ
+        "ru": "Чтобы принять этот заказ, откройте рейс.",  # NATIVE-READ
+    },
+    # The 📦 New orders header above the one ▶️ Open trip / 🤝 Join row: of the pool's orders, not "this order".
+    "staff.delivery.pool_needs_trip": {
+        "en": "Open or join a trip to take orders.",
+        "uz": "Buyurtma olish uchun reys oching yoki reysga qo'shiling.",  # NATIVE-READ
+        "ru": "Чтобы брать заказы, откройте рейс или присоединитесь к рейсу.",  # NATIVE-READ
+    },
+    "staff.delivery.pool_needs_trip_open": {
+        "en": "Open a trip to take orders.",
+        "uz": "Buyurtma olish uchun reys oching.",  # NATIVE-READ
+        "ru": "Чтобы брать заказы, откройте рейс.",  # NATIVE-READ
     },
     "staff.bottles.start_session": {
-        "en": "▶️ Start My Session",
-        "uz": "▶️ O'z sessiyamni boshlash",
-        "ru": "▶️ Начать свою сессию",
+        "en": "▶️ Open trip",
+        "uz": "▶️ Reys ochish",  # NATIVE-READ
+        "ru": "▶️ Открыть рейс",  # NATIVE-READ
     },
     "staff.bottles.join_session": {
-        "en": "🤝 Join Colleague's Session",
-        "uz": "🤝 Hamkasb sessiyasiga qo'shilish",
-        "ru": "🤝 Присоединиться к сессии коллеги",
+        "en": "🤝 Join a trip",
+        "uz": "🤝 Reysga qo'shilish",  # NATIVE-READ
+        "ru": "🤝 Присоединиться к рейсу",  # NATIVE-READ
     },
     "staff.bottles.leave_session": {
-        "en": "🚪 Leave Session",
-        "uz": "🚪 Sessiyadan chiqish",
-        "ru": "🚪 Покинуть сессию",
+        "en": "🚪 Leave trip",
+        "uz": "🚪 Reysdan chiqish",  # NATIVE-READ
+        "ru": "🚪 Покинуть рейс",  # NATIVE-READ
     },
     "staff.bottles.no_open_sessions": {
-        "en": "ℹ️ No open sessions available to join right now.",
-        "uz": "ℹ️ Hozirda qo'shilish uchun ochiq sessiyalar yo'q.",
-        "ru": "ℹ️ Сейчас нет открытых сессий для присоединения.",
+        "en": "ℹ️ No open trips available to join right now.",
+        "uz": "ℹ️ Hozirda qo'shilish uchun ochiq reyslar yo'q.",  # NATIVE-READ
+        "ru": "ℹ️ Сейчас нет открытых рейсов для присоединения.",  # NATIVE-READ
     },
     "staff.bottles.choose_session_to_join": {
-        "en": "Choose a session to join:",
-        "uz": "Qo'shilish uchun sessiyani tanlang:",
-        "ru": "Выберите сессию для присоединения:",
+        "en": "Choose a trip to join:",
+        "uz": "Qo'shilish uchun reysni tanlang:",  # NATIVE-READ
+        "ru": "Выберите рейс для присоединения:",  # NATIVE-READ
     },
     "staff.bottles.session_owner": {
-        "en": "Session owner",
-        "uz": "Sessiya egasi",
-        "ru": "Владелец сессии",
+        "en": "Trip owner",
+        "uz": "Reys egasi",  # NATIVE-READ
+        "ru": "Владелец рейса",  # NATIVE-READ
     },
     # The truck in the backend's numbers (spec 2026-11-09 U1), on the session, return and join screens.
     "staff.bottles.full_on_truck": {
@@ -2605,23 +2901,23 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "staff.bottles.free_full_bottles": {
         "en": "Free full bottles: {n}",
         "uz": "Band qilinmagan to'la idishlar: {n}",
-        "ru": "Свободных полных бутылок: {n}",
+        "ru": "Свободных полных бутылей: {n}",  # NATIVE-READ
     },
     # One line per one-way unit on the trip beside the truck's bottles: what is on board and what is still free.
     "staff.bottles.unit_on_truck": {
-        "en": "🧴 {product}: {n} · free {free}",
-        "uz": "🧴 {product}: {n} · bo'sh {free}",  # NATIVE-READ
-        "ru": "🧴 {product}: {n} · свободно {free}",  # NATIVE-READ
+        "en": "💧 {product}: {n} · free {free}",
+        "uz": "💧 {product}: {n} · joy bor {free}",  # NATIVE-READ
+        "ru": "💧 {product}: {n} · свободно {free}",  # NATIVE-READ
     },
     "staff.bottles.join_session_confirm_title": {
-        "en": "Ask to join this session?",
-        "uz": "Ushbu sessiyaga qo'shilishni so'raysizmi?",
-        "ru": "Попросить присоединиться к сессии?",
+        "en": "Ask to join this trip?",
+        "uz": "Ushbu reysga qo'shilishni so'raysizmi?",  # NATIVE-READ
+        "ru": "Попросить присоединиться к рейсу?",  # NATIVE-READ
     },
     "staff.bottles.join_session_confirm_note": {
-        "en": "The owner will be asked to approve. Once approved, orders you accept count against this session's bottles.",
-        "uz": "Sessiya egasidan tasdiq so'raladi. Tasdiqlangach, siz qabul qilgan buyurtmalar ushbu sessiya idishlariga hisoblanadi.",
-        "ru": "Владелец сессии должен будет одобрить запрос. После одобрения принятые вами заказы будут учитываться по таре этой сессии.",
+        "en": "The owner will be asked to approve. Once approved, orders you accept count against this trip's bottles.",
+        "uz": "Reys egasidan tasdiq so'raladi. Tasdiqlangach, siz qabul qilgan buyurtmalar ushbu reys idishlariga hisoblanadi.",  # NATIVE-READ
+        "ru": "Владелец рейса должен будет одобрить запрос. После одобрения принятые вами заказы будут учитываться за счёт бутылей этого рейса.",  # NATIVE-READ
     },
     "staff.bottles.confirm_join": {
         "en": "Send request",
@@ -2634,9 +2930,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "📨 Запрос отправлен: <b>{name}</b>. Вы получите сообщение, когда он ответит.",
     },
     "staff.bottles.join_request_approved_owner": {
-        "en": "✅ <b>{name}</b> is now in your session.",
-        "uz": "✅ <b>{name}</b> endi sizning sessiyangizda.",
-        "ru": "✅ <b>{name}</b> теперь в вашей сессии.",
+        "en": "✅ <b>{name}</b> is now on your trip.",
+        "uz": "✅ <b>{name}</b> endi sizning reysingizda.",  # NATIVE-READ
+        "ru": "✅ <b>{name}</b> теперь в вашем рейсе.",  # NATIVE-READ
     },
     "staff.bottles.join_request_declined_owner": {
         "en": "You declined <b>{name}</b>'s request.",
@@ -2651,14 +2947,14 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "📥 {sender} передал вам: {lines}",  # NATIVE-READ
     },
     "staff.bottles.notify.join_requested": {
-        "en": "🤝 <b>{name}</b> wants to join your bottle session. Orders they accept will count against your truck.",
-        "uz": "🤝 <b>{name}</b> idish sessiyangizga qo'shilmoqchi. U qabul qilgan buyurtmalar sizning mashinangizga hisoblanadi.",
-        "ru": "🤝 <b>{name}</b> хочет присоединиться к вашей сессии по таре. Принятые им заказы будут учитываться на вашей машине.",
+        "en": "🤝 <b>{name}</b> wants to join your trip. Orders they accept will count against your truck.",
+        "uz": "🤝 <b>{name}</b> reysingizga qo'shilmoqchi. U qabul qilgan buyurtmalar sizning mashinangizga hisoblanadi.",  # NATIVE-READ
+        "ru": "🤝 <b>{name}</b> хочет присоединиться к вашему рейсу. Принятые им заказы будут учитываться на вашей машине.",  # NATIVE-READ
     },
     "staff.bottles.notify.join_declined": {
-        "en": "❌ <b>{name}</b> declined your request to join their session.",
-        "uz": "❌ <b>{name}</b> sessiyasiga qo'shilish so'rovingizni rad etdi.",
-        "ru": "❌ <b>{name}</b> отклонил ваш запрос на присоединение к сессии.",
+        "en": "❌ <b>{name}</b> declined your request to join their trip.",
+        "uz": "❌ <b>{name}</b> reysiga qo'shilish so'rovingizni rad etdi.",  # NATIVE-READ
+        "ru": "❌ <b>{name}</b> отклонил ваш запрос на присоединение к рейсу.",  # NATIVE-READ
     },
     # The sender's message once the receiver has counted a transfer (spec 2026-11-09 T4, T5), rendered by
     # staff_bot/webhook_server.py::_render_bottle_event. The trip line is appended only when the backend reports the
@@ -2671,8 +2967,8 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
     },
     "staff.bottles.notify.trip_auto_closed": {
         "en": "Your trip was closed: nothing is left on your truck.",
-        "uz": "Sessiyangiz yopildi: mashinangizda hech narsa qolmadi.",
-        "ru": "Ваша сессия закрыта: в машине ничего не осталось.",
+        "uz": "Reysingiz yopildi: mashinangizda hech narsa qolmadi.",  # NATIVE-READ
+        "ru": "Ваш рейс закрыт: в машине ничего не осталось.",  # NATIVE-READ
     },
     "staff.bottles.notify.transfer_disputed": {
         "en": "{receiver} counted {cfull} full + {cempty} empty; you sent {dfull} full + {dempty} empty. An admin will check it.",
@@ -2726,39 +3022,39 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Отклонить",
     },
     "staff.bottles.joined_session": {
-        "en": "Joined {name}'s session!",
-        "uz": "{name} sessiyasiga qo'shildingiz!",
-        "ru": "Вы присоединились к сессии {name}!",
+        "en": "Joined {name}'s trip!",
+        "uz": "{name} reysiga qo'shildingiz!",  # NATIVE-READ
+        "ru": "Вы присоединились к рейсу {name}!",  # NATIVE-READ
     },
     "staff.bottles.joined_session_info": {
-        "en": "You can now accept orders. Bottles will be deducted from the shared session.",
-        "uz": "Endi buyurtmalarni qabul qilishingiz mumkin. Shishalar umumiy sessiyadan hisoblanadi.",
-        "ru": "Теперь вы можете принимать заказы. Бутылки будут списываться из общей сессии.",
+        "en": "You can now accept orders. Bottles will be deducted from the shared trip.",
+        "uz": "Endi buyurtmalarni qabul qilishingiz mumkin. Idishlar umumiy reysdan hisoblanadi.",  # NATIVE-READ
+        "ru": "Теперь вы можете принимать заказы. Бутыли будут списываться из общего рейса.",  # NATIVE-READ
     },
-    "staff.bottles.left_session": {
-        "en": "✅ You have left the session.",
-        "uz": "✅ Siz sessiyadan chiqdingiz.",
-        "ru": "✅ Вы покинули сессию.",
+    "staff.bottles.left_session": {  # the call site draws the ✅
+        "en": "You have left the trip.",
+        "uz": "Siz reysdan chiqdingiz.",  # NATIVE-READ
+        "ru": "Вы покинули рейс.",  # NATIVE-READ
     },
     "staff.bottles.current_membership_title": {
-        "en": "Active Co-Driver Session",
-        "uz": "Faol hamkor sessiyasi",
-        "ru": "Активная совместная сессия",
+        "en": "Active co-driver trip",
+        "uz": "Faol hamkor reysi",  # NATIVE-READ
+        "ru": "Активный совместный рейс",  # NATIVE-READ
     },
     "staff.bottles.session_closed_membership_revoked": {
-        "en": "ℹ️ The session you joined has been closed. Start or join a new session when needed.",
-        "uz": "ℹ️ Siz qo'shilgan sessiya yopildi. Kerak bo'lganda yangi sessiya boshlang yoki qo'shiling.",
-        "ru": "ℹ️ Сессия, к которой вы присоединились, закрыта. При необходимости начните или присоединитесь к новой сессии.",
+        "en": "ℹ️ The trip you joined has been closed. Open or join a new trip when needed.",
+        "uz": "ℹ️ Siz qo'shilgan reys yopildi. Kerak bo'lganda yangi reys oching yoki qo'shiling.",  # NATIVE-READ
+        "ru": "ℹ️ Рейс, к которому вы присоединились, закрыт. При необходимости откройте новый рейс или присоединитесь к нему.",  # NATIVE-READ
     },
     "staff.bottles.no_active_membership": {
-        "en": "ℹ️ You are not currently joined to any colleague's session.",
-        "uz": "ℹ️ Hozirda hech qanday hamkasb sessiyasiga qo'shilmagansiz.",
-        "ru": "ℹ️ Вы сейчас не присоединены ни к чьей сессии.",
+        "en": "ℹ️ You are not currently on any colleague's trip.",
+        "uz": "ℹ️ Hozirda hech qanday hamkasb reysiga qo'shilmagansiz.",  # NATIVE-READ
+        "ru": "ℹ️ Сейчас вы не присоединены ни к чьему рейсу.",  # NATIVE-READ
     },
     "staff.bottles.session_not_found": {
-        "en": "❌ Session not found. It may have been closed.",
-        "uz": "❌ Sessiya topilmadi. U yopilgan bo'lishi mumkin.",
-        "ru": "❌ Сессия не найдена. Возможно, она уже закрыта.",
+        "en": "❌ Trip not found. It may have been closed.",
+        "uz": "❌ Reys topilmadi. U yopilgan bo'lishi mumkin.",  # NATIVE-READ
+        "ru": "❌ Рейс не найден. Возможно, он уже закрыт.",  # NATIVE-READ
     },
     "staff.bottles.membership_status_active": {
         "en": "Active",
@@ -2781,24 +3077,24 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "👥 Пригласить напарника",
     },
     "staff.bottles.no_drivers_to_invite": {
-        "en": "ℹ️ No available drivers to invite. All drivers either have their own session or are already in a session.",
-        "uz": "ℹ️ Taklif qilish uchun mavjud haydovchi yo'q. Barcha haydovchilar o'z sessiyasiga ega yoki allaqachon sessiyada.",
-        "ru": "ℹ️ Нет доступных водителей для приглашения. Все водители либо имеют собственную сессию, либо уже состоят в сессии.",
+        "en": "ℹ️ No available drivers to invite. All drivers either have their own trip or are already on one.",
+        "uz": "ℹ️ Taklif qilish uchun mavjud haydovchi yo'q. Barcha haydovchilarning o'z reysi bor yoki ular allaqachon reysda.",  # NATIVE-READ
+        "ru": "ℹ️ Нет доступных водителей для приглашения. У всех водителей либо свой рейс, либо они уже в рейсе.",  # NATIVE-READ
     },
     "staff.bottles.choose_driver_to_invite": {
-        "en": "👥 Choose a driver to invite to your session:",
-        "uz": "👥 Sessiyangizga taklif qilish uchun haydovchini tanlang:",
-        "ru": "👥 Выберите водителя для приглашения в вашу сессию:",
+        "en": "👥 Choose a driver to invite to your trip:",
+        "uz": "👥 Reysingizga taklif qilish uchun haydovchini tanlang:",  # NATIVE-READ
+        "ru": "👥 Выберите водителя для приглашения в ваш рейс:",  # NATIVE-READ
     },
     "staff.bottles.invite_codriver_confirm": {
-        "en": "Invite this driver to join your session as a co-driver?",
-        "uz": "Bu haydovchini sessiyangizga hamkor sifatida taklif qilasizmi?",
-        "ru": "Пригласить этого водителя присоединиться к вашей сессии как напарника?",
+        "en": "Invite this driver to join your trip as a co-driver?",
+        "uz": "Bu haydovchini reysingizga hamkor sifatida taklif qilasizmi?",  # NATIVE-READ
+        "ru": "Пригласить этого водителя в ваш рейс как напарника?",  # NATIVE-READ
     },
     "staff.bottles.invite_codriver_confirm_note": {
-        "en": "ℹ️ They will be able to deliver orders and collect bottles under your session.",
-        "uz": "ℹ️ Ular sizning sessiyangiz doirasida buyurtmalarni yetkazib berish va shishalarni yig'ish imkoniyatiga ega bo'ladi.",
-        "ru": "ℹ️ Они смогут доставлять заказы и собирать бутылки в рамках вашей сессии.",
+        "en": "ℹ️ They will be able to deliver orders and collect bottles on your trip.",
+        "uz": "ℹ️ Ular sizning reysingiz doirasida buyurtmalarni yetkazib berish va idish yig'ish imkoniyatiga ega bo'ladi.",  # NATIVE-READ
+        "ru": "ℹ️ Они смогут доставлять заказы и собирать бутыли в рамках вашего рейса.",  # NATIVE-READ
     },
     "staff.bottles.confirm_invite": {
         "en": "✅ Confirm Invite",
@@ -2806,14 +3102,14 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "✅ Подтвердить приглашение",
     },
     "staff.bottles.codriver_invited": {
-        "en": "✅ <b>{name}</b> has been added to your session as a co-driver.",
-        "uz": "✅ <b>{name}</b> sessiyangizga hamkor sifatida qo'shildi.",
-        "ru": "✅ <b>{name}</b> добавлен в вашу сессию как напарник.",
+        "en": "✅ <b>{name}</b> has been added to your trip as a co-driver.",
+        "uz": "✅ <b>{name}</b> reysingizga hamkor sifatida qo'shildi.",  # NATIVE-READ
+        "ru": "✅ <b>{name}</b> добавлен в ваш рейс как напарник.",  # NATIVE-READ
     },
     "staff.bottles.no_open_session_to_invite": {
-        "en": "❌ You must have an open session to invite a co-driver.",
-        "uz": "❌ Hamkorni taklif qilish uchun ochiq sessiyangiz bo'lishi kerak.",
-        "ru": "❌ Для приглашения напарника необходимо иметь открытую сессию.",
+        "en": "❌ You must have an open trip to invite a co-driver.",
+        "uz": "❌ Hamkorni taklif qilish uchun ochiq reysingiz bo'lishi kerak.",  # NATIVE-READ
+        "ru": "❌ Для приглашения напарника нужен открытый рейс.",  # NATIVE-READ
     },
     "staff.delivery.cod_prepaid_reserved": {
         "en": "COD prepaid reserved",
@@ -2865,10 +3161,35 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "❌ Rad etish",  # NATIVE-READ
         "ru": "❌ Отклонить",  # NATIVE-READ
     },
+    # Every inbox button names the transfer it answers, so with several waiting the receiver counts or rejects the
+    # right one (B-26). The keyboard puts ✏️ / ❌ in front, so the values carry none. `{ref}` is the transfer's first
+    # eight characters, as on its inbox row. The two keys above stay for a push without a ref and for the old bot.
+    "staff.delivery.transfer_row_custom": {
+        "en": "Other numbers · {sender} #{ref}",
+        "uz": "Boshqa son · {sender} #{ref}",  # NATIVE-READ
+        "ru": "Другие числа · {sender} #{ref}",  # NATIVE-READ
+    },
+    # The count button of a push queued before the backend published `transfer_ref`: the sender alone names it.
+    "staff.delivery.transfer_row_custom_no_ref": {
+        "en": "Other numbers · {sender}",
+        "uz": "Boshqa son · {sender}",  # NATIVE-READ
+        "ru": "Другие числа · {sender}",  # NATIVE-READ
+    },
+    "staff.delivery.transfer_row_reject": {
+        "en": "Reject · {sender}",
+        "uz": "Rad etish · {sender}",  # NATIVE-READ
+        "ru": "Отклонить · {sender}",  # NATIVE-READ
+    },
+    # Past the inbox's five rows of buttons: how many more transfers wait (listed in the text above; B-26).
+    "staff.delivery.transfers_more": {
+        "en": "+{n}",
+        "uz": "+{n}",  # NATIVE-READ
+        "ru": "+{n}",  # NATIVE-READ
+    },
     "staff.delivery.transfer_reject_confirm": {
-        "en": "Reject? The bottles go back to {sender}'s trip.",
-        "uz": "Rad etasizmi? Idishlar {sender}ning reysiga qaytadi.",  # NATIVE-READ
-        "ru": "Отклонить? Бутылки вернутся в рейс {sender}.",  # NATIVE-READ
+        "en": "Reject? What was sent goes back to {sender}'s trip.",
+        "uz": "Rad etasizmi? Yuborilganlar {sender} reysiga qaytadi.",  # NATIVE-READ
+        "ru": "Отклонить? Отправленное вернётся в рейс {sender}.",  # NATIVE-READ
     },
     "staff.delivery.transfer_reject_yes": {
         "en": "Yes, reject",
@@ -3119,11 +3440,12 @@ CASH_SESSION_STATUS_TRANSLATIONS = {
 
 # Bottle-accountability session status — `shared.enums.DriverBottleSessionStatus`.
 # `bottle_collection.py::_format_session` used to render `[{status.upper()}]`.
+# The trip screen's [status] (spec 2026-11-25 §7.1): ru agrees with "рейс" (masculine), "[Открыт]".
 BOTTLE_SESSION_STATUS_TRANSLATIONS = {
-    "open": {"en": "Open", "uz": "Ochiq", "ru": "Открыта"},
-    "closed": {"en": "Closed", "uz": "Yopiq", "ru": "Закрыта"},
-    "force_closed": {"en": "Force closed", "uz": "Majburan yopilgan", "ru": "Закрыта принудительно"},
-    "cancelled": {"en": "Cancelled", "uz": "Bekor qilingan", "ru": "Отменена"},
+    "open": {"en": "Open", "uz": "Ochiq", "ru": "Открыт"},  # NATIVE-READ
+    "closed": {"en": "Closed", "uz": "Yopiq", "ru": "Закрыт"},  # NATIVE-READ
+    "force_closed": {"en": "Force closed", "uz": "Majburan yopilgan", "ru": "Закрыт принудительно"},  # NATIVE-READ
+    "cancelled": {"en": "Cancelled", "uz": "Bekor qilingan", "ru": "Отменён"},  # NATIVE-READ
 }
 
 # Reconciliation risk flags — emitted as snake_case identifiers by
@@ -3218,9 +3540,9 @@ EXTRA_TRANSLATIONS = {
     "staff.items": {"en": "items", "uz": "mahsulot", "ru": "позиций"},
     "staff.auth_cancelled": {"en": "Authentication cancelled.", "uz": "Autentifikatsiya bekor qilindi.", "ru": "Авторизация отменена."},
     "staff.bottle_flow_cancelled": {
-        "en": "Bottle operation cancelled. You are still signed in.",
-        "uz": "Balon amali bekor qilindi. Siz tizimdasiz.",
-        "ru": "Операция с баллонами отменена. Вы остаетесь в системе.",
+        "en": "Trip operation cancelled. You are still signed in.",
+        "uz": "Reys amali bekor qilindi. Siz tizimdasiz.",  # NATIVE-READ
+        "ru": "Операция с рейсом отменена. Вы остаётесь в системе.",  # NATIVE-READ
     },
     "staff.flow_timed_out": {
         "en": "This step timed out, so I closed it. Nothing was saved — start again when you are ready.",
@@ -3321,9 +3643,9 @@ EXTRA_TRANSLATIONS = {
         "ru": "Расхождения наличных курьеров",
     },
     "staff.notification.bottle_session_reopened": {
-        "en": "🔓 Your bottle session #{session_id} was reopened by admin because order #{order_id} was edited after delivery. Please re-close the session when you're ready so admin can verify it.",
-        "uz": "🔓 Sizning #{session_id} idishlar sessiyangiz admin tomonidan qayta ochildi (buyurtma #{order_id} yetkazib berilgandan keyin tahrirlandi). Iltimos, tayyor bo'lsangiz sessiyani qayta yoping.",
-        "ru": "🔓 Ваша сессия по таре #{session_id} была переоткрыта администратором (заказ #{order_id} изменён после доставки). Пожалуйста, закройте сессию заново для проверки.",
+        "en": "🔓 Your trip #{session_id} was reopened by the office because order #{order_id} was edited after delivery.",
+        "uz": "🔓 #{session_id} reysingiz admin tomonidan qayta ochildi (buyurtma #{order_id} yetkazilgandan keyin tahrirlandi).",  # NATIVE-READ
+        "ru": "🔓 Ваш рейс #{session_id} был переоткрыт администратором (заказ #{order_id} изменён после доставки).",  # NATIVE-READ
     },
 }
 
@@ -3800,6 +4122,42 @@ SALES_TEXT_TRANSLATIONS = {
     # The screen it lands back on is the basket, which is where a quantity can
     # be changed.
     "error.tryout_items": {"en": "Pick at least one product that can go out on try-out.", "uz": "Sinov uchun berish mumkin bo'lgan kamida bitta mahsulotni tanlang.", "ru": "Выберите хотя бы один товар, доступный для пробной выдачи."},
+    # The sales agent's screens (button audit B-40…B-43). Icons are drawn by the call sites (⏯, ⚠️).
+    # B-40: the activation queue draws its first rows only, and says how many there are.
+    "approvals.showing_n_of_total": {
+        "en": "Showing the first {shown} of {total} requests. The rest appear as these are handled.",
+        "uz": "{total} ta so'rovdan birinchi {shown} tasi ko'rsatilmoqda. Qolganlari bular ko'rib chiqilgach chiqadi.",  # NATIVE-READ
+        "ru": "Показаны первые {shown} из {total} заявок. Остальные появятся, когда эти будут разобраны.",  # NATIVE-READ
+    },
+    # B-41: no 🧪 because the outlet has no contact phone, and the card has no 📞 to add one.
+    "card.tryout_no_phone_locked": {
+        "en": "No try-out here: the outlet has no contact phone, and it can't be added from the bot. Ask the office to add one.",
+        "uz": "Bu yerga sinov berib bo'lmaydi: nuqtada aloqa telefoni yo'q, uni botdan qo'shib bo'lmaydi. Ofisdan qo'shib berishni so'rang.",  # NATIVE-READ
+        "ru": "Пробная выдача здесь недоступна: у точки нет контактного телефона, а добавить его из бота нельзя. Попросите офис добавить его.",  # NATIVE-READ
+    },
+    # P5 / B-41: SALES_TRYOUT_STAGE_INVALID, a try-out tapped on a card drawn before the outlet moved on.
+    "error.tryout_stage": {
+        "en": "A try-out can't be left at this outlet at its current stage.",
+        "uz": "Bu nuqtaga hozirgi bosqichida sinov berib bo'lmaydi.",  # NATIVE-READ
+        "ru": "На текущем этапе точки пробная выдача невозможна.",  # NATIVE-READ
+    },
+    # B-42: ▶️ Start visit on a card while the agent's open visit is at another outlet.
+    "resume_visit_at": {
+        "en": "Resume visit at {outlet}",
+        "uz": "{outlet} tashrifini davom ettirish",  # NATIVE-READ
+        "ru": "Продолжить визит: {outlet}",  # NATIVE-READ
+    },
+    # B-43: why the visit's order step offers only ⏭ No order (`order_blocked_reason`).
+    "order_blocked.not_active": {
+        "en": "No order can be placed here yet: the outlet is not activated.",
+        "uz": "Bu yerda hozircha buyurtma berib bo'lmaydi: nuqta faollashtirilmagan.",  # NATIVE-READ
+        "ru": "Здесь пока нельзя оформить заказ: точка не активирована.",  # NATIVE-READ
+    },
+    "order_blocked.no_payment_method": {
+        "en": "No order can be placed here right now: the outlet has no usable payment method. Ask an operator to check its account.",
+        "uz": "Bu yerda hozir buyurtma berib bo'lmaydi: nuqtada ishlatib bo'ladigan to'lov usuli yo'q. Hisobni tekshirishni operatordan so'rang.",  # NATIVE-READ
+        "ru": "Здесь сейчас нельзя оформить заказ: у точки нет доступного способа оплаты. Попросите оператора проверить её счёт.",  # NATIVE-READ
+    },
     # ---- phase 3: "My stats" ----
     # Every row is a BARE label: the handler composes the figure, the "%" and
     # the currency around it, so a placeholder here would be dropped silently
@@ -4436,6 +4794,28 @@ def _repo_root() -> Path:
     return Path.cwd()
 
 
+# Keys the driver's trip copy no longer reads (Task 14, B32): the load and warehouse-return recorded screens went
+# with the per-product picker. Their rows are removed from every language so the table does not keep dead copy.
+RETIRED_KEYS = (
+    "staff.delivery.bottles_loaded_recorded",
+    "staff.delivery.bottles_returned_wh_recorded",
+)
+
+
+def _delete_retired_keys() -> int:
+    """Delete the ``translations`` rows of ``RETIRED_KEYS`` (every language); print each key and its row count.
+
+    Needs an app context. Returns the number of rows removed.
+    """
+    total = 0
+    for key in RETIRED_KEYS:
+        removed = Translation.query.filter_by(key=key).delete(synchronize_session=False)
+        print(f"Retired staff translation removed: {key} rows={removed}")
+        total += removed
+    db.session.commit()
+    return total
+
+
 def main() -> int:
     app = create_app()
     repo_root = _repo_root()
@@ -4445,6 +4825,7 @@ def main() -> int:
         # _validate_russian_translations(keys)
 
         stats = seed_translations(keys)
+        _delete_retired_keys()
 
         print(
             f"Staff translations seeded: keys={stats['keys']}, "

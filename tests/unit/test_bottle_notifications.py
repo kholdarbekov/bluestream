@@ -39,13 +39,16 @@ def test_the_receiver_is_pushed_the_transfer_with_the_senders_name(db, monkeypat
     bottle_notifications.notify_transfer_received(transfer)
 
     assert pushes == [((int(receiver.telegram_id), "transfer_received",
-                        {"id": transfer.id, "declared_quantity": 4, "declared_empty_quantity": 2,
+                        {"id": transfer.id, "transfer_ref": transfer.transfer_ref,
+                         "declared_quantity": 4, "declared_empty_quantity": 2,
                          "sender_name": "Ali Driver",
                          "lines": [
-                             {"kind": "full", "product_id": None, "product_name": None, "declared": 4,
-                              "confirmed": None, "resolved": None},
-                             {"kind": "empty", "product_id": None, "product_name": None, "declared": 2,
-                              "confirmed": None, "resolved": None},
+                             {"kind": "full", "product_id": None,
+                              "product_name": "Water in returnable bottles", "returnable": True,
+                              "declared": 4, "confirmed": None, "resolved": None, "asked": True,
+                              "empties": {"declared": 2, "confirmed": None, "resolved": None, "asked": True}},
+                             {"kind": "empty", "product_id": None, "product_name": None, "returnable": True,
+                              "declared": 2, "confirmed": None, "resolved": None, "asked": True},
                          ]}), {})]
 
 

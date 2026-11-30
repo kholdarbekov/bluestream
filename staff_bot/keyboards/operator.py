@@ -13,28 +13,31 @@ class OperatorKeyboards:
     """Keyboards for operator flows"""
 
     @staticmethod
-    def user_found(language: str, user_id: int) -> InlineKeyboardMarkup:
-        """Actions for a found client user"""
-        return InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton(
-                    f"📦 {i18n.get('staff.operator.create_order_for', language)}",
-                    callback_data=f"staff_op_order_{user_id}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    f"📍 {i18n.get('staff.operator.manage_addresses', language)}",
-                    callback_data=f"staff_op_addresses_{user_id}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    f"⬅️ {i18n.get('staff.back', language)}",
-                    callback_data="staff_back_to_main"
-                )
-            ]
-        ])
+    def user_found(
+        language: str, user_id: int, *, with_back: bool = True, can_place_phone_order: bool = True
+    ) -> InlineKeyboardMarkup:
+        """Actions for a found client user.
+
+        📦 Create order for is drawn only when the backend's `can_place_phone_order` allows it (B-36; the order flow
+        still refuses a stale tap). A card in a list of several has no Back (`with_back=False`): the list carries one
+        (B-35).
+        """
+        rows = []
+        if can_place_phone_order:
+            rows.append([InlineKeyboardButton(
+                f"📦 {i18n.get('staff.operator.create_order_for', language)}",
+                callback_data=f"staff_op_order_{user_id}"
+            )])
+        rows.append([InlineKeyboardButton(
+            f"📍 {i18n.get('staff.operator.manage_addresses', language)}",
+            callback_data=f"staff_op_addresses_{user_id}"
+        )])
+        if with_back:
+            rows.append([InlineKeyboardButton(
+                f"⬅️ {i18n.get('staff.back', language)}",
+                callback_data="staff_back_to_main"
+            )])
+        return InlineKeyboardMarkup(rows)
 
     @staticmethod
     def user_not_found(language: str) -> InlineKeyboardMarkup:
@@ -55,21 +58,28 @@ class OperatorKeyboards:
         ])
 
     @staticmethod
-    def product_list(language: str, products: List[Dict]) -> InlineKeyboardMarkup:
-        """Product selection for order creation"""
+    def product_list(language: str, products: List[Dict], cart: Dict[int, int]) -> InlineKeyboardMarkup:
+        """Product selection for order creation.
+
+        `cart` maps product id -> quantity in the basket. A product in it reads "· {n}" (B-38); ✅ Done selecting is
+        drawn only once the cart has a line (B-37; a stale Done tap still gets "No items selected yet.").
+        """
         keyboard = []
         for product in products:
             name = product.get('name') or i18n.get('staff.common.not_available', language)
             price = product.get('price', 0)
+            in_cart = cart.get(product['id'])
             keyboard.append([InlineKeyboardButton(
-                f"{name} - {price:,.0f} {i18n.get('staff.currency.uzs', language)}",
+                f"{name} - {price:,.0f} {i18n.get('staff.currency.uzs', language)}"
+                + (f" · {in_cart}" if in_cart else ""),
                 callback_data=f"staff_op_product_{product['id']}"
             )])
 
-        keyboard.append([InlineKeyboardButton(
-            f"✅ {i18n.get('staff.operator.done_selecting', language)}",
-            callback_data="staff_op_products_done"
-        )])
+        if cart:
+            keyboard.append([InlineKeyboardButton(
+                f"✅ {i18n.get('staff.operator.done_selecting', language)}",
+                callback_data="staff_op_products_done"
+            )])
         keyboard.append([InlineKeyboardButton(
             f"❌ {i18n.get('staff.cancel', language)}",
             callback_data="staff_back_to_main"
@@ -78,23 +88,22 @@ class OperatorKeyboards:
         return InlineKeyboardMarkup(keyboard)
 
     @staticmethod
-    def quantity_selection(language: str, product_id: int) -> InlineKeyboardMarkup:
-        """Quantity selection buttons"""
-        keyboard = []
-        row = []
-        for qty in [1, 2, 3, 4, 5]:
-            row.append(InlineKeyboardButton(
-                str(qty), callback_data=f"staff_op_qty_{product_id}_{qty}"
-            ))
-        keyboard.append(row)
-
-        row2 = []
-        for qty in [6, 8, 10, 15, 20]:
-            row2.append(InlineKeyboardButton(
-                str(qty), callback_data=f"staff_op_qty_{product_id}_{qty}"
-            ))
-        keyboard.append(row2)
-
+    def quantity_selection(language: str, product_id: int, *, in_cart: bool = False) -> InlineKeyboardMarkup:
+        """The quantity grid: the number tapped becomes the product's line (B-38). A product already in the cart
+        also gets 0, which removes its line; ⬅️ Back returns to the product list with the cart unchanged."""
+        keyboard = [
+            [
+                InlineKeyboardButton(str(qty), callback_data=f"staff_op_qty_{product_id}_{qty}")
+                for qty in row
+            ]
+            for row in ([1, 2, 3, 4, 5], [6, 8, 10, 15, 20])
+        ]
+        if in_cart:
+            keyboard.append([InlineKeyboardButton("🗑 0", callback_data=f"staff_op_qty_{product_id}_0")])
+        keyboard.append([InlineKeyboardButton(
+            f"⬅️ {i18n.get('staff.back', language)}",
+            callback_data="staff_op_qty_back"
+        )])
         return InlineKeyboardMarkup(keyboard)
 
     @staticmethod
@@ -221,7 +230,8 @@ class OperatorKeyboards:
     ) -> InlineKeyboardMarkup:
         """[Today] [Tomorrow] / [Pick a day] / [Back], from the bounds the backend
         published for this delivery, never from the bot's clock (F12). Tomorrow
-        is left out when the backend allows only one day."""
+        is left out when the backend allows only one day, Pick a day when it
+        allows no more than two."""
         first_row = [InlineKeyboardButton(
             f"{i18n.get('staff.redispatch.today', language)} · {min_date:%d.%m}",
             callback_data=f"staff_redispatch_on_{delivery_id}_{min_date:%Y%m%d}"
@@ -232,17 +242,19 @@ class OperatorKeyboards:
                 f"{i18n.get('staff.redispatch.tomorrow', language)} · {tomorrow:%d.%m}",
                 callback_data=f"staff_redispatch_on_{delivery_id}_{tomorrow:%Y%m%d}"
             ))
-        return InlineKeyboardMarkup([
-            first_row,
-            [InlineKeyboardButton(
+        rows = [first_row]
+        # 🗓 Pick a day only when its grid adds a day the first row lacks (B-39). The bounds are the backend's
+        # Tashkent-local days, so their difference is in local days; the stale tap still draws the grid.
+        if (max_date - min_date).days >= 2:
+            rows.append([InlineKeyboardButton(
                 f"🗓 {i18n.get('staff.redispatch.pick_day', language)}",
                 callback_data=f"staff_redispatch_pick_{delivery_id}_{origin}"
-            )],
-            [InlineKeyboardButton(
-                f"⬅️ {i18n.get('staff.redispatch.back', language)}",
-                callback_data=f"staff_redispatch_back_{delivery_id}_{origin}"
-            )],
-        ])
+            )])
+        rows.append([InlineKeyboardButton(
+            f"⬅️ {i18n.get('staff.redispatch.back', language)}",
+            callback_data=f"staff_redispatch_back_{delivery_id}_{origin}"
+        )])
+        return InlineKeyboardMarkup(rows)
 
     @staticmethod
     def redispatch_day_grid(

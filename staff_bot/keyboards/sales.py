@@ -1,5 +1,5 @@
 """Keyboards for the sales-agent flows (hub, lists, outlet card, onboarding, approvals)."""
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -14,7 +14,9 @@ STAGE_EMOJI = {
     'prospect': '🆕', 'trial': '🧪', 'activation_requested': '⏳', 'active': '✅',
     'at_risk': '⚠️', 'dormant': '💤', 'lost': '❌',
 }
-PAGE_SIZE = 20
+# The activation queue is one unpaged answer; its screen draws this many rows and says when it holds more
+# (`SalesApprovalsHandler.show_requests`).
+APPROVALS_SHOWN = 20
 # Telegram truncates a long button label, and on the due list the label
 # carries two different things: the shop's name and how late the call is.
 LABEL_MAX = 60
@@ -97,17 +99,10 @@ CLOSE_OUTCOMES = tuple(outcome for outcome in VISIT_OUTCOMES if outcome != 'orde
 # bad write.
 VISITABLE_STAGES = ('active', 'at_risk', 'dormant', 'trial')
 
-# The stages at which a try-out is the next move. `active` is deliberately
-# absent -- a shop that already orders is not a prospect to convert -- and so
-# is `lost`, which has been written off.
-#
-# The backend REFUSES no stage here: `OutletService.create_tryout_from_field`
-# accepts a try-out on any outlet the agent may open and only TRANSITIONS
-# `prospect|activation_requested` to `trial` (R9), leaving every other stage
-# where it is. So this tuple has no server-side counterpart: it decides what is
-# OFFERED and nothing more, and an offer widened here is a try-out the backend
-# will accept -- unlike VISITABLE_STAGES, whose sibling rule is enforced.
-TRYOUT_STAGES = ('prospect', 'activation_requested', 'trial')
+# Why the visit's order step cannot order (B-43): `VisitService.order_block`'s answers, published on
+# `GET /visits/current` as `order_blocked_reason`. Each is a `staff.sales.order_blocked.<reason>` key
+# (`staff_bot/i18n.py::_add_dynamic_family_keys`); a reason not listed here prints no line.
+ORDER_BLOCKED_REASONS = ('not_active', 'no_payment_method')
 
 # The quantity grids. Coarse on purpose: an agent standing in a shop taps
 # once, and the long tail (7, 9, 11 ...) is rare enough to be worth re-tapping
@@ -254,7 +249,9 @@ class SalesKeyboards:
         )
 
     @staticmethod
-    def outlet_list(language: str, outlets: List[Dict], scope: str, page: int) -> InlineKeyboardMarkup:
+    def outlet_list(language: str, outlets: List[Dict], scope: str, page: int, has_next: bool) -> InlineKeyboardMarkup:
+        """One page of a list scope. Next is drawn on the answer's `meta.has_next` (B-40), never guessed from how
+        many rows came back: a total that is an exact multiple of the page size would open an empty page."""
         rows = []
         for outlet in outlets:
             # `overdue_days` is the backend's own arithmetic
@@ -273,7 +270,7 @@ class SalesKeyboards:
                 f"◀️ {i18n.get('staff.sales.list.prev', language)}",
                 callback_data=f"staff_sales_list_{scope}_{page - 1}",
             ))
-        if len(outlets) >= PAGE_SIZE:
+        if has_next:
             nav.append(InlineKeyboardButton(
                 f"{i18n.get('staff.sales.list.next', language)} ▶️",
                 callback_data=f"staff_sales_list_{scope}_{page + 1}",
@@ -316,17 +313,21 @@ class SalesKeyboards:
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
-    def _resume_button(language: str) -> InlineKeyboardButton:
+    def _resume_button(language: str, elsewhere: Optional[str] = None) -> InlineKeyboardButton:
         """⏯ Resume visit — the visit conversation's ENTRY literal.
 
         Drawn on the outlet card and on the "it may have landed" screen, and
         built ONCE: the callback is an entry point, so a rename in one of two
         copies leaves a live-looking button that starts nothing.
+
+        `elsewhere` names the outlet the open visit is at when the card is
+        another outlet's (B-42): "⏯ Resume visit at {outlet}".
         """
-        return InlineKeyboardButton(
-            f"⏯ {i18n.get('staff.sales.card.resume_visit', language)}",
-            callback_data="staff_sales_visit_resume",
+        label = (
+            i18n.get('staff.sales.card.resume_visit', language) if elsewhere is None
+            else i18n.get('staff.sales.resume_visit_at', language, outlet=elsewhere)
         )
+        return InlineKeyboardButton(f"⏯ {label}"[:LABEL_MAX], callback_data="staff_sales_visit_resume")
 
     @staticmethod
     def outlet_card(language: str, outlet: Dict) -> InlineKeyboardMarkup:
@@ -338,14 +339,21 @@ class SalesKeyboards:
         # into a 409 the agent can do nothing with, so the two buttons are
         # mutually exclusive and the server's field — never a cached
         # `user_data` flag — decides which one is drawn.
+        #
+        # B-42: when the open visit is at ANOTHER outlet (`agent_open_visit`, the backend's answer), ▶️ would
+        # only post into that 409, so the button resumes the visit it names instead.
         open_visit_id = outlet.get('open_visit_id')
+        open_elsewhere = outlet.get('agent_open_visit') or {}
         if open_visit_id:
             rows.append([SalesKeyboards._resume_button(language)])
         elif outlet.get('stage') in VISITABLE_STAGES:
-            rows.append([InlineKeyboardButton(
-                f"▶️ {i18n.get('staff.sales.card.start_visit', language)}",
-                callback_data=f"staff_sales_visit_start_{outlet_id}",
-            )])
+            if open_elsewhere.get('visit_id') and open_elsewhere.get('outlet_id') != outlet_id:
+                rows.append([SalesKeyboards._resume_button(language, open_elsewhere.get('outlet_name') or '')])
+            else:
+                rows.append([InlineKeyboardButton(
+                    f"▶️ {i18n.get('staff.sales.card.start_visit', language)}",
+                    callback_data=f"staff_sales_visit_start_{outlet_id}",
+                )])
         # Request activation is offered exactly when the card says the backend
         # would accept it: `can_request_activation` is published from the same
         # check `OutletService.request_activation` refuses from (D31), so the
@@ -369,7 +377,10 @@ class SalesKeyboards:
                 f"📞 {label}",
                 callback_data=f"staff_sales_setphone_{outlet_id}",
             )])
-        if outlet.get('stage') in TRYOUT_STAGES:
+        # B-41: the backend's `can_create_tryout` (`OutletService.tryout_block`, the check its write refuses
+        # from). A card without the field keeps the button and the write still refuses. For `no_phone` the 📞
+        # row above is the remedy; when there is none, the card's text says why (`format_outlet_card`).
+        if outlet.get('can_create_tryout') is not False:
             rows.append([InlineKeyboardButton(
                 f"🧪 {i18n.get('staff.sales.tryout.button', language)}",
                 callback_data=f"staff_sales_tryout_{outlet_id}",
@@ -514,7 +525,7 @@ class SalesKeyboards:
     @staticmethod
     def approvals_list(language: str, outlets: List[Dict]) -> InlineKeyboardMarkup:
         rows = []
-        for outlet in outlets[:PAGE_SIZE]:
+        for outlet in outlets[:APPROVALS_SHOWN]:
             # The id is hoisted out of the f-string so the static literal guard
             # (tests/unit/test_staff_bot_routing_regressions.py) can read this
             # button. Its scraper is
@@ -796,7 +807,8 @@ class SalesKeyboards:
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
-    def order_options(language: str, has_suggestion: bool, has_last: bool) -> InlineKeyboardMarkup:
+    def order_options(language: str, has_suggestion: bool, has_last: bool, *,
+                      can_order: bool = True) -> InlineKeyboardMarkup:
         """The four ways out of the order step, plus the way out of the visit.
 
         *Order suggested* and *Same as last order* are drawn only when the
@@ -804,18 +816,22 @@ class SalesKeyboards:
         would post an empty basket is worse than no button. Abandon is drawn
         always, exactly as on the shelf overview -- the visit is server-side
         state, and every screen inside it has to be able to end it.
+
+        `can_order` is the backend's (B-43): when it is False the three order
+        buttons go and only ⏭ No order and Abandon remain.
         """
         rows = []
-        if has_suggestion:
+        if can_order and has_suggestion:
             rows.append([InlineKeyboardButton(
                 f"✅ {i18n.get('staff.sales.visit.order_suggested', language)}",
                 callback_data="staff_sales_v_ordersugg",
             )])
-        rows.append([InlineKeyboardButton(
-            f"✏️ {i18n.get('staff.sales.visit.order_edit', language)}",
-            callback_data="staff_sales_v_orderedit",
-        )])
-        if has_last:
+        if can_order:
+            rows.append([InlineKeyboardButton(
+                f"✏️ {i18n.get('staff.sales.visit.order_edit', language)}",
+                callback_data="staff_sales_v_orderedit",
+            )])
+        if can_order and has_last:
             rows.append([InlineKeyboardButton(
                 f"🔁 {i18n.get('staff.sales.visit.order_last', language)}",
                 callback_data="staff_sales_v_orderlast",
@@ -837,6 +853,9 @@ class SalesKeyboards:
         `lines` are `{product_id, product_name, quantity}` (ruling 32) --
         `product_name` is `serialize_stock_check`'s name, so the basket, the
         shelf and the confirm screen all read one key.
+
+        Continue is hidden while every line is 0 (B-44): that basket is not an
+        order, and Back leads to ⏭ No order.
         """
         rows = []
         for line in lines:
@@ -846,10 +865,11 @@ class SalesKeyboards:
                 label[:60],
                 callback_data=f"staff_sales_v_oqty_{product_id}",
             )])
-        rows.append([InlineKeyboardButton(
-            f"✅ {i18n.get('staff.sales.visit.order_done', language)}",
-            callback_data="staff_sales_v_orderdone",
-        )])
+        if any(int(line.get('quantity') or 0) > 0 for line in lines):
+            rows.append([InlineKeyboardButton(
+                f"✅ {i18n.get('staff.sales.visit.order_done', language)}",
+                callback_data="staff_sales_v_orderdone",
+            )])
         # Back to the order options, which is where the *No order* path lives:
         # a basket with no route out of it made that path unreachable once the
         # agent had opened one. Same literal and same handler as the confirm
@@ -862,16 +882,31 @@ class SalesKeyboards:
         return InlineKeyboardMarkup(rows)
 
     @staticmethod
-    def order_quantity(language: str, product_id: int, current: Optional[int]) -> InlineKeyboardMarkup:
-        """The quantity grid for ONE basket line. `0` removes the line."""
+    def order_quantity_steps(min_qty: int) -> Tuple[int, ...]:
+        """The numbers a basket line's grid offers (B-45): `0` (remove), the product's published
+        `min_order_quantity`, then the grid's steps above it. A minimum above the grid's top extends
+        the steps from the minimum, so the grid never shrinks to `0` alone."""
+        floor = max(1, int(min_qty or 1))
+        above = [step for step in ORDER_QTY_CHOICES if step > floor] or [floor * k for k in range(2, 6)]
+        return (0, floor, *above)
+
+    @staticmethod
+    def order_quantity(language: str, product_id: int, current: Optional[int], min_qty: int) -> InlineKeyboardMarkup:
+        """The quantity grid for ONE basket line: `order_quantity_steps(min_qty)`, ⬅️ Back to the
+        basket and Abandon. `0` removes the line."""
         buttons = [
             InlineKeyboardButton(
                 f"• {step}" if current is not None and step == current else str(step),
                 callback_data=f"staff_sales_v_oqtyset_{product_id}_{step}",
             )
-            for step in ORDER_QTY_CHOICES
+            for step in SalesKeyboards.order_quantity_steps(min_qty)
         ]
         rows = SalesKeyboards._grid_rows(buttons)
+        # The basket's own way in (✏️ on the order options), registered in the basket's state too.
+        rows.append([InlineKeyboardButton(
+            f"⬅️ {i18n.get('staff.sales.visit.back', language)}",
+            callback_data="staff_sales_v_orderedit",
+        )])
         rows.append(SalesKeyboards._abandon_row(language))
         return InlineKeyboardMarkup(rows)
 
@@ -1228,7 +1263,8 @@ class SalesKeyboards:
         """The summary card's keyboard, drawn from the S1 answer it sits under.
 
         A Credited orders button for each open month that has an estimate (the newest named in
-        full, an older one by its month alone), the pipeline and penalties screens, the last
+        full, an older one by its month alone), the pipeline and penalties screens (each only when
+        it is not empty, with its count), the last
         statement and Past statements, Refresh and Back. Never a button for a month under
         review: a closed month shows no numbers until it is approved (I-14).
         """
@@ -1243,16 +1279,23 @@ class SalesKeyboards:
                 text = (f"🧾 {i18n.get('staff.sales.earnings.lines_title', language)} {label}"
                         if index == 0 else f"🧾 {label}")
                 rows.append([InlineKeyboardButton(text, callback_data=f"staff_sales_earn_l_{month_key}_1")])
-            rows.append([
-                InlineKeyboardButton(
-                    f"⏳ {i18n.get('staff.sales.earnings.pipeline_title', language)}",
+            # B-46: each drawn only when it has something to show, with how many. The penalty push keeps
+            # its own button (`staff_sales_earn_xn`).
+            waiting = int((data.get('pipeline') or {}).get('count') or 0)
+            penalties = len(data.get('penalties') or [])
+            counted = []
+            if waiting:
+                counted.append(InlineKeyboardButton(
+                    f"⏳ {i18n.get('staff.sales.earnings.pipeline_title', language)} ({waiting})",
                     callback_data="staff_sales_earn_p",
-                ),
-                InlineKeyboardButton(
-                    f"⚠️ {i18n.get('staff.sales.earnings.penalties', language)}",
+                ))
+            if penalties:
+                counted.append(InlineKeyboardButton(
+                    f"⚠️ {i18n.get('staff.sales.earnings.penalties', language)} ({penalties})",
                     callback_data="staff_sales_earn_x",
-                ),
-            ])
+                ))
+            if counted:
+                rows.append(counted)
             statement_month = (data.get('last_statement') or {}).get('month')
             if statement_month:
                 month_key = statement_month.replace('-', '')

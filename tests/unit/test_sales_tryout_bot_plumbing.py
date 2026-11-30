@@ -27,7 +27,6 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.sales.tryout import tryout_eligible
 from staff_bot.keyboards.sales import (
     TRYOUT_QTY_CHOICES,
-    TRYOUT_STAGES,
     SalesKeyboards,
 )
 from staff_bot.utils.flow_state import PENDING_FLOW_USER_DATA_KEYS
@@ -180,30 +179,20 @@ class TestEveryTryoutButtonIsRoutable:
         assert 'staff_sales_t_{' not in source
 
 
-class TestTheCardOffersATryoutWhereItMeansSomething:
-    def test_only_the_pipeline_stages_get_the_button(self):
-        """One definition of "a try-out is the next move", used by the CARD only.
-
-        `active` is deliberately absent: a shop that already orders is not a
-        prospect to convert, and `lost` has been written off. The backend
-        states the rule again (prospect|activation_requested -> trial, an
-        already-trial outlet keeps its stage) and that duplication is the same
-        one VISITABLE_STAGES documents: this tuple decides what is OFFERED and
-        the backend is what refuses.
-        """
+class TestTheCardOffersATryoutWhereTheBackendSaysSo:
+    @pytest.mark.parametrize("published, drawn", [(True, True), (False, False), (None, True)])
+    def test_the_button_follows_can_create_tryout_at_every_stage(self, published, drawn):
+        """B-41: the card reads `can_create_tryout` (`OutletService.tryout_block`, the check the write refuses
+        from) and no stage list of its own. A card without the field keeps the button (button rule 4) and the
+        write still refuses."""
         from business_app.models.sales import OUTLET_STAGES
 
-        offered = set()
-        # The BACKEND's tuple, not a hand-copy: a stage added there must either
-        # be offered a try-out on purpose or refused on purpose, and a local
-        # copy would quietly stop asking the question about it.
         for stage in OUTLET_STAGES:
-            card = SalesKeyboards.outlet_card(
-                "en", {"id": 5, "stage": stage, "outlet_type": "grocery_store"})
-            if "staff_sales_tryout_5" in _callbacks(card):
-                offered.add(stage)
-        assert offered == set(TRYOUT_STAGES)
-        assert "active" not in offered and "lost" not in offered
+            outlet = {"id": 5, "stage": stage, "outlet_type": "grocery_store"}
+            if published is not None:
+                outlet["can_create_tryout"] = published
+            card = SalesKeyboards.outlet_card("en", outlet)
+            assert ("staff_sales_tryout_5" in _callbacks(card)) is drawn, stage
 
 
 class TestTheQuantityGrid:

@@ -48,6 +48,14 @@ DELIVERY_STATUS_TRANSITIONS = driver_delivery_transitions_as_strings()
 # depend on the address. The one copy, read by the backend and the bot.
 ADDRESS_BOUND_DELIVERY_STATUSES = frozenset({"arrived", "delivered", "failed"})
 
+# Why an operator cannot place a phone order for a client (`StaffService.phone_order_block`, button audit B-36),
+# published on the operator search as `phone_order_blocked_reason`. The staff bot reads each as a
+# `staff.operator.phone_order_blocked.<reason>` key (registered from this tuple in `staff_bot/i18n.py`); a reason not
+# listed here reads `staff.operator.phone_order_blocked_generic`. The one vocabulary of the backend, the bot and the
+# seed guard (`tests/unit/test_phone_order_block_reason_copy.py`).
+PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED = "entity_subtype_unassigned"
+PHONE_ORDER_BLOCK_REASONS = (PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED,)
+
 # Order status sync when delivery status changes
 DELIVERY_TO_ORDER_STATUS_SYNC = {
     'picked_up': 'out_for_delivery',

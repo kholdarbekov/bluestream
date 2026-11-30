@@ -69,6 +69,7 @@ def _make_bot():
                               "active_delivery": active}
     bot._common_handlers = {"profile": profile, "help": help_h}
     bot._sales_handlers = {"hub": MagicMock(show_hub=AsyncMock())}
+    bot._operator_handlers = {"redispatch": MagicMock(show_failed_deliveries=AsyncMock())}
     bot._route_new_orders = AsyncMock()
     return bot
 

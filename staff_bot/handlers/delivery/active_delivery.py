@@ -13,6 +13,7 @@ from staff_bot.handlers.delivery import route_card
 from staff_bot.handlers.delivery.stop_views import navigate_view, stop_detail_view
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
+from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.utils import route_card_state
 from staff_bot.utils.delivery_snapshot import find_active_row
 from staff_bot.utils.formatters import format_local_time
@@ -269,7 +270,10 @@ class ActiveDeliveryHandler(BaseHandler):
 
             # Build detailed view — shared compact card (identical to the list card).
             status = delivery.get('status', '')
-            text, keyboard = stop_detail_view(delivery, language)
+            # The payload's `joinable` (B-18) decides 🤝 Join on a blocked stop's remedy; missing keeps it.
+            text, keyboard = stop_detail_view(
+                delivery, language, joinable=DeliveryKeyboards.refusal_joinable(response.data),
+            )
 
             # Cache a snapshot for the status-change handlers, which read order
             # context solely from current_delivery. Store RAW values (the brief

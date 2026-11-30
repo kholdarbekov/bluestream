@@ -32,6 +32,7 @@ from staff_bot.keyboards.sales import (
     EMPTIES_CHOICES,
     NEXT_VISIT_CHOICES,
     NO_ORDER_REASONS,
+    ORDER_BLOCKED_REASONS,
     ORDER_QTY_CHOICES,
     PAY_METHODS,
     PHOTO_KINDS,
@@ -275,7 +276,8 @@ class VisitHandler(SalesHubHandler):
         """
         return any(int(row.get('last_order_qty') or 0) > 0 for row in flow.get('suggestions') or [])
 
-    def _seed(self, context, visit: Dict, outlet_name: str) -> Dict:
+    def _seed(self, context, visit: Dict, outlet_name: str, *, can_order: bool = True,
+              order_blocked_reason: Optional[str] = None) -> Dict:
         """Replace the phone-side draft with what the SERVER says the visit is.
 
         Every key of the flow dict exists from here, including the ones only
@@ -292,6 +294,11 @@ class VisitHandler(SalesHubHandler):
         resume), otherwise from `previous_stock`, the last completed visit's
         counts. Counts only -- `sold_out` / `low` are claims about today and
         start clear.
+
+        `can_order` / `order_blocked_reason` are `GET /visits/current`'s (B-43):
+        the order step draws only ⏭ No order and Abandon when the backend says
+        no order can be placed here. Continue still refuses if that changes
+        during the visit.
         """
         context.user_data.pop(FLOW_KEY, None)
         flow = {
@@ -316,6 +323,8 @@ class VisitHandler(SalesHubHandler):
             # `has_order` is the ONE thing the close screen needs before it
             # asks anything: an order makes the outcome the backend's to stamp.
             'close': {'has_order': bool(visit.get('order'))},
+            'can_order': can_order,
+            'order_blocked_reason': order_blocked_reason,
         }
         own_rows = visit.get('stock_checks') or []
         for row in own_rows:
@@ -374,7 +383,12 @@ class VisitHandler(SalesHubHandler):
                 update, i18n.get('staff.sales.error.visit_not_open', language), show_alert=True
             )
             return None
-        return self._seed(context, visit, (payload.get('outlet') or {}).get('name') or '')
+        return self._seed(
+            context, visit, (payload.get('outlet') or {}).get('name') or '',
+            # A reply without the field keeps today's full order step (button rule 4).
+            can_order=payload.get('can_order') is not False,
+            order_blocked_reason=payload.get('order_blocked_reason'),
+        )
 
     async def _load_products(self, update, context, flow: Dict, language: str) -> bool:
         """The stock-check list, cached on the draft for the rest of the visit.
@@ -574,6 +588,9 @@ class VisitHandler(SalesHubHandler):
                 lines.append(f"🔁 {last_label}: {last_qty} × {name}")
         if not self._has_suggestion(flow):
             lines.append(i18n.get('staff.sales.visit.order_none_line', language))
+        reason = flow.get('order_blocked_reason')
+        if flow.get('can_order') is False and reason in ORDER_BLOCKED_REASONS:
+            lines.append(f"⚠️ {i18n.get(f'staff.sales.order_blocked.{reason}', language)}")
         return '\n'.join(line for line in lines if line)
 
     async def _render_order(self, update, context, flow: Dict, language: str, *, edit: bool = True) -> int:
@@ -586,7 +603,10 @@ class VisitHandler(SalesHubHandler):
         await self._say(
             update,
             self._order_text(flow, language),
-            SalesKeyboards.order_options(language, self._has_suggestion(flow), self._has_last(flow)),
+            SalesKeyboards.order_options(
+                language, self._has_suggestion(flow), self._has_last(flow),
+                can_order=flow.get('can_order') is not False,
+            ),
             force_new=not edit,
         )
         flow['step'] = 'order'
@@ -1239,11 +1259,11 @@ class VisitHandler(SalesHubHandler):
         # The backend's published `min_order_quantity`, printed beside the
         # line it constrains -- composed around a bare label (ruling 19), and
         # only where there IS a floor: "min 1" is not a rule, it is noise.
-        minimum = (self._product(flow, product_id) or {}).get('min_order_quantity')
-        if minimum and int(minimum) > 1:
-            line = f"{line} · {i18n.get('staff.sales.visit.order_min', language)} {int(minimum)}"
+        minimum = int((self._product(flow, product_id) or {}).get('min_order_quantity') or 1)
+        if minimum > 1:
+            line = f"{line} · {i18n.get('staff.sales.visit.order_min', language)} {minimum}"
         text = f"{i18n.get('staff.sales.visit.order_edit_title', language)}\n{line}"
-        await self._say(update, text, SalesKeyboards.order_quantity(language, product_id, current))
+        await self._say(update, text, SalesKeyboards.order_quantity(language, product_id, current, minimum))
         return V_ORDER_EDIT
 
     @require_auth
@@ -1257,11 +1277,14 @@ class VisitHandler(SalesHubHandler):
         if len(parts) != 2 or not all(part.isdigit() for part in parts):
             return await self._stay(update, V_ORDER_EDIT)
         product_id, quantity = int(parts[0]), int(parts[1])
-        # ORDER_QTY_CHOICES is the grid `SalesKeyboards.order_quantity`
-        # draws; the registered pattern is `\d+_\d+`, wider than the grid,
-        # so the value is checked HERE against the same tuple the button
-        # came from.
-        if quantity not in ORDER_QTY_CHOICES or not self._knows_product(flow, product_id):
+        # The registered pattern is `\d+_\d+`, wider than the grid, so the
+        # value is checked HERE against the steps the line's grid draws
+        # (`SalesKeyboards.order_quantity_steps`) or an older grid's
+        # ORDER_QTY_CHOICES: a stale number below the minimum is kept, and
+        # the quote's SALES_ORDER_MIN_QTY refusal still explains it.
+        minimum = (self._product(flow, product_id) or {}).get('min_order_quantity')
+        offered = (*ORDER_QTY_CHOICES, *SalesKeyboards.order_quantity_steps(minimum))
+        if quantity not in offered or not self._knows_product(flow, product_id):
             return await self._stay(update, V_ORDER_EDIT)
         flow.setdefault('order_lines', {})[str(product_id)] = quantity
         return await self._render_order_edit(update, flow, language)

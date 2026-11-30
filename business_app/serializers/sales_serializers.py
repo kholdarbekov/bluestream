@@ -629,7 +629,7 @@ def serialize_stock_check_product(product) -> Dict[str, Any]:
     }
 
 
-def serialize_outlet_agent_row(outlet, *, open_visit_id, now, distance_m=None) -> Dict[str, Any]:
+def serialize_outlet_agent_row(outlet, *, open_visit_id, now, distance_m=None, agent_open_visit=None) -> Dict[str, Any]:
     """The agent's list row: the full outlet plus the three answers a list needs.
 
     `serialize_outlet` stays the SSOT for the outlet itself — this adds fields, it never
@@ -644,6 +644,8 @@ def serialize_outlet_agent_row(outlet, *, open_visit_id, now, distance_m=None) -
     data["overdue_days"] = overdue_days(outlet.next_visit_due_at, now)
     data["has_open_visit"] = open_visit_id is not None
     data["open_visit_id"] = open_visit_id
+    # B-42: the agent's open visit, named, whichever shop the row is. Resolved once per request.
+    data["agent_open_visit"] = agent_open_visit
     data["distance_m"] = round(distance_m) if distance_m is not None else None
     return data
 

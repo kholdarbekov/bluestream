@@ -119,12 +119,12 @@ def _row(user_id):
 def _offer(user_id):
     """``(delivery_address_id_to_post, amount)`` — the ONE call that decides both
     halves of the driver's offer, exactly as the handler does it."""
-    statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
     return CashCollectionHandler._collect_offer(statement)
 
 
 def _place_entry(user_id):
-    statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
     places = statement.get("places") or []
     assert len(places) == 1, f"expected exactly one grouped place, got {places}"
     return places[0]
@@ -153,9 +153,11 @@ def test_the_grocery_row_is_not_widened_to_the_place(app, db, plaza):
 @pytest.mark.unit
 def test_the_grocery_statement_publishes_no_place_ceiling(app, db, plaza):
     """The payload. Publishing NOTHING is how this payload already spells
-    "degrade": both consumers — ``_scoped_ceiling`` and ``resolve_collect_scope``
-    — read an absent ceiling as "cluster-scoped, no address", so the figure and
-    the address drop TOGETHER. The fix needed no new key and no new branch."""
+    "degrade": its one consumer, ``resolve_collect_scope`` (published to the bot
+    as ``collectible_now`` / ``collect_scope_address_id``, to the admin as
+    ``collect_scope``), reads an absent ceiling as "cluster-scoped, no address",
+    so the figure and the address drop TOGETHER. The fix needed no new key and no
+    new branch."""
     place = _place_entry(plaza["mart"].id)
     assert "place_collect_ceiling_amount" not in place
     assert "place_collect_ceiling_debt_count" not in place

@@ -34,6 +34,7 @@ from telegram.ext import ConversationHandler
 
 from staff_bot.handlers.operator.create_user import ENTER_FIRST_NAME
 
+from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
     FakeStaffDatabase,
@@ -78,6 +79,7 @@ MENU_KEYS = (
     "staff.menu.create_client",
     "staff.menu.search_client",
     "staff.menu.create_order",
+    "staff.menu.redispatch_failed",
     "staff.menu.profile",
     "staff.menu.settings",
     "staff.menu.help",
@@ -106,6 +108,8 @@ EXPECTED_CLAIMANT = {
     "staff.menu.profile": CATCH_ALL,
     "staff.menu.settings": CATCH_ALL,
     "staff.menu.help": CATCH_ALL,
+    # The operators' failed-deliveries list (button audit B-33): a router action, like New Orders.
+    "staff.menu.redispatch_failed": CATCH_ALL,
     "staff.menu.create_client": "conversation:staff_create_user",
     "staff.menu.search_client": "conversation:staff_search_user",
     "staff.menu.create_order": "conversation:staff_create_order",
@@ -127,6 +131,7 @@ EXPECTED_ACTION = {
     "staff.menu.profile": "staff_profile",
     "staff.menu.settings": "staff_settings",
     "staff.menu.help": "staff_help",
+    "staff.menu.redispatch_failed": "staff_redispatch_failed",
 }
 
 DRIVER_KEYS = {
@@ -150,6 +155,7 @@ OPERATOR_KEYS = {
     "staff.menu.create_client",
     "staff.menu.search_client",
     "staff.menu.create_order",
+    "staff.menu.redispatch_failed",
     "staff.menu.profile",
     "staff.menu.settings",
     "staff.menu.help",
@@ -219,6 +225,7 @@ def _login_payload(roles, language):
 
 
 LOGIN_ENDPOINT = "/api/v1/staff/auth/login"
+HUB_ENDPOINT = "/api/v1/staff/driver/hub"
 
 
 async def build_staff(monkeypatch, *, roles, language="en", translations=None, login=None):
@@ -701,6 +708,23 @@ async def test_a_menu_tap_after_a_restart_recovers_the_session_and_still_navigat
     assert harness.telegram.shown, "the recovered tap navigated nowhere"
 
 
+async def test_a_cold_cash_tap_draws_the_hub_from_the_driver_hub_read_after_recovery(monkeypatch):
+    """💰 draws its trip rows from `GET /staff/driver/hub` (spec 2026-11-25 §16.5 B-1). After a restart the tap
+    first re-establishes the session, then reads the hub with it, and the hub shows the trip as it is: an open trip
+    of their own, so 🏢 Return and no 📦 Load."""
+    harness = await build_staff(monkeypatch, roles=["delivery_driver"], language="en")
+    harness.backend.route("GET", HUB_ENDPOINT, lambda _call: trip_fixture("driver_hub_owner")["response"])
+    staff_member = harness.updates()
+
+    await harness.send(staff_member.text(f"💰 {_curated('staff.menu.cash', 'en')}"))
+
+    endpoints = [call.endpoint for call in harness.backend.calls]
+    assert HUB_ENDPOINT in endpoints and endpoints.index(LOGIN_ENDPOINT) < endpoints.index(HUB_ENDPOINT)
+    assert endpoints.count(HUB_ENDPOINT) == 1
+    hub = harness.telegram.last_shown().callback_data()
+    assert "staff_bottle_return_warehouse" in hub and "staff_bottle_log_loaded" not in hub
+
+
 async def test_unknown_text_from_a_logged_out_person_never_reaches_the_auth_endpoint(monkeypatch):
     """Recovery costs a signed POST plus database work, and the staff bot has
     no rate limiter in front of it.
@@ -766,6 +790,28 @@ async def test_a_staff_member_whose_driver_role_was_revoked_is_refused_not_ignor
     assert _curated("staff.unauthorized", "en") in [call.text for call in shown], (
         f"expected the unauthorized refusal, got {[call.text for call in shown]}"
     )
+
+
+@pytest.mark.parametrize("typed", ["12", "kogda budet zakaz?"], ids=["a-number", "a-question"])
+@pytest.mark.parametrize(
+    "roles", [["operator"], ["sales_agent"], ["delivery_driver"]], ids=["operator", "sales-agent", "driver"],
+)
+async def test_stray_text_with_no_trip_picker_lands_on_the_main_menu_unrefused(monkeypatch, caplog, roles, typed):
+    """Free text no flow takes passes the trip picker's router on its way to the main menu. With no picker live
+    there is nothing of the driver's to ask, so nobody is told they may not do something they never tried: no
+    "not allowed" message and no refused-role warning, for an operator or a sales agent (no driver role at all) and
+    for a driver alike, just the menu they already had."""
+    harness = await build_staff(monkeypatch, roles=roles, language="en")
+    staff_member, labels = await sign_in(harness)
+
+    with caplog.at_level("WARNING", logger="staff_bot.permissions"):
+        await harness.send(staff_member.text(typed))
+
+    unauthorized = _curated("staff.unauthorized", "en")
+    said = harness.telegram.texts() + [call.params.get("text") for call in harness.telegram.visible_answers]
+    assert unauthorized not in said, f"{roles} typing {typed!r} was told {said}"
+    assert harness.telegram.last_shown().button_labels() == labels
+    assert not [record for record in caplog.records if "attempted action" in record.getMessage()]
 
 
 # ---------------------------------------------------------------------------

@@ -75,14 +75,14 @@ const DELIVERY_STATUS_FALLBACK_LABELS = {
 
 // The refusals of a status move this page explains itself: `data.error_code` -> [translation key,
 // English fallback]. Spec A9: an admin move skips the bottle count, but the driver must still be on a
-// bottle trip. Named in the request's `handledErrorCodes` so api.js does not toast the backend's English
+// trip. Named in the request's `handledErrorCodes` so api.js does not toast the backend's English
 // driver sentence as well. A Map because the lookup key comes off the wire.
 const STATUS_MOVE_ERROR_MESSAGES = new Map([
   [
     'BOTTLE_SESSION_REQUIRED',
     [
       'ui.delivery.status_error.BOTTLE_SESSION_REQUIRED',
-      'This driver has no open bottle session. Ask them to open one or join a colleague, then try again.',
+      "This driver has no open trip. Ask them to open one or join a colleague's trip.",
     ],
   ],
 ]);

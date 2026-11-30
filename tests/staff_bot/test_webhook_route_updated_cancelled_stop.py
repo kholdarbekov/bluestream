@@ -140,9 +140,8 @@ async def _at_the_door(harness, delivery_id: int):
     await harness.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     card_id = (await route_card_state.load(DRIVER))["message_id"]
     await harness.send(driver.tap(f"staff_view_active_{delivery_id}", message_id=card_id))
-    for status in ("picked_up", "in_transit", "arrived"):
+    for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
         await harness.send(driver.tap(f"staff_status_{delivery_id}_{status}", message_id=card_id))
-        await harness.send(driver.tap(f"staff_execute_status_{delivery_id}_{status}", message_id=card_id))
     await harness.send(driver.tap(f"staff_status_{delivery_id}_delivered", message_id=card_id))
     await harness.send(driver.tap(f"staff_cash_partial_{delivery_id}", message_id=card_id))
     return driver, card_id
@@ -342,19 +341,25 @@ async def test_an_old_button_of_the_cancelled_stop_is_refused_after_the_card_was
 async def test_another_conversation_keeps_its_draft_when_the_stop_is_cancelled(monkeypatch):
     """A push is not a driver gesture. The driver is at the cancelled stop's cash prompt and has
     also opened "Enter other numbers" on a bottle transfer. The cancel clears the stop's own at-door
-    flow only: the transfer draft survives, and the two counts the driver types next (full
-    bottles, then empties) still confirm the transfer. The active-flow mirror goes: the transfer
+    flow only: the transfer's count picker survives, and the empties the driver types on it next
+    and its ✅ still confirm the transfer. The active-flow mirror goes: the transfer
     never set it (only the flows in `flow_state.ACTIVE_FLOW_MARKER_KEYS` do), so nothing is left
     to hold pool offers back for."""
     async with _driver_hook(monkeypatch) as (harness, post):
         driver, _card_id = await _at_the_door(harness, CANCELLED)
         confirmed = []
-        # The count reads the transfer's lines from the inbox before it asks the first number.
+        # The count picker reads the transfer's asked lines from the inbox before it draws them.
         harness.backend.route("GET", "/api/v1/staff/bottles/transfers/pending", lambda _call: [{
             "id": 77, "sender_name": "Bek", "declared_quantity": 5, "declared_empty_quantity": 1,
             "lines": [
-                {"kind": "full", "product_id": None, "product_name": None, "declared": 5, "confirmed": None},
-                {"kind": "empty", "product_id": None, "product_name": None, "declared": 1, "confirmed": None},
+                {
+                    "kind": "full", "product_id": 2, "product_name": "19 litrlik suv", "returnable": True,
+                    "declared": 5, "confirmed": None, "asked": True,
+                },
+                {
+                    "kind": "empty", "product_id": None, "product_name": None, "returnable": True,
+                    "declared": 1, "confirmed": None, "asked": True,
+                },
             ],
         }])
         harness.backend.route(
@@ -374,6 +379,7 @@ async def test_another_conversation_keeps_its_draft_when_the_stop_is_cancelled(m
 
         held = _user_data(harness)
         assert held["pending_confirm_transfer_id"] == 77
+        assert held["pending_confirm_transfer_picker"]["kind"] == "count"
         assert not {"current_delivery", "pending_status", "pending_delivery_cash_flow"} & set(held)
         assert await flow_state.get_active_flow(DRIVER) is None
         # Drained: the held-back offer went out once, silently, to the driver's chat.
@@ -383,9 +389,10 @@ async def test_another_conversation_keeps_its_draft_when_the_stop_is_cancelled(m
         assert delivered.params["chat_id"] == DRIVER
         assert "staff_decline_suggestion_777" in delivered.callback_data()
 
-        await harness.send(driver.text("5"))
-        await harness.send(driver.text("1"))
-        assert confirmed == [{"confirmed_full": 5, "confirmed_empty": 1}]
+        await harness.send(driver.tap("staff_pick_count_1", message_id=9_001))
+        await harness.send(driver.text("0"))
+        await harness.send(driver.tap("staff_pick_count_ok", message_id=9_001))
+        assert confirmed == [{"lines": [{"product_id": 2, "quantity": 5}], "confirmed_empty": 0}]
 
 
 async def test_a_collection_that_owns_the_flow_mirror_keeps_it_when_the_stop_is_cancelled(monkeypatch):
@@ -396,7 +403,8 @@ async def test_a_collection_that_owns_the_flow_mirror_keeps_it_when_the_stop_is_
     async with _driver_hook(monkeypatch) as (harness, post):
         harness.backend.route(
             "GET", "/api/v1/staff/customers/42/cod-statement",
-            lambda _call: {"customer_id": 42, "first_name": "Kamola", "cluster_delivered_outstanding_amount": 50000},
+            lambda _call: {"customer_id": 42, "first_name": "Kamola", "cluster_delivered_outstanding_amount": 50000,
+             "collectible_now": 50000.0, "collect_scope_address_id": None},
         )
         driver, labels = await sign_in(harness)
         await harness.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
@@ -405,9 +413,8 @@ async def test_a_collection_that_owns_the_flow_mirror_keeps_it_when_the_stop_is_
         assert await flow_state.get_active_flow(DRIVER) == "pending_cod_collection_flow"
         cod_flow = dict(_user_data(harness)["pending_cod_collection_flow"])
         await harness.send(driver.tap(f"staff_view_active_{CANCELLED}", message_id=card_id))
-        for status in ("picked_up", "in_transit", "arrived"):
+        for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
             await harness.send(driver.tap(f"staff_status_{CANCELLED}_{status}", message_id=card_id))
-            await harness.send(driver.tap(f"staff_execute_status_{CANCELLED}_{status}", message_id=card_id))
         await harness.send(driver.tap(f"staff_status_{CANCELLED}_delivered", message_id=card_id))
         await harness.send(driver.tap(f"staff_cash_partial_{CANCELLED}", message_id=card_id))
         assert await flow_state.get_active_flow(DRIVER) == "pending_delivery_cash_flow"

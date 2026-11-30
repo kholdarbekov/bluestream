@@ -5,13 +5,14 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING
+from functools import cached_property
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, NoReturn, Optional, Tuple, TYPE_CHECKING
 
 from flask import current_app
 from sqlalchemy import case, delete, event as sa_event, false as sa_false, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session as SASession, joinedload, selectinload
+from sqlalchemy.orm import Query, Session as SASession, joinedload, selectinload
 
 from business_app import db
 from business_app.models.bottle import (
@@ -50,6 +51,7 @@ from business_app.utils.exceptions import (
 )
 from business_app.utils.state_validators import DELIVERY_BOTTLES_PROMISED_STATES, DRIVER_HELD_ORDER_STATUSES
 from business_app.utils.transactions import transactional
+from business_app.utils.translations import get_translation
 
 if TYPE_CHECKING:
     from business_app.models.delivery import Delivery
@@ -75,6 +77,76 @@ class TripFree(NamedTuple):
     units: Dict[int, int]
 
 
+class ReturnableLineHead(NamedTuple):
+    """What names a trip's returnable line (`BottleTrackingService.returnable_line_head`). `product_id` is None when no
+    product is returnable; the line then shows only on an old trip whose bottle tallies are not 0."""
+
+    product_id: Optional[int]
+    product_name: str
+
+
+class TripLineEmpties(NamedTuple):
+    """The empties of a trip's returnable line (spec 2026-11-25 §16.1 R2): collected, received, handed over. They come
+    back to the warehouse inside the returnable line's one combined count."""
+
+    collected: int
+    transferred_in: int
+    transferred_out: int
+    on_board: int
+    transferable: int
+
+
+class TripLine(NamedTuple):
+    """One water line of a trip, as every session payload publishes it (`BottleTrackingService.trip_lines`), its
+    fields in the payload's key order (spec 2026-11-25 §16.2).
+
+    The returnable line reads the trip's bottle columns and carries the trip's `empties`; a one-way line reads its unit
+    row and has no `empties`. `asked_at_close` says whether the close asks the line. `returned` and `discrepancy` are
+    None while the trip is open. The returnable line's are the close's one combined count of full bottles and empties
+    (`bottles_returned_to_warehouse`) and its one combined `discrepancy`.
+    """
+
+    product_id: Optional[int]
+    product_name: Optional[str]
+    returnable: bool
+    loaded: int
+    delivered: int
+    transferred_in: int
+    transferred_out: int
+    on_board: int
+    transferable: int
+    free: int
+    asked_at_close: bool
+    empties: Optional[TripLineEmpties]
+    returned: Optional[int]
+    discrepancy: Optional[int]
+
+
+class TripLines(NamedTuple):
+    """THE answer to "which lines does this trip have" (`BottleTrackingService.trip_lines`)."""
+
+    lines: List[TripLine]
+    # Every unit row, carried or not: the old `units` key, which the running bot answers row by row (spec §8).
+    legacy_units: List[TripLine] = []
+
+
+class TripLineSplit(NamedTuple):
+    """A body's `lines` as the service's arguments (`BottleTrackingService._split_lines`): the full line's quantity
+    (the bottle columns; None when no line names it) and every other line, `{product_id: quantity}`."""
+
+    returnable: Optional[int]
+    units: Dict[int, int]
+
+
+class LineSlots(NamedTuple):
+    """Which product ids a new-shape body's `lines` may name for the lines of one trip or transfer
+    (`BottleTrackingService._line_slots`): `full` answer its full line (the bottle columns), `units` its own one-way
+    unit lines."""
+
+    full: FrozenSet[int]
+    units: FrozenSet[int]
+
+
 class Shortfall(NamedTuple):
     """One line a crew cannot cover. `product_id None` is the 18.9 L full bottles."""
 
@@ -88,9 +160,10 @@ class Shortfall(NamedTuple):
 class LoadScreen(NamedTuple):
     """What the driver's Load screen needs, read once (`BottleTrackingService.load_screen`).
 
-    `products` are the products the trip counts, by id. When he may not open a trip, `refusal_code` is the open's
+    `products` are the products the trip counts, by id. When they may not open a trip, `refusal_code` is the open's
     refusal, `refusal_details` its details and `refusal_session` the trip it names (its unit lines loaded);
-    `open_session` is that trip only when it is his own. A later build adds its fields after these, with defaults.
+    `open_session` is that trip only when it is their own. `returnable_line` names the returnable line
+    (`returnable_line_head`). A later build adds its fields after these, with defaults.
     """
 
     products: List[Product]
@@ -98,6 +171,42 @@ class LoadScreen(NamedTuple):
     refusal_details: Dict
     refusal_session: Optional[DriverBottleSession]
     open_session: Optional[DriverBottleSession]
+    returnable_line: Optional[ReturnableLineHead] = None
+
+
+class TripActions(NamedTuple):
+    """The trip buttons the driver may tap now (`BottleTrackingService.trip_menu`), each from the check its write path
+    refuses from: `load` and `join` from `_open_trip_conflict` (and `any_joinable_for`), `hand_over` from
+    `transferable_any`."""
+
+    load: bool
+    close: bool
+    hand_over: bool
+    invite: bool
+    join: bool
+    leave: bool
+
+
+class TripMenu(NamedTuple):
+    """The driver's trip, as the staff bot's hub and trip menu draw it (`BottleTrackingService.trip_menu`).
+
+    `role` is "owner" (his own open trip), "co_driver" (the trip of his active membership) or "none"; `session` is
+    that trip (None for "none"); `owner_name` names the trip's owner for a co-driver only; `incoming_pending` counts
+    the transfers waiting for his count.
+    """
+
+    role: str
+    session: Optional[DriverBottleSession]
+    owner_name: Optional[str]
+    actions: TripActions
+    incoming_pending: int
+
+
+# The driver's trip role, by the `_open_trip_conflict` code that names it (no conflict: "none").
+_TRIP_ROLE_BY_CONFLICT: Dict[str, str] = {
+    "BOTTLE_SESSION_ALREADY_OPEN": "owner",
+    "BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE": "co_driver",
+}
 
 
 # How a trip's row is locked (`with_for_update` flags): FOR NO KEY UPDATE. Send, close, force-close, the count and the
@@ -115,20 +224,25 @@ TRANSFER_DISPUTE_RESOLVE_PERMISSIONS: Tuple[str, ...] = ("manage_orders",)
 class TransferCountOutcome:
     """What `BottleTrackingService.confirm_bottle_transfer` answers: the transfer as counted, and whether the admins'
     Slack alerts channel took the dispute alert (always False for a confirmed count). The confirm route publishes both,
-    so the receiver's reply says an admin was told only when one was (spec 2026-11-09 §4.4)."""
+    so the receiver's reply says an admin was told only when one was (spec 2026-11-09 §4.4). `line_head` is the
+    returnable line's name read right after the commit (None if that read failed), so the answer names its full line
+    without another read."""
 
     transfer: DriverBottleTransfer
     admins_alerted: bool
+    line_head: Optional[ReturnableLineHead] = None
 
 
 class TransferRejectOutcome(NamedTuple):
     """What `BottleTrackingService.reject_bottle_transfer` answers: the transfer as rejected, whether the sender's trip
     had closed before the reject (so its discrepancies were recomputed), and whether the admins' Slack alerts channel
-    took the reject alert. The reject route publishes the first two."""
+    took the reject alert. The reject route publishes the first two, its lines named by `line_head` (as for a count,
+    `TransferCountOutcome`)."""
 
     transfer: DriverBottleTransfer
     sender_trip_was_closed: bool
     admins_alerted: bool
+    line_head: Optional[ReturnableLineHead] = None
 
 
 @dataclass(frozen=True)
@@ -281,6 +395,27 @@ def format_bottle_quantity(value) -> str:
     """
     dec = Decimal(str(value if value is not None else 0))
     return format(dec.normalize(), "f")
+
+
+class DriverTripState:
+    """One driver's effective trip and the crew's free figures on it, each read at most once and only when a row asks
+    for it: one per request, so `GET /staff/delivery/active` judges every stop's next step (`progress_block`) from one
+    read, however many stops the driver has. Read-only, no lock.
+
+    `free` is the figure without excluding any stop. That is exact for every move `progress_block` counts: a move
+    counts bottles only from outside the stops on their way (`_progress_counts_bottles`), and only those stops are
+    reserved, so excluding the moving stop changes nothing. The guard reads its own figure under its locks."""
+
+    def __init__(self, driver_user_id: int):
+        self.driver_user_id = driver_user_id
+
+    @cached_property
+    def session(self) -> Optional["DriverBottleSession"]:
+        return BottleTrackingService().get_effective_session(self.driver_user_id)
+
+    @cached_property
+    def free(self) -> TripFree:
+        return BottleTrackingService().free_on_trip(self.session)
 
 
 class BottleTrackingService:
@@ -2668,6 +2803,20 @@ class BottleTrackingService:
             )
         return rows
 
+    @staticmethod
+    def customer_bottles_out(user_ids: List[int]) -> Dict[int, int]:
+        """`{user_id: bottles out}` for every id asked, 0 when the customer holds none.
+
+        The sum of the place balances `get_customer_place_rows` prints for each customer (one balance per
+        distinct place, never per address), read for a page of customers in the two queries
+        `get_customer_scopes_by_user` takes.
+        """
+        scopes = BottleTrackingService.get_customer_scopes_by_user(user_ids)
+        return {
+            int(user_id): int(round(sum(float(place.balance or 0) for place in scopes.get(int(user_id), []))))
+            for user_id in user_ids
+        }
+
     def get_customer_summary(self, user_id: int) -> Dict:
         """Aggregate bottle stats for a customer, keyed by PLACE.
 
@@ -3325,9 +3474,10 @@ class BottleTrackingService:
     def open_bottle_session(
         self,
         driver_user_id: int,
-        bottles_loaded: int,
+        bottles_loaded: Optional[int],
         *,
         units: Optional[Dict[int, int]] = None,
+        loaded_lines: Optional[Dict[int, int]] = None,
         actor_user_id: int = None,
         notes: str = None,
     ) -> DriverBottleSession:
@@ -3336,7 +3486,12 @@ class BottleTrackingService:
         The re-offer is queued only after the open has committed, so a refused open offers nothing.
         """
         session = self._open_bottle_session(
-            driver_user_id, bottles_loaded, units=units, actor_user_id=actor_user_id, notes=notes
+            driver_user_id,
+            bottles_loaded,
+            units=units,
+            loaded_lines=loaded_lines,
+            actor_user_id=actor_user_id,
+            notes=notes,
         )
         self._reoffer_pool_after_capacity_gain()
         return session
@@ -3357,14 +3512,18 @@ class BottleTrackingService:
     def _open_bottle_session(
         self,
         driver_user_id: int,
-        bottles_loaded: int,
+        bottles_loaded: Optional[int],
         *,
         units: Optional[Dict[int, int]] = None,
+        loaded_lines: Optional[Dict[int, int]] = None,
         actor_user_id: int = None,
         notes: str = None,
     ) -> DriverBottleSession:
         """Open a new trip for the driver (load from warehouse): `bottles_loaded` 18.9 L and `units`
-        ({product_id: count}) of the one-way products the trip counts.
+        ({product_id: count}) of the one-way products the trip counts. Or `loaded_lines` instead of both (the new
+        body's `lines` as {product_id: count}, `bottles_loaded` None): sorted by `_split_lines` after the trips-table
+        lock of step 2, so today's returnability, which a returnability save changes only under the conflicting
+        SHARE lock, decides which line is the 18.9 L one (a trip being opened has no rows of its own yet).
 
         In this order:
           1. The driver's row in the first rung (`_lock_delivery_persons`: his DeliveryPerson row, or his users row when
@@ -3382,11 +3541,16 @@ class BottleTrackingService:
         The DB partial unique index on (driver_user_id) WHERE status='open' is a second safety net against concurrent
         opens.
         """
+        if loaded_lines is not None and (bottles_loaded is not None or units):
+            raise ValueError("An open takes loaded_lines, or bottles_loaded and units, never both")
         units = dict(units or {})
         self._lock_delivery_persons([driver_user_id])
         self._anchor_actor_at_warehouse(driver_user_id, actor_user_id)
         db.session.flush()
         self.lock_trip_table("ROW EXCLUSIVE")
+        if loaded_lines is not None:
+            split = self._split_lines(loaded_lines)
+            bottles_loaded, units = split.returnable or 0, split.units
         counted = self.counted_trip_products()
         self._assert_free_to_open(driver_user_id)
 
@@ -3458,12 +3622,14 @@ class BottleTrackingService:
             )
 
     def load_screen(self, driver_user_id: int) -> LoadScreen:
-        """What the Load screen shows, in one read: the products the trip counts, and the open's refusal if he may
-        not open one (the same reader `_assert_free_to_open` refuses from, so the screen and the open agree)."""
+        """What the Load screen shows, in one read: the products the trip counts, the returnable line's name
+        (`returnable_line_head`), and the open's refusal if they may not open one (the same reader
+        `_assert_free_to_open` refuses from, so the screen and the open agree)."""
         products = self.counted_trip_products()
+        head = self.returnable_line_head()
         conflict = self._open_trip_conflict(driver_user_id)
         if conflict is None:
-            return LoadScreen(products, None, {}, None, None)
+            return LoadScreen(products, None, {}, None, None, head)
         code, trip = conflict
         refusal_session = db.session.get(
             DriverBottleSession,
@@ -3475,24 +3641,27 @@ class BottleTrackingService:
             populate_existing=True,
         )
         own = refusal_session if code == "BOTTLE_SESSION_ALREADY_OPEN" else None
-        return LoadScreen(products, code, self._open_refusal_details(refusal_session), refusal_session, own)
+        return LoadScreen(products, code, self._open_refusal_details(refusal_session), refusal_session, own, head)
 
     @transactional
     def close_bottle_session(
         self,
         driver_user_id: int,
-        bottles_returned_to_warehouse: int,
+        bottles_returned_to_warehouse: Optional[int] = None,
         *,
         units_returned: Optional[Dict[int, int]] = None,
+        returned_lines: Optional[Dict[int, int]] = None,
         actor_user_id: int = None,
         notes: str = None,
         anchor_at_warehouse: bool = True,
     ) -> DriverBottleSession:
         """Close the driver's active trip session (return to warehouse).
 
-        `units_returned` ({product_id: count}) answers every line on the trip, read after its lock: one left out is
-        BOTTLE_SESSION_RETURN_INCOMPLETE (`details.missing_product_ids`), a product with no line TRIP_UNIT_NOT_COUNTED.
-        Computes and persists both discrepancies (`_recompute_discrepancies`).
+        The returns are written by `_close_returns`, read after the trip's lock, and must answer every line of the
+        trip. The old body: `bottles_returned_to_warehouse`, the one combined count of full bottles and empties, and
+        `units_returned` ({product_id: count}) for each one-way line. The new body: `returned_lines` (its `lines`),
+        which replaces both and is sorted by the trip's own lines there; the returnable line's count lands on the
+        same combined column. Computes and persists every discrepancy (`_recompute_discrepancies`).
         Raises NotFoundError if no open session exists.
 
         The session is read under its row lock (and re-read), so a transfer send and this close serialize either way: a
@@ -3522,14 +3691,13 @@ class BottleTrackingService:
             db.session.flush()
         session = self._get_open_session_or_raise(driver_user_id, lock=True)
 
-        if bottles_returned_to_warehouse < 0:
-            raise ValidationError("bottles_returned_to_warehouse cannot be negative")
-        self._assert_bottle_count_within(
-            "bottles_returned_to_warehouse",
-            bottles_returned_to_warehouse,
-            BOTTLE_RETURN_COLUMN_CEILING,
+        self._close_returns(
+            session,
+            bottles_returned_to_warehouse=bottles_returned_to_warehouse,
+            units_returned=units_returned or {},
+            returned_lines=returned_lines,
+            every_line=True,
         )
-        self._write_line_returns(session, units_returned or {}, every_line=True)
 
         # Release still-undelivered orders instead of blocking the close. Deleting
         # the binding (vs. leaving it on the now-closed session) lets the order re-bind
@@ -3545,7 +3713,6 @@ class BottleTrackingService:
                 released,
             )
 
-        session.bottles_returned_to_warehouse = bottles_returned_to_warehouse
         session.status = DriverBottleSessionStatus.CLOSED
         session.closed_at = self._utc_now()
         session.closed_by_user_id = actor_user_id or driver_user_id
@@ -3566,14 +3733,16 @@ class BottleTrackingService:
         session_id: int,
         actor_user_id: int,
         *,
-        bottles_returned_to_warehouse: int = 0,
+        bottles_returned_to_warehouse: Optional[int] = None,
         units_returned: Optional[Dict[int, int]] = None,
+        returned_lines: Optional[Dict[int, int]] = None,
         reason: str,
     ) -> DriverBottleSession:
         """Admin force-closes an abandoned open session.
 
-        The discrepancy will reflect the full unaccounted load. `units_returned` ({product_id: count}) is read like the
-        driver's close, except that a line left out is 0 returned.
+        The discrepancy will reflect the full unaccounted load. The returns are read like the driver's close
+        (`_close_returns`, `returned_lines` sorted by the trip's own lines there), except that a line left out is 0
+        returned. Without `returned_lines`, a `bottles_returned_to_warehouse` of None is 0 (as before).
         A reason is mandatory for the audit trail.
 
         The session is read under its row lock (and re-read) before its OPEN check, as `close_bottle_session` reads
@@ -3587,19 +3756,18 @@ class BottleTrackingService:
             raise ConflictError(f"Session is already {session.status.value}, cannot force close")
         if not reason or not reason.strip():
             raise ValidationError("A reason is required for force-closing a session")
-        # THE BOUND BELONGS TO THE FIELD, NOT TO THE CALLER. This is the third
-        # writer of `bottles_returned_to_warehouse`; leaving it out would keep
-        # the DataError alive on the admin path after the driver's two were
-        # fixed. (The floor here CLAMPS rather than raises — `max(0, ...)`
-        # below — which is pre-existing and deliberate for an admin cleaning up
-        # an abandoned session; a value the column cannot hold has no such
-        # sensible clamp, so it is refused.)
-        self._assert_bottle_count_within(
-            "bottles_returned_to_warehouse",
-            bottles_returned_to_warehouse,
-            BOTTLE_RETURN_COLUMN_CEILING,
+        # The legacy count's floor CLAMPS rather than raises, which is pre-existing and deliberate for an admin
+        # cleaning up an abandoned session; the ceiling is `_close_returns`'s, as for the driver's close (a value the
+        # column cannot hold has no sensible clamp, so it is refused).
+        if returned_lines is None:
+            bottles_returned_to_warehouse = max(0, bottles_returned_to_warehouse or 0)
+        self._close_returns(
+            session,
+            bottles_returned_to_warehouse=bottles_returned_to_warehouse,
+            units_returned=units_returned or {},
+            returned_lines=returned_lines,
+            every_line=False,
         )
-        self._write_line_returns(session, units_returned or {}, every_line=False)
 
         # Mirror the normal-close release: an abandoned session's still-undelivered
         # orders must not stay bound to this sealed session (see
@@ -3614,7 +3782,6 @@ class BottleTrackingService:
                 released,
             )
 
-        session.bottles_returned_to_warehouse = max(0, bottles_returned_to_warehouse)
         session.status = DriverBottleSessionStatus.FORCE_CLOSED
         session.force_closed = True
         session.force_close_reason = reason.strip()
@@ -3831,6 +3998,163 @@ class BottleTrackingService:
             bottles, {line.product_id: max(0, line.on_board - promised.units.get(line.product_id, 0)) for line in lines}
         )
 
+    # The generic name of the returnable line when several products are returnable, or none (seeded backend copy).
+    RETURNABLE_LINE_NAME_KEY = "bottle.trip.returnable_line_name"
+    # What that name reads before its row is seeded (the deploy runs the backend before the seeds): the seeded en,
+    # never the raw key on a driver's screen.
+    RETURNABLE_LINE_NAME_FALLBACK = "Water in returnable bottles"
+
+    @staticmethod
+    def returnable_line_head() -> ReturnableLineHead:
+        """THE name of a trip's returnable line, read by every payload, refusal, push and Slack line.
+
+        The returnable products (`Product.returnable_bottle_clause()`, active or not, so deactivating a product for
+        sale does not rename what drivers carry): exactly one names the line with its own id and name. Several share
+        the trip's bottle columns, so the line takes the lowest active id (else the lowest id) and the generic seeded
+        name; none gives no id and the generic name. Names are the uz `Product.name`, as payloads carry them. The
+        generic name reads `RETURNABLE_LINE_NAME_FALLBACK` while no row of its key is seeded.
+
+        The line counts returnable bottles, the bottle columns' unit, with no per-unit conversion: with
+        `returnable_bottles_per_unit = 1` that is the product count.
+        """
+        products = Product.query.filter(Product.returnable_bottle_clause()).order_by(Product.id).all()
+        if len(products) == 1:
+            return ReturnableLineHead(products[0].id, products[0].name)
+        key = BottleTrackingService.RETURNABLE_LINE_NAME_KEY
+        generic = get_translation(key, language="uz")
+        if generic == key:
+            generic = BottleTrackingService.RETURNABLE_LINE_NAME_FALLBACK
+        if not products:
+            return ReturnableLineHead(None, generic)
+        active = [product for product in products if product.is_active]
+        return ReturnableLineHead((active or products)[0].id, generic)
+
+    @staticmethod
+    def _line_slots(unit_product_ids: Iterable[int]) -> LineSlots:
+        """THE sorting rule of a new-shape body's `lines` onto the lines of a trip or a transfer, given the product
+        ids of the owning row's own unit rows (`driver_bottle_session_units` of a trip, `driver_bottle_transfer_units`
+        of a transfer). Its caller reads those rows under the owning row's lock (lock audit F1), so the row's own
+        records decide, never a product setting that changed since (a product may turn returnable while no trip is
+        open, and a later count or resolve still lands it on a unit row).
+
+          - A product with a unit row there is that unit line, whatever the product is today.
+          - The full line stores no product (the bottle columns), and payloads name it by the returnable line
+            (`returnable_line_head`, one of the returnable products). So any product returnable now
+            (`Product.returnable_bottle_clause()`, the head included) with no unit row there is the full line; with
+            several returnable products, either id maps to it.
+          - Anything else is no line of the row: each caller keeps its own rule for it (0 tolerated or refused).
+        A trip being opened has no rows yet, so today's returnability alone decides (the open reads it under the
+        trips-table lock a returnability save conflicts with).
+        Known limit: a product made non-returnable between a reader's read and the write, while the full line is
+        named by it, is no longer recognised as the full line; the old body still answers it.
+        """
+        units = frozenset(unit_product_ids)
+        returnable = {
+            product_id for (product_id,) in db.session.query(Product.id).filter(Product.returnable_bottle_clause())
+        }
+        return LineSlots(full=frozenset(returnable - units), units=units)
+
+    @classmethod
+    def _split_lines(cls, lines: Dict[int, int], unit_product_ids: Iterable[int] = ()) -> TripLineSplit:
+        """A body's `lines` ({product_id: quantity}) as the service's arguments, sorted by `_line_slots` over the
+        owning row's unit product ids (a trip's or a transfer's, read under its lock by the caller; none for an open).
+
+        The line naming the full line goes to `returnable` (the bottle columns); two such lines in one body would book
+        the same columns twice (TRIP_LINE_DUPLICATE, `details.product_ids`). Every other line goes to `units`
+        untouched: the caller's own checks refuse a product the trip or transfer does not have.
+        """
+        if not lines:
+            return TripLineSplit(None, {})
+        slots = cls._line_slots(unit_product_ids)
+        full_ids = sorted(product_id for product_id in lines if product_id in slots.full)
+        if len(full_ids) > 1:
+            raise ValidationError(
+                f"Products {full_ids} all name the full bottles' line; send one line for them",
+                details={"product_ids": full_ids},
+                error_code="TRIP_LINE_DUPLICATE",
+            )
+        returnable = lines[full_ids[0]] if full_ids else None
+        units = {product_id: quantity for product_id, quantity in lines.items() if product_id not in full_ids}
+        return TripLineSplit(returnable, units)
+
+    def trip_lines(
+        self,
+        session: DriverBottleSession,
+        *,
+        free: Optional[TripFree] = None,
+        head: Optional[ReturnableLineHead] = None,
+    ) -> TripLines:
+        """THE decider of a trip's lines (spec 2026-11-25 §6.2): the serializer draws it and the close checks it.
+
+        One presence rule for every part (`models.bottle.says_something`: a figure is not 0). The returnable line
+        comes first, from the bottle columns, when the trip carries it (`DriverBottleSession.carries_returnable_line`:
+        a full or empties tally, or the close's combined return or discrepancy, is not 0), carrying the trip's
+        `empties` (`TripLineEmpties`): the empties belong to the returnable product (spec §16.1 R2); then one line per
+        one-way unit row the trip carries (`DriverBottleSessionUnit.carried`), by product id, with no `empties`;
+        `legacy_units` keeps every row for the old `units` key. Once the trip is no longer open, the returnable line's
+        `returned` and `discrepancy` are the close's one combined count of full bottles and empties and its one
+        discrepancy. Each line's `asked_at_close` is the model's one rule (something came in:
+        `DriverBottleSession.returnable_asked_at_close`, `DriverBottleSessionUnit.asked_at_close`); the close checks
+        the published flag (`_close_returns`).
+
+        `free` (read through `free_on_trip` when not given) and `head` (read through `returnable_line_head` when not
+        given and the returnable line is there) let a caller that already holds them, or serializes a list, read
+        them once. It reads `session.unit_lines` as loaded: a caller under a trip lock expires them first.
+        """
+        if free is None:
+            free = self.free_on_trip(session)
+        closed = session.status != DriverBottleSessionStatus.OPEN
+        lines: List[TripLine] = []
+        if session.carries_returnable_line:
+            if head is None:
+                head = self.returnable_line_head()
+            lines.append(
+                TripLine(
+                    product_id=head.product_id,
+                    product_name=head.product_name,
+                    returnable=True,
+                    loaded=session.bottles_loaded or 0,
+                    delivered=session.bottles_delivered or 0,
+                    transferred_in=session.bottles_transferred_in or 0,
+                    transferred_out=session.bottles_transferred_out or 0,
+                    on_board=session.full_bottles_on_board,
+                    transferable=session.transferable_full,
+                    free=free.bottles,
+                    asked_at_close=session.returnable_asked_at_close,
+                    empties=TripLineEmpties(
+                        collected=session.bottles_collected_from_customers or 0,
+                        transferred_in=session.empties_transferred_in or 0,
+                        transferred_out=session.empties_transferred_out or 0,
+                        on_board=session.empties_on_board,
+                        transferable=session.transferable_empties,
+                    ),
+                    returned=session.bottles_returned_to_warehouse if closed else None,
+                    discrepancy=session.discrepancy if closed else None,
+                )
+            )
+        unit_rows = list(session.unit_lines or [])
+        legacy_units = [
+            TripLine(
+                product_id=line.product_id,
+                product_name=line.product.name if line.product else None,
+                returnable=False,
+                loaded=line.loaded,
+                delivered=line.delivered,
+                transferred_in=line.transferred_in,
+                transferred_out=line.transferred_out,
+                on_board=line.on_board,
+                transferable=line.transferable,
+                free=free.units.get(line.product_id, 0),
+                asked_at_close=line.asked_at_close,
+                empties=None,
+                returned=line.returned,
+                discrepancy=line.discrepancy,
+            )
+            for line in unit_rows
+        ]
+        lines.extend(line for line, row in zip(legacy_units, unit_rows) if row.carried)
+        return TripLines(lines, legacy_units)
+
     def free_full_bottles_for_session(
         self, session: DriverBottleSession, *, exclude_delivery_id: Optional[int] = None
     ) -> int:
@@ -3897,13 +4221,50 @@ class BottleTrackingService:
         before the driver picks one.
         """
         self._assert_free_to_join(int(excluding_driver_id))
-        return (
-            DriverBottleSession.query.filter(
-                DriverBottleSession.status == DriverBottleSessionStatus.OPEN,
-                DriverBottleSession.driver_user_id != excluding_driver_id,
-            )
-            .order_by(DriverBottleSession.started_at.desc())
-            .all()
+        return self.joinable_sessions_query(excluding_driver_id).all()
+
+    @staticmethod
+    def joinable_sessions_query(excluding_driver_id: int) -> Query:
+        """THE query of the trips a driver may ask to join: the OPEN trips of other drivers, newest first."""
+        return DriverBottleSession.query.filter(
+            DriverBottleSession.status == DriverBottleSessionStatus.OPEN,
+            DriverBottleSession.driver_user_id != excluding_driver_id,
+        ).order_by(DriverBottleSession.started_at.desc())
+
+    def any_joinable_for(self, driver_id: int) -> bool:
+        """Whether any trip is open for this driver to join (`joinable_sessions_query`). Read-only, no lock."""
+        return self.joinable_sessions_query(driver_id).first() is not None
+
+    def session_required_details(self, driver_id: Optional[int]) -> Dict[str, bool]:
+        """The `details` of every `BOTTLE_SESSION_REQUIRED` refusal (B-18): `joinable` says whether the refused driver
+        has a trip he could join (`any_joinable_for`), so the staff bot's remedy row offers Join only then. A stop with
+        no driver has nobody to join a trip: False. Read-only, no lock."""
+        return {"joinable": driver_id is not None and self.any_joinable_for(int(driver_id))}
+
+    def trip_menu(self, driver_id: int) -> TripMenu:
+        """THE decider of the driver's trip buttons (`TripMenu`), for `GET /staff/driver/hub`.
+
+        `role` comes from `_open_trip_conflict`, the reader the open, the Load screen and the join refuse from, so
+        `actions.load` is exactly "the Load screen has no refusal". Read-only, no lock.
+        """
+        driver_id = int(driver_id)
+        conflict = self._open_trip_conflict(driver_id)
+        role, session = ("none", None) if conflict is None else (_TRIP_ROLE_BY_CONFLICT[conflict[0]], conflict[1])
+        is_owner = role == "owner"
+        actions = TripActions(
+            load=role == "none",
+            close=is_owner,
+            hand_over=is_owner and session.transferable_any,
+            invite=is_owner,
+            join=role == "none" and self.any_joinable_for(driver_id),
+            leave=role == "co_driver",
+        )
+        return TripMenu(
+            role=role,
+            session=session,
+            owner_name=session.driver.full_name if role == "co_driver" else None,
+            actions=actions,
+            incoming_pending=len(self.get_pending_transfers_for_driver(driver_id)),
         )
 
     def _assert_free_to_join(self, driver_id: int) -> None:
@@ -4396,11 +4757,18 @@ class BottleTrackingService:
         return True
 
     def trip_shortfall(
-        self, session: DriverBottleSession, trip_units: TripUnits, *, exclude_delivery_id: Optional[int] = None
+        self,
+        session: DriverBottleSession,
+        trip_units: TripUnits,
+        *,
+        exclude_delivery_id: Optional[int] = None,
+        free: Optional[TripFree] = None,
     ) -> List[Shortfall]:
         """The lines of `trip_units` the crew's free figures cannot cover: the 18.9 L bottles first, then each unit
-        product by id. Empty when everything is covered. One read of `free_on_trip`."""
-        free = self.free_on_trip(session, exclude_delivery_id=exclude_delivery_id)
+        product by id. Empty when everything is covered. One read of `free_on_trip`, or none when the caller has
+        already read the figures (`free`, from `DriverTripState`)."""
+        if free is None:
+            free = self.free_on_trip(session, exclude_delivery_id=exclude_delivery_id)
         short: List[Shortfall] = []
         required = int(trip_units.bottles)
         if required > free.bottles:
@@ -4423,12 +4791,19 @@ class BottleTrackingService:
         promised.
         """
         shortfalls = self.trip_shortfall(session, trip_units, exclude_delivery_id=exclude_delivery_id)
+        self._refuse_shortfall(session, shortfalls)
+
+    def _refuse_shortfall(self, session: DriverBottleSession, shortfalls: List[Shortfall]) -> None:
+        """Raise `BOTTLE_SESSION_CAPACITY_EXCEEDED` from the first of `shortfalls` (`trip_shortfall`); none: return."""
         if not shortfalls:
             return
         first = shortfalls[0]
         details = {"available": first.available, "required": first.required, "shortfall": first.shortfall}
         if first.product_id is None:
-            what = "full bottle(s)"
+            # The returnable line: named by the line's head, as every payload names it.
+            head = self.returnable_line_head()
+            what = f"{head.product_name} bottle(s)"
+            details = {"product_id": head.product_id, "product_name": head.product_name, **details}
         else:
             what = f"{first.product_name} unit(s)"
             details = {"product_id": first.product_id, "product_name": first.product_name, **details}
@@ -4521,6 +4896,69 @@ class BottleTrackingService:
                 .all()
             )
 
+    def progress_block(
+        self,
+        delivery: "Delivery",
+        to_status: DeliveryStatus,
+        *,
+        enforce_capacity: bool = True,
+        state: Optional[DriverTripState] = None,
+    ) -> Optional[str]:
+        """The refusal `assert_driver_can_progress_delivery` would raise for this move, without raising: published on
+        the driver's active row (`progress_block_code`, B-21) for the step the stop draws next.
+
+        `BOTTLE_SESSION_REQUIRED` under strict enforcement when the stop has no driver or the driver no trip;
+        `BOTTLE_SESSION_CAPACITY_EXCEEDED` when the move counts bottles (`_progress_counts_bottles`) and the crew's free
+        figures, not counting this stop, are short; otherwise None (the legacy mode only logs). Read-only, no lock: the
+        guard asks the same question again under its locks (`_progress_refusal`).
+
+        `state` carries the driver's trip and free figures across the rows of one request (`DriverTripState`); it is
+        used only for the stop's own driver, and one is made when it is not given.
+        """
+        order = getattr(delivery, "order", None)
+        if not order:
+            return None
+        trip_units = self.trip_units_for_order(order)
+        if not trip_units.any:
+            return None
+        if delivery.delivery_person_id is None:
+            return "BOTTLE_SESSION_REQUIRED" if self._strict_enforcement_enabled() else None
+        if state is None or state.driver_user_id != delivery.delivery_person_id:
+            state = DriverTripState(delivery.delivery_person_id)
+        code, _ = self._progress_refusal(
+            delivery, to_status, trip_units, state.session, enforce_capacity=enforce_capacity, state=state
+        )
+        return code
+
+    def _progress_refusal(
+        self,
+        delivery: "Delivery",
+        to_status: DeliveryStatus,
+        trip_units: TripUnits,
+        effective: Optional[DriverBottleSession],
+        *,
+        enforce_capacity: bool,
+        state: Optional[DriverTripState] = None,
+    ) -> Tuple[Optional[str], List[Shortfall]]:
+        """THE decision of a driver's progress for an order with trip units, given their effective trip: the refusal
+        code (or None) and, for a capacity refusal, the lines short. Shared by `progress_block` and the guard.
+
+        `state` (`progress_block` only) supplies the free figures already read for this request: exact here, because
+        a counted move starts outside the stops on their way (`DriverTripState`). The guard passes none and reads
+        them fresh, under its locks, without this stop."""
+        if effective is None:
+            return ("BOTTLE_SESSION_REQUIRED" if self._strict_enforcement_enabled() else None), []
+        if enforce_capacity and self._progress_counts_bottles(delivery.status, to_status):
+            shortfalls = self.trip_shortfall(
+                effective,
+                trip_units,
+                exclude_delivery_id=delivery.id,
+                free=state.free if state is not None else None,
+            )
+            if shortfalls:
+                return "BOTTLE_SESSION_CAPACITY_EXCEEDED", shortfalls
+        return None, []
+
     def assert_driver_can_progress_delivery(
         self,
         delivery: "Delivery",
@@ -4577,7 +5015,9 @@ class BottleTrackingService:
 
         def _violation(message: str, error_code: str) -> None:
             if strict:
-                raise ValidationError(message, error_code=error_code)
+                raise ValidationError(
+                    message, details=self.session_required_details(delivery.delivery_person_id), error_code=error_code
+                )
             logger.warning(
                 "[BOTTLE] (legacy) %s order=%s delivery=%s code=%s",
                 message,
@@ -4597,11 +5037,15 @@ class BottleTrackingService:
         bound = DriverBottleSession.query.get(binding.session_id) if binding else None
         effective = self.get_effective_session(delivery.delivery_person_id)
 
-        if effective is not None:
-            if to_status in DELIVERY_BOTTLES_PROMISED_STATES:
-                self._lock_crew_delivery_persons(effective)
-            if enforce_capacity and self._progress_counts_bottles(delivery.status, to_status):
-                self.assert_order_within_session_capacity(effective, trip_units, exclude_delivery_id=delivery.id)
+        if effective is not None and to_status in DELIVERY_BOTTLES_PROMISED_STATES:
+            self._lock_crew_delivery_persons(effective)
+        # The decision `progress_block` publishes, taken again here under the crew's locks. A capacity refusal is
+        # raised now; BOTTLE_SESSION_REQUIRED (no trip, strict) is raised below with its binding-specific message.
+        code, shortfalls = self._progress_refusal(
+            delivery, to_status, trip_units, effective, enforce_capacity=enforce_capacity
+        )
+        if code == "BOTTLE_SESSION_CAPACITY_EXCEEDED":
+            self._refuse_shortfall(effective, shortfalls)
 
         # Happy path: the order is already on the driver's current open session.
         if (
@@ -4845,6 +5289,7 @@ class BottleTrackingService:
         full_quantity: int = 0,
         empty_quantity: int = 0,
         units: Optional[Dict[int, int]] = None,
+        sent_lines: Optional[Dict[int, int]] = None,
         send_all: bool = False,
         notes: str = None,
     ) -> DriverBottleTransfer:
@@ -4861,6 +5306,7 @@ class BottleTrackingService:
             full_quantity=full_quantity,
             empty_quantity=empty_quantity,
             units=units,
+            sent_lines=sent_lines,
             send_all=send_all,
             notes=notes,
         )
@@ -4876,6 +5322,7 @@ class BottleTrackingService:
         full_quantity: int = 0,
         empty_quantity: int = 0,
         units: Optional[Dict[int, int]] = None,
+        sent_lines: Optional[Dict[int, int]] = None,
         send_all: bool = False,
         notes: str = None,
     ) -> DriverBottleTransfer:
@@ -4883,12 +5330,16 @@ class BottleTrackingService:
         2026-11-18 §6.7).
 
         `units` is `{product_id: quantity}`, each a line on the sender's trip (TRIP_UNIT_NOT_COUNTED otherwise); a
-        line left out sends none. `send_all` sends everything on the truck as read under the lock: the full bottles
-        promised to his own On-the-way stops included (T3), and every line's transferable. Otherwise each number is
-        capped by its own line (T2): BOTTLE_TRANSFER_EXCEEDS_INVENTORY names the `kind` that is too high (`full`,
-        `empty`, or `product` with its `product_id` and `product_name`). A total of 0 over every line is
+        line left out sends none. `sent_lines` (the new body's `lines`) replaces `full_quantity` and `units`: it is
+        sorted after the sender's trip lock by that trip's own unit rows (`_split_lines`), so a product with a unit
+        row on the trip is that line whatever it is today, and any other returnable product is the full bottles.
+        `send_all` sends everything on the truck as read under the lock: the full bottles promised to their own
+        On-the-way stops included (T3), and every line's transferable. Otherwise each number is
+        capped by its own line (T2): BOTTLE_TRANSFER_EXCEEDS_INVENTORY names the `kind` that is too high (`full` with
+        the returnable line's `product_id` and `product_name`, `empty`, or `product` with its `product_id` and
+        `product_name`). A total of 0 over every line is
         BOTTLE_TRANSFER_NOTHING_TO_SEND. Every line leaves the sender's trip at once (pessimistic), each into its own
-        counter; the receiver's are credited when he counts them. The transfer keeps one unit line for every line on
+        counter; the receiver's are credited when they count them. The transfer keeps one unit line for every line on
         the sender's trip, declared 0 when nothing of it was sent, so the receiver answers exactly those.
 
         The sender's session row is locked (and re-read) first, and its lines are read after that lock, so two sends,
@@ -4899,9 +5350,15 @@ class BottleTrackingService:
         sender_driver_id = int(sender_driver_id)
         receiver_driver_id = int(receiver_driver_id)
         units = dict(units or {})
+        if sent_lines is not None and (full_quantity or units or send_all):
+            raise ValueError("A send takes sent_lines, or full_quantity and units, or send_all, never two")
         if sender_driver_id == receiver_driver_id:
             raise ValidationError("Sender and receiver cannot be the same driver")
-        if full_quantity < 0 or empty_quantity < 0 or any(quantity < 0 for quantity in units.values()):
+        if (
+            full_quantity < 0
+            or empty_quantity < 0
+            or any(quantity < 0 for quantity in (*units.values(), *(sent_lines or {}).values()))
+        ):
             raise ValidationError("Transfer quantities cannot be negative")
 
         sender_session = self._get_open_session_or_raise(sender_driver_id, lock=True)
@@ -4913,6 +5370,9 @@ class BottleTrackingService:
             )
         db.session.expire(sender_session, ["unit_lines"])
         lines = {line.product_id: line for line in sender_session.unit_lines}
+        if sent_lines is not None:
+            split = self._split_lines(sent_lines, lines)
+            full_quantity, units = split.returnable or 0, split.units
 
         if send_all:
             full_quantity, empty_quantity = sender_session.transferable_full, sender_session.transferable_empties
@@ -4934,10 +5394,19 @@ class BottleTrackingService:
             ("empty", empty_quantity, sender_session.transferable_empties),
         ):
             if requested > available:
+                details = {"kind": kind, "requested": int(requested), "available": int(available)}
+                if kind == "full":
+                    head = self.returnable_line_head()
+                    details = {
+                        "kind": kind,
+                        "product_id": head.product_id,
+                        "product_name": head.product_name,
+                        **details,
+                    }
                 raise ValidationError(
                     f"Cannot transfer {requested} {kind} bottle(s); the sender has {available} on the truck.",
                     error_code="BOTTLE_TRANSFER_EXCEEDS_INVENTORY",
-                    details={"kind": kind, "requested": int(requested), "available": int(available)},
+                    details=details,
                 )
         for product_id, requested in sorted(units.items()):
             line = lines[product_id]
@@ -5053,28 +5522,138 @@ class BottleTrackingService:
             raise RuntimeError(f"Transfer {transfer.id}: sender trip {sender_session.id} has no line {product_id}")
         return line
 
+    def _close_returns(
+        self,
+        session: DriverBottleSession,
+        *,
+        bottles_returned_to_warehouse: Optional[int],
+        units_returned: Dict[int, int],
+        returned_lines: Optional[Dict[int, int]],
+        every_line: bool,
+    ) -> None:
+        """THE writer of a close's returns (driver's close, force-close, auto-close), called after the trip's lock;
+        the caller then recomputes the discrepancies (`_recompute_discrepancies`). Every close writes the same
+        columns, whichever body it came in: the returnable line's one combined count of full bottles and empties on
+        `bottles_returned_to_warehouse` (spec 2026-11-25 §16.1 R1), and each unit line's `returned`.
+
+        The old body (`returned_lines` None): `bottles_returned_to_warehouse` and `units_returned` ({product_id:
+        count}), written as before (`_write_line_returns`).
+
+        The new body, `returned_lines` ({product_id: count}), is sorted here, after the lock, by the trip's own unit
+        rows (`_split_lines`): a product with a unit row on this trip is that line whatever it is today, any other
+        returnable product is the returnable line. It answers the trip's own lines (`trip_lines`), read once, by each
+        line's published `asked_at_close` (spec 2026-11-25 §16.3, R4, B-27: something came in on it), the same on the
+        driver's close and the office's force-close:
+          - `every_line` (the driver's close): every asked line that has a product id must be answered, else
+            BOTTLE_SESSION_RETURN_INCOMPLETE (`details.missing_product_ids`, the returnable line's id first). A
+            returnable line with no product id (no product is returnable any more, yet the trip carries bottle
+            tallies) cannot be answered, so it is not asked: 0 is written and its discrepancy shows the loss. The
+            office force-close takes an asked line left out as 0.
+          - A line shown but not asked (it only went out) is written 0 returned: left out or sent at 0 it is accepted,
+            above 0 it is refused (TRIP_LINE_NOT_ASKED, `details.product_id`).
+          - A number for something the trip does not have is refused unless it is 0 (B11): full bottles without the
+            returnable line (TRIP_UNIT_NOT_COUNTED, `details.product_id` the returnable line's id), a product with no
+            published line, its row at 0 that the trip never carried included (TRIP_UNIT_NOT_COUNTED).
+        The old body keeps its HEAD acceptance: it is not checked against `asked_at_close`.
+        Every number is bounded by `BOTTLE_RETURN_COLUMN_CEILING`.
+        """
+        if returned_lines is not None and (bottles_returned_to_warehouse is not None or units_returned):
+            raise ValueError(
+                "A close takes returned_lines, or bottles_returned_to_warehouse and units_returned, never both"
+            )
+        if returned_lines is None:
+            if bottles_returned_to_warehouse is None:
+                raise ValueError("A close takes returned_lines, or bottles_returned_to_warehouse")
+            if bottles_returned_to_warehouse < 0:
+                raise ValidationError("bottles_returned_to_warehouse cannot be negative")
+            # THE BOUND BELONGS TO THE FIELD, NOT TO THE CALLER: every close writes this column through here.
+            self._assert_bottle_count_within(
+                "bottles_returned_to_warehouse", bottles_returned_to_warehouse, BOTTLE_RETURN_COLUMN_CEILING
+            )
+            self._write_line_returns(session, units_returned, every_line=every_line)
+            session.bottles_returned_to_warehouse = bottles_returned_to_warehouse
+            return
+
+        db.session.expire(session, ["unit_lines"])
+        returned, units = self._split_lines(returned_lines, [line.product_id for line in session.unit_lines])
+        trip = self.trip_lines(session)
+        returnable_line = next((line for line in trip.lines if line.returnable), None)
+        unit_lines = {line.product_id: line for line in trip.lines if not line.returnable}
+        if every_line:
+            missing = [
+                line.product_id
+                for line in trip.lines
+                if line.product_id is not None
+                and line.asked_at_close
+                and (returned is None if line.returnable else line.product_id not in units)
+            ]
+            if missing:
+                raise self._return_incomplete(missing)
+        if returned:
+            if returnable_line is None:
+                self._refuse_not_counted(self.returnable_line_head().product_id)
+            self._refuse_unless_asked(returnable_line)
+        for product_id, quantity in units.items():
+            if quantity:
+                if product_id not in unit_lines:
+                    self._refuse_not_counted(product_id)
+                self._refuse_unless_asked(unit_lines[product_id])
+        for field, value in (
+            ("bottles_returned_to_warehouse", returned or 0),
+            *((f"units_returned[{product_id}]", quantity) for product_id, quantity in units.items()),
+        ):
+            if value < 0:
+                raise ValidationError(f"{field} cannot be negative")
+            self._assert_bottle_count_within(field, value, BOTTLE_RETURN_COLUMN_CEILING)
+
+        session.bottles_returned_to_warehouse = returned or 0
+        for line in session.unit_lines:
+            line.returned = units.get(line.product_id, 0)
+
+    @staticmethod
+    def _refuse_not_counted(product_id: Optional[int]) -> NoReturn:
+        """TRIP_UNIT_NOT_COUNTED: a close typed a number for a line the trip does not have (`_close_returns`)."""
+        raise ValidationError(
+            f"Product {product_id} is not counted on this trip",
+            details={"product_id": product_id},
+            error_code="TRIP_UNIT_NOT_COUNTED",
+        )
+
+    @staticmethod
+    def _refuse_unless_asked(line: TripLine) -> None:
+        """TRIP_LINE_NOT_ASKED: a close typed a number above 0 for a line the trip shows but does not ask (its
+        published `asked_at_close`, `_close_returns`)."""
+        if not line.asked_at_close:
+            raise ValidationError(
+                f"Product {line.product_id} was not loaded or received on this trip",
+                details={"product_id": line.product_id},
+                error_code="TRIP_LINE_NOT_ASKED",
+            )
+
+    @staticmethod
+    def _return_incomplete(missing_product_ids: List[int]) -> ValidationError:
+        """BOTTLE_SESSION_RETURN_INCOMPLETE: the driver's close left out these lines."""
+        return ValidationError(
+            "Type the return for every line on the trip",
+            details={"missing_product_ids": missing_product_ids},
+            error_code="BOTTLE_SESSION_RETURN_INCOMPLETE",
+        )
+
     def _write_line_returns(
         self, session: DriverBottleSession, units_returned: Dict[int, int], *, every_line: bool
     ) -> None:
-        """Write each of the trip's lines' `returned` from `units_returned` ({product_id: count}), the lines read after
-        the trip's lock. `every_line`: the driver's close must answer each line (BOTTLE_SESSION_RETURN_INCOMPLETE); the
-        office force-close takes one left out as 0. A product with no line on the trip is TRIP_UNIT_NOT_COUNTED."""
+        """The old body's unit-line returns (`_close_returns`): each of the trip's lines' `returned` from
+        `units_returned` ({product_id: count}), the lines read after the trip's lock. `every_line`: the driver's close
+        must answer each line (BOTTLE_SESSION_RETURN_INCOMPLETE); the office force-close takes one left out as 0. A
+        product with no line on the trip is TRIP_UNIT_NOT_COUNTED."""
         db.session.expire(session, ["unit_lines"])
         lines = {line.product_id: line for line in session.unit_lines}
         missing = [product_id for product_id in lines if product_id not in units_returned]
         if every_line and missing:
-            raise ValidationError(
-                "Type the return for every line on the trip",
-                details={"missing_product_ids": missing},
-                error_code="BOTTLE_SESSION_RETURN_INCOMPLETE",
-            )
+            raise self._return_incomplete(missing)
         for product_id, quantity in units_returned.items():
             if product_id not in lines:
-                raise ValidationError(
-                    f"Product {product_id} is not counted on this trip",
-                    details={"product_id": product_id},
-                    error_code="TRIP_UNIT_NOT_COUNTED",
-                )
+                self._refuse_not_counted(product_id)
             if quantity < 0:
                 raise ValidationError(f"units_returned[{product_id}] cannot be negative")
             self._assert_bottle_count_within(f"units_returned[{product_id}]", quantity, BOTTLE_RETURN_COLUMN_CEILING)
@@ -5098,6 +5677,73 @@ class BottleTrackingService:
         a reject takes no DeliveryPerson row; every transfer path locks its trip rows after it."""
         return db.session.get(DriverBottleTransfer, transfer_id, with_for_update=True, populate_existing=True)
 
+    @staticmethod
+    def transfer_line_asked(declared: int, confirmed: Optional[int]) -> bool:
+        """THE rule for which lines of a transfer the receiver counts (spec 2026-11-25 §6.4): a line the sender sent
+        some of, or one the receiver already counted some of. The transfer payload publishes it as each line's
+        `asked` (`transfer_lines`); nothing else re-derives it."""
+        return declared > 0 or (confirmed or 0) > 0
+
+    def _asked_counts(
+        self,
+        transfer: DriverBottleTransfer,
+        *,
+        lines: Dict[int, int],
+        empty: Optional[int],
+    ) -> Tuple[int, int, Dict[int, int]]:
+        """A new-shape count or resolve (spec 2026-11-25 §6.4, owner Q2: asked lines only) as every line of the
+        transfer: (full, empty, {product_id: count} for each unit line), a line that is not asked left out read as 0.
+
+        `lines` ({product_id: count}, the body's `lines` / `resolved_lines`) are sorted onto the transfer's lines by
+        `_split_lines` over the transfer's own unit rows: two lines naming its full line in one body would book the same
+        columns twice (TRIP_LINE_DUPLICATE, `details.product_ids`). The lines and which are asked are the transfer's own
+        (`transfer_line_asked` over each line's declared and counted figures, the rule its payload publishes as
+        `asked`), in the payload's order: full, empties, then each unit line. An asked line left out (no line for the
+        full, `empty` None, a unit line's product missing) or a unit the transfer does not carry counted above 0 (a 0
+        for one is dropped) is BOTTLE_TRANSFER_COUNT_INCOMPLETE (`details.missing_product_ids`, the full line by its
+        returnable line's id, `details.extra_product_ids`, `details.missing_empties`). A line not asked counted above 0
+        is TRANSFER_LINE_NOT_ASKED (`details.kind`, `details.product_id`): the read side never offered it.
+        """
+        full, units = self._split_lines(lines, [line.product_id for line in transfer.unit_lines])
+
+        asked = self.transfer_line_asked
+        full_asked = asked(transfer.declared_quantity, transfer.confirmed_quantity)
+        empty_asked = asked(transfer.declared_empty_quantity or 0, transfer.confirmed_empty_quantity)
+        units_asked = {line.product_id: asked(line.declared, line.confirmed) for line in transfer.unit_lines}
+
+        missing = [product_id for product_id, is_asked in units_asked.items() if is_asked and product_id not in units]
+        if full_asked and full is None:
+            missing.insert(0, self.returnable_line_head().product_id)
+        missing_empties = empty_asked and empty is None
+        # A 0 for a product the transfer does not carry says nothing, as a close's 0 for a product the trip lacks
+        # (pre-flight row 20 / B11): tolerated and dropped; above 0 it is refused.
+        extra = sorted(product_id for product_id, count in units.items() if product_id not in units_asked and count)
+        if missing or extra or missing_empties:
+            raise ValidationError(
+                "Count every line that was sent, and only the transfer's lines",
+                details={
+                    "missing_product_ids": missing,
+                    "extra_product_ids": extra,
+                    "missing_empties": missing_empties,
+                },
+                error_code="BOTTLE_TRANSFER_COUNT_INCOMPLETE",
+            )
+
+        for kind, product_id, is_asked, count in (
+            ("full", None, full_asked, full),
+            ("empty", None, empty_asked, empty),
+            *(("product", product_id, is_asked, units.get(product_id)) for product_id, is_asked in units_asked.items()),
+        ):
+            if count and not is_asked:
+                if kind == "full":
+                    product_id = self.returnable_line_head().product_id
+                raise ValidationError(
+                    f"The {kind} line was not sent; count it 0 or leave it out",
+                    details={"kind": kind, "product_id": product_id},
+                    error_code="TRANSFER_LINE_NOT_ASKED",
+                )
+        return full or 0, empty or 0, {product_id: units.get(product_id, 0) for product_id in units_asked}
+
     def confirm_bottle_transfer(
         self,
         transfer_id: int,
@@ -5108,8 +5754,10 @@ class BottleTrackingService:
         confirmed_units: Optional[Dict[int, int]] = None,
         confirm_as_declared: bool = False,
         notes: str = None,
+        confirmed_lines: Optional[Dict[int, int]] = None,
     ) -> TransferCountOutcome:
-        """Record the receiver's count (`_record_transfer_count`), then act on it once it has committed.
+        """Record the receiver's count (`_record_transfer_count`, which says what `confirmed_lines` changes), then act
+        on it once it has committed.
 
         A refused count commits nothing and does nothing after. Each step after the commit is best-effort
         (`_after_commit_step`), because the count stands whatever they do: a failed step is logged and the session
@@ -5121,7 +5769,8 @@ class BottleTrackingService:
           - Full bottles credited to the receiver (either outcome): the pool is offered to auto-assign again (§4.2).
         Returns the transfer, read again with both drivers, and whether Slack took the dispute alert. That last
         read is a step too: if it fails, the transfer as read right after the commit stands in for it, so the receiver
-        still gets the count he made.
+        still gets the count he made, its full line named by the returnable line read right after the commit
+        (`line_head`).
         """
         self._record_transfer_count(
             transfer_id,
@@ -5131,12 +5780,14 @@ class BottleTrackingService:
             confirmed_units=confirmed_units,
             confirm_as_declared=confirm_as_declared,
             notes=notes,
+            confirmed_lines=confirmed_lines,
         )
+        line_head = self._after_commit_step(transfer_id, "line head", self.returnable_line_head)
         as_committed, admins_alerted = self._after_transfer_counted(transfer_id)
         transfer = self._after_commit_step(
             transfer_id, "final read", lambda: self._committed_transfer(transfer_id), as_committed
         )
-        return TransferCountOutcome(transfer, admins_alerted)
+        return TransferCountOutcome(transfer, admins_alerted, line_head)
 
     @staticmethod
     def _committed_transfer(transfer_id: int) -> DriverBottleTransfer:
@@ -5200,6 +5851,7 @@ class BottleTrackingService:
         if counted is None:
             return None, False
         confirmed, credited_full = counted.status == DriverBottleTransferStatus.CONFIRMED, counted.confirmed_quantity
+        credited_units = {line.product_id: line.confirmed or 0 for line in counted.unit_lines}
         admins_alerted = False
         if confirmed:
             auto_closed = step(
@@ -5224,16 +5876,17 @@ class BottleTrackingService:
                     self._committed_transfer(transfer_id), auto_closed=False, admins_alerted=admins_alerted
                 ),
             )
-        if self._gains_capacity(credited_full or 0):
+        if self._gains_capacity(credited_full or 0, credited_units):
             step("pool re-offer", self._reoffer_pool_after_capacity_gain)
         return counted, admins_alerted
 
     @staticmethod
-    def _gains_capacity(full_bottles: int) -> bool:
-        """THE one answer to "did this write give a crew full bottles worth re-offering the pool" after a transfer's
-        count or reject: only full bottles do (spec 2026-11-18 §6.7); empties or one-way units alone re-offer nothing,
-        and those orders wait for the stale sweep."""
-        return full_bottles > 0
+    def _gains_capacity(full_bottles: int, units: Optional[Dict[int, int]] = None) -> bool:
+        """THE one answer to "did this write give a crew full water worth re-offering the pool" after a transfer's
+        count, reject or resolve: full water of any trip product does (the returnable bottles in `full_bottles`, each
+        other product's count in `units`, {product_id: count}); empties alone re-offer nothing, and those orders wait
+        for the stale sweep (spec 2026-11-25, owner decision 5)."""
+        return full_bottles > 0 or any(count > 0 for count in (units or {}).values())
 
     def reject_bottle_transfer(self, transfer_id: int, receiver_driver_id: int) -> TransferRejectOutcome:
         """The receiver rejects a pending transfer (`_record_transfer_reject`), then the steps after its commit.
@@ -5242,14 +5895,15 @@ class BottleTrackingService:
         (`_after_commit_step`, as for a count), because the reject stands whatever they do; see
         `_after_transfer_rejected`. A reject never auto-closes anything. Returns the transfer, read again with both
         drivers and its lines (the read right after the commit stands in if that read fails), whether the sender's trip
-        had closed, and whether Slack took the alert.
+        had closed, whether Slack took the alert, and the returnable line read right after the commit (`line_head`).
         """
         sender_trip_was_closed = self._record_transfer_reject(transfer_id, receiver_driver_id)
+        line_head = self._after_commit_step(transfer_id, "line head", self.returnable_line_head)
         as_committed, admins_alerted = self._after_transfer_rejected(transfer_id, sender_trip_was_closed)
         transfer = self._after_commit_step(
             transfer_id, "final read", lambda: self._committed_transfer(transfer_id), as_committed
         )
-        return TransferRejectOutcome(transfer, sender_trip_was_closed, admins_alerted)
+        return TransferRejectOutcome(transfer, sender_trip_was_closed, admins_alerted, line_head)
 
     def _after_transfer_rejected(
         self, transfer_id: int, sender_trip_was_closed: bool
@@ -5282,7 +5936,9 @@ class BottleTrackingService:
         )
         if (
             rejected is not None
-            and self._gains_capacity(rejected.declared_quantity or 0)
+            and self._gains_capacity(
+                rejected.declared_quantity or 0, {line.product_id: line.declared for line in rejected.unit_lines}
+            )
             and not sender_trip_was_closed
         ):
             step("pool re-offer", self._reoffer_pool_after_capacity_gain)
@@ -5345,16 +6001,17 @@ class BottleTrackingService:
         row lock, against what the rows say now: never from the count's snapshot. Closes only if all hold:
           - the trip the bottles left is still OPEN;
           - nothing is left on it (`transferable_any`: no full bottle, no empty, nothing on any unit line);
-          - the crew holds no delivery in the driver's active list (Assigned, Picked up, On the way, Arrived): the
-            workload count `StaffService.get_active_delivery_counts` keeps over `ACTIVE_DELIVERY_STATUSES`;
+          - the crew holds no delivery under way (Picked up, On the way, Arrived:
+            `StaffService.IN_PROGRESS_DELIVERY_STATUSES`). A delivery only Assigned does not keep the trip open (owner
+            ruling 2026-11-30): it stays the driver's, and he loads again before he picks it up;
           - nobody co-drives it (ACTIVE memberships);
           - no other transfer from it waits for its receiver's count.
         Otherwise the trip stays open, silently: the driver closes it at the warehouse as usual.
 
         The close is an ordinary one (bindings and memberships released, discrepancies computed) with 0 returned to the
-        warehouse on every line, the sender as the closer and a note naming the transfer. The sender is not moved to
-        the depot: the hand-off happened mid-route. Lock order: the one session row, and no DeliveryPerson row. Returns
-        whether it closed.
+        warehouse on every line (the returnable line's one combined full + empty number too), the sender as the closer
+        and a note naming the transfer. The sender is not moved to the depot: the hand-off happened mid-route. Lock
+        order: the one session row, and no DeliveryPerson row. Returns whether it closed.
         """
         from business_app.services.staff_service import StaffService
 
@@ -5365,7 +6022,7 @@ class BottleTrackingService:
         if session.transferable_any:
             return False
         crew = self.crew_driver_ids(session)
-        if any(StaffService.get_active_delivery_counts(crew).values()):
+        if any(StaffService.get_active_delivery_counts(crew, StaffService.IN_PROGRESS_DELIVERY_STATUSES).values()):
             return False
         if len(crew) > 1:  # the owner plus an ACTIVE co-driver
             return False
@@ -5403,20 +6060,25 @@ class BottleTrackingService:
         confirmed_units: Optional[Dict[int, int]] = None,
         confirm_as_declared: bool = False,
         notes: str = None,
+        confirmed_lines: Optional[Dict[int, int]] = None,
     ) -> DriverBottleTransfer:
         """Receiver confirms (or disputes) a pending transfer, line by line (spec 2026-11-09 T5, 2026-11-18 §6.7).
 
         As declared: every line counts what was declared. Otherwise both 18.9 L counts and `confirmed_units`
         ({product_id: count}), whose products must be exactly the transfer's unit lines, declared 0 included
-        (BOTTLE_TRANSFER_COUNT_INCOMPLETE, `details.missing_product_ids` / `details.extra_product_ids`). Only the
-        transfer's lines decide what is counted: the product setting is never read here.
+        (BOTTLE_TRANSFER_COUNT_INCOMPLETE, `details.missing_product_ids` / `details.extra_product_ids`). A new-shape
+        count (`confirmed_lines`, the body's `lines` as {product_id: count}, spec 2026-11-25 §6.4) answers the asked
+        lines only and is sorted onto the transfer's lines and filled out first (`_asked_counts`, under the transfer's
+        lock); the old body keeps today's acceptance. Only the transfer's lines decide what is counted: no product
+        setting changed since the send moves a count to another line.
 
         Every line matches → CONFIRMED; any line differs → DISPUTED, and the receiver's truck holds what he counted
         until an admin resolves it. The receiver's state AT CONFIRM TIME decides where it lands: their own open
         session, else the session they co-drive (one truck, one load), else a session opened for them by this
         hand-off. A receiver with nothing open who counts 0 on every line opens nothing; the dispute goes to the
-        admin like any other mismatch. On the landing trip each unit line's count is added to its `transferred_in`,
-        the line made first when the trip lacks it; each transfer line keeps its `confirmed`.
+        admin like any other mismatch. On the landing trip each unit line counted above 0 is added to its
+        `transferred_in`, the line made first when the trip lacks it; a line counted 0 adds no line, so the receiver's
+        trip (and its Close) carries only the products that came onto it. Each transfer line keeps its `confirmed`.
 
         Locks, in the spec's order: the receiver's DeliveryPerson row first, so a join of this receiver (which locks
         that row before the trip it joins) and a trip this count opens for him serialize: behind a count that opened
@@ -5444,9 +6106,13 @@ class BottleTrackingService:
         if confirm_as_declared:
             confirmed_full, confirmed_empty = declared
             confirmed_units = dict(declared_units)
-        elif confirmed_full is None or confirmed_empty is None:
-            raise ValidationError("Confirm as declared, or give both the full and the empty count")
         else:
+            if confirmed_lines is not None:
+                confirmed_full, confirmed_empty, confirmed_units = self._asked_counts(
+                    transfer, lines=dict(confirmed_lines), empty=confirmed_empty
+                )
+            if confirmed_full is None or confirmed_empty is None:
+                raise ValidationError("Confirm as declared, or give both the full and the empty count")
             confirmed_units = dict(confirmed_units or {})
             missing = sorted(set(declared_units) - set(confirmed_units))
             extra = sorted(set(confirmed_units) - set(declared_units))
@@ -5467,8 +6133,10 @@ class BottleTrackingService:
             receiver_session.bottles_transferred_in = (receiver_session.bottles_transferred_in or 0) + confirmed_full
             receiver_session.empties_transferred_in = (receiver_session.empties_transferred_in or 0) + confirmed_empty
             for line in transfer.unit_lines:
-                landing_line = self._unit_line(receiver_session, line.product_id, create=True)
-                landing_line.transferred_in += confirmed_units[line.product_id]
+                # A line the receiver got none of adds nothing, so it stays off their trip (`carried`).
+                if confirmed_units[line.product_id]:
+                    landing_line = self._unit_line(receiver_session, line.product_id, create=True)
+                    landing_line.transferred_in += confirmed_units[line.product_id]
             transfer.receiver_session_id = receiver_session.id
         for line in transfer.unit_lines:
             line.confirmed = confirmed_units[line.product_id]
@@ -5529,9 +6197,12 @@ class BottleTrackingService:
         concurrent open.
 
         Like every path that creates a trip, it takes the trips table in ROW EXCLUSIVE mode before it reads which
-        products the trip counts (a save of that setting waits, or is read), and gives the new trip one line at 0
-        per counted product. A count or a resolve reads the setting nowhere else; the lines the hand-off carries are
-        made by its landing (`_unit_line(..., create=True)`), so a product both counted and carried has one line.
+        products the trip counts (a save of that setting waits, or is read), and gives the new trip one row at 0 per
+        counted product, as an open does (spec 2026-11-18 §6.2: a trip counts a product exactly when it has a row for
+        it). The landing (`_unit_line(..., create=True)`) then adds what the hand-off carried. A row at 0 is not
+        published (`DriverBottleSessionUnit.carried`, the one presence rule), so a product the receiver never had is
+        never asked at their Close (dev drive O2); and a Delivered of it later (legacy, non-strict mode) is tallied
+        on that row, so it shows as a discrepancy instead of being counted nowhere.
         """
         self.lock_trip_table("ROW EXCLUSIVE")
         counted = self.counted_trip_products()
@@ -5549,22 +6220,53 @@ class BottleTrackingService:
             self._unit_line(session, product.id, create=True)
         return session
 
-    @transactional
     def admin_resolve_transfer_dispute(
         self,
         transfer_id: int,
         actor_user_id: int,
         *,
-        resolved_full: int,
-        resolved_empty: int,
+        resolved_full: Optional[int],
+        resolved_empty: Optional[int],
         resolution_notes: str,
         resolved_units: Optional[Dict[int, int]] = None,
+        resolved_lines: Optional[Dict[int, int]] = None,
     ) -> DriverBottleTransfer:
+        """Admin arbitrates a disputed transfer (`_record_transfer_resolve`), then, once it has committed, offers the
+        pool to auto-assign again when water came back onto an OPEN trip. The re-offer is best-effort
+        (`_after_commit_step`): the resolve stands whatever it does."""
+        transfer, water_on_open_trip = self._record_transfer_resolve(
+            transfer_id,
+            actor_user_id,
+            resolved_full=resolved_full,
+            resolved_empty=resolved_empty,
+            resolution_notes=resolution_notes,
+            resolved_units=resolved_units,
+            resolved_lines=resolved_lines,
+        )
+        if water_on_open_trip:
+            self._after_commit_step(transfer_id, "pool re-offer", self._reoffer_pool_after_capacity_gain)
+        return transfer
+
+    @transactional
+    def _record_transfer_resolve(
+        self,
+        transfer_id: int,
+        actor_user_id: int,
+        *,
+        resolved_full: Optional[int],
+        resolved_empty: Optional[int],
+        resolution_notes: str,
+        resolved_units: Optional[Dict[int, int]] = None,
+        resolved_lines: Optional[Dict[int, int]] = None,
+    ) -> Tuple[DriverBottleTransfer, bool]:
         """Admin arbitrates a disputed transfer: the full bottles, the empties and each one-way unit line that really
         moved.
 
         `resolved_units` ({product_id: count}) answers every line the transfer carries and no other
-        (BOTTLE_TRANSFER_COUNT_INCOMPLETE, `details.missing_product_ids` / `details.extra_product_ids`).
+        (BOTTLE_TRANSFER_COUNT_INCOMPLETE, `details.missing_product_ids` / `details.extra_product_ids`), with both
+        `resolved_full` and `resolved_empty`. A new-shape resolve (`resolved_lines`, the body's `resolved_lines` as
+        {product_id: count}, spec 2026-11-25 §6.4) answers the asked lines only, over the receiver's count too, and is
+        sorted onto the transfer's lines and filled out first (`_asked_counts`, under the transfer's lock).
 
         Adjusts every component on the sender's session (declared → resolved) and the receiver's (confirmed →
         resolved). A transfer that was never credited (the receiver counted 0 on every line with nothing open) lands the
@@ -5583,6 +6285,10 @@ class BottleTrackingService:
         Locks, in the spec's order: the receiver's DeliveryPerson row first (a trip this resolve opens for him and a
         join of his serialize, as in the count), then the transfer row before its status check, then the sessions in id
         order: DeliveryPerson row → transfer row → session rows.
+
+        Returns the transfer and whether water came back onto an OPEN trip: a positive full or unit delta on the
+        landing trip, or a negative out-delta on the sender's trip (empties alone never count), read under the locks
+        above.
         """
         resolved_units = dict(resolved_units or {})
         # The receiver of a transfer never changes, so it is read before the locks that need it.
@@ -5595,6 +6301,12 @@ class BottleTrackingService:
             raise ConflictError("Can only resolve DISPUTED transfers")
         if not resolution_notes or not resolution_notes.strip():
             raise ValidationError("resolution_notes is required")
+        if resolved_lines is not None:
+            resolved_full, resolved_empty, resolved_units = self._asked_counts(
+                transfer, lines=dict(resolved_lines), empty=resolved_empty
+            )
+        elif resolved_full is None or resolved_empty is None:
+            raise ValidationError("Give both the full and the empty count")
         declared_units = {line.product_id: line.declared for line in transfer.unit_lines}
         missing = sorted(set(declared_units) - set(resolved_units))
         extra = sorted(set(resolved_units) - set(declared_units))
@@ -5624,6 +6336,10 @@ class BottleTrackingService:
         # The sender's session: replace what he declared with what really left his truck.
         sender_session = locked[transfer.sender_session_id]
         declared_full, declared_empty = transfer.declared_quantity, transfer.declared_empty_quantity or 0
+        water_on_open_trip = sender_session.status == DriverBottleSessionStatus.OPEN and self._gains_capacity(
+            max(declared_full - resolved_full, 0),
+            {pid: max(declared - resolved_units[pid], 0) for pid, declared in declared_units.items()},
+        )
         sender_session.bottles_transferred_out = (
             (sender_session.bottles_transferred_out or 0) + resolved_full - declared_full
         )
@@ -5651,11 +6367,20 @@ class BottleTrackingService:
         if landing is not None:
             landing.bottles_transferred_in = (landing.bottles_transferred_in or 0) + resolved_full - credited_full
             landing.empties_transferred_in = (landing.empties_transferred_in or 0) + resolved_empty - credited_empty
+            landing_gain = {
+                line.product_id: max(resolved_units[line.product_id] - ((line.confirmed or 0) if credited else 0), 0)
+                for line in transfer.unit_lines
+            }
+            if landing.status == DriverBottleSessionStatus.OPEN and self._gains_capacity(
+                max(resolved_full - credited_full, 0), landing_gain
+            ):
+                water_on_open_trip = True
             for line in transfer.unit_lines:
-                landing_line = self._unit_line(landing, line.product_id, create=True)
-                landing_line.transferred_in += resolved_units[line.product_id] - (
-                    (line.confirmed or 0) if credited else 0
-                )
+                change = resolved_units[line.product_id] - ((line.confirmed or 0) if credited else 0)
+                # No change adds nothing (as the count): a line the receiver never got stays off their trip
+                # (`carried`). A negative change only meets a line the count credited, so made it.
+                if change:
+                    self._unit_line(landing, line.product_id, create=True).transferred_in += change
             transfer.receiver_session_id = landing.id
             touched.append(landing)
         for line in transfer.unit_lines:
@@ -5674,7 +6399,7 @@ class BottleTrackingService:
         transfer.resolved_by_user_id = actor_user_id
         transfer.resolution_notes = resolution_notes.strip()
         db.session.flush()
-        return transfer
+        return transfer, water_on_open_trip
 
     # ------------------------------------------------------------------
     # Session read operations
@@ -5816,8 +6541,9 @@ class BottleTrackingService:
         query = query.order_by(DriverBottleTransfer.sent_at.desc())
         total = query.count()
         items = query.offset((page - 1) * per_page).limit(per_page).all()
+        head = BottleTrackingService.returnable_line_head()
         return {
-            "items": [serialize_bottle_transfer(t) for t in items],
+            "items": [serialize_bottle_transfer(t, head=head) for t in items],
             "total": total,
             "page": page,
             "per_page": per_page,

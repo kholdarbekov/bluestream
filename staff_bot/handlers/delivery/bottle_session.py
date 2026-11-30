@@ -18,7 +18,7 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.permissions import require_auth, require_delivery_driver
-from staff_bot.utils.formatters import escape_html, format_truck_bottle_lines
+from staff_bot.utils.formatters import escape_html, format_trip_on_board
 
 logger = logging.getLogger(__name__)
 
@@ -27,24 +27,29 @@ JOIN_SESSION_CONFIRM = 200
 
 
 def _owner_truck_lines(language: str, row: dict) -> list:
-    """The session owner and their truck in the backend's numbers (spec 2026-11-09 U1), one HTML line each.
+    """The trip owner and their truck in the backend's numbers (spec 2026-11-25 §7.1), one HTML line each.
 
     Shared by the join screens (the joinable list, the join confirm screen) and the membership screen. `row` is
-    `serialize_joinable_session` or `serialize_membership_session_info`; both publish the capacity fields. The
-    free full bottles are what orders accepted on this session can be filled from. `current_inventory` counts
-    empties too, so it is never shown here as bottles available.
+    `serialize_joinable_session` or `serialize_membership_session_info`; both publish the trip's `lines`, the
+    returnable line's empties nested in it. Each line's free number is what orders accepted on this trip can be
+    filled from. `current_inventory` counts empties too, so it is never shown here as bottles available.
     """
     owner_name = row.get('owner_name') or i18n.get('staff.common.unknown_driver', language)
     return [
         f"👤 {i18n.get('staff.bottles.session_owner', language)}: <b>{escape_html(owner_name)}</b>",
-        *format_truck_bottle_lines(
-            language,
-            full=row.get('full_bottles_on_board', 0),
-            empties=row.get('empties_on_board', 0),
-            free_full=row.get('free_full_bottles', 0),
-            units=row.get('units'),
-        ),
+        *format_trip_on_board(language, row.get('lines')),
     ]
+
+
+def membership_screen_text(language: str, row: dict) -> str:
+    """The trip a co-driver works on, under "🤝 Active co-driver trip": the owner and their truck. Drawn by the
+    membership screen and by a co-driver's My trip (spec 2026-11-25 §16.5 B-9), where `row` is the hub's owner name
+    and the trip's lines."""
+    return "\n".join([
+        f"🤝 <b>{i18n.get('staff.bottles.current_membership_title', language)}</b>",
+        "",
+        *_owner_truck_lines(language, row),
+    ])
 
 
 class BottleSessionMembershipHandler(BaseHandler):
@@ -347,11 +352,7 @@ class BottleSessionMembershipHandler(BaseHandler):
                     await update.message.reply_text(text, reply_markup=keyboard)
                 return
 
-            text = "\n".join([
-                f"🤝 <b>{i18n.get('staff.bottles.current_membership_title', language)}</b>",
-                "",
-                *_owner_truck_lines(language, response.data or {}),
-            ])
+            text = membership_screen_text(language, response.data or {})
             keyboard = InlineKeyboardMarkup([
                 # The copy carries its own 🚪.
                 [InlineKeyboardButton(
@@ -399,7 +400,7 @@ class BottleSessionMembershipHandler(BaseHandler):
                 text = f"❌ {error_msg}"
                 keyboard = self._with_remedy(
                     language, response.error_code,
-                    CommonKeyboards.back_button(language, 'staff_back_to_main'),
+                    CommonKeyboards.back_button(language, 'staff_back_to_main'), response.details,
                 )
                 if query:
                     await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
@@ -469,7 +470,7 @@ class BottleSessionMembershipHandler(BaseHandler):
                     f"❌ {self._resolve_response_error(language, response)}",
                     reply_markup=self._with_remedy(
                         language, response.error_code,
-                        CommonKeyboards.back_button(language, 'bottles_invite_driver'),
+                        CommonKeyboards.back_button(language, 'bottles_invite_driver'), response.details,
                     ),
                 )
                 return
@@ -527,7 +528,7 @@ class BottleSessionMembershipHandler(BaseHandler):
                     f"❌ {error_msg}",
                     reply_markup=self._with_remedy(
                         language, response.error_code,
-                        CommonKeyboards.back_button(language, 'staff_back_to_main'),
+                        CommonKeyboards.back_button(language, 'staff_back_to_main'), response.details,
                     ),
                     parse_mode='HTML',
                 )

@@ -22,6 +22,7 @@ from flask_jwt_extended.exceptions import (
     WrongTokenError,
 )
 from jwt.exceptions import DecodeError, PyJWTError
+from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 from datetime import datetime, timezone
 
 from .exceptions import (
@@ -126,6 +127,19 @@ class ExceptionMapper:
         TimeoutError: (504, "TIMEOUT"),
     }
 
+    # The answer to a body the request could not read (`unreadable_body`), written for a person.
+    UNREADABLE_BODY_MESSAGE = "The request body could not be read. Send it as valid JSON."
+
+    @staticmethod
+    def unreadable_body(exception: Exception) -> bool:
+        """A request body that could not be read: `request.get_json()` raises werkzeug's BadRequest on malformed JSON
+        and its UnsupportedMediaType (415) when the Content-Type is not JSON. The caller's mistake, so a 400
+        VALIDATION_ERROR, never a 500. werkzeug's BadRequestKeyError (a missing form key, a KeyError too) is not one:
+        it keeps MISSING_KEY."""
+        if isinstance(exception, UnsupportedMediaType):
+            return True
+        return isinstance(exception, BadRequest) and not isinstance(exception, KeyError)
+
     @classmethod
     def get_error_info(cls, exception: Exception) -> Tuple[int, str, str]:
         """Get status code, error type, and message for an exception"""
@@ -134,6 +148,9 @@ class ExceptionMapper:
         if isinstance(exception, WaterBusinessException):
             status_code, error_type = cls.EXCEPTION_MAPPING.get(type(exception), (500, "BUSINESS_ERROR"))
             return status_code, error_type, exception.message
+
+        if cls.unreadable_body(exception):
+            return 400, "VALIDATION_ERROR", cls.UNREADABLE_BODY_MESSAGE
 
         # Check for mapped standard exceptions
         for exc_type, (status_code, error_type) in cls.EXCEPTION_MAPPING.items():
@@ -290,7 +307,11 @@ def handle_api_exception(f):
             # 409 by status, not by class: `ConflictError` (a duplicate Confirm tap, a double
             # "Start visit") and `InvalidStateTransition` are both refusals the caller is
             # expected to meet and retry, and grading them ERROR buried the real 500s.
-            if isinstance(e, (ValidationError, NotFoundError, UnauthorizedError, ForbiddenError)) or status_code == 409:
+            if (
+                isinstance(e, (ValidationError, NotFoundError, UnauthorizedError, ForbiddenError))
+                or ExceptionMapper.unreadable_body(e)
+                or status_code == 409
+            ):
                 log_level = "warning"
             elif status_code >= 500:
                 log_level = "critical"

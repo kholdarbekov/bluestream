@@ -184,11 +184,17 @@ def build_next_view(payload: Dict[str, Any], language: str, with_seconds: bool =
         row1.append(InlineKeyboardButton(
             f"🗺 {i18n.get('staff.route.navigate_all', language)}", url=nav_url
         ))
-    row2 = [
-        InlineKeyboardButton(
+    # B-20: read off the backend's `route_summary`. "All stops (1)" lists the one stop already on this card, and 🧭
+    # changes nothing on a route dispatch locked (`route_locked`) or with one stop. A summary without `remaining`
+    # (an older backend) keeps both; the optimize tap still explains a lock set after this render.
+    remaining = summary.get("remaining")
+    row2 = []
+    if remaining != 1:
+        row2.append(InlineKeyboardButton(
             f"📋 {i18n.get('staff.route.all_stops_button', language, count=len(items))}",
             callback_data="staff_route_view_all",
-        ),
+        ))
+    if not summary.get("route_locked") and (remaining is None or remaining >= 2):
         # One tap: the backend optimizes from the driver's stored position and
         # only asks for a fresh location when that position is stale or absent.
         # `request_location` cannot live on an inline button, which is why the
@@ -197,16 +203,15 @@ def build_next_view(payload: Dict[str, Any], language: str, with_seconds: bool =
         # 🧭, not 🔄: this RE-RUNS the backend route optimizer, a different
         # action from the plain 🔄 Refresh below (which only re-renders). Two
         # distinct actions must not share an icon (task-5 review correction).
-        InlineKeyboardButton(
+        row2.append(InlineKeyboardButton(
             f"🧭 {i18n.get('staff.delivery.optimize_routes_button', language)}",
             callback_data="staff_optimize_routes",
-        ),
-    ]
+        ))
     row3 = [InlineKeyboardButton(
         f"🔄 {i18n.get('staff.route.refresh', language)}",
         callback_data="staff_route_refresh",
     )]
-    return text, InlineKeyboardMarkup([row1, row2, row3])
+    return text, InlineKeyboardMarkup([row for row in (row1, row2, row3) if row])
 
 
 def build_all_view(payload: Dict[str, Any], language: str, with_seconds: bool = False) -> Tuple[str, InlineKeyboardMarkup]:

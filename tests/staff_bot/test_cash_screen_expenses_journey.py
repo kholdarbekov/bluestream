@@ -9,8 +9,10 @@ import pytest
 
 from staff_bot.keyboards.delivery import DeliveryKeyboards, HandoffTap
 from staff_bot.utils.price_lines import price_changed_quote
+from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import staff_backend_failure
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
+    HUB,
     _curated,
     _translation_table,
     backend_calls,
@@ -22,6 +24,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 SESSION = "/api/v1/staff/reconciliation/session"
 SUBMIT = "/api/v1/staff/reconciliation/session/submit"
+OPTIONS = "/api/v1/staff/expenses/options"
 
 NEEDED = (
     "staff.menu.cash_reconciliation",
@@ -43,6 +46,10 @@ NEEDED = (
     "staff.error.api.nothing_to_reconcile",
     "staff.currency.uzs",
     "staff.back",
+    "staff.expense.no_trip_cash",
+    "staff.expense.new_title",
+    "staff.expense.cash_held_now",
+    "staff.expense.pick_category",
 )
 
 
@@ -344,3 +351,52 @@ async def test_the_title_after_a_hand_in_with_nothing_waiting_is_todays(driver):
     assert driver.telegram.last_shown().text.startswith(
         f"✅ {_curated('staff.delivery.reconciliation_submitted')}"
     )
+
+
+# ---------------------------------------------------------------------------
+# The 💰 hub around Add expense (spec 2026-11-25 §16.5 B-1, B-2)
+# ---------------------------------------------------------------------------
+
+
+def _hub(name: str, add_expense: bool) -> dict:
+    answer = trip_fixture(name)["response"]
+    answer["add_expense"] = add_expense
+    return answer
+
+
+async def test_a_stale_add_expense_without_trip_cash_is_refused_under_the_hub_as_it_is(driver):
+    """⛽ is hidden while the hub says they hold no trip cash, so only an old hub message reaches it: today's refusal,
+    then the hub as the driver hub reads it now (no trip: 📦 Load, no 🏢 Return, no ⛽)."""
+    driver.backend.route("GET", HUB, lambda _call: _hub("driver_hub_none", add_expense=False))
+    driver.backend.route("GET", OPTIONS, lambda _call: {
+        "has_active_trip": False, "session_id": None, "max_amount": 0.0, "expenses_waiting_total": 0.0,
+    })
+    updates, _labels = await sign_in(driver)
+
+    await driver.send(updates.tap("staff_expense_start"))
+
+    shown = driver.telegram.last_shown()
+    assert shown.text == _curated("staff.expense.no_trip_cash")
+    assert shown.callback_data() == [
+        "staff_reconcile_session", "staff_cod_collect_menu", "staff_bottle_collect_menu", "staff_bottle_log_loaded",
+        "staff_bottle_my_accountability", "staff_expense_list", "staff_back_to_main",
+    ]
+
+
+async def test_cancelling_an_expense_returns_to_the_hub_as_it_is(driver):
+    """Cancel draws the hub from the driver hub: their trip is open and they hold cash, so 🏢 Return and ⛽ show."""
+    driver.backend.route("GET", HUB, lambda _call: _hub("driver_hub_owner", add_expense=True))
+    driver.backend.route("GET", OPTIONS, lambda _call: {
+        "has_active_trip": True, "session_id": 124, "max_amount": 420000.0, "expenses_waiting_total": 0.0,
+    })
+    updates, _labels = await sign_in(driver)
+    await driver.send(updates.tap("staff_expense_start"))
+    assert "staff_expense_cancel" in driver.telegram.last_shown().callback_data()
+
+    await driver.send(updates.tap("staff_expense_cancel"))
+
+    assert driver.telegram.last_shown().callback_data() == [
+        "staff_reconcile_session", "staff_cod_collect_menu", "staff_bottle_collect_menu",
+        "staff_bottle_return_warehouse", "staff_bottle_my_accountability", "staff_expense_start",
+        "staff_expense_list", "staff_back_to_main",
+    ]

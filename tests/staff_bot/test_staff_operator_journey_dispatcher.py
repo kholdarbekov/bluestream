@@ -30,10 +30,8 @@ was called.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import pytest
 
@@ -65,6 +63,7 @@ from staff_bot.handlers.operator.manage_address import (
 )
 
 from tests.integration.address_row_builders import address_row, producer_rows, stored_row
+from tests.staff_bot.staff_copy import SEED as _SEED, translation_table  # other journeys import `_SEED` from here
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
     FakeStaffDatabase,
@@ -81,19 +80,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 # Hand-pasting the strings would let a future edit to the seed leave this file
 # asserting copy production no longer ships — the test would then be testing
 # itself. `_curated_value` is the very function `seed_translations()` calls, so
-# what a test asserts is what an operator reads.
-
-_SEED_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "seed_staff_translations.py"
-
-
-def _load_seed_module():
-    spec = importlib.util.spec_from_file_location("seed_staff_translations", _SEED_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_SEED = _load_seed_module()
+# what a test asserts is what an operator reads. The seed module and the
+# table builder live in tests/staff_bot/staff_copy.py.
 
 LANGUAGES = ("en", "uz", "ru")
 
@@ -105,6 +93,7 @@ MENU_KEYS = (
     "staff.menu.create_client",
     "staff.menu.search_client",
     "staff.menu.create_order",
+    "staff.menu.redispatch_failed",
     "staff.menu.profile",
     "staff.menu.settings",
     "staff.menu.help",
@@ -208,12 +197,7 @@ def _translation_table(overrides: dict = None) -> dict:
     is also the table the reply-keyboard menu regexes are compiled from — the
     same coupling production has between a seeded row and the router.
     """
-    table = {}
-    for key in MENU_KEYS + COPY_KEYS:
-        for language in LANGUAGES:
-            table[(language, key)] = _curated(key, language)
-    table.update(overrides or {})
-    return table
+    return translation_table(MENU_KEYS + COPY_KEYS, overrides)
 
 
 # ---------------------------------------------------------------------------

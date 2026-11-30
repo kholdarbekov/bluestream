@@ -343,6 +343,22 @@ def send_emergency_notification(self, user_ids: List[int], message: str, channel
         raise self.retry(exc=exc)
 
 
+def _log_order_notification_outcome(order_id: int, result: Dict[str, Any]) -> None:
+    """Log what the channels really did: success only when one delivered, else why each did not."""
+    if not result:
+        logger.warning("Order notification for order %s: no channel to send on", order_id)
+        return
+    sent = [channel for channel, outcome in result.items() if (outcome or {}).get("success")]
+    if sent:
+        logger.info("Order notification sent for order %s: %s", order_id, ", ".join(sent))
+        return
+    reasons = ", ".join(
+        f"{channel}: {(outcome or {}).get('error') or (outcome or {}).get('reason') or 'unknown'}"
+        for channel, outcome in result.items()
+    )
+    logger.warning("Order notification for order %s not delivered: %s", order_id, reasons)
+
+
 @shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
 def send_order_notification_task(self, order_id: int, notification_type: str):
     """Send order-related notification"""
@@ -352,7 +368,7 @@ def send_order_notification_task(self, order_id: int, notification_type: str):
         notification_service = NotificationService()
         result = notification_service.send_order_notification(order_id, notification_type)
 
-        logger.info(f"Order notification sent successfully for order {order_id}")
+        _log_order_notification_outcome(order_id, result)
         return result
 
     except Exception as exc:

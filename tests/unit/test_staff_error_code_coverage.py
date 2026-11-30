@@ -20,6 +20,9 @@ BESPOKE = {
     "STATE_CHANGED": "price_lines.py price_changed_quote: operator/create_order.py and sales/visit.py redraw the "
     "quote on details.reason price_changed; the hand-in answers hand_in_changed only to a button that sends a basis",
     "ADDRESS_POSSIBLE_DUPLICATE": "manage_address.py duplicate screen",
+    "TRIP_LINE_NOT_ASKED": "bottle_collection.py close picker: a line no longer asked since the trip was read "
+    "(CLOSE_LINES_CHANGED_CODES) re-reads the trip and redraws the picker, numbers kept, under "
+    "staff.trip.unit_not_counted_redrawn",
 }
 
 # The two shapes a reason may take (Task 12 ruling). A code no staff-bot route
@@ -280,6 +283,8 @@ NOT_STAFF_FACING: dict[str, str] = {
     f"trips (bottle_tracking_service.py:563){_FALLBACK}",
     "BOTTLE_SESSION_JOIN_OWN": f"{_BOT_NEVER_SENDS}: /bottles/sessions/joinable excludes the caller's sessions and "
     f"available-drivers excludes the owner (bottle_tracking_service.py:3501/3631){_FALLBACK}",
+    "TRIP_LINE_DUPLICATE": f"{_BOT_NEVER_SENDS}: the picker sends one line per published product{_FALLBACK}",
+    "TRANSFER_LINE_NOT_ASKED": f"{_BOT_NEVER_SENDS}: the count picker offers only the asked lines{_FALLBACK}",
     "INVITE_MEMBER_REQUIRED": f"{_BOT_NEVER_SENDS}: the invite always carries the picked driver's id from the button "
     f"(staff.py:1514, bottle_session.py execute_invite_driver){_FALLBACK}",
     "STAFF_COLLECTION_AMOUNT_REQUIRED": f"{_BOT_NEVER_SENDS}: cash_collection.py posts only after checking the "

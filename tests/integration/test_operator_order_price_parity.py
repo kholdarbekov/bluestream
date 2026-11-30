@@ -407,7 +407,9 @@ def test_the_cart_line_and_the_subtotal_are_one_resolution(
     assert stashed["price"] == unit
     assert any(
         f"{unit:,.0f}" in label
-        for label in _button_labels(OperatorKeyboards.product_list("en", [stashed]))
+        for label in _button_labels(OperatorKeyboards.product_list(
+            "en", [stashed], CreateOrderHandler._cart(screens["context"])
+        ))
     )
     cart_item = screens["context"].user_data["new_order"]["items"][0]
     assert cart_item["price"] == unit

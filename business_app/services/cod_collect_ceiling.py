@@ -173,9 +173,11 @@ def resolve_collect_scope(statement: Optional[Dict[str, Any]]) -> Dict[str, Any]
        figure. No fourth branch was added; the existing one was made reachable.
 
     So this returns both halves from one call, and **every degradation drops the
-    address together with the ceiling** — exactly the invariant
-    ``CashCollectionHandler._scoped_ceiling`` enforces for the staff bot. A
-    surface must never keep the place scope while falling back on the figure.
+    address together with the ceiling**. The staff bot reads this same answer,
+    published on its statement as ``collect_scope_address_id`` /
+    ``collectible_now`` (:meth:`StaffService.get_customer_cod_statement_with_collect_scope`),
+    and the admin modal as ``collect_scope``. A surface must never keep the place
+    scope while falling back on the figure.
 
     ``statement`` is a ``get_customer_cod_statement`` payload, optionally
     enriched by :meth:`StaffService.get_customer_cod_statement_for_staff` with

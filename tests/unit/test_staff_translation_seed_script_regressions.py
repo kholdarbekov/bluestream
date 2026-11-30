@@ -57,6 +57,13 @@ def test_seed_script_main_uses_curated_keys():
     assert "_add_curated_keys(keys)" in text
 
 
+def test_seed_script_main_deletes_the_retired_keys_after_seeding():
+    """The retired load/return recorded keys are removed by the same run that seeds the new copy (B32)."""
+    text = SEED_SCRIPT.read_text(encoding="utf-8")
+    main_body = text[text.index("def main() -> int:"):]
+    assert main_body.index("seed_translations(keys)") < main_body.index("_delete_retired_keys()")
+
+
 @pytest.mark.unit
 def test_place_group_keys_are_collected_by_the_source_scan():
     """The collision is real: the source scan DOES pick these keys up.

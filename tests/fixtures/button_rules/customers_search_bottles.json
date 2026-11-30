@@ -1,0 +1,38 @@
+{
+ "case": "customers_search_bottles",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/customers/search?q=Mijoz&type=name&only_with_open_cod=false"
+ },
+ "response": {
+  "items": [
+   {
+    "active_cod_debt_count": 0,
+    "address_count": 1,
+    "bottle_place_balance": 3,
+    "cod_restricted": false,
+    "first_name": "Botir",
+    "id": 1,
+    "last_name": "Mijoz",
+    "order_count": 0,
+    "phone": "+998900000103",
+    "total_outstanding_amount": 0.0
+   },
+   {
+    "active_cod_debt_count": 0,
+    "address_count": 0,
+    "bottle_place_balance": 0,
+    "cod_restricted": false,
+    "first_name": "Anvar",
+    "id": 2,
+    "last_name": "Mijoz",
+    "order_count": 0,
+    "phone": "+998900000104",
+    "total_outstanding_amount": 0.0
+   }
+  ],
+  "total": 2
+ },
+ "status": 200
+}

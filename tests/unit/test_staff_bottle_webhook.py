@@ -6,6 +6,7 @@ Sync tests drive the coroutine with asyncio.run (no pytest-asyncio in this repo)
 """
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,7 +27,8 @@ _spec.loader.exec_module(_SEED)
 
 LANGUAGES = ("en", "uz", "ru")
 KEYS = (
-    "staff.bottles.notify.transfer_received_lines", "staff.bottles.notify.join_requested",
+    "staff.bottles.notify.transfer_received_lines", "staff.delivery.pending_transfer_lines_line",
+    "staff.bottles.notify.join_requested",
     "staff.bottles.notify.join_declined", "staff.bottles.join_request_approve",
     "staff.bottles.join_request_decline", "staff.bottles.joined_session",
     "staff.bottles.joined_session_info", "staff.delivery.transfer_confirm_lines_button",
@@ -38,6 +40,9 @@ KEYS = (
     "staff.bottles.notify.transfer_disputed_lines_no_admin",
     "staff.bottles.notify.transfer_rejected", "staff.bottles.notify.transfer_rejected_trip_closed",
     "staff.delivery.transfer_line_full", "staff.delivery.transfer_line_empty", "staff.delivery.transfer_line_product",
+    "staff.trip.line_full", "staff.trip.empties_label",
+    "staff.delivery.transfer_row_custom", "staff.delivery.transfer_row_custom_no_ref", "staff.delivery.transfer_row_reject",
+    "staff.delivery.transfers_more",
 )
 
 # Every line of a transfer as the backend publishes it (`transfer_lines`): 5 full, 2 empty and 3 x 10 L, with what
@@ -141,15 +146,16 @@ def test_every_event_renders_escaped_names_and_no_unfilled_placeholder(server, r
 
 def test_a_push_without_lines_renders_the_two_numbers_and_three_buttons(server, real_copy):
     """A push queued before the deploy carries no `lines`: it reads as its full bottles and empties, under the
-    inbox's three buttons."""
+    inbox's three buttons. It has no ref to name either, so its count button names the sender alone, as Reject does
+    (a button label is plain text: the name is not HTML-escaped)."""
     _post(server, "transfer_received")
     sent = _sent(server)
-    assert sent["text"] == "📥 Ali &lt;&amp;&gt; Co sent you: 18.9 L full 4 · empty 2"
+    assert sent["text"] == "📥 Ali &lt;&amp;&gt; Co sent you: 18.9 L full 4 · empties 2"
     buttons = [(button.text, button.callback_data) for row in sent["reply_markup"].inline_keyboard for button in row]
     assert buttons[:3] == [
-        ("✅ Confirm 18.9 L full 4 · empty 2", "staff_transfer_confirm_31"),
-        ("✏️ Enter other numbers", "staff_transfer_custom_31"),
-        ("❌ Reject", "staff_transfer_reject_31"),
+        ("✅ Confirm 18.9 L full 4 · empties 2", "staff_transfer_confirm_31"),
+        ("✏️ Other numbers · Ali <&> Co", "staff_transfer_custom_31"),
+        ("❌ Reject · Ali <&> Co", "staff_transfer_reject_31"),
     ]
 
 
@@ -158,7 +164,7 @@ def test_a_push_with_lines_names_every_line(server, real_copy):
         **PAYLOADS["transfer_received"], "sender_name": "Aziz",
         "lines": [{**line, "confirmed": None} for line in COUNTED_LINES],
     })
-    assert _sent(server)["text"] == "📥 Aziz sizga yubordi: 18,9 L to'la 5 · bo'sh 2 · 10 Litr suv 3"
+    assert _sent(server)["text"] == "📥 Aziz sizga yubordi: 18,9 L to'la 5 · bo'sh idish 2 · 10 Litr suv 3"
 
 
 @pytest.mark.parametrize(
@@ -184,7 +190,7 @@ def test_the_rejected_push_names_the_lines_and_the_closed_trip(server, real_copy
 
     sent = _sent(server)
     assert sent["text"] == (
-        "❌ Bobur #a1b2c3d4 o'tkazmangizni rad etdi. 18,9 L to'la 10 · bo'sh 4 · 10 Litr suv 6 reysingizga qaytdi."
+        "❌ Bobur #a1b2c3d4 o'tkazmangizni rad etdi. 18,9 L to'la 10 · bo'sh idish 4 · 10 Litr suv 6 reysingizga qaytdi."
         + closed_line
     )
     assert sent["reply_markup"] is None
@@ -291,8 +297,77 @@ def test_a_count_push_with_lines_names_every_line_counted_and_sent(server, real_
     confirmed = _render_with(server, "transfer_confirmed", "en", auto_closed=False, lines=COUNTED_LINES)
     disputed = _render_with(server, "transfer_disputed", "en", admins_alerted=True, lines=COUNTED_LINES)
 
-    assert confirmed == "Ali &lt;&amp;&gt; Co confirmed 18.9 L full 5 · empty 1 · 10 Litr suv 3."
+    assert confirmed == "Ali &lt;&amp;&gt; Co confirmed 18.9 L full 5 · empties 1 · 10 Litr suv 3."
     assert disputed == (
-        "Ali &lt;&amp;&gt; Co counted 18.9 L full 5 · empty 1 · 10 Litr suv 3; "
-        "you sent 18.9 L full 5 · empty 2 · 10 Litr suv 3. An admin will check it."
+        "Ali &lt;&amp;&gt; Co counted 18.9 L full 5 · empties 1 · 10 Litr suv 3; "
+        "you sent 18.9 L full 5 · empties 2 · 10 Litr suv 3. An admin will check it."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Every water product the same on the trip (spec 2026-11-25 §7.1 "Receive", "Pushes")
+# --------------------------------------------------------------------------- #
+
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "trip_lines"
+
+
+def _recorded_push(name: str) -> dict:
+    """The payload `push_bottle_event` was published with in one recorded case."""
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))["response"]["payload"]
+
+
+def test_the_received_push_renders_like_the_inbox(server, real_copy):
+    """The push is the inbox row: the sender, every line the way the row names it (each water line by its
+    product, the 19 L full bottles and its nested empties each by the product, spec 2026-11-25 §16.2) and the row's
+    [#ref], under the inbox's three buttons, each naming the transfer (B-26)."""
+    assert _post(server, "transfer_received", "uz", payload=_recorded_push("push_transfer_received")).status == 200
+
+    sent = _sent(server)
+    lines = "19 litrlik suv (to'la) 5 · 19 litrlik suv (bo'sh idish) 3 · 10 Litr suv 2"
+    assert sent["text"] == f"📥 Aziz sizga yubordi: {lines} [#TRF-0001]"
+    buttons = [(button.text, button.callback_data) for row in sent["reply_markup"].inline_keyboard for button in row]
+    assert buttons[:3] == [
+        (f"✅ Tasdiqlash: {lines}", "staff_transfer_confirm_1"),
+        ("✏️ Boshqa son · Aziz #TRF-0001", "staff_transfer_custom_1"),
+        ("❌ Rad etish · Aziz", "staff_transfer_reject_1"),
+    ]
+
+
+def test_an_old_push_without_nested_empties_still_names_them(server, real_copy):
+    """A push queued before the deploy carries no nested `empties` on its lines: its empties come from the
+    `kind: "empty"` entry, read as today, so nothing the sender sent goes unnamed."""
+    payload = _recorded_push("push_transfer_received")
+    payload["lines"] = [{k: v for k, v in line.items() if k != "empties"} for line in payload["lines"]]
+
+    assert _post(server, "transfer_received", "uz", payload=payload).status == 200
+
+    assert _sent(server)["text"] == (
+        "📥 Aziz sizga yubordi: 19 litrlik suv 5 · bo'sh idish 3 · 10 Litr suv 2 [#TRF-0001]"
+    )
+
+
+# A push queued before the deploy: its lines carry no `asked`, and the full line no product name.
+PRE_DEPLOY_LINES = [
+    {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": None},
+    {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": None},
+    {"kind": "product", "product_id": 9, "product_name": "10 Litr suv", "declared": 0, "confirmed": None},
+]
+
+
+def test_a_push_from_before_the_deploy_still_names_its_full_line(server, real_copy):
+    """The full line keeps the old full-bottles fragment, the empties read their own, and the 10 L line the
+    sender left at 0 is left out. The disputed answer to such a transfer keeps a declared line the receiver
+    counted 0, so it still shows what was short (pre-flight ruling 21)."""
+    _post(server, "transfer_received", "uz", payload={
+        "id": 31, "declared_quantity": 10, "declared_empty_quantity": 4, "sender_name": "Aziz",
+        "lines": PRE_DEPLOY_LINES,
+    })
+    assert _sent(server)["text"] == "📥 Aziz sizga yubordi: 18,9 L to'la 10 · bo'sh idish 4"
+
+    counted = [{**line, "confirmed": n} for line, n in zip(PRE_DEPLOY_LINES, (10, 0, 0))]
+    disputed = _render_with(server, "transfer_disputed", "uz", admins_alerted=True, lines=counted)
+
+    assert disputed == (
+        "Ali &lt;&amp;&gt; Co sanadi: 18,9 L to'la 10 · bo'sh idish 0; "
+        "siz yubordingiz: 18,9 L to'la 10 · bo'sh idish 4. Admin buni tekshiradi."
     )

@@ -43,22 +43,31 @@ class ProductService:
 
     @staticmethod
     def check_product_save(product: Product) -> None:
-        """THE check of an admin product save, run after every field is set and before the first flush (spec 2026-11-18
-        §6.1): a flush resets the attribute history it reads.
+        """THE check of an admin product save, run after every field is set (spec 2026-11-18 §6.1, 2026-11-25 Q1).
 
-        Refuses a returnable bottle counted on the bottle trip (TRIP_UNIT_ON_RETURNABLE), and a change of that setting
-        while any trip is open (TRIP_UNIT_SETTING_BLOCKED, `details.open_trips`). Transfers are never read. On a change
-        it locks the product row, then the trips table in SHARE mode, until the save commits or rolls back.
+        Refuses a returnable bottle counted on the bottle trip (TRIP_UNIT_ON_RETURNABLE), and, while any trip is open,
+        a save that changes `Product.driver_trip_line_kind` through `counted_on_bottle_trip` or either returnability
+        field (TRIP_UNIT_SETTING_BLOCKED, `details.open_trips`): open trips hold the product's numbers in the bottle
+        columns or a one-way line, so taking it off or putting it on the trip strands them, and so does switching it
+        between the two kinds of line while it stays on the trip. A save that keeps its line kind (a new per-unit
+        number on a returnable product, a price) never asks about trips. Transfers are never read. On a change it
+        locks the product row, then the trips table in SHARE mode, until the save commits or rolls back.
+
+        A saved product is compared with the snapshot `Product._driver_trip_line_kind_at_load` (models/product.py),
+        not the attribute history, which the route's `set_translations` autoflush has already reset; a product without
+        one compares equal, so it is never blocked. A new product changes when it is on the trip at all.
         """
         state = sa_inspect(product)
         is_new = state.transient or state.pending
-        changed = (
-            bool(product.counted_on_bottle_trip) if is_new else state.attrs.counted_on_bottle_trip.history.has_changes()
-        )
+        kind = product.driver_trip_line_kind
+        if is_new:
+            changed = kind is not None
+        else:
+            changed = getattr(product, "_driver_trip_line_kind_at_load", kind) != kind
 
         if product.is_trip_one_way_unit is False and product.counted_on_bottle_trip:
             raise ValidationError(
-                "A product counted on the bottle trip cannot be a returnable bottle.",
+                "Turn off the trip setting before making a product counted on the trip returnable.",
                 error_code="TRIP_UNIT_ON_RETURNABLE",
             )
         if not changed:

@@ -1,13 +1,16 @@
 """Serializers for returnable bottle tracking models."""
 
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 from pydantic_core import PydanticCustomError
 
 from shared.enums import DriverBottleTransferStatus
 from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING, MAX_BOTTLES_PER_SESSION
+
+if TYPE_CHECKING:
+    from business_app.services.bottle_tracking_service import ReturnableLineHead, TripLine, TripLines, TripMenu
 
 
 # ------------------------------------------------------------------
@@ -132,64 +135,151 @@ def unit_counts(lines: List[Union[TripUnitLoad, TripUnitCount]]) -> Dict[int, in
     return {line.product_id: line.quantity for line in lines}
 
 
+# The old bodies' list fields. Each defaults to `[]`, so one counts as sent only when it is not empty.
+_OLD_LIST_FIELDS = frozenset({"units", "units_returned", "resolved_units"})
+
+
+def _one_trip_shape(
+    model: BaseModel,
+    new_fields: Tuple[str, ...],
+    old_fields: Tuple[str, ...],
+    *,
+    neither: Optional[str] = None,
+) -> str:
+    """THE shape of a trip body (spec 2026-11-25 §6.4): `"lines"` when it sends a new field, `"legacy"` when it sends an
+    old one, refused when it sends both (`trip_lines_mixed`).
+
+    A field is sent when it is in `model_fields_set` with a value other than `null`; an old list field
+    (`_OLD_LIST_FIELDS`) also needs a line, while a new `lines` counts even when `[]`. A body that sends neither is
+    refused (`trip_lines_missing`) unless the caller names the shape it takes for one (`neither`). Every trip request
+    model calls this from its `model_validator(mode="after")` and keeps the answer in `_shape`.
+    """
+
+    def sent(name: str) -> bool:
+        value = getattr(model, name)
+        if name not in model.model_fields_set or value is None:
+            return False
+        return bool(value) if name in _OLD_LIST_FIELDS else True
+
+    new = any(sent(name) for name in new_fields)
+    old = any(sent(name) for name in old_fields)
+    if new and old:
+        raise PydanticCustomError("trip_lines_mixed", "Send lines, or the old fields, never both")
+    if new:
+        return "lines"
+    if old:
+        return "legacy"
+    if neither is None:
+        raise PydanticCustomError("trip_lines_missing", "Send lines, or the old fields")
+    return neither
+
+
 class DriverBottleSessionOpenRequest(BaseModel):
+    """A trip's load: `lines` (one `{product_id, quantity}` per line of the Load screen's `lines`), or the old body,
+    `bottles_loaded` plus `units` (the running staff bot's, kept for the restart window). Never both
+    (`_one_trip_shape`).
+    The route hands `lines` to the service as sent, which sorts them by today's returnability under the trips-table
+    lock (`BottleTrackingService._split_lines`)."""
+
     # `le=` is the SAME rule the staff bot enforces at the keypad, read from the
     # same name — the bot's refusal is only advice until the boundary carries
     # it too. Without it a direct API call, a replayed request or any future
     # client puts an unbounded count on `DriverBottleSession.bottles_loaded`, a
-    # 4-byte PostgreSQL integer, and the write dies as a DataError 500.
+    # 4-byte PostgreSQL integer, and the write dies as a DataError 500. Each
+    # `lines` quantity carries the same bound (`TripUnitLoad`).
     # Each number may be 0: a load of nothing at all is refused by the service's one empty-load rule
     # (`BottleTrackingService._assert_load_not_empty`), never here.
-    bottles_loaded: int = Field(..., ge=0, le=MAX_BOTTLES_PER_SESSION)
+    bottles_loaded: Optional[int] = Field(None, ge=0, le=MAX_BOTTLES_PER_SESSION)
     units: List[TripUnitLoad] = []
+    lines: Optional[List[TripUnitLoad]] = None
     notes: Optional[str] = None
+
+    _shape: str = PrivateAttr()
 
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units")
+    @field_validator("units", "lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitLoad]) -> List[TripUnitLoad]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitLoad]]) -> Optional[List[TripUnitLoad]]:
+        return _distinct_products(lines) if lines is not None else None
+
+    @model_validator(mode="after")
+    def _one_shape(self):
+        self._shape = _one_trip_shape(self, ("lines",), ("bottles_loaded", "units"))
+        if self._shape == "legacy" and self.bottles_loaded is None:
+            raise PydanticCustomError("trip_bottles_loaded_missing", "bottlesLoaded goes with units")
+        return self
 
 
 class DriverBottleSessionCloseRequest(BaseModel):
+    """A trip's close: `lines` (one `{product_id, quantity}` per line of the session payload's `lines`; the
+    returnable line's quantity is the one combined count of full bottles and empties), or the old body,
+    `bottles_returned_to_warehouse` (that combined count) plus `units_returned` (the running staff bot's). Never both
+    (`_one_trip_shape`). Both write the same columns. The route hands `lines` to the service as sent, which sorts them
+    by the trip's own lines under its lock (`BottleTrackingService._split_lines`) and refuses a close that leaves a
+    line out (BOTTLE_SESSION_RETURN_INCOMPLETE)."""
+
     # `le=` is a STORAGE bound, not a business one — see
     # `BOTTLE_RETURN_COLUMN_CEILING`. Over-returning is legitimate here (the
     # load plus every empty collected at a door comes back through this field),
     # so nothing plausible is refused; what is refused is a count
     # `DriverBottleSession.bottles_returned_to_warehouse` — a 4-byte PostgreSQL
     # integer — cannot hold, which the bot answers at the keypad and which
-    # otherwise reaches a direct API caller as a DataError 500.
-    bottles_returned_to_warehouse: int = Field(..., ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
-    # One return per line on the trip (the session payload's `units`); the service refuses a close that leaves one
-    # out (BOTTLE_SESSION_RETURN_INCOMPLETE).
+    # otherwise reaches a direct API caller as a DataError 500. Every number of
+    # either body carries it (`TripUnitCount` for each line).
+    bottles_returned_to_warehouse: Optional[int] = Field(None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     units_returned: List[TripUnitCount] = []
+    lines: Optional[List[TripUnitCount]] = None
     notes: Optional[str] = None
+
+    _shape: str = PrivateAttr()
 
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units_returned")
+    @field_validator("units_returned", "lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitCount]) -> List[TripUnitCount]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitCount]]) -> Optional[List[TripUnitCount]]:
+        return _distinct_products(lines) if lines is not None else None
+
+    @model_validator(mode="after")
+    def _one_shape(self):
+        self._shape = _one_trip_shape(self, ("lines",), ("bottles_returned_to_warehouse", "units_returned"))
+        if self._shape == "legacy" and self.bottles_returned_to_warehouse is None:
+            raise PydanticCustomError(
+                "trip_bottles_returned_missing", "bottlesReturnedToWarehouse goes with unitsReturned"
+            )
+        return self
 
 
 class AdminForceCloseSessionRequest(BaseModel):
+    """The office's force-close: the driver's close bodies, either shape (`_one_trip_shape`), where a line left out
+    is 0 returned. A body with neither is the new shape with zeros. The old body's `bottles_returned_to_warehouse`
+    is 0 when only `units_returned` is sent (as before)."""
+
     # Same column, same width, same bound: an admin force-closing an abandoned
     # session writes `bottles_returned_to_warehouse` too, and leaving this one
     # unbounded would keep the 500 alive for the admin UI after the driver's
     # path was fixed.
-    bottles_returned_to_warehouse: int = Field(default=0, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
-    # A line left out is taken as 0 returned.
-    units_returned: List[TripUnitCount] = []
+    bottles_returned_to_warehouse: Optional[int] = Field(None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
+    units_returned: Optional[List[TripUnitCount]] = None
+    lines: Optional[List[TripUnitCount]] = None
     reason: str
+
+    _shape: str = PrivateAttr()
 
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units_returned")
+    @field_validator("units_returned", "lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitCount]) -> List[TripUnitCount]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitCount]]) -> Optional[List[TripUnitCount]]:
+        return _distinct_products(lines) if lines is not None else None
+
+    @model_validator(mode="after")
+    def _one_shape(self):
+        self._shape = _one_trip_shape(
+            self, ("lines",), ("bottles_returned_to_warehouse", "units_returned"), neither="lines"
+        )
+        return self
 
 
 # Every transfer count below lands in a 4-byte PostgreSQL integer (the transfer row and the sessions' transfer
@@ -199,31 +289,41 @@ class AdminForceCloseSessionRequest(BaseModel):
 
 
 class DriverBottleTransferCreateRequest(BaseModel):
-    """A hand-off of full bottles, empties and one-way units (spec 2026-11-09 T1, 2026-11-18 §6.7): the numbers, or
-    `send_all`.
+    """A hand-off of full bottles, empties and one-way units (spec 2026-11-09 T1, 2026-11-18 §6.7, 2026-11-25 §6.4):
+    the numbers, or `send_all`.
 
-    `units` gives one `{product_id, quantity}` per line on the sender's trip he sends some of; a line left out sends
-    none. `quantity` is the running staff_bot's body (full bottles only), kept for the restart window (spec "Old data in
-    flight"): it is read as `full_quantity`. The backend decides "nothing to send" and each line's cap.
+    The numbers come in one of two shapes, never both (`_one_trip_shape`): `lines` (one `{product_id, quantity}` per
+    water line of the sender's trip they send some of; the returnable product's line is the full bottles) plus
+    `empty_quantity`, or the old body, `full_quantity` plus `units` (one-way lines only) plus `empty_quantity`. A line
+    left out sends none; a body with neither is the old shape. The route hands `lines` to the service as sent, which
+    sorts them by the sender's trip's own lines under its lock (`BottleTrackingService._split_lines`). `quantity` is
+    an older staff_bot's body (full bottles only), kept for the restart window (spec "Old data in flight"): it is read
+    as `full_quantity`. The backend decides "nothing to send" and each line's cap.
     """
 
     receiver_driver_id: int
     full_quantity: int = Field(default=0, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     empty_quantity: int = Field(default=0, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     units: List[TripUnitCount] = []
+    lines: Optional[List[TripUnitCount]] = None
     send_all: bool = False
     quantity: Optional[int] = Field(default=None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     notes: Optional[str] = None
 
+    _shape: str = PrivateAttr()
+
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units")
+    @field_validator("units", "lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitCount]) -> List[TripUnitCount]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitCount]]) -> Optional[List[TripUnitCount]]:
+        return _distinct_products(lines) if lines is not None else None
 
     @model_validator(mode="after")
     def _one_way_to_send(self):
+        self._shape = _one_trip_shape(self, ("lines",), ("full_quantity", "quantity", "units"), neither="legacy")
+        if self.send_all and self.lines:
+            raise PydanticCustomError("transfer_send_all_mixed", "sendAll sends everything; give no amounts with it")
         if self.quantity is not None:
             if self.full_quantity or self.empty_quantity or self.send_all:
                 # A custom error carries no exception object, so the 400 body stays JSON.
@@ -235,29 +335,45 @@ class DriverBottleTransferCreateRequest(BaseModel):
 
 
 class DriverBottleTransferConfirmRequest(BaseModel):
-    """The receiver's count (spec 2026-11-18 §6.7 "Counting"): `confirm_as_declared`, or other numbers.
+    """The receiver's count (spec 2026-11-18 §6.7 "Counting", 2026-11-25 §6.4): `confirm_as_declared`, or other
+    numbers.
 
-    Other numbers are both 18.9 L counts plus `units`, one `{product_id, quantity}` for every one-way unit line the
-    transfer carries (its `lines` of kind `product`, declared 0 included). The service refuses a count that leaves a
-    line out or names one the transfer does not carry (BOTTLE_TRANSFER_COUNT_INCOMPLETE). A body with no count, such as
-    the old single full count `confirmed_quantity`, is refused here.
+    Other numbers come in one of two shapes, never both (`_one_trip_shape`):
+      - `lines` (one `{product_id, quantity}` per `asked` line of the transfer's `lines`; the returnable product's line
+        is the full bottles) plus `confirmed_empty`. A line that is not asked may be left out (0); the service refuses
+        an asked one left out (BOTTLE_TRANSFER_COUNT_INCOMPLETE) and a non-asked one above 0 (TRANSFER_LINE_NOT_ASKED).
+        `lines: []` is a count too. The route hands `lines` to the service as sent, which sorts them by the transfer's
+        own lines under its lock (`BottleTrackingService._split_lines`).
+      - The old body: both 18.9 L counts plus `units`, one `{product_id, quantity}` for every one-way unit line the
+        transfer carries (its `lines` of kind `product`, declared 0 included). The service refuses a count that leaves
+        a line out or names one the transfer does not carry (BOTTLE_TRANSFER_COUNT_INCOMPLETE).
+    A body with no count, such as the old single full count `confirmed_quantity`, is refused here.
     """
 
     confirmed_full: Optional[int] = Field(default=None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     confirmed_empty: Optional[int] = Field(default=None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     units: List[TripUnitCount] = []
+    lines: Optional[List[TripUnitCount]] = None
     confirm_as_declared: bool = False
     notes: Optional[str] = None
 
+    _shape: str = PrivateAttr()
+
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units")
+    @field_validator("units", "lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitCount]) -> List[TripUnitCount]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitCount]]) -> Optional[List[TripUnitCount]]:
+        return _distinct_products(lines) if lines is not None else None
 
     @model_validator(mode="after")
     def _exactly_one_count(self):
+        # `confirmed_empty` belongs to both shapes, so it decides neither; a body with neither shape is the old one.
+        self._shape = _one_trip_shape(self, ("lines",), ("confirmed_full", "units"), neither="legacy")
+        if self._shape == "lines":
+            if self.confirm_as_declared:
+                raise PydanticCustomError("transfer_count_ambiguous", "send confirmAsDeclared, or lines, never both")
+            return self
         numbers = (self.confirmed_full, self.confirmed_empty)
         other_numbers = numbers != (None, None) or bool(self.units)
         if self.confirm_as_declared == other_numbers:
@@ -270,19 +386,41 @@ class DriverBottleTransferConfirmRequest(BaseModel):
 
 
 class AdminResolveTransferRequest(BaseModel):
-    resolved_full: int = Field(..., ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
-    resolved_empty: int = Field(..., ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
-    # One count per line the transfer carries (its `lines` of kind `product`); the service refuses a resolve that
-    # leaves one out or names one the transfer does not carry (BOTTLE_TRANSFER_COUNT_INCOMPLETE).
+    """The office's resolve of a disputed transfer (spec 2026-11-25 §6.4): what really moved, in one of two shapes,
+    never both (`_one_trip_shape`):
+      - `resolved_lines` (one `{product_id, quantity}` per `asked` line of the transfer's `lines`; the returnable
+        product's line is the full bottles) plus `resolved_empty` (may be left out when the empties are not asked). A
+        line that is not asked may be left out (0); the service refuses an asked one left out
+        (BOTTLE_TRANSFER_COUNT_INCOMPLETE) and a non-asked one above 0 (TRANSFER_LINE_NOT_ASKED). The route hands
+        `resolved_lines` to the service as sent, which sorts them by the transfer's own lines under its lock
+        (`BottleTrackingService._split_lines`).
+      - The old body: `resolved_full` and `resolved_empty` (both required) plus `resolved_units`, one count per line
+        the transfer carries (its `lines` of kind `product`); the service refuses a resolve that leaves one out or names
+        one the transfer does not carry (BOTTLE_TRANSFER_COUNT_INCOMPLETE).
+    """
+
+    resolved_full: Optional[int] = Field(None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
+    resolved_empty: Optional[int] = Field(None, ge=0, le=BOTTLE_RETURN_COLUMN_CEILING)
     resolved_units: List[TripUnitCount] = []
+    resolved_lines: Optional[List[TripUnitCount]] = None
     resolution_notes: str
+
+    _shape: str = PrivateAttr()
 
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("resolved_units")
+    @field_validator("resolved_units", "resolved_lines")
     @classmethod
-    def _one_line_per_product(cls, lines: List[TripUnitCount]) -> List[TripUnitCount]:
-        return _distinct_products(lines)
+    def _one_line_per_product(cls, lines: Optional[List[TripUnitCount]]) -> Optional[List[TripUnitCount]]:
+        return _distinct_products(lines) if lines is not None else None
+
+    @model_validator(mode="after")
+    def _one_shape(self):
+        # `resolved_empty` belongs to both shapes, so it decides neither; a body with neither shape is the old one.
+        self._shape = _one_trip_shape(self, ("resolved_lines",), ("resolved_full", "resolved_units"), neither="legacy")
+        if self._shape == "legacy" and None in (self.resolved_full, self.resolved_empty):
+            raise PydanticCustomError("resolve_count_incomplete", "resolvedFull and resolvedEmpty go together")
+        return self
 
 
 # ------------------------------------------------------------------
@@ -402,32 +540,41 @@ def serialize_customer_place_ledger_entry(entry, viewer_user_id: int) -> Dict[st
     }
 
 
-def _unit_lines(session, free_units: Dict[int, int]) -> List[Dict[str, Any]]:
-    """One entry per one-way unit line of the trip; `free` comes from the trip's one `free_on_trip` read."""
+def _trip_line(line: "TripLine") -> Dict[str, Any]:
+    """One trip line as payloads publish it: its fields in order, its `empties` a dict on the returnable line and null
+    on every other line (spec 2026-11-25 §16.2)."""
+    return {**line._asdict(), "empties": line.empties._asdict() if line.empties is not None else None}
+
+
+def trip_lines_payload(trip_lines: "TripLines") -> Dict[str, Any]:
+    """THE payload of a trip's lines (`BottleTrackingService.trip_lines`): `lines`, the trip's empties nested in its
+    returnable line (spec 2026-11-25 §6.3, §16.1 R2, §16.2)."""
+    return {"lines": [_trip_line(line) for line in trip_lines.lines]}
+
+
+# Keys the old `units` key never had: it keeps its HEAD shape for the old bot (spec §8).
+_NEW_LINE_KEYS = frozenset({"returnable", "asked_at_close", "empties"})
+
+
+def _unit_lines(trip_lines: "TripLines") -> List[Dict[str, Any]]:
+    """The old `units` key: every one-way unit row of the trip (`legacy_units`, a row at 0 the trip never carried
+    included), without the keys the lines added (`returnable`, `asked_at_close`, `empties`). Kept for the old bot
+    (spec §8), whose close answers each row."""
     return [
-        {
-            "product_id": line.product_id,
-            "product_name": line.product.name if line.product else None,
-            "loaded": line.loaded,
-            "delivered": line.delivered,
-            "transferred_in": line.transferred_in,
-            "transferred_out": line.transferred_out,
-            "on_board": line.on_board,
-            "transferable": line.transferable,
-            "free": free_units.get(line.product_id, 0),
-            "returned": line.returned,
-            "discrepancy": line.discrepancy,
-        }
-        for line in session.unit_lines or []
+        {key: value for key, value in line._asdict().items() if key not in _NEW_LINE_KEYS}
+        for line in trip_lines.legacy_units
     ]
 
 
-def _capacity_fields(session) -> Dict[str, Any]:
-    """The capacity keys every session payload shares. The free numbers need a query, so they are read here
-    (once, through `free_on_trip`) and not in `to_dict`."""
+def _capacity_fields(session, *, head: Optional["ReturnableLineHead"] = None) -> Dict[str, Any]:
+    """The capacity and line keys every session payload shares. The free numbers need a query, so they are read here
+    (once, through `free_on_trip`) and not in `to_dict`. A list passes the returnable line's `head`, read once per
+    request (`BottleTrackingService.returnable_line_head`)."""
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
-    free = BottleTrackingService().free_on_trip(session)
+    service = BottleTrackingService()
+    free = service.free_on_trip(session)
+    lines = service.trip_lines(session, free=free, head=head)
     return {
         "free_full_bottles": free.bottles,
         "full_bottles_on_board": session.full_bottles_on_board,
@@ -435,7 +582,8 @@ def _capacity_fields(session) -> Dict[str, Any]:
         "transferable_full": session.transferable_full,
         "transferable_empties": session.transferable_empties,
         "transferable_any": session.transferable_any,
-        "units": _unit_lines(session, free.units),
+        "units": _unit_lines(lines),
+        **trip_lines_payload(lines),
     }
 
 
@@ -445,13 +593,19 @@ def serialize_bottle_session(
     include_orders: bool = False,
     include_transfers: bool = False,
     include_members: bool = False,
+    head: Optional["ReturnableLineHead"] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Serialize a DriverBottleSession with driver info and optional relations."""
+    """Serialize a DriverBottleSession with driver info and optional relations.
+
+    Carries the trip's `lines`, its empties nested in the returnable line (`trip_lines_payload`), beside the old
+    keys. A list route reads the returnable line's `head` once (`BottleTrackingService.returnable_line_head`) and
+    passes it.
+    """
     if session is None:
         return None
 
     data = session.to_dict()
-    data.update(_capacity_fields(session))
+    data.update(_capacity_fields(session, head=head))
     data["has_discrepancy"] = session.has_discrepancy
 
     if session.driver:
@@ -495,8 +649,8 @@ def serialize_bottle_session(
         data["orders"] = orders_out
 
     if include_transfers:
-        data["transfers_out"] = [serialize_bottle_transfer(t) for t in (session.transfers_out or [])]
-        data["transfers_in"] = [serialize_bottle_transfer(t) for t in (session.transfers_in or [])]
+        data["transfers_out"] = [serialize_bottle_transfer(t, head=head) for t in (session.transfers_out or [])]
+        data["transfers_in"] = [serialize_bottle_transfer(t, head=head) for t in (session.transfers_in or [])]
 
     if include_members:
         members_out = []
@@ -524,27 +678,53 @@ def serialize_bottle_session(
 def serialize_load_screen(screen) -> Dict[str, Any]:
     """THE payload of `GET /staff/bottles/session/load-screen` (a `BottleTrackingService.LoadScreen`).
 
-    `products` are what the bot asks a load number for. `refusal` is null when the driver may open a trip; otherwise
-    the open's refusal, with the trip it names: its owner, its 18.9 L full bottles on board and its unit lines (the
-    session payload's `units`). `open_session` is the driver's own trip, only when that is the refusal. A later build
-    adds keys here from fields it adds to `LoadScreen`; the route returns this unchanged.
+    `lines` are what the bot asks a load number for: the returnable line first (`screen.returnable_line`, left out
+    when no product is returnable), then each product the trip counts. `products` is the counted products alone, kept
+    for the old bot. `refusal` is null when the driver may open a trip; otherwise the open's refusal, with the trip it
+    names: its owner, its lines (the session payload's `lines`) and, for the old bot, its full bottles on board and its
+    unit lines (`units`). `open_session` is the driver's own trip, only when that is the refusal. A later build adds
+    keys here from fields it adds to `LoadScreen`; the route returns this unchanged.
     """
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
     refusal = None
     if screen.refusal_code is not None:
         session = screen.refusal_session
+        lines = BottleTrackingService().trip_lines(session, head=screen.returnable_line)
         refusal = {
             "error_code": screen.refusal_code,
             "owner_name": screen.refusal_details["owner_name"],
             "session_id": screen.refusal_details["session_id"],
             "bottles_on_board": session.full_bottles_on_board,
-            "units": _unit_lines(session, BottleTrackingService().free_on_trip(session).units),
+            "units": _unit_lines(lines),
+            "lines": trip_lines_payload(lines)["lines"],
         }
+    head = screen.returnable_line
+    load_lines = [] if head is None or head.product_id is None else [{**head._asdict(), "returnable": True}]
+    load_lines += [
+        {"product_id": product.id, "product_name": product.name, "returnable": False} for product in screen.products
+    ]
     return {
+        "lines": load_lines,
         "products": [{"product_id": product.id, "product_name": product.name} for product in screen.products],
         "refusal": refusal,
         "open_session": serialize_bottle_session(screen.open_session),
+    }
+
+
+def serialize_driver_hub(menu: "TripMenu", *, add_expense: bool) -> Dict[str, Any]:
+    """THE payload of `GET /staff/driver/hub` (a `BottleTrackingService.TripMenu`): `{trip: {role, session,
+    owner_name, actions: {load, close, hand_over, invite, join, leave}, incoming_pending}, add_expense}`, `session`
+    being the session payload of the trip or null."""
+    return {
+        "trip": {
+            "role": menu.role,
+            "session": serialize_bottle_session(menu.session),
+            "owner_name": menu.owner_name,
+            "actions": menu.actions._asdict(),
+            "incoming_pending": menu.incoming_pending,
+        },
+        "add_expense": add_expense,
     }
 
 
@@ -556,52 +736,101 @@ def _confirmed_empty(transfer) -> Optional[int]:
     return transfer.confirmed_empty_quantity
 
 
-def transfer_lines(transfer) -> List[Dict[str, Any]]:
+def _transfer_line(
+    kind: str,
+    product_id: Optional[int],
+    product_name: Optional[str],
+    *,
+    returnable: bool,
+    declared: int,
+    confirmed: Optional[int],
+    resolved: Optional[int],
+) -> Dict[str, Any]:
+    """One line of `transfer_lines`, with its `asked` (`BottleTrackingService.transfer_line_asked`)."""
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+
+    return {
+        "kind": kind,
+        "product_id": product_id,
+        "product_name": product_name,
+        "returnable": returnable,
+        "declared": declared,
+        "confirmed": confirmed,
+        "resolved": resolved,
+        "asked": BottleTrackingService.transfer_line_asked(declared, confirmed),
+    }
+
+
+def _transfer_empties(line: Dict[str, Any]) -> Dict[str, Any]:
+    """The full line's `empties` (spec 2026-11-25 §16.1 R2, §16.2): the `kind: "empty"` entry's own figures and its
+    `asked`, so the two can never disagree."""
+    return {key: line[key] for key in ("declared", "confirmed", "resolved", "asked")}
+
+
+def transfer_lines(transfer, *, head: Optional["ReturnableLineHead"] = None) -> List[Dict[str, Any]]:
     """THE line-by-line shape of a transfer, read by the bot's inbox, its push and the admin page: the full bottles and
-    the empties (both always present, even at 0), then one line per one-way unit, by product id. `confirmed` is None
-    until the receiver counts. `resolved` is the office's figure once it resolved the dispute, else None: what the
-    receiver's trip was finally credited with. A unit line keeps the receiver's count in `confirmed` beside it; the
-    full and empties lines have no count of their own after a resolve (the resolve overwrote it), so both read the
-    resolved figure."""
+    the empties (both always present, even at 0), then one line per one-way unit, by product id. The full line is named
+    by the trip's returnable line (`BottleTrackingService.returnable_line_head`), old transfers too, and carries its
+    empties as `empties: {declared, confirmed, resolved, asked}` (spec 2026-11-25 §16.1 R2); each unit line carries
+    `empties: null`. The `kind: "empty"` entry stays beside them, with the same figures and no `empties` key: the old
+    bot reads it (the skew alias, spec §16.2), and it names no product. `returnable` is True on the full and empties
+    lines. `asked` says whether the receiver counts the line (`BottleTrackingService.transfer_line_asked`, over the
+    line's `confirmed`). `confirmed` is None until the receiver counts. `resolved` is the office's figure once it
+    resolved the dispute, else None: what the receiver's trip was finally credited with. A unit line keeps the
+    receiver's count in `confirmed` beside it; the full and empties lines have no count of their own after a resolve
+    (the resolve overwrote it), so both read the resolved figure. A caller that already read the `head` (a list, or an
+    answer that must read nothing more) passes it."""
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+
     resolved = transfer.status == DriverBottleTransferStatus.RESOLVED
+    head = head if head is not None else BottleTrackingService.returnable_line_head()
+    confirmed_empty = _confirmed_empty(transfer)
+    empty = _transfer_line(
+        "empty",
+        None,
+        None,
+        returnable=True,
+        declared=transfer.declared_empty_quantity or 0,
+        confirmed=confirmed_empty,
+        resolved=confirmed_empty if resolved else None,
+    )
+    full = _transfer_line(
+        "full",
+        head.product_id,
+        head.product_name,
+        returnable=True,
+        declared=transfer.declared_quantity,
+        confirmed=transfer.confirmed_quantity,
+        resolved=transfer.confirmed_quantity if resolved else None,
+    )
     return [
-        {
-            "kind": "full",
-            "product_id": None,
-            "product_name": None,
-            "declared": transfer.declared_quantity,
-            "confirmed": transfer.confirmed_quantity,
-            "resolved": transfer.confirmed_quantity if resolved else None,
-        },
-        {
-            "kind": "empty",
-            "product_id": None,
-            "product_name": None,
-            "declared": transfer.declared_empty_quantity or 0,
-            "confirmed": _confirmed_empty(transfer),
-            "resolved": _confirmed_empty(transfer) if resolved else None,
-        },
+        {**full, "empties": _transfer_empties(empty)},
+        empty,
         *(
             {
-                "kind": "product",
-                "product_id": line.product_id,
-                "product_name": line.product.name if line.product else None,
-                "declared": line.declared,
-                "confirmed": line.confirmed,
-                "resolved": line.resolved,
+                **_transfer_line(
+                    "product",
+                    line.product_id,
+                    line.product.name if line.product else None,
+                    returnable=False,
+                    declared=line.declared,
+                    confirmed=line.confirmed,
+                    resolved=line.resolved,
+                ),
+                "empties": None,
             }
             for line in transfer.unit_lines
         ),
     ]
 
 
-def serialize_bottle_transfer(transfer) -> Dict[str, Any]:
+def serialize_bottle_transfer(transfer, *, head: Optional["ReturnableLineHead"] = None) -> Dict[str, Any]:
     """Serialize a DriverBottleTransfer with driver names and its full / empty split (spec 2026-11-09 §4.3).
 
     The `*_full` / `*_empty` / `*_total` keys are what the bot and the admin page read. A row confirmed before the
     split has no empties count (NULL), and it moved full bottles only, so it reads 0 empties. Not yet counted reads
     None for the three confirmed keys. `units` are its one-way unit lines (declared, confirmed, resolved), `lines`
-    every line in one shape (`transfer_lines`).
+    every line in one shape (`transfer_lines`, which takes the `head` a caller already read).
     """
     data = transfer.to_dict()
     data["units"] = [
@@ -614,7 +843,7 @@ def serialize_bottle_transfer(transfer) -> Dict[str, Any]:
         }
         for line in transfer.unit_lines
     ]
-    data["lines"] = transfer_lines(transfer)
+    data["lines"] = transfer_lines(transfer, head=head)
     declared_empty = transfer.declared_empty_quantity or 0
     confirmed_full = transfer.confirmed_quantity
     confirmed_empty = _confirmed_empty(transfer)
@@ -677,8 +906,8 @@ def serialize_session_membership(membership) -> Dict[str, Any]:
     return data
 
 
-def serialize_joinable_session(session) -> Dict[str, Any]:
-    """Compact session view for the join-session list."""
+def serialize_joinable_session(session, *, head: Optional["ReturnableLineHead"] = None) -> Dict[str, Any]:
+    """Compact session view for the join-session list; the list passes the returnable line's `head`, read once."""
     owner = session.driver
     owner_name = f"{owner.first_name or ''} {owner.last_name or ''}".strip() if owner else None
     return {
@@ -689,7 +918,7 @@ def serialize_joinable_session(session) -> Dict[str, Any]:
         "owner_phone": owner.phone if owner else None,
         "bottles_loaded": session.bottles_loaded,
         "current_inventory": session.current_inventory,
-        **_capacity_fields(session),
+        **_capacity_fields(session, head=head),
         "bottles_delivered": session.bottles_delivered,
         "started_at": session.started_at.isoformat() if session.started_at else None,
         "active_members_count": sum(1 for m in (session.memberships or []) if m.status.value == "active"),

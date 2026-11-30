@@ -237,6 +237,12 @@ class BottleFine(db.Model, TimestampMixin):
         }
 
 
+def says_something(row, columns) -> bool:
+    """THE presence rule of a trip's line or empties block: one of `columns` on `row` is set and not 0. A line the
+    trip never carried has every figure at 0 or unset, so it is not published (`BottleTrackingService.trip_lines`)."""
+    return any(getattr(row, column) for column in columns)
+
+
 class DriverBottleSession(db.Model, TimestampMixin):
     """Single trip session: WH load → deliveries → WH return.
 
@@ -372,6 +378,36 @@ class DriverBottleSession(db.Model, TimestampMixin):
     # The columns `full_bottles_on_board` reads. The progress guard expires them under its crew lock, so the count
     # reloads them (BottleTrackingService._lock_crew_delivery_persons).
     FULL_ON_BOARD_TALLIES = ("bottles_loaded", "bottles_transferred_in", "bottles_delivered", "bottles_transferred_out")
+    # Every figure of the returnable line (`carries_returnable_line`): its full tallies, its empties tallies (the
+    # empties belong to the returnable product, spec 2026-11-25 §16.1 R2), then the close's one combined return and
+    # discrepancy.
+    RETURNABLE_LINE_FIGURES = (
+        *FULL_ON_BOARD_TALLIES,
+        "bottles_collected_from_customers",
+        "empties_transferred_in",
+        "empties_transferred_out",
+        "bottles_returned_to_warehouse",
+        "discrepancy",
+    )
+
+    @property
+    def carries_returnable_line(self) -> bool:
+        """THE rule for "does the trip show its returnable line" (spec 2026-11-25 §16.3, one rule): a full tally, an
+        empties tally or, on a closed trip, the combined return or discrepancy is not 0 (`says_something`), the same
+        presence rule as a one-way line's `DriverBottleSessionUnit.carried`. The return and discrepancy count, so an
+        office resolve that takes a closed trip's transferred-in back to 0 still shows the discrepancy it left. The
+        empties block rides on this line (`BottleTrackingService.trip_lines`)."""
+        return says_something(self, self.RETURNABLE_LINE_FIGURES)
+
+    @property
+    def returnable_asked_at_close(self) -> bool:
+        """THE rule for "does the close ask the returnable line" (spec 2026-11-25 §16.3, R4, B-27): full bottles came
+        in (loaded or received) or empties came in (collected or received). A line shown but not asked (it only went
+        out, e.g. delivered from a trip that loaded none) is written 0 returned. Read only by
+        `BottleTrackingService.trip_lines`, which publishes it as the line's `asked_at_close`; the close checks that."""
+        return (self.bottles_loaded or 0) + (self.bottles_transferred_in or 0) > 0 or (
+            self.bottles_collected_from_customers or 0
+        ) + (self.empties_transferred_in or 0) > 0
 
     @property
     def full_bottles_on_board(self) -> int:
@@ -526,6 +562,27 @@ class DriverBottleSessionUnit(db.Model):
     @property
     def transferable(self) -> int:
         return max(self.on_board, 0)
+
+    # Every figure of the line (`carried`): the tallies, then the close's return and discrepancy.
+    LINE_FIGURES = (*ON_BOARD_TALLIES, "returned", "discrepancy")
+
+    @property
+    def carried(self) -> bool:
+        """Whether the trip carries this product at all: one of its figures (a tally, the return or the discrepancy)
+        is not 0 (`says_something`).
+
+        THE presence rule of a one-way line, read only by `BottleTrackingService.trip_lines`; the returnable line and
+        the empties block on it follow the same rule (`DriverBottleSession.carries_returnable_line`). An
+        open makes a row at 0 for every counted product, so an only-18.9 L trip has a 10 L row it never carried: it
+        stays in the table, unpublished."""
+        return says_something(self, self.LINE_FIGURES)
+
+    @property
+    def asked_at_close(self) -> bool:
+        """THE rule for "does the close ask this one-way line" (spec 2026-11-25 §16.3, R4, B-27): units came in (loaded
+        or received). Read only by `BottleTrackingService.trip_lines`, as for
+        `DriverBottleSession.returnable_asked_at_close`."""
+        return (self.loaded or 0) + (self.transferred_in or 0) > 0
 
     def compute_discrepancy(self) -> None:
         self.discrepancy = self.on_board - (self.returned or 0)

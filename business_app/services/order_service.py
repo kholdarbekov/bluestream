@@ -189,9 +189,16 @@ class OrderService:
         """
         if not user.phone:
             return "Phone number is required to place an order. Please update your profile."
-        if user.is_entity_user and user.normalized_entity_subtype is None:
+        if OrderService.entity_subtype_unassigned(user):
             return "Entity subtype must be assigned by admin before placing orders"
         return None
+
+    @staticmethod
+    def entity_subtype_unassigned(user: User) -> bool:
+        """An entity customer whose subtype (workplace or grocery store) an admin has not assigned yet: no order may
+        be placed for it. The ONE expression of that half of `customer_order_refusal`; the operator search's
+        `StaffService.phone_order_block` (B-36) publishes it to hide Create order."""
+        return bool(user.is_entity_user and user.normalized_entity_subtype is None)
 
     @staticmethod
     def customer_can_order(user: User) -> bool:
@@ -3213,11 +3220,16 @@ class OrderService:
         except RuntimeError:
             strict = False
 
-        if strict:
-            raise ValidationError(msg, error_code="BOTTLE_SESSION_REQUIRED")
-        logger.warning("[BOTTLE] (legacy) %s — skipping session tally", msg)
         from business_app.services.bottle_tracking_service import BottleTrackingService
 
+        if strict:
+            driver_id = order.delivery.delivery_person_id if order.delivery else None
+            raise ValidationError(
+                msg,
+                details=BottleTrackingService().session_required_details(driver_id),
+                error_code="BOTTLE_SESSION_REQUIRED",
+            )
+        logger.warning("[BOTTLE] (legacy) %s — skipping session tally", msg)
         BottleTrackingService().unbind_order(order.id)
 
     def maybe_award_purchase_points(self, order: Order, commit: bool = True) -> None:

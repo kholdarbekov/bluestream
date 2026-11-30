@@ -3,9 +3,10 @@
 import logging
 import uuid
 from decimal import Decimal
-from typing import Optional
+from typing import Callable, NamedTuple, Optional
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes, ConversationHandler
 
 # Both quantity bounds are enforced twice -- here, where the driver can still be
@@ -17,6 +18,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING, MAX_BOTTLES_PER_SESSION
 from staff_bot.api_client import TRANSPORT_AMBIGUOUS_ERROR_CODE, api_client
 from staff_bot.handlers.base import BaseHandler
+from staff_bot.handlers.delivery.bottle_session import membership_screen_text
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.delivery import DeliveryKeyboards
@@ -27,12 +29,30 @@ from staff_bot.utils.formatters import (
     escape_html,
     format_currency,
     format_quantity,
-    format_session_unit_lines,
     format_transfer_lines,
-    format_truck_bottle_lines,
+    format_trip_amounts,
+    format_trip_close_result,
+    format_trip_screen,
     format_user_card,
 )
 from staff_bot.utils.search import detect_search_type
+from staff_bot.utils.trip_picker import (
+    accepts_edit,
+    all_typed,
+    body_lines,
+    carry_values,
+    empties_value,
+    first_to_ask,
+    lines_for_close,
+    lines_for_count,
+    lines_for_load,
+    lines_for_send,
+    min_value,
+    new_picker,
+    next_to_ask,
+    set_awaiting,
+    set_value,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,18 +62,21 @@ BOTTLE_COLLECTION_NOTE_INPUT = 109
 BOTTLE_FINE_QTY_INPUT = 110
 BOTTLE_FINE_AMOUNT_INPUT = 111
 BOTTLE_FINE_NOTE_INPUT = 112
-BOTTLES_LOADED_INPUT = 113
-BOTTLES_RETURNED_WH_INPUT = 114
-BOTTLE_SESSION_LOADED_QTY_INPUT = 120
-BOTTLE_SESSION_RETURNED_QTY_INPUT = 121
 BOTTLE_TRANSFER_DRIVER_SELECT = 122
-BOTTLE_TRANSFER_FULL_QTY_INPUT = 123
-BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT = 124
 BOTTLE_TRANSFER_SEND_CHOICE = 125
-BOTTLE_TRANSFER_EMPTY_QTY_INPUT = 126
-BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT = 127
-BOTTLE_TRANSFER_UNIT_QTY_INPUT = 128
-BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT = 129
+# Every trip picker conversation (Load, Close, Send and the receiver's count) uses both: the buttons on screen, and a
+# line's number being typed. 130-132 are the expense conversation's.
+TRIP_PICKER_TAP = 133
+TRIP_PICKER_NUMBER = 134
+
+
+class PickerCallbacks(NamedTuple):
+    """The four trip picker handlers bound to one picker kind (`BottleCollectionHandler.picker_callbacks`)."""
+
+    pick: Callable
+    number: Callable
+    back: Callable
+    confirm: Callable
 
 
 class BottleCollectionHandler(BaseHandler):
@@ -460,7 +483,7 @@ class BottleCollectionHandler(BaseHandler):
             if not customers:
                 await update.message.reply_text(
                     i18n.get('staff.delivery.no_customer_bottle_results', language, query=escape_html(query_text)),
-                    reply_markup=CommonKeyboards.back_button(language),
+                    reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
                     parse_mode='HTML',
                 )
                 return ConversationHandler.END
@@ -566,7 +589,7 @@ class BottleCollectionHandler(BaseHandler):
                     language, customer_id, actionable
                 )
             else:
-                keyboard = CommonKeyboards.back_button(language)
+                keyboard = CommonKeyboards.back_button(language, "staff_cash_hub")
 
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
         except Exception as exc:
@@ -862,7 +885,7 @@ class BottleCollectionHandler(BaseHandler):
                     quantity=quantity,
                     remaining=format_quantity(remaining),
                 )
-            await _say(receipt, reply_markup=CommonKeyboards.back_button(language))
+            await _say(receipt, reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"))
         except Exception as exc:
             logger.error("Error recording bottle collection: %s", exc, exc_info=True)
             await self._handle_error(update, context)
@@ -1064,7 +1087,7 @@ class BottleCollectionHandler(BaseHandler):
                     quantity=flow.get('fine_quantity'),
                     amount=format_currency(flow.get('fine_amount'), language=language),
                 ),
-                reply_markup=CommonKeyboards.back_button(language),
+                reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
                 parse_mode='HTML',
             )
             return ConversationHandler.END
@@ -1077,90 +1100,14 @@ class BottleCollectionHandler(BaseHandler):
             # submitted figures after the flow itself is gone.
             await self._clear_flow(context, update)
 
-    # ------------------------------------------------------------------
-    # Session formatting helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _format_session(session: dict, language: str) -> str:
-        """Format a DriverBottleSession as an HTML summary block.
-
-        Every number is a field the backend publishes (spec 2026-11-09 §4.4):
-        the transfers split into full and empties, the truck's full bottles,
-        empties and free full bottles (U1), and `current_inventory`, the total
-        the warehouse expects back (the return screen shows this block). The
-        bot adds nothing up.
-        """
-        status = session.get('status', 'open')
-        loaded = session.get('bottles_loaded', 0)
-        delivered = session.get('bottles_delivered', 0)
-        collected = session.get('bottles_collected_from_customers', 0)
-        full_out = session.get('bottles_transferred_out', 0)
-        empties_out = session.get('empties_transferred_out', 0)
-        full_in = session.get('bottles_transferred_in', 0)
-        empties_in = session.get('empties_transferred_in', 0)
-        current = session.get('current_inventory', 0)
-        returned = session.get('bottles_returned_to_warehouse')
-        discrepancy = session.get('discrepancy')
-        started_at = session.get('started_at', '')[:16].replace('T', ' ')
-        ref = (session.get('session_ref') or '')[:8]
-
-        session_label = i18n.get('staff.delivery.session_ref_label', language)
-        started_label = i18n.get('staff.delivery.session_started_label', language)
-        loaded_label = i18n.get('staff.delivery.bottles_loaded_label', language)
-        delivered_label = i18n.get('staff.delivery.bottles_delivered_label', language)
-        collected_label = i18n.get('staff.delivery.bottles_collected_label', language)
-        on_truck_label = i18n.get('staff.delivery.bottles_on_truck_label', language)
-        returned_wh_label = i18n.get('staff.delivery.bottles_returned_wh_label', language)
-        discrepancy_label = i18n.get('staff.delivery.discrepancy_label', language)
-
-        # `status.upper()` printed the raw enum value ("[OPEN]", "[FORCE_CLOSED]")
-        # in every language; route it through the translated status family.
-        status_label = i18n.get(f'staff.delivery.bottle_session_status.{status}', language)
-
-        lines = [
-            f"🚚 <b>{session_label} #{escape_html(ref)}</b>  [{escape_html(status_label)}]",
-            f"⏱ {started_label}: {escape_html(started_at)}",
-            "",
-            f"📦 {loaded_label}:               <b>{loaded}</b>",
-            f"🚚 {delivered_label}:            <b>{delivered}</b>",
-            f"♻️ {collected_label}:            <b>{collected}</b>",
-        ]
-        if full_out or empties_out or full_in or empties_in:
-            lines += [
-                "📤 " + i18n.get(
-                    'staff.delivery.bottles_transferred_out_split', language,
-                    full=f"<b>{full_out}</b>", empty=f"<b>{empties_out}</b>",
-                ),
-                "📥 " + i18n.get(
-                    'staff.delivery.bottles_transferred_in_split', language,
-                    full=f"<b>{full_in}</b>", empty=f"<b>{empties_in}</b>",
-                ),
-            ]
-        lines.append("─" * 30)
-        lines += format_truck_bottle_lines(
-            language,
-            full=session.get('full_bottles_on_board', 0),
-            empties=session.get('empties_on_board', 0),
-            free_full=session.get('free_full_bottles', 0),
-            units=session.get('units'),
-        )
-        lines.append(f"🚚 {on_truck_label}:         <b>{current}</b>")
-        if returned is not None:
-            lines.append(f"🏢 {returned_wh_label}:       <b>{returned}</b>")
-        if discrepancy is not None:
-            if discrepancy == 0:
-                lines.append(i18n.get('staff.delivery.discrepancy_zero', language))
-            else:
-                lines.append(
-                    f"⚠️ {discrepancy_label}:          <b>{discrepancy}</b>"
-                )
-        return "\n".join(lines)
-
     @require_auth
     @require_delivery_driver
     async def show_my_accountability(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show driver's current session or most recent closed session."""
+        """My trip (spec 2026-11-25 §16.5), from ONE read of the driver hub: their own open trip (§7.1 "Trip screen"),
+        or that they have none yet, or, for a co-driver, the owner's trip they work on (B-9); under it only the trip
+        buttons the hub publishes (`trip_menu`). When the hub cannot be read, the screen is today's: their own trip
+        read as before, under every trip button (audit §0 rule 4) but 🤝 Join when that read shows their own open
+        trip (a driver with a trip of their own cannot join another)."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -1170,22 +1117,29 @@ class BottleCollectionHandler(BaseHandler):
             return
 
         try:
-            async with api_client as client:
-                response = await client.get_current_bottle_session(token)
-
-            if not response.success:
-                await self._handle_api_response_error(update, response, language)
-                return
-
-            session = response.data
-            if session:
-                text = self._format_session(session, language)
+            hub = await self._read_driver_hub(token)
+            own_trip_open = False
+            if hub is not None:
+                trip = hub['trip']
+                session = trip.get('session')
+                if trip.get('role') == 'co_driver':
+                    text = membership_screen_text(
+                        language, {'owner_name': trip.get('owner_name'), 'lines': (session or {}).get('lines')},
+                    )
+                else:
+                    text = self._trip_screen_text(language, session)
             else:
-                text = i18n.get('staff.delivery.bottle_accountability_no_data', language)
+                trip = None
+                async with api_client as client:
+                    response = await client.get_current_bottle_session(token)
+                if not response.success:
+                    await self._handle_api_response_error(update, response, language)
+                    return
+                text = self._trip_screen_text(language, response.data)
+                own_trip_open = bool(response.data)
 
             await query.edit_message_text(
-                text,
-                reply_markup=self._session_menu_with_codriver_actions(language, has_own_session=bool(session)),
+                text, reply_markup=DeliveryKeyboards.trip_menu(language, trip, own_trip_open=own_trip_open),
                 parse_mode='HTML',
             )
         except Exception as exc:
@@ -1193,60 +1147,34 @@ class BottleCollectionHandler(BaseHandler):
             await self._handle_error(update, context)
 
     @staticmethod
-    def _session_menu_plus(language: str, extra_rows: list) -> InlineKeyboardMarkup:
-        """``DeliveryKeyboards.bottle_session_menu`` with ``extra_rows`` above its Back row, which stays last."""
-        rows = [list(row) for row in DeliveryKeyboards.bottle_session_menu(language).inline_keyboard]
-        return InlineKeyboardMarkup(rows[:-1] + extra_rows + rows[-1:])
+    def _trip_screen_text(language: str, session: Optional[dict]) -> str:
+        """The driver's own open trip, or that they have none yet."""
+        if session:
+            return format_trip_screen(language, session)
+        return i18n.get('staff.delivery.bottle_accountability_no_data', language)
+
+    async def _trip_answer_menu(self, token: Optional[str], language: str) -> InlineKeyboardMarkup:
+        """The trip buttons under every trip answer (B-12, V5): one fresh read of the driver hub, made after the
+        action, drawn by `trip_menu`. When the hub cannot be read, My trip's fallback: every trip button but 🤝 Join
+        when the driver's own `/session/current` read shows their open trip (`_own_trip_open`)."""
+        hub = await self._read_driver_hub(token)
+        if hub is not None:
+            return DeliveryKeyboards.trip_menu(language, hub['trip'])
+        return DeliveryKeyboards.trip_menu(language, None, own_trip_open=await self._own_trip_open(token))
 
     @staticmethod
-    def _membership_status_row(language: str) -> list:
-        """The way to the co-driver membership screen, whose Leave is the only way off a colleague's trip."""
-        return [InlineKeyboardButton(
-            f"🤝 {i18n.get('staff.bottles.current_membership_title', language)}",
-            callback_data='bottles_membership_status',
-        )]
-
-    @classmethod
-    def _session_menu_with_codriver_actions(cls, language: str, *, has_own_session: bool) -> InlineKeyboardMarkup:
-        """The session menu plus the two co-driver entry points.
-
-        ``bottles_membership_status`` and ``bottles_invite_driver`` are both
-        registered in ``staff_bot/bot.py`` and were both emitted by NOTHING, so
-        the handlers behind them — including the ONLY keyboard in the bot that
-        carries ``bottles_leave_session`` — could not be reached at all. A
-        driver who joined a colleague's session had no way to leave it, and
-        every bottle they moved kept landing on the colleague's ledger.
-
-        Placed on "📊 My bottle accountability" because that is the one screen
-        that answers "what am I holding, and under whose session?" — the
-        question a driver is already asking at the moment they want out, and the
-        one a session owner is looking at when they decide to let a colleague
-        deliver against their load. (The other candidate, the
-        BOTTLE_SESSION_REQUIRED prompt, is only ever shown after an order accept
-        is refused — a place nobody navigates to on purpose.)
-
-        Built by EXTENDING ``DeliveryKeyboards.bottle_session_menu`` rather than
-        restating it: that keyboard is the single definition of "what can I do
-        with my session" and is rendered from a dozen call sites here, so a row
-        added there must keep appearing here too.
-
-        A driver with no session of their own also gets "Join a colleague's
-        session" here. It used to hang only off the BOTTLE_SESSION_REQUIRED
-        prompt after a refused order accept, where nobody looked for it.
-        """
-        codriver_rows = [
-            cls._membership_status_row(language),
-            [InlineKeyboardButton(
-                i18n.get('staff.bottles.invite_codriver', language),
-                callback_data='bottles_invite_driver',
-            )],
-        ]
-        if not has_own_session:
-            codriver_rows.insert(0, [InlineKeyboardButton(
-                i18n.get('staff.bottles.join_session', language),
-                callback_data='bottles_join_session',
-            )])
-        return cls._session_menu_plus(language, codriver_rows)
+    async def _own_trip_open(token: Optional[str]) -> bool:
+        """Whether `/session/current` (the caller's own open trip only) shows one; False when it cannot be read, so the
+        full menu keeps Join and the join itself refuses what it must."""
+        if not token:
+            return False
+        try:
+            async with api_client as client:
+                response = await client.get_current_bottle_session(token)
+        except Exception as exc:
+            logger.warning("Own trip read failed, drawing the full trip menu: %s", exc)
+            return False
+        return bool(response.success and response.data)
 
     # ------------------------------------------------------------------
     # Session: Open (Load from Warehouse)
@@ -1255,7 +1183,7 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def start_log_loaded(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Start opening a trip: ONE read (the load screen) says what to ask for, or why he may not open one."""
+        """Start opening a trip: ONE read (the load screen) names the picker's lines, or why they may not open one."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -1264,6 +1192,8 @@ class BottleCollectionHandler(BaseHandler):
             await self._handle_auth_error(update, language)
             return ConversationHandler.END
 
+        # A fresh load, and the other pickers' drafts go: one typed number reaches one picker.
+        self._drop(context, self.PICKER_FLOW_KEYS)
         try:
             async with api_client as client:
                 response = await client.get_bottle_load_screen(token)
@@ -1280,164 +1210,456 @@ class BottleCollectionHandler(BaseHandler):
         if refusal:
             text = self._load_refusal_text(refusal, screen.get('open_session') or {}, language)
             await query.edit_message_text(
-                text, reply_markup=self._load_refusal_menu(refusal, language), parse_mode='HTML'
+                text, reply_markup=await self._trip_answer_menu(token, language), parse_mode='HTML'
             )
             return ConversationHandler.END
 
-        context.user_data[flow_state.LOAD_FLOW_KEY] = {
-            'products': [
-                {'product_id': product['product_id'], 'product_name': product['product_name']}
-                for product in screen.get('products') or []
-            ],
-            'bottles': None,
-            'units': [],
-        }
-        await query.edit_message_text(
-            i18n.get('staff.delivery.enter_bottles_loaded_qty', language),
-            reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
-            parse_mode='HTML',
-        )
-        return BOTTLE_SESSION_LOADED_QTY_INPUT
-
-    @classmethod
-    def _load_refusal_menu(cls, refusal: dict, language: str) -> InlineKeyboardMarkup:
-        """Under the refusal: the session menu, and for a co-driver, told to leave his colleague's trip first, the way
-        to do it (the membership screen and its Leave)."""
-        if refusal.get('error_code') == 'BOTTLE_SESSION_ALREADY_OPEN':
-            return DeliveryKeyboards.bottle_session_menu(language)
-        return cls._session_menu_plus(language, [cls._membership_status_row(language)])
+        picker = new_picker('load', lines_for_load(screen))
+        context.user_data[flow_state.LOAD_FLOW_KEY] = picker
+        return await self._open_picker(update, context, picker)
 
     @staticmethod
     def _load_refusal_text(refusal: dict, open_session: dict, language: str) -> str:
-        """The screen a driver who may not open a trip reads: his own trip, or the owner's trip he co-drives."""
-        units = refusal.get('units')
+        """The screen a driver who may not open a trip reads: their own trip, or the owner's trip they co-drive, one
+        line per product as the refusal publishes them (spec 2026-11-25 §7.1)."""
         if refusal.get('error_code') == 'BOTTLE_SESSION_ALREADY_OPEN':
             raw_started = open_session.get('started_at')
             started = raw_started[:16].replace('T', ' ') if raw_started else i18n.get('staff.common.unknown_time', language)
-            # The unit lines sit under the 18.9 L loaded figure; the instruction stays the last paragraph.
+            # The lines sit under the header; the instruction stays the last paragraph.
             return '\n'.join([
-                i18n.get(
-                    'staff.delivery.bottle_session_already_open', language,
-                    started=escape_html(started), loaded=open_session.get('bottles_loaded', 0),
-                ),
-                *format_session_unit_lines(language, units, field='loaded'),
+                i18n.get('staff.trip.already_open_header', language, started=escape_html(started)),
+                *format_trip_amounts(language, refusal.get('lines'), field='loaded'),
                 '',
                 i18n.get('staff.delivery.bottle_session_already_open_close_first', language),
             ])
-        head = [
+        return '\n'.join([
             i18n.get(
                 'staff.error.api.membership_already_active_owner_detail', language,
                 owner=escape_html(refusal.get('owner_name')),
             ),
-            i18n.get('staff.delivery.session_bottles_line', language, n=escape_html(refusal.get('bottles_on_board'))),
-        ]
-        return '\n'.join(head + format_session_unit_lines(language, units, field='on_board'))
+            *format_trip_amounts(language, refusal.get('lines'), field='on_board'),
+        ])
+
+    async def _submit_load(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str,
+                           picker: dict):
+        """The one open call, with every typed line of the picker (an untyped one is left out, opened at 0).
+
+        ✅ shows only once a line is typed (`trip_picker.ready`), so an all-zero load reaches the backend only from a ✅
+        on an older message; it stays the backend's to refuse: the refusal, then the picker again in a fresh message,
+        numbers kept. A product unticked since the load screen was read (`TRIP_UNIT_NOT_COUNTED`): the load screen is
+        read again and the picker redrawn over the lines it lists now, keeping the numbers of the lines still there
+        (`_redraw_picker`), under the picker's own refusal sentence (`staff.trip.unit_not_counted_redrawn`; the
+        generic one says to reopen the load screen, which the redraw already is)."""
+        key = flow_state.LOAD_FLOW_KEY
+        try:
+            async with api_client as client:
+                response = await client.open_bottle_session(token, lines=body_lines(picker))
+                error_code = None if response.success else getattr(response, 'error_code', None)
+                screen = (
+                    await client.get_bottle_load_screen(token) if error_code == 'TRIP_UNIT_NOT_COUNTED' else None
+                )
+
+            if error_code == 'BOTTLE_SESSION_EMPTY_LOAD':
+                return await self._redraw_picker(update, context, language, picker, picker, refusal=response)
+            if screen is not None and screen.success and not (screen.data or {}).get('refusal'):
+                redrawn = carry_values(picker, new_picker('load', lines_for_load(screen.data or {})))
+                return await self._redraw_picker(
+                    update, context, language, picker, redrawn, refusal_key='staff.trip.unit_not_counted_redrawn',
+                )
+
+            context.user_data.pop(key, None)
+            if error_code == 'BOTTLE_SESSION_ALREADY_OPEN':
+                await self._edit_picker(
+                    context, picker, i18n.get('staff.delivery.bottle_session_already_open_short', language),
+                    await self._trip_answer_menu(token, language),
+                )
+                return ConversationHandler.END
+            if not response.success:
+                await self._handle_api_response_error(update, response, language)
+                return ConversationHandler.END
+
+            session = response.data or {}
+            ref = (session.get('session_ref') or '')[:8]
+            text = '\n'.join([
+                i18n.get('staff.delivery.bottle_session_opened_header', language, ref=escape_html(ref)),
+                *format_trip_amounts(language, session.get('lines'), field='loaded'),
+            ])
+            await self._edit_picker(context, picker, text, await self._trip_answer_menu(token, language))
+            return ConversationHandler.END
+        except Exception as exc:
+            logger.error("Error opening bottle session: %s", exc, exc_info=True)
+            context.user_data.pop(key, None)
+            await self._handle_error(update, context)
+            return ConversationHandler.END
+
+    # ------------------------------------------------------------------
+    # The trip picker (spec 2026-11-25 §7.1): one machine for Load, Close, Send (Choose amounts) and the receiver's
+    # count (Enter other numbers)
+    # ------------------------------------------------------------------
+    # One message per picker, edited in place: the buttons (TRIP_PICKER_TAP), a line's typing prompt
+    # (TRIP_PICKER_NUMBER), the buttons again with the number. An untyped lone line is asked without a tap, and Close
+    # asks its lines one after another (`first_to_ask`, `next_to_ask`). Each conversation registers these handlers
+    # bound to its own kind (`picker_callbacks`), so a typed number only ever reads its own kind's draft. Entering a
+    # picker drops the other kinds' drafts, so at most one picker is live (`_live_picker`): a number typed while its
+    # buttons show (the global text router, `type_into_live_picker`) or caught by a displaced conversation still
+    # waiting for one reaches that picker, never the main menu.
+
+    # Where each kind's picker lives in `user_data`.
+    PICKER_DRAFT_KEYS = {
+        'load': flow_state.LOAD_FLOW_KEY, 'close': flow_state.RETURN_FLOW_KEY, 'send': flow_state.SEND_PICKER_KEY,
+        'count': flow_state.COUNT_PICKER_KEY,
+    }
+
+    def picker_callbacks(self, kind: str) -> PickerCallbacks:
+        """`pick_line`, `type_picker_number`, `back_to_picker` and `confirm_picker` bound to one picker kind, for one
+        conversation's registration. Named per kind, so a registered handler still says what it is."""
+        def bind(method):
+            async def bound(update: Update, context: ContextTypes.DEFAULT_TYPE):
+                return await method(update, context, kind=kind)
+            bound.__name__ = f"{method.__name__}_{kind}"
+            bound.__qualname__ = f"{type(self).__name__}.{bound.__name__}"
+            return bound
+
+        return PickerCallbacks(
+            pick=bind(self.pick_line), number=bind(self.type_picker_number),
+            back=bind(self.back_to_picker), confirm=bind(self.confirm_picker),
+        )
+
+    @staticmethod
+    def _picker_title(language: str, picker: dict) -> str:
+        """The text above a picker's buttons. Close draws the trip above its question (`picker['screen']`, the trip
+        screen as it was read when the picker was drawn); Send names the colleague (`picker['receiver']`)."""
+        kind = picker['kind']
+        if kind == 'load':
+            return i18n.get('staff.trip.load_title', language)
+        if kind == 'close':
+            title = i18n.get('staff.trip.close_title', language)
+            return f"{picker['screen']}\n\n{title}" if picker.get('screen') else title
+        if kind == 'send':
+            return i18n.get('staff.trip.send_title', language, receiver=escape_html(picker['receiver']))
+        if kind == 'count':
+            return i18n.get('staff.trip.count_title', language)
+        raise ValueError(f"no trip picker title for {kind!r}")
+
+    @staticmethod
+    def _picker_prompt(language: str, kind: str, line: dict) -> str:
+        """The question a tapped line asks."""
+        product = escape_html(DeliveryKeyboards.trip_line_name(language, line))
+        if kind == 'load':
+            return i18n.get('staff.trip.load_prompt', language, product=product)
+        if kind == 'close' and line['full_and_empty']:
+            # The product alone: the prompt itself says to count full and empty bottles together.
+            return i18n.get('staff.trip.close_prompt_returnable', language, product=escape_html(line['label']))
+        if kind == 'close':
+            return i18n.get('staff.trip.close_prompt', language, product=product)
+        if kind == 'send':
+            return i18n.get('staff.trip.send_prompt', language, product=product, max=line['cap'])
+        if kind == 'count':
+            return i18n.get('staff.trip.count_prompt', language, product=product, n=line['sent'])
+        raise ValueError(f"no trip picker prompt for {kind!r}")
+
+    @staticmethod
+    def _picker_ceiling(kind: str) -> int:
+        """The largest number a line takes: a load-out is a business ceiling; every other number (a return, a
+        send, a count) is bounded only by what the ledger column holds. The backend caps the rest."""
+        return MAX_BOTTLES_PER_SESSION if kind == 'load' else BOTTLE_RETURN_COLUMN_CEILING
+
+    @staticmethod
+    def _picker_message_of(update: Update) -> Optional[tuple]:
+        message = update.callback_query.message if update.callback_query else None
+        return (message.chat.id, message.message_id) if message is not None else None
+
+    async def _picker_for_tap(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
+                              kind: str):
+        """The picker this tap belongs to; or, after refusing the tap out loud, `END` when the picker is gone (the
+        driver left, the trip opened, another picker was entered) and None when the tap is on an earlier message of
+        a picker still open (one redrawn fresh after a refusal: its buttons may name other lines now)."""
+        picker = context.user_data.get(self.PICKER_DRAFT_KEYS[kind])
+        if picker is None:
+            await self._refuse_stale_tap(
+                update, language,
+                reply_markup=await self._trip_answer_menu(await self._get_auth_token(update, context), language),
+            )
+            return ConversationHandler.END
+        tapped = self._picker_message_of(update)
+        if tapped is not None and picker['message'] is not None and tapped != tuple(picker['message']):
+            await self._point_to_the_live_picker(update, language, strip_tapped=True)
+            return None
+        return picker
+
+    @staticmethod
+    async def _point_to_the_live_picker(update: Update, language: str, *, strip_tapped: bool) -> None:
+        """A tap the live picker cannot take, while it is still open: a neutral toast pointing at the latest message,
+        never "Cancelled" (nothing was). `strip_tapped`: the tap came from an earlier message, whose buttons go (its
+        text, such as the trip screen above Close, stays); the live picker is left alone."""
+        query = update.callback_query
+        try:
+            await query.answer(text=i18n.get('staff.trip.use_latest_message', language))
+        except Exception:
+            logger.debug("older-picker tap answer failed", exc_info=True)
+        if not strip_tapped:
+            return
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            # Already without buttons, too old or deleted: the toast told the driver, so this is best-effort.
+            logger.debug("older-picker button cleanup failed", exc_info=True)
+
+    def _live_picker(self, context: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
+        """The kind of the one picker whose draft is armed, or None (none, or, against drop-on-entry, several)."""
+        live = [kind for kind, key in self.PICKER_DRAFT_KEYS.items() if context.user_data.get(key) is not None]
+        return live[0] if len(live) == 1 else None
+
+    async def _redraw_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, old: dict,
+                             redrawn: dict, *, refusal=None, refusal_key: Optional[str] = None,
+                             notice_key: Optional[str] = None) -> int:
+        """A refused ✅, for every picker (B21): the reason first (the backend's `refusal`; a backend refusal said in
+        the picker's own words, `refusal_key`; or the bot's own `notice_key`), then `redrawn` in a fresh message
+        under it, which is the picker from then on. `redrawn` is `old` itself, or a picker read again with `old`'s
+        numbers carried onto the lines it still lists (`carry_values`). The fresh message is drawn as on entry
+        (`_open_picker`): the line `first_to_ask` names is asked at once, else the buttons. The old message loses its
+        buttons, so only the live picker can be tapped. The reason carries no remedy button: the picker under it is
+        the way on."""
+        if refusal is not None:
+            reason = f"❌ {self._resolve_response_error(language, refusal, html=True)}"
+        elif refusal_key is not None:
+            reason = f"❌ {i18n.get(refusal_key, language)}"
+        else:
+            reason = i18n.get(notice_key, language)
+        await context.bot.send_message(update.effective_chat.id, reason, parse_mode='HTML')
+        redrawn['message'] = old['message']
+        set_awaiting(redrawn, None)
+        context.user_data[self.PICKER_DRAFT_KEYS[redrawn['kind']]] = redrawn
+        return await self._open_picker(update, context, redrawn, fresh=True)
+
+    async def _open_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, picker: dict, *,
+                           fresh: bool = False) -> int:
+        """Every picker's first draw, in the tapped message (or, `fresh`, a new one after a refusal): the line
+        `first_to_ask` names, asked at once (an untyped lone line, the count's lone line, or Close walking through its
+        lines), or else the buttons."""
+        index = first_to_ask(picker)
+        if index is not None:
+            return await self._ask_line(update, context, picker, index, fresh=fresh)
+        language = await self._get_language(update, context)
+        await self._show_picker(update, context, picker, title=self._picker_title(language, picker), fresh=fresh)
+        return TRIP_PICKER_TAP
+
+    async def _ask_line(self, update: Update, context: ContextTypes.DEFAULT_TYPE, picker: dict, index: int, *,
+                        fresh: bool = False) -> int:
+        """The picker's message asks line `index` for its number, with the way back the prompt has
+        (`DeliveryKeyboards.trip_picker_prompt`)."""
+        language = await self._get_language(update, context)
+        set_awaiting(picker, index)
+        await self._draw_picker(
+            update, context, picker, self._picker_question(language, picker, index),
+            DeliveryKeyboards.trip_picker_prompt(language, picker), fresh=fresh,
+        )
+        return TRIP_PICKER_NUMBER
+
+    @classmethod
+    def _picker_question(cls, language: str, picker: dict, index: int) -> str:
+        """The picker's message while line `index` is asked: its prompt, under the trip screen at Close (the driver
+        counts against what the trip says), as `_picker_title` puts it above the close question."""
+        prompt = cls._picker_prompt(language, picker['kind'], picker['lines'][index])
+        if picker['kind'] == 'close' and picker.get('screen'):
+            return f"{picker['screen']}\n\n{prompt}"
+        return prompt
+
+    async def _show_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, picker: dict, *, title: str,
+                           fresh: bool = False):
+        """Draw the picker's buttons under `title` in its one message (`_draw_picker`)."""
+        language = await self._get_language(update, context)
+        await self._draw_picker(
+            update, context, picker, title, DeliveryKeyboards.trip_picker(language, picker), fresh=fresh,
+        )
+
+    async def _draw_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, picker: dict, text: str,
+                           markup, *, fresh: bool = False):
+        """Draw the picker in its one message, edited in place. On the first draw the tapped screen becomes the
+        picker; `fresh` (a redraw after a refusal, B21) sends a new message, which is the picker from then on, and
+        takes the buttons off the message the picker was in (its text, such as the trip screen above Close, stays)."""
+        if picker['message'] is not None and not fresh:
+            await self._edit_picker(context, picker, text, markup)
+            return
+        if fresh and picker['message'] is not None:
+            await self._strip_buttons(context, picker['message'])
+        query = update.callback_query
+        if not fresh and query is not None and query.message is not None:
+            await query.edit_message_text(text, reply_markup=markup, parse_mode='HTML')
+            picker['message'] = (query.message.chat.id, query.message.message_id)
+            return
+        sent = await context.bot.send_message(update.effective_chat.id, text, reply_markup=markup, parse_mode='HTML')
+        picker['message'] = (sent.chat.id, sent.message_id)
+
+    @staticmethod
+    async def _strip_buttons(context: ContextTypes.DEFAULT_TYPE, message) -> None:
+        """Take the buttons off an earlier picker message. Best-effort: a message already without buttons, too old
+        or deleted cannot be tapped anyway, and a tap that still arrives is refused out loud (`_picker_for_tap`)."""
+        chat_id, message_id = message
+        try:
+            await context.bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
+        except Exception:
+            logger.debug("earlier picker message %s kept its buttons", message_id, exc_info=True)
+
+    @staticmethod
+    async def _edit_picker(context: ContextTypes.DEFAULT_TYPE, picker: dict, text: str, reply_markup) -> None:
+        """Edit the picker's message. Telegram agreeing it already shows this is fine; a message that can no
+        longer be edited (deleted, too old) is replaced by a new one, which the picker keeps."""
+        chat_id, message_id = picker['message']
+        try:
+            await context.bot.edit_message_text(
+                text, chat_id=chat_id, message_id=message_id, reply_markup=reply_markup, parse_mode='HTML',
+            )
+        except BadRequest as exc:
+            if 'not modified' in str(exc).lower():
+                return
+            logger.info("Trip picker message %s is gone (%s); drawing it anew", message_id, exc)
+            sent = await context.bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode='HTML')
+            picker['message'] = (sent.chat.id, sent.message_id)
 
     @require_auth
     @require_delivery_driver
-    async def receive_bottles_loaded(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Take the next load number: 18.9 L first, then one per product the load screen named; open once at the end."""
+    async def pick_line(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
+        """A line tapped (`staff_pick_<kind>_<index>`): the picker's message asks for its number, with a way back."""
+        query = update.callback_query
         language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, kind)
+        if not isinstance(picker, dict):
+            return picker
+        index = int(query.data.rsplit('_', 1)[1])
+        if index >= len(picker['lines']):
+            # A button the picker no longer has (its message could not be told apart): pointed at the picker, which
+            # is drawn again with every number, so the screen matches the state and draft that stay armed.
+            await self._point_to_the_live_picker(update, language, strip_tapped=False)
+            set_awaiting(picker, None)
+            await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+            return TRIP_PICKER_TAP
+        await query.answer()
+        return await self._ask_line(update, context, picker, index)
+
+    @require_auth
+    @require_delivery_driver
+    async def type_picker_number(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
+        """A number typed in this kind's conversation. When this kind's draft is gone (another picker was entered,
+        so this conversation was displaced while still waiting), the number is handed to the one live picker and
+        this conversation ends; with no live picker it is answered as timed out."""
+        key = self.PICKER_DRAFT_KEYS[kind]
+        if context.user_data.get(key) is None:
+            live = self._live_picker(context)
+            if live is not None:
+                await self._type_into_picker(update, context, live)
+            else:
+                await self._answer_gone_flow(update, context, key)
+            return ConversationHandler.END
+        return await self._type_into_picker(update, context, kind)
+
+    async def type_into_live_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """The global text router's call (bot.py `_handle_text_message`) for text no conversation state took: a
+        picker showing its buttons registers no text handler (so other flows' text still reaches them), and a number
+        typed there lands on the live picker instead of the main menu. False when no picker is live.
+
+        Every staff member's stray text passes here, so the role is not asked until a picker is found: with none,
+        the text was never a driver's action, and an operator or a sales agent falls through to the main menu
+        without a "not allowed" (only a driver can have entered a picker)."""
+        live = self._live_picker(context)
+        if live is None:
+            return False
+        await self._type_into_driver_picker(update, context, live)
+        return True
+
+    @require_auth
+    @require_delivery_driver
+    async def _type_into_driver_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str):
+        await self._type_into_picker(update, context, kind)
+
+    async def _type_into_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str):
+        """The number for the line being asked. A slip (below the kind's `min_value` included) is refused with the
+        same prompt, and its message is the one an Edit may fix (`accepts_edit`); a number goes on the line, and the
+        picker's message asks the next line `next_to_ask` names (Close walking through its lines) or shows the
+        buttons again; with no line tapped the driver is asked to tap one first and every number stays. Any other
+        Edit changes nothing: it is said not to be read, with the line's prompt again while one is asked. The
+        driver's message is left where it is."""
+        language = await self._get_language(update, context)
+        picker = context.user_data[self.PICKER_DRAFT_KEYS[kind]]
+        title = self._picker_title(language, picker)
+        index = picker['awaiting']
+        message = update.effective_message  # an Edit of a sent message is an `edited_message` update
+        if update.edited_message is not None and not accepts_edit(picker, message.message_id):
+            return await self._refuse_edit(message, language, picker)
+        if index is None:
+            await message.reply_text(i18n.get('staff.trip.tap_a_line_first', language), parse_mode='HTML')
+            return TRIP_PICKER_TAP
+
+        minimum = min_value(kind)
+        count = self._parse_count(message.text, self._picker_ceiling(kind), minimum=minimum)
+        if count is None:
+            slip = 'staff.delivery.invalid_bottle_count' if minimum > 0 else 'staff.delivery.invalid_count_zero_ok'
+            picker['slip_message_id'] = message.message_id
+            await message.reply_text(
+                "\n\n".join([
+                    i18n.get(slip, language),
+                    self._picker_prompt(language, kind, picker['lines'][index]),
+                ]),
+                parse_mode='HTML',
+            )
+            return TRIP_PICKER_NUMBER
+
+        set_value(picker, index, count)
+        set_awaiting(picker, None)
+        following = next_to_ask(picker)
+        if following is not None:
+            return await self._ask_line(update, context, picker, following)
+        await self._show_picker(update, context, picker, title=title)
+        return TRIP_PICKER_TAP
+
+    async def _refuse_edit(self, message, language: str, picker: dict) -> int:
+        """An Edit the picker does not read (`accepts_edit`): it says so, with the prompt of the line still asked."""
+        index = picker['awaiting']
+        parts = [i18n.get('staff.trip.edit_not_read', language)]
+        if index is not None:
+            parts.append(self._picker_prompt(language, picker['kind'], picker['lines'][index]))
+        await message.reply_text("\n\n".join(parts), parse_mode='HTML')
+        return TRIP_PICKER_TAP if index is None else TRIP_PICKER_NUMBER
+
+    @require_auth
+    @require_delivery_driver
+    async def back_to_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
+        """`staff_pick_<kind>_back` under a typing prompt: the buttons again, every number kept."""
+        language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, kind)
+        if not isinstance(picker, dict):
+            return picker
+        await update.callback_query.answer()
+        set_awaiting(picker, None)
+        await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+        return TRIP_PICKER_TAP
+
+    @require_auth
+    @require_delivery_driver
+    async def confirm_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
+        """✅ (`staff_pick_<kind>_ok`): the kind's one submit, with every number on the picker."""
+        language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, kind)
+        if not isinstance(picker, dict):
+            return picker
+        await update.callback_query.answer()
         token = await self._get_auth_token(update, context)
         if not token:
             await self._handle_auth_error(update, language)
             return ConversationHandler.END
-
-        draft = context.user_data.get(flow_state.LOAD_FLOW_KEY)
-        if not draft:
-            await self._answer_gone_flow(update, context, flow_state.LOAD_FLOW_KEY)
-            return ConversationHandler.END
-
-        try:
-            count = int(update.message.text.strip())
-            # Zero is a real answer here (no 10 L today); an all-zero load is the backend's refusal.
-            if count < 0 or count > MAX_BOTTLES_PER_SESSION:
-                raise ValueError("outside a plausible truck load-out")
-        except (TypeError, ValueError):
-            await update.message.reply_text(
-                i18n.get('staff.delivery.invalid_count_zero_ok', language)
+        set_awaiting(picker, None)
+        if kind == 'load':
+            return await self._submit_load(update, context, language, token, picker)
+        if kind == 'close':
+            return await self._submit_return(update, context, language, token, picker)
+        if kind == 'send':
+            return await self._submit_transfer(
+                update, context, language, picker,
+                lines=body_lines(picker), empty_quantity=empties_value(picker) or 0,
             )
-            return BOTTLE_SESSION_LOADED_QTY_INPUT
-
-        self._record_typed_count(draft, count)
-        if len(draft['units']) < len(draft['products']):
-            await self._ask_unit_qty(update, language, draft, 'staff.delivery.enter_unit_loaded_qty')
-            return BOTTLE_SESSION_LOADED_QTY_INPUT
-        return await self._submit_load(update, context, language, token, draft)
-
-    @staticmethod
-    def _record_typed_count(draft: dict, count: int) -> None:
-        """Store one typed number on the Load / Return draft: the 18.9 L number first, then one per trip line."""
-        if draft['bottles'] is None:
-            draft['bottles'] = count
-        else:
-            draft['units'].append({'product_id': draft['products'][len(draft['units'])]['product_id'], 'quantity': count})
-
-    @staticmethod
-    async def _ask_unit_qty(update: Update, language: str, draft: dict, prompt_key: str):
-        """Ask for the next trip line's number (the line after those already typed)."""
-        product = draft['products'][len(draft['units'])]
-        await update.message.reply_text(
-            i18n.get(prompt_key, language, product=escape_html(product['product_name'])),
-            reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
-            parse_mode='HTML',
-        )
-
-    @staticmethod
-    async def _reask_from_bottles(update: Update, language: str, draft: dict, prompt_key: str, **draft_changes):
-        """Restart the draft at the 18.9 L number (the backend refused the whole set) and ask for it again."""
-        draft.update(bottles=None, units=[], **draft_changes)
-        await update.message.reply_text(
-            i18n.get(prompt_key, language),
-            reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
-            parse_mode='HTML',
-        )
-
-    async def _submit_load(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str, draft: dict):
-        """The one open call, with every number typed. An all-zero load is the backend's to refuse; the driver is then
-        asked again from the 18.9 L number."""
-        try:
-            async with api_client as client:
-                response = await client.open_bottle_session(
-                    token, draft['bottles'], units=draft['units'] if draft['products'] else None
-                )
-
-            if not response.success:
-                error_code = getattr(response, 'error_code', None)
-                if error_code == 'BOTTLE_SESSION_EMPTY_LOAD':
-                    await self._handle_api_response_error(update, response, language)
-                    await self._reask_from_bottles(update, language, draft, 'staff.delivery.enter_bottles_loaded_qty')
-                    return BOTTLE_SESSION_LOADED_QTY_INPUT
-                context.user_data.pop(flow_state.LOAD_FLOW_KEY, None)
-                if error_code == 'BOTTLE_SESSION_ALREADY_OPEN':
-                    await update.message.reply_text(
-                        i18n.get('staff.delivery.bottle_session_already_open_short', language),
-                        reply_markup=DeliveryKeyboards.bottle_session_menu(language),
-                        parse_mode='HTML',
-                    )
-                    return ConversationHandler.END
-                await self._handle_api_response_error(update, response, language)
-                return ConversationHandler.END
-
-            context.user_data.pop(flow_state.LOAD_FLOW_KEY, None)
-            session = response.data or {}
-            ref = (session.get('session_ref') or '')[:8]
-            lines = [
-                i18n.get('staff.delivery.bottle_session_opened_header', language, ref=escape_html(ref)),
-                i18n.get('staff.delivery.session_bottles_line', language, n=escape_html(session.get('bottles_loaded'))),
-                *format_session_unit_lines(language, session.get('units'), field='loaded'),
-            ]
-            await update.message.reply_text(
-                '\n'.join(lines),
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
-                parse_mode='HTML',
-            )
-            return ConversationHandler.END
-        except Exception as exc:
-            logger.error("Error opening bottle session: %s", exc, exc_info=True)
-            context.user_data.pop(flow_state.LOAD_FLOW_KEY, None)
-            await self._handle_error(update, context)
-            return ConversationHandler.END
+        if kind == 'count':
+            return await self._submit_count(update, context, language, picker)
+        raise ValueError(f"no trip picker submit for {kind!r}")
 
     # ------------------------------------------------------------------
     # Session: Close (Return to Warehouse)
@@ -1446,7 +1668,8 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def start_return_to_warehouse(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show session summary and prompt driver for return count."""
+        """Start closing the trip: ONE read of the trip draws it, and under it the close picker over the lines the
+        backend asks at Close, each untyped (spec 2026-11-25 §16.1, §16.3)."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -1455,173 +1678,122 @@ class BottleCollectionHandler(BaseHandler):
             await self._handle_auth_error(update, language)
             return ConversationHandler.END
 
-        # Fetch open session for context display
-        context_text = ""
-        products = []
+        # A fresh close, and the other pickers' drafts go: one typed number reaches one picker.
+        self._drop(context, self.PICKER_FLOW_KEYS)
         try:
             async with api_client as client:
                 response = await client.get_current_bottle_session(token)
-            if response.success and response.data:
-                # The lines the close must answer come first: a summary that fails to draw costs the summary,
-                # never a line (a close without one is refused as incomplete, and the driver types it all again).
-                products = self._return_products(response.data)
-                context_text = self._format_session(response.data, language) + "\n\n"
-            elif response.success and not response.data:
-                await query.edit_message_text(
-                    i18n.get('staff.delivery.no_active_bottle_session', language),
-                    reply_markup=DeliveryKeyboards.bottle_session_menu(language),
-                    parse_mode='HTML',
-                )
-                return ConversationHandler.END
         except Exception as exc:
-            # The question is still asked; a close missing a line is refused and asked again over the trip's lines.
-            logger.warning("Return screen: the trip read or its summary failed: %s", exc, exc_info=True)
+            logger.error("Error reading the trip to close: %s", exc, exc_info=True)
+            await self._handle_error(update, context)
+            return ConversationHandler.END
+        if not response.success:
+            await self._handle_api_response_error(update, response, language)
+            return ConversationHandler.END
+        if not response.data:
+            await query.edit_message_text(
+                i18n.get('staff.delivery.no_active_bottle_session', language),
+                reply_markup=await self._trip_answer_menu(token, language),
+                parse_mode='HTML',
+            )
+            return ConversationHandler.END
 
-        context.user_data[flow_state.RETURN_FLOW_KEY] = {'products': products, 'bottles': None, 'units': []}
-        prompt = i18n.get('staff.delivery.enter_bottles_returned_qty', language)
-        await query.edit_message_text(
-            context_text + prompt,
-            reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
-            parse_mode='HTML',
-        )
-        return BOTTLE_SESSION_RETURNED_QTY_INPUT
+        picker = self._close_picker(language, response.data)
+        context.user_data[flow_state.RETURN_FLOW_KEY] = picker
+        return await self._open_picker(update, context, picker)
+
+    # The close refusals that mean the trip's asked lines changed since the close picker read them: the picker is
+    # redrawn over the trip read again, numbers kept, instead of ending the close.
+    CLOSE_LINES_CHANGED_CODES = frozenset({
+        'BOTTLE_SESSION_RETURN_INCOMPLETE', 'TRIP_LINE_NOT_ASKED', 'TRIP_UNIT_NOT_COUNTED',
+    })
 
     @staticmethod
-    def _return_products(session: dict) -> list:
-        """The lines a close asks a number for: every one-way unit line on the trip, as the session publishes them."""
-        return [
-            {'product_id': unit['product_id'], 'product_name': unit.get('product_name')}
-            for unit in session.get('units') or []
-        ]
+    def _close_picker(language: str, session: dict) -> dict:
+        """The close picker over the trip's asked lines, with the trip screen it is drawn under."""
+        picker = new_picker('close', lines_for_close(session))
+        picker['screen'] = format_trip_screen(language, session)
+        return picker
 
-    @require_auth
-    @require_delivery_driver
-    async def receive_bottles_returned(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Take the next return number: 18.9 L first, then one per line on the trip; close once at the end."""
-        language = await self._get_language(update, context)
-        token = await self._get_auth_token(update, context)
-        if not token:
-            await self._handle_auth_error(update, language)
-            return ConversationHandler.END
+    async def _submit_return(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str,
+                             picker: dict):
+        """The one close call, with every number on the picker.
 
-        draft = context.user_data.get(flow_state.RETURN_FLOW_KEY)
-        if not draft:
-            await self._answer_gone_flow(update, context, flow_state.RETURN_FLOW_KEY)
-            return ConversationHandler.END
-
-        try:
-            count = int(update.message.text.strip())
-            # A driver may hand back MORE than they took out -- the load plus
-            # every empty collected at a door -- so there is no plausible upper
-            # count to argue with. The only refusal is a number the ledger
-            # column cannot hold, which used to arrive as a generic 500.
-            if count < 0 or count > BOTTLE_RETURN_COLUMN_CEILING:
-                raise ValueError("negative, or past what the ledger column can hold")
-        except (TypeError, ValueError):
-            await update.message.reply_text(
-                i18n.get('staff.delivery.invalid_count_zero_ok', language)
+        A line left untyped is refused here, before any call: the reason, then the picker again in a fresh message,
+        numbers kept (B24). The trip's lines changed since it was read (`CLOSE_LINES_CHANGED_CODES`): a line appeared
+        (`BOTTLE_SESSION_RETURN_INCOMPLETE`, its refusal said as is), or one typed is no longer asked or no longer on
+        the trip (`TRIP_LINE_NOT_ASKED`, `TRIP_UNIT_NOT_COUNTED`, said as "the list below is up to date",
+        `staff.trip.unit_not_counted_redrawn`); the trip is read again and the picker redrawn over the lines it asks
+        now, keeping the numbers of the lines still there. Closed: the picker's message becomes each line's return
+        and discrepancy."""
+        key = flow_state.RETURN_FLOW_KEY
+        if not all_typed(picker):
+            return await self._redraw_picker(
+                update, context, language, picker, picker, notice_key='staff.trip.close_every_line',
             )
-            return BOTTLE_SESSION_RETURNED_QTY_INPUT
-
-        self._record_typed_count(draft, count)
-        if len(draft['units']) < len(draft['products']):
-            await self._ask_unit_qty(update, language, draft, 'staff.delivery.enter_unit_returned_qty')
-            return BOTTLE_SESSION_RETURNED_QTY_INPUT
-        return await self._submit_return(update, context, language, token, draft)
-
-    async def _submit_return(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str, draft: dict):
-        """The one close call, with every number typed. A close that left a line out is the backend's to refuse; the
-        driver is then asked again from the 18.9 L number, over the lines the trip has now."""
         try:
             async with api_client as client:
-                response = await client.close_bottle_session(
-                    token, draft['bottles'], units_returned=draft['units'] if draft['products'] else None
+                response = await client.close_bottle_session(token, lines=body_lines(picker))
+                error_code = None if response.success else getattr(response, 'error_code', None)
+                current = (
+                    await client.get_current_bottle_session(token)
+                    if error_code in self.CLOSE_LINES_CHANGED_CODES else None
                 )
-                if not response.success and getattr(response, 'error_code', None) == 'BOTTLE_SESSION_RETURN_INCOMPLETE':
-                    current = await client.get_current_bottle_session(token)
-                    if current.success and current.data:
-                        await self._handle_api_response_error(update, response, language)
-                        await self._reask_from_bottles(
-                            update, language, draft, 'staff.delivery.enter_bottles_returned_qty',
-                            products=self._return_products(current.data),
-                        )
-                        return BOTTLE_SESSION_RETURNED_QTY_INPUT
 
-            context.user_data.pop(flow_state.RETURN_FLOW_KEY, None)
+            if current is not None and current.success and current.data:
+                redrawn = carry_values(picker, self._close_picker(language, current.data))
+                if error_code == 'BOTTLE_SESSION_RETURN_INCOMPLETE':
+                    return await self._redraw_picker(update, context, language, picker, redrawn, refusal=response)
+                return await self._redraw_picker(
+                    update, context, language, picker, redrawn, refusal_key='staff.trip.unit_not_counted_redrawn',
+                )
+
+            context.user_data.pop(key, None)
             if not response.success:
                 await self._handle_api_response_error(update, response, language)
                 return ConversationHandler.END
-
-            session = response.data or {}
-            discrepancy = session.get('discrepancy', 0)
-            ref = (session.get('session_ref') or '')[:8]
-
-            disc_line = (
-                i18n.get('staff.delivery.discrepancy_zero', language)
-                if discrepancy == 0
-                else i18n.get('staff.delivery.discrepancy_nonzero', language, discrepancy=discrepancy)
-            )
-            text = i18n.get(
-                'staff.delivery.bottle_session_closed', language,
-                count=draft['bottles'], disc_line=disc_line, ref=escape_html(ref),
-            )
-            unit_lines = [
-                i18n.get('staff.delivery.discrepancy_unit_zero', language, product=escape_html(unit.get('product_name')))
-                if unit.get('discrepancy') == 0
-                else i18n.get(
-                    'staff.delivery.discrepancy_unit_line', language,
-                    product=escape_html(unit.get('product_name')), discrepancy=escape_html(unit.get('discrepancy')),
-                )
-                for unit in session.get('units') or []
-                if unit.get('discrepancy') is not None
-            ]
-            await update.message.reply_text(
-                '\n'.join([text, *unit_lines]),
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
-                parse_mode='HTML',
+            await self._edit_picker(
+                context, picker, "\n".join(format_trip_close_result(language, response.data or {})),
+                await self._trip_answer_menu(token, language),
             )
             return ConversationHandler.END
         except Exception as exc:
             logger.error("Error closing bottle session: %s", exc, exc_info=True)
-            context.user_data.pop(flow_state.RETURN_FLOW_KEY, None)
+            context.user_data.pop(key, None)
             await self._handle_error(update, context)
             return ConversationHandler.END
 
     # ------------------------------------------------------------------
     # Transfer: Sender side
     # ------------------------------------------------------------------
-    # A transfer moves full bottles, empties and each one-way unit line (spec 2026-11-09 T1-T3, 2026-11-18 §6.7):
-    # the sender picks a colleague, then sends everything on the truck or chooses the numbers, one per line (full,
-    # empties, then each unit line). `pending_transfer_flow` keeps the flow alive. It is stamped
-    # when the picker opens with the backend's transferable numbers (what the
-    # send screen shows) and registered with `flow_state`, so walking away drops
-    # it and every button left in the chat is refused out loud. It caps nothing:
-    # the backend caps each number, and its refusal says which one was too high.
+    # The sender picks a colleague, then sends everything the trip can hand over or chooses the numbers on the send
+    # picker, one per line with something to hand over (spec 2026-11-25 §7.1 "Send"). `pending_transfer_flow` keeps
+    # the flow alive. It is stamped when the colleague list opens with the trip's lines and empties as the backend
+    # published them (what the send screen shows) and the colleagues' names, and registered with `flow_state`, so
+    # walking away drops it and every button left in the chat is refused out loud. It caps nothing: the backend caps
+    # each number, and its refusal says which one was too high.
 
     # What the transfer itself drops when it starts over or ends; every key is also in
     # `flow_state.PENDING_FLOW_USER_DATA_KEYS`, so leaving by a menu tap drops them too.
-    # The typed counts are a draft: the full count, then the empties, then one count per one-way unit line.
-    TRANSFER_FLOW_KEYS = (
-        'pending_transfer_flow', 'pending_transfer_receiver_id', 'pending_transfer_full_qty',
-        'pending_transfer_empty_qty', 'pending_transfer_units',
-    )
-    # The receiver's "Enter other numbers" draft: the transfer, the full count and the empties typed so far, and
-    # `pending_confirm_transfer_units` = {'lines': the transfer's lines as the inbox published them, 'units': the
-    # one-way unit counts typed so far}.
-    CONFIRM_FLOW_KEYS = (
-        'pending_confirm_transfer_id', 'pending_confirm_transfer_full', 'pending_confirm_transfer_empty',
-        'pending_confirm_transfer_units',
-    )
-    # Both conversations sit in handler group 0 with the send registered first, so while both are armed a
-    # typed number goes to the send whichever prompt is on screen. Entering either one drops the other's
-    # draft; the displaced one then answers its next message as timed out (`_answer_gone_flow`) and ends,
-    # and its timeout drops only its own keys (bot.py `_flow_timeout(own_keys=...)`).
+    TRANSFER_FLOW_KEYS = ('pending_transfer_flow', 'pending_transfer_receiver_id', flow_state.SEND_PICKER_KEY)
+    # The receiver's "Enter other numbers" draft: the transfer being counted, and the count picker over its asked
+    # lines.
+    CONFIRM_FLOW_KEYS = ('pending_confirm_transfer_id', flow_state.COUNT_PICKER_KEY)
+    # The Load and Return drafts (`flow_state`), as the conversations that own them name them.
+    LOAD_FLOW_KEYS = (flow_state.LOAD_FLOW_KEY,)
+    RETURN_FLOW_KEYS = (flow_state.RETURN_FLOW_KEY,)
+    # The four conversations a driver types trip numbers into (Load, Return, the send, the receiver's count) sit in
+    # handler group 0, Load first and the count last, so while two are armed a typed number goes to the first one
+    # waiting for text, whichever prompt is on screen. Entering any of them drops all four drafts: an earlier draft
+    # of its own and the other three. A displaced one then answers its next message as timed out
+    # (`_answer_gone_flow`) and ends, and its timeout drops only its own keys (bot.py `_flow_timeout(own_keys=...)`).
+    PICKER_FLOW_KEYS = LOAD_FLOW_KEYS + RETURN_FLOW_KEYS + TRANSFER_FLOW_KEYS + CONFIRM_FLOW_KEYS
 
-    # The typed counts alone: what choosing amounts again, or a redrawn send screen, starts over.
-    TRANSFER_DRAFT_KEYS = ('pending_transfer_full_qty', 'pending_transfer_empty_qty', 'pending_transfer_units')
+    # The send picker alone: what choosing amounts again, or a redrawn send screen, starts over.
+    TRANSFER_DRAFT_KEYS = (flow_state.SEND_PICKER_KEY,)
 
-    # Refusals of the amounts themselves. The colleague is still right, so the send screen is drawn again
-    # under the refusal, with the numbers on the truck now.
+    # Refusals of the amounts themselves. The colleague is still right, so what the amounts came from (the send
+    # picker, or the send screen for Send all) is drawn again under the refusal, with the trip as it is now.
     SEND_SCREEN_REFUSALS = frozenset({'BOTTLE_TRANSFER_EXCEEDS_INVENTORY', 'BOTTLE_TRANSFER_NOTHING_TO_SEND'})
 
     @staticmethod
@@ -1630,14 +1802,15 @@ class BottleCollectionHandler(BaseHandler):
             context.user_data.pop(key, None)
 
     @staticmethod
-    def _transfer_flow_from(session: dict) -> dict:
-        """What the send screen shows: the backend's transferable numbers, as published, with its one decision on
-        whether there is anything to send (`transferable_any`) and its one-way unit lines."""
+    def _transfer_flow_from(session: dict, receivers: Optional[dict] = None) -> dict:
+        """What the send screen shows: the trip's `lines` as published (each line's `transferable`, the returnable
+        line's empties nested in it), with the backend's one decision on whether there is anything to send
+        (`transferable_any`), and `receivers`, the colleagues' names by id as the colleague list drew them, so the
+        send picker can name the one picked."""
         return {
-            'transferable_full': session.get('transferable_full', 0),
-            'transferable_empties': session.get('transferable_empties', 0),
+            'lines': session.get('lines') or [],
             'transferable_any': bool(session.get('transferable_any')),
-            'units': session.get('units') or [],
+            'receivers': receivers or {},
         }
 
     @staticmethod
@@ -1646,43 +1819,42 @@ class BottleCollectionHandler(BaseHandler):
         return not flow['transferable_any']
 
     @staticmethod
-    def _flow_lines(flow: dict) -> list:
-        """The flow's numbers in `transfer_lines`' shape, each line's `transferable` as published."""
+    def _send_lines(flow: dict) -> list:
+        """The flow's lines in `format_transfer_lines`' shape, each line's `transferable` as published: every water
+        line by its product (the returnable one is the full bottles), with its empties nested in it as the trip
+        publishes them, so they read by the product right after it (spec 2026-11-25 §16.2 R2)."""
         return [
-            {'kind': 'full', 'transferable': flow['transferable_full']},
-            {'kind': 'empty', 'transferable': flow['transferable_empties']},
-            *(
-                {'kind': 'product', 'product_name': unit.get('product_name'), 'transferable': unit.get('transferable')}
-                for unit in flow['units']
-            ),
+            {
+                'kind': 'full' if line.get('returnable') else 'product',
+                'product_name': line.get('product_name'), 'transferable': line.get('transferable'),
+                'empties': (
+                    {'transferable': line['empties'].get('transferable')} if line.get('empties') is not None else None
+                ),
+            }
+            for line in flow['lines']
         ]
 
     @staticmethod
     def _send_screen(language: str, flow: dict, *, refusal: Optional[str] = None):
         """The send screen's text and buttons: Send all, or Choose amounts. `refusal` goes above it."""
-        full, empties = flow['transferable_full'], flow['transferable_empties']
         lines = [
             i18n.get('staff.delivery.transfer_send_prompt', language),
-            *format_truck_bottle_lines(language, full=full, empties=empties),
-            *format_session_unit_lines(language, flow['units'], field='transferable'),
+            *format_trip_amounts(language, flow['lines'], field='transferable'),
         ]
         if refusal:
             lines = [refusal, "", *lines]
-        return "\n".join(lines), DeliveryKeyboards.transfer_send_choice(language, BottleCollectionHandler._flow_lines(flow))
+        return "\n".join(lines), DeliveryKeyboards.transfer_send_choice(
+            language, BottleCollectionHandler._send_lines(flow),
+        )
 
     @staticmethod
-    def _parse_transfer_count(raw_text) -> Optional[int]:
-        """A bottle count typed on the transfer screens, or None for a keypad slip.
-
-        Zero is a real answer (a driver hands over only empties, or counted no
-        full bottles). The only upper bound is what the ledger column can hold:
-        how many bottles may move is the backend's call.
-        """
+    def _parse_count(raw_text, ceiling: int, minimum: int = 0) -> Optional[int]:
+        """A whole number from `minimum` to `ceiling` typed by the driver, or None for a keypad slip."""
         try:
             count = int((raw_text or '').strip())
         except ValueError:
             return None
-        return count if 0 <= count <= BOTTLE_RETURN_COLUMN_CEILING else None
+        return count if minimum <= count <= ceiling else None
 
     @staticmethod
     async def _show(update: Update, text: str, reply_markup=None):
@@ -1706,7 +1878,7 @@ class BottleCollectionHandler(BaseHandler):
         if flow is None or (receiver_required and context.user_data.get('pending_transfer_receiver_id') is None):
             await self._refuse_stale_tap(
                 update, language,
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                reply_markup=await self._trip_answer_menu(await self._get_auth_token(update, context), language),
             )
             return None
         return flow
@@ -1725,9 +1897,9 @@ class BottleCollectionHandler(BaseHandler):
 
         # A fresh flow: nothing an earlier, abandoned one picked or typed carries
         # over, and its send screen stays dead even if this one stops early. A
-        # "Enter other numbers" being typed is abandoned too: its prompt sits behind
-        # this flow, and a number that reaches it must not count a transfer.
-        self._drop(context, self.TRANSFER_FLOW_KEYS + self.CONFIRM_FLOW_KEYS)
+        # load, a return or an "Enter other numbers" being typed is abandoned too:
+        # a number meant for this send must never reach it (`PICKER_FLOW_KEYS`).
+        self._drop(context, self.PICKER_FLOW_KEYS)
 
         # Must have open session
         try:
@@ -1738,9 +1910,11 @@ class BottleCollectionHandler(BaseHandler):
                 await self._handle_api_response_error(update, response, language)
                 return ConversationHandler.END
             if not response.data:
+                # A Hand over left on an old message after the trip closed, or a driver with no trip of their own
+                # (audit S1): said in its own words, not Return's "Nothing to close".
                 await query.edit_message_text(
-                    i18n.get('staff.delivery.no_active_bottle_session', language),
-                    reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                    i18n.get('staff.trip.hand_over_no_trip', language),
+                    reply_markup=await self._trip_answer_menu(token, language),
                     parse_mode='HTML',
                 )
                 return ConversationHandler.END
@@ -1749,7 +1923,7 @@ class BottleCollectionHandler(BaseHandler):
             if self._nothing_to_send(flow):
                 await query.edit_message_text(
                     i18n.get('staff.delivery.no_bottles_to_transfer', language),
-                    reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                    reply_markup=await self._trip_answer_menu(token, language),
                     parse_mode='HTML',
                 )
                 return ConversationHandler.END
@@ -1771,11 +1945,15 @@ class BottleCollectionHandler(BaseHandler):
         if not drivers:
             await query.edit_message_text(
                 i18n.get('staff.delivery.no_active_drivers', language),
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                reply_markup=await self._trip_answer_menu(token, language),
                 parse_mode='HTML',
             )
             return ConversationHandler.END
 
+        flow['receivers'] = {
+            DeliveryKeyboards.transfer_recipient_id(driver): DeliveryKeyboards.transfer_recipient_name(language, driver)
+            for driver in drivers
+        }
         context.user_data['pending_transfer_flow'] = flow
         await query.edit_message_text(
             i18n.get('staff.delivery.select_transfer_receiver', language),
@@ -1821,120 +1999,31 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def choose_transfer_amounts(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """"Choose amounts": ask full bottles first, then empties, then each one-way unit line, each with the
-        backend's maximum."""
-        query = update.callback_query
+        """"Choose amounts": the send screen becomes the send picker, one line per trip line (and the empties) with
+        something to hand over, each untyped and capped at its published `transferable` (spec 2026-11-25 §7.1); a
+        lone line is asked at once (`_open_picker`)."""
         language = await self._get_language(update, context)
         flow = await self._live_transfer_flow(update, context, language, receiver_required=True)
         if flow is None:
             return ConversationHandler.END
-        await query.answer()
+        await update.callback_query.answer()
 
-        self._drop(context, self.TRANSFER_DRAFT_KEYS)
-        await query.edit_message_text(
-            i18n.get('staff.delivery.enter_transfer_full_qty', language, max=flow['transferable_full']),
-            parse_mode='HTML',
+        # A fresh picker, and the other pickers' drafts go: one typed number reaches one picker.
+        self._drop(context, self.LOAD_FLOW_KEYS + self.RETURN_FLOW_KEYS + self.CONFIRM_FLOW_KEYS)
+        picker = new_picker('send', lines_for_send(flow))
+        picker['receiver'] = flow['receivers'].get(context.user_data['pending_transfer_receiver_id']) or i18n.get(
+            'staff.common.unknown_driver', language,
         )
-        return BOTTLE_TRANSFER_FULL_QTY_INPUT
-
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_full_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep the full count, then ask for the empties."""
-        language = await self._get_language(update, context)
-        flow = context.user_data.get('pending_transfer_flow')
-        if flow is None or context.user_data.get('pending_transfer_receiver_id') is None:
-            await self._answer_gone_flow(update, context, 'pending_transfer_flow')
-            return ConversationHandler.END
-
-        full = self._parse_transfer_count(update.message.text)
-        if full is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_FULL_QTY_INPUT
-
-        context.user_data['pending_transfer_full_qty'] = full
-        await update.message.reply_text(
-            i18n.get('staff.delivery.enter_transfer_empty_qty', language, max=flow['transferable_empties']),
-            parse_mode='HTML',
-        )
-        return BOTTLE_TRANSFER_EMPTY_QTY_INPUT
-
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_empty_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep the empties; send them with the full count, or ask the first one-way unit line when there is one."""
-        language = await self._get_language(update, context)
-        full = context.user_data.get('pending_transfer_full_qty')
-        if full is None or context.user_data.get('pending_transfer_receiver_id') is None:
-            await self._answer_gone_flow(update, context, 'pending_transfer_flow')
-            return ConversationHandler.END
-
-        empties = self._parse_transfer_count(update.message.text)
-        if empties is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_EMPTY_QTY_INPUT
-
-        flow = context.user_data.get('pending_transfer_flow')
-        if flow is None:
-            await self._answer_gone_flow(update, context, 'pending_transfer_flow')
-            return ConversationHandler.END
-        if not flow['units']:
-            return await self._submit_transfer(
-                update, context, language, full_quantity=full, empty_quantity=empties,
-            )
-
-        context.user_data['pending_transfer_empty_qty'] = empties
-        context.user_data['pending_transfer_units'] = []
-        await self._ask_transfer_unit(update, language, flow['units'][0])
-        return BOTTLE_TRANSFER_UNIT_QTY_INPUT
-
-    @staticmethod
-    async def _ask_transfer_unit(update: Update, language: str, unit: dict) -> None:
-        await update.message.reply_text(
-            i18n.get(
-                'staff.delivery.enter_transfer_unit_qty', language,
-                product=escape_html(unit.get('product_name')), max=unit.get('transferable'),
-            ),
-            parse_mode='HTML',
-        )
-
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_unit_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep one unit line's count and ask the next line; after the last, send everything typed."""
-        language = await self._get_language(update, context)
-        flow = context.user_data.get('pending_transfer_flow')
-        drafted = context.user_data.get('pending_transfer_units')
-        full = context.user_data.get('pending_transfer_full_qty')
-        empties = context.user_data.get('pending_transfer_empty_qty')
-        if (flow is None or drafted is None or full is None or empties is None
-                or context.user_data.get('pending_transfer_receiver_id') is None):
-            await self._answer_gone_flow(update, context, 'pending_transfer_flow')
-            return ConversationHandler.END
-
-        quantity = self._parse_transfer_count(update.message.text)
-        if quantity is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_UNIT_QTY_INPUT
-
-        unit = flow['units'][len(drafted)]
-        drafted.append({'product_id': unit['product_id'], 'quantity': quantity})
-        if len(drafted) < len(flow['units']):
-            await self._ask_transfer_unit(update, language, flow['units'][len(drafted)])
-            return BOTTLE_TRANSFER_UNIT_QTY_INPUT
-
-        # A line the driver answered 0 for moves nothing: it is not sent.
-        units = [line for line in drafted if line['quantity']]
-        return await self._submit_transfer(
-            update, context, language, full_quantity=full, empty_quantity=empties, units=units or None,
-        )
+        context.user_data[flow_state.SEND_PICKER_KEY] = picker
+        return await self._open_picker(update, context, picker)
 
     async def _submit_transfer(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
-                               **amounts) -> int:
+                               picker: Optional[dict] = None, **amounts) -> int:
         """POST the transfer. The receipt names what the backend recorded.
 
-        A refusal of the amounts (`SEND_SCREEN_REFUSALS`) keeps the colleague and returns to the send screen,
-        redrawn with the numbers on the truck now. Every other answer ends the flow.
+        A refusal of the amounts (`SEND_SCREEN_REFUSALS`) keeps the colleague and draws again, with the trip as it
+        is now, what the amounts came from: the send `picker` with every typed number kept, or, for Send all, the
+        send screen. Every other answer ends the flow.
         """
         receiver_id = context.user_data.get('pending_transfer_receiver_id')
         next_state = ConversationHandler.END
@@ -1949,7 +2038,9 @@ class BottleCollectionHandler(BaseHandler):
 
             if not response.success:
                 if response.error_code in self.SEND_SCREEN_REFUSALS:
-                    next_state = await self._send_screen_after_refusal(update, context, language, token, response)
+                    next_state = await self._redraw_after_send_refusal(
+                        update, context, language, token, response, picker,
+                    )
                 if next_state == ConversationHandler.END:
                     await self._handle_api_response_error(update, response, language)
                 return next_state
@@ -1963,7 +2054,7 @@ class BottleCollectionHandler(BaseHandler):
                     lines=format_transfer_lines(language, transfer.get('lines'), field='declared'),
                     ref=escape_html(ref),
                 ),
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                reply_markup=await self._trip_answer_menu(token, language),
             )
             return next_state
         except Exception as exc:
@@ -1975,22 +2066,29 @@ class BottleCollectionHandler(BaseHandler):
             if next_state == ConversationHandler.END:
                 self._drop(context, self.TRANSFER_FLOW_KEYS)
 
-    async def _send_screen_after_refusal(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
-                                         token: str, refusal) -> int:
-        """Redraw the send screen under the backend's refusal of the amounts, with the truck as it is now.
+    async def _redraw_after_send_refusal(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
+                                         token: str, refusal, picker: Optional[dict]) -> int:
+        """Draw the send again under the backend's refusal of the amounts, with the trip as it is now: the send
+        `picker` (Choose amounts) in a fresh message, every typed number kept on the lines it still offers and each
+        cap the trip's `transferable` now (`_redraw_picker`); for Send all, the send screen.
 
-        Returns BOTTLE_TRANSFER_SEND_CHOICE, or END when there is no screen to draw: the session cannot be
-        read again, or nothing is left to send. The caller then shows the refusal with its remedy button.
+        Returns TRIP_PICKER_TAP or BOTTLE_TRANSFER_SEND_CHOICE, or END when there is nothing to draw: the session
+        cannot be read again, or nothing is left to send. The caller then shows the refusal with its remedy button.
         """
         async with api_client as client:
             response = await client.get_current_bottle_session(token)
         if not response.success or not response.data:
             return ConversationHandler.END
-        flow = self._transfer_flow_from(response.data)
+        previous = context.user_data.get('pending_transfer_flow') or {}
+        flow = self._transfer_flow_from(response.data, previous.get('receivers'))
         if self._nothing_to_send(flow):
             return ConversationHandler.END
 
         context.user_data['pending_transfer_flow'] = flow
+        if picker is not None:
+            redrawn = carry_values(picker, new_picker('send', lines_for_send(flow)))
+            redrawn['receiver'] = picker['receiver']
+            return await self._redraw_picker(update, context, language, picker, redrawn, refusal=refusal)
         self._drop(context, self.TRANSFER_DRAFT_KEYS)
         reason = f"❌ {self._resolve_response_error(language, refusal, html=True)}"
         await self._show(update, *self._send_screen(language, flow, refusal=reason))
@@ -2030,17 +2128,7 @@ class BottleCollectionHandler(BaseHandler):
                 return
 
             rows = [i18n.get('staff.delivery.pending_transfers_title', language) + "\n"]
-            for t in transfers:
-                ref = (t.get('transfer_ref') or '')[:8]
-                sender = t.get('sender_name') or i18n.get('staff.common.unknown_driver', language)
-                rows.append(i18n.get(
-                    'staff.delivery.pending_transfer_lines_line', language,
-                    sender=escape_html(sender),
-                    lines=format_transfer_lines(
-                        language, DeliveryKeyboards.transfer_declared_counts(t), field='declared',
-                    ),
-                    ref=escape_html(ref),
-                ))
+            rows.extend(DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers)
 
             await query.edit_message_text(
                 "\n".join(rows),
@@ -2061,9 +2149,9 @@ class BottleCollectionHandler(BaseHandler):
 
     async def _pending_transfer(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
                                 transfer_id: int) -> Optional[dict]:
-        """The receiver's pending transfer `transfer_id` as his inbox publishes it, or None, answered.
+        """The receiver's pending transfer `transfer_id` as their inbox publishes it, or None, answered.
 
-        The inbox is the backend's word on what still waits for him: a transfer settled since its push was drawn
+        The inbox is the backend's word on what still waits for them: a transfer settled since its push was drawn
         is not in it, and is refused the way the backend refuses it, before any question is asked about it.
         """
         token = await self._get_auth_token(update, context)
@@ -2079,49 +2167,33 @@ class BottleCollectionHandler(BaseHandler):
         transfer = next((row for row in rows if row.get('id') == transfer_id), None)
         if transfer is None:
             await self._refuse_transfer_answer(
-                update, language, i18n.get('staff.error.api.transfer_already_handled', language),
+                update, language, token, i18n.get('staff.error.api.transfer_already_handled', language),
             )
         return transfer
 
-    async def _refuse_transfer_answer(self, update: Update, language: str, reason: str, error_code=None) -> None:
+    async def _refuse_transfer_answer(self, update: Update, language: str, token: Optional[str], reason: str,
+                                      error_code=None, details=None) -> None:
         """The receiver's Confirm, count or Reject was refused: the reason, never a fixed "failed" (already handled
-        and sent to someone else each need a different next step). On a tap it replaces the tapped message, with
-        the code's remedy above the session menu; a typed count is answered below it."""
+        and sent to someone else each need a different next step). On a tap it replaces the tapped message (the
+        count picker's, for a count), with the code's remedy above the trip buttons (`_trip_answer_menu`); otherwise it
+        answers below."""
         text = f"❌ {reason}"
         if update.callback_query:
             await update.callback_query.edit_message_text(
                 text,
-                reply_markup=self._with_remedy(language, error_code, DeliveryKeyboards.bottle_session_menu(language)),
+                reply_markup=self._with_remedy(
+                    language, error_code, await self._trip_answer_menu(token, language), details,
+                ),
             )
         else:
-            await update.message.reply_text(text, reply_markup=self._with_remedy(language, error_code))
-
-    @staticmethod
-    def _declared(lines: list, kind: str) -> int:
-        """What the sender declared on the transfer's full or empty line."""
-        return next((line.get('declared') or 0 for line in lines if line.get('kind') == kind), 0)
-
-    @staticmethod
-    def _unit_lines(lines: list) -> list:
-        """The transfer's one-way unit lines, in the order the backend published them."""
-        return [line for line in lines if line.get('kind') == 'product']
-
-    @staticmethod
-    async def _ask_received_unit(update: Update, language: str, line: dict) -> None:
-        """Ask how many of one unit line arrived, showing what the sender declared on it."""
-        await update.message.reply_text(
-            i18n.get(
-                'staff.delivery.enter_received_unit_qty', language,
-                product=escape_html(line.get('product_name')), n=line.get('declared') or 0,
-            ),
-            parse_mode='HTML',
-        )
+            await update.message.reply_text(text, reply_markup=self._with_remedy(language, error_code, details=details))
 
     @require_auth
     @require_delivery_driver
     async def start_transfer_custom_confirm(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Entry point: receiver taps 'Enter other numbers'. One number per line of the transfer, each prompt showing
-        the sender's number: the full bottles, the empties, then each one-way unit line."""
+        """Entry point: the receiver taps "Enter other numbers". The tapped message becomes the count picker over the
+        lines the backend says the sender asked about (`asked`), each pre-filled with the sent number and showing it
+        (spec 2026-11-25 §7.1, B23); ✅ posts them all at once."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -2143,18 +2215,13 @@ class BottleCollectionHandler(BaseHandler):
             self._drop(context, self.CONFIRM_FLOW_KEYS)
             return ConversationHandler.END
 
-        # A send being chosen or typed is abandoned: its prompt sits ahead of this one, and a
-        # number meant for this count must never reach it and post a transfer. A count of another
+        # A fresh picker, and the other pickers' drafts go: one typed number reaches one picker. A count of another
         # transfer started earlier is replaced by this one.
-        self._drop(context, self.TRANSFER_FLOW_KEYS + self.CONFIRM_FLOW_KEYS)
-        lines = DeliveryKeyboards.transfer_declared_counts(transfer)
+        self._drop(context, self.PICKER_FLOW_KEYS)
+        picker = new_picker('count', lines_for_count(transfer))
         context.user_data['pending_confirm_transfer_id'] = transfer_id
-        context.user_data['pending_confirm_transfer_units'] = {'lines': lines, 'units': []}
-        await query.edit_message_text(
-            i18n.get('staff.delivery.enter_received_full_qty', language, n=self._declared(lines, 'full')),
-            parse_mode='HTML',
-        )
-        return BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+        context.user_data[flow_state.COUNT_PICKER_KEY] = picker
+        return await self._open_picker(update, context, picker)
 
     @require_auth
     @require_delivery_driver
@@ -2177,91 +2244,17 @@ class BottleCollectionHandler(BaseHandler):
 
         await self._do_confirm_transfer(update, context, transfer_id, language, confirm_as_declared=True)
 
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_custom_confirm(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep the full bottles the receiver counted, then ask for the empties."""
-        language = await self._get_language(update, context)
-        draft = context.user_data.get('pending_confirm_transfer_units')
-        if not context.user_data.get('pending_confirm_transfer_id') or draft is None:
-            await self._answer_gone_flow(update, context, 'pending_confirm_transfer_id')
-            return ConversationHandler.END
-
-        full = self._parse_transfer_count(update.message.text)
-        if full is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
-
-        context.user_data['pending_confirm_transfer_full'] = full
-        await update.message.reply_text(
-            i18n.get('staff.delivery.enter_received_empty_qty', language, n=self._declared(draft['lines'], 'empty')),
-            parse_mode='HTML',
-        )
-        return BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT
-
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_custom_confirm_empties(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep the empties the receiver counted; ask the first unit line, or confirm when the transfer has none."""
-        language = await self._get_language(update, context)
+    async def _submit_count(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str,
+                            picker: dict) -> int:
+        """The count picker's ✅: one count of the transfer, every picker line by its product and the empties (0 when
+        the sender sent none). The answer replaces the picker; the count is spent whatever the backend answered."""
         transfer_id = context.user_data.get('pending_confirm_transfer_id')
-        full = context.user_data.get('pending_confirm_transfer_full')
-        draft = context.user_data.get('pending_confirm_transfer_units')
-        if not transfer_id or full is None or draft is None:
-            await self._answer_gone_flow(update, context, 'pending_confirm_transfer_id')
-            return ConversationHandler.END
-
-        empties = self._parse_transfer_count(update.message.text)
-        if empties is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT
-
-        unit_lines = self._unit_lines(draft['lines'])
-        if unit_lines:
-            context.user_data['pending_confirm_transfer_empty'] = empties
-            await self._ask_received_unit(update, language, unit_lines[0])
-            return BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
-
         try:
             await self._do_confirm_transfer(
-                update, context, transfer_id, language, confirmed_full=full, confirmed_empty=empties,
+                update, context, transfer_id, language,
+                lines=body_lines(picker), confirmed_empty=empties_value(picker) or 0,
             )
         finally:
-            # The count was this draft's; it is spent whatever the backend answered.
-            self._drop(context, self.CONFIRM_FLOW_KEYS)
-        return ConversationHandler.END
-
-    @require_auth
-    @require_delivery_driver
-    async def receive_transfer_custom_confirm_unit(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Keep one unit line's count; ask the next line, or confirm every line once the last is answered."""
-        language = await self._get_language(update, context)
-        transfer_id = context.user_data.get('pending_confirm_transfer_id')
-        full = context.user_data.get('pending_confirm_transfer_full')
-        empties = context.user_data.get('pending_confirm_transfer_empty')
-        draft = context.user_data.get('pending_confirm_transfer_units')
-        if not transfer_id or full is None or empties is None or draft is None:
-            await self._answer_gone_flow(update, context, 'pending_confirm_transfer_id')
-            return ConversationHandler.END
-
-        count = self._parse_transfer_count(update.message.text)
-        if count is None:
-            await update.message.reply_text(i18n.get('staff.delivery.invalid_count_zero_ok', language))
-            return BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
-
-        unit_lines = self._unit_lines(draft['lines'])
-        units = draft['units']
-        units.append({'product_id': unit_lines[len(units)].get('product_id'), 'quantity': count})
-        if len(units) < len(unit_lines):
-            await self._ask_received_unit(update, language, unit_lines[len(units)])
-            return BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
-
-        try:
-            await self._do_confirm_transfer(
-                update, context, transfer_id, language, confirmed_full=full, confirmed_empty=empties, units=units,
-            )
-        finally:
-            # The count was this draft's; it is spent whatever the backend answered.
             self._drop(context, self.CONFIRM_FLOW_KEYS)
         return ConversationHandler.END
 
@@ -2295,11 +2288,11 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def confirm_transfer_reject(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Yes: reject the transfer. Every line goes back to the sender's trip and the backend tells him; the reply
-        names him. A refusal (already settled, another driver's) shows the backend's reason.
+        """Yes: reject the transfer. Every line goes back to the sender's trip and the backend tells them; the reply
+        names them. A refusal (already settled, another driver's) shows the backend's reason.
 
-        A count of this transfer that he was typing ("Enter other numbers") is dropped, whatever the backend answers:
-        he chose to reject it, and its next number would post a count of it. A count of another transfer goes on."""
+        A count of this transfer that they were typing ("Enter other numbers") is dropped, whatever the backend answers:
+        they chose to reject it, and its next number would post a count of it. A count of another transfer goes on."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -2319,7 +2312,8 @@ class BottleCollectionHandler(BaseHandler):
                 response = await client.reject_bottle_transfer(token, transfer_id)
             if not response.success:
                 await self._refuse_transfer_answer(
-                    update, language, self._resolve_response_error(language, response), response.error_code,
+                    update, language, token, self._resolve_response_error(language, response), response.error_code,
+                    response.details,
                 )
                 return
             rejected = response.data or {}
@@ -2327,7 +2321,7 @@ class BottleCollectionHandler(BaseHandler):
             await self._show(
                 update,
                 i18n.get('staff.delivery.transfer_rejected_reply', language, sender=escape_html(sender)),
-                reply_markup=DeliveryKeyboards.bottle_session_menu(language),
+                reply_markup=await self._trip_answer_menu(token, language),
             )
         except Exception as exc:
             logger.error("Error rejecting a bottle transfer: %s", exc, exc_info=True)
@@ -2336,12 +2330,12 @@ class BottleCollectionHandler(BaseHandler):
     async def _do_confirm_transfer(self, update, context, transfer_id: int, language: str, **count):
         """API call to confirm/dispute a transfer and show result.
 
-        `count` is `confirm_as_declared=True`, or the numbers the receiver typed (with `units` when the transfer
-        has unit lines). Every number on the reply is the backend's: the answer's `lines`, as counted and as
-        declared. A disputed reply says an admin was notified only when the backend reports one was
+        `count` is `confirm_as_declared=True`, or the count picker's numbers (`lines`, one per asked line by its
+        product, and `confirmed_empty`). Every number on the reply is the backend's: the answer's `lines`, as
+        counted and as declared. A disputed reply says an admin was notified only when the backend reports one was
         (`admins_alerted`); otherwise it asks the driver to tell one (spec 2026-11-09 §4.4).
 
-        It leaves the "Enter other numbers" draft alone: the typed count drops its own draft, and a one-tap Confirm
+        It leaves the "Enter other numbers" draft alone: the count picker drops its own draft, and a one-tap Confirm
         on another transfer's push must not take the count the driver is typing for this one.
         """
         token = await self._get_auth_token(update, context)
@@ -2355,7 +2349,8 @@ class BottleCollectionHandler(BaseHandler):
 
             if not response.success:
                 await self._refuse_transfer_answer(
-                    update, language, self._resolve_response_error(language, response), response.error_code,
+                    update, language, token, self._resolve_response_error(language, response), response.error_code,
+                    response.details,
                 )
                 return
 
@@ -2376,7 +2371,7 @@ class BottleCollectionHandler(BaseHandler):
                         declared=declared, counted=counted,
                     )
 
-            await self._show(update, text, reply_markup=DeliveryKeyboards.bottle_session_menu(language))
+            await self._show(update, text, reply_markup=await self._trip_answer_menu(token, language))
         except Exception as exc:
             logger.error("Error confirming bottle transfer: %s", exc, exc_info=True)
             await self._handle_error(update, context)

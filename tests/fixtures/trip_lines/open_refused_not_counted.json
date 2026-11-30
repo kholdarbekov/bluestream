@@ -1,0 +1,31 @@
+{
+ "case": "open_refused_not_counted",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 3,
+     "quantity": 5
+    }
+   ]
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open"
+ },
+ "response": {
+  "details": {
+   "product_id": 3,
+   "validation_errors": []
+  },
+  "error": "VALIDATION_ERROR",
+  "error_code": "TRIP_UNIT_NOT_COUNTED",
+  "message": "Product 3 is not counted on the bottle trip",
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open",
+  "request_id": "<request-id>",
+  "status_code": 400,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 400
+}

@@ -200,6 +200,7 @@ class TestRouteSummaryField:
             "committed_delivery_id": None,
             "finish_eta": None,
             "updated_at": None,
+            "route_locked": False,
         }
 
     def test_yesterdays_delivered_not_counted(self, app, client, db, driver, customer):

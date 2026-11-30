@@ -18,6 +18,7 @@ from shared.enums import DeliveryStatus, DriverBottleSessionStatus
 from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
+from tests.integration.trip_unit_builders import bot_body, nineteen
 from tests.unit.test_bottle_transfer_and_join_requests import _driver, _headers
 from tests.unit.test_sales_agent_tasks import _spy
 from tests.unit.test_staff_error_endpoints import _assigned_delivery, _order_with_bottles
@@ -145,6 +146,7 @@ def test_choose_amounts_moves_each_component(app, client, db, pushes):
                 "transfer_received",
                 {
                     "id": sent["id"],
+                    "transfer_ref": sent["transfer_ref"],
                     "declared_quantity": 5,
                     "declared_empty_quantity": 2,
                     "sender_name": "Ali Driver",
@@ -152,18 +154,23 @@ def test_choose_amounts_moves_each_component(app, client, db, pushes):
                         {
                             "kind": "full",
                             "product_id": None,
-                            "product_name": None,
+                            "product_name": "Water in returnable bottles",
+                            "returnable": True,
                             "declared": 5,
                             "confirmed": None,
                             "resolved": None,
+                            "asked": True,
+                            "empties": {"declared": 2, "confirmed": None, "resolved": None, "asked": True},
                         },
                         {
                             "kind": "empty",
                             "product_id": None,
                             "product_name": None,
+                            "returnable": True,
                             "declared": 2,
                             "confirmed": None,
                             "resolved": None,
+                            "asked": True,
                         },
                     ],
                 },
@@ -181,7 +188,10 @@ def test_choose_amounts_moves_each_component(app, client, db, pushes):
     ],
     ids=["full-over", "empties-over"],
 )
-def test_each_component_capped_separately(app, client, db, pushes, body, details):
+def test_each_component_capped_separately(app, client, db, pushes, sample_category, body, details):
+    if details["kind"] == "full":  # the full line names the returnable product
+        bottle = nineteen(db, sample_category)
+        details = {"kind": "full", "product_id": bottle.id, "product_name": "19 Litr suv", **details}
     sender, receiver = _pair(db, "02")
     trip = _trip(db, sender, loaded=5, collected=2)
 
@@ -199,14 +209,17 @@ def test_each_component_capped_separately(app, client, db, pushes, body, details
 @pytest.mark.parametrize(
     "body, sentence",
     [
-        ({"fullQuantity": 6}, "You have only 5 full bottles."),
+        ({"fullQuantity": 6}, "19 Litr suv: you have only 5 on your trip."),
         ({"fullQuantity": 5, "emptyQuantity": 3}, "You have only 2 empty bottles."),
     ],
     ids=["full-over", "empties-over"],
 )
-def test_the_bot_words_a_capped_component_by_its_kind(app, client, db, seeded_copy, body, sentence):
-    """The staff bot picks its sentence from the refusal's `kind` and names that number's cap (spec 2026-11-09 T2)."""
+def test_the_bot_words_a_capped_component_by_its_kind(app, client, db, seeded_copy, sample_category, body, sentence):
+    """The staff bot picks its sentence from the refusal's `kind` and names that number's cap (spec 2026-11-09 T2):
+    the full bottles by the returnable product the refusal names, like every water line (spec 2026-11-25 §7.1)."""
+    nineteen(db, sample_category)
     seeded_copy(
+        "staff.error.api.transfer_exceeds_unit_detail",
         "staff.error.api.transfer_exceeds_full_detail",
         "staff.error.api.transfer_exceeds_empty_detail",
         "staff.error.api.transfer_exceeds_inventory_detail",
@@ -647,13 +660,17 @@ def test_the_push_carries_both_numbers_and_the_bot_renders_both(app, client, db,
     from staff_bot.webhook_server import _render_bottle_event
 
     seeded_copy(
-        "staff.bottles.notify.transfer_received_lines",
+        "staff.delivery.pending_transfer_lines_line",
         "staff.delivery.transfer_line_full",
         "staff.delivery.transfer_line_empty",
         "staff.delivery.transfer_line_product",
         "staff.delivery.transfer_confirm_lines_button",
         "staff.delivery.transfer_custom_count_button",
         "staff.delivery.transfer_reject_button",
+        "staff.delivery.transfer_row_custom",
+        "staff.delivery.transfer_row_reject",
+        "staff.trip.line_full",
+        "staff.trip.empties_label",
         "staff.back",
     )
     sender, receiver = _pair(db, "43")
@@ -662,6 +679,7 @@ def test_the_push_carries_both_numbers_and_the_bot_renders_both(app, client, db,
     [((_chat, event, payload), _kwargs)] = pushes
     assert payload == {
         "id": sent["id"],
+        "transfer_ref": sent["transfer_ref"],
         "declared_quantity": 5,
         "declared_empty_quantity": 2,
         "sender_name": "Ali Driver",
@@ -669,50 +687,41 @@ def test_the_push_carries_both_numbers_and_the_bot_renders_both(app, client, db,
             {
                 "kind": "full",
                 "product_id": None,
-                "product_name": None,
+                "product_name": "Water in returnable bottles",
+                "returnable": True,
                 "declared": 5,
                 "confirmed": None,
                 "resolved": None,
+                "asked": True,
+                "empties": {"declared": 2, "confirmed": None, "resolved": None, "asked": True},
             },
             {
                 "kind": "empty",
                 "product_id": None,
                 "product_name": None,
+                "returnable": True,
                 "declared": 2,
                 "confirmed": None,
                 "resolved": None,
+                "asked": True,
             },
         ],
     }
 
     text, keyboard = _render_bottle_event(event, payload, "en")
 
-    assert text == "📥 Ali Driver sent you: 18.9 L full 5 · empty 2"
+    # The full line reads by the name the backend gives it (here the generic returnable line's key: the test DB
+    # seeds no translation for it), like every water line, its full bottles and its nested empties each by that name
+    # (spec 2026-11-25 §16.2 R2), and ends in the inbox row's ref (§7.1). Every button names the transfer (B-26).
+    ref = sent["transfer_ref"][:8]
+    lines = "Water in returnable bottles (full) 5 · Water in returnable bottles (empties) 2"
+    assert text == f"📥 Ali Driver sent you: {lines} [#{ref}]"
     buttons = [(button.text, button.callback_data) for row in keyboard.inline_keyboard for button in row]
     assert buttons[:3] == [
-        ("✅ Confirm 18.9 L full 5 · empty 2", f"staff_transfer_confirm_{sent['id']}"),
-        ("✏️ Enter other numbers", f"staff_transfer_custom_{sent['id']}"),
-        ("❌ Reject", f"staff_transfer_reject_{sent['id']}"),
+        (f"✅ Confirm {lines}", f"staff_transfer_confirm_{sent['id']}"),
+        (f"✏️ Other numbers · Ali Driver #{ref}", f"staff_transfer_custom_{sent['id']}"),
+        ("❌ Reject · Ali Driver", f"staff_transfer_reject_{sent['id']}"),
     ]
-
-
-def _bot_body(monkeypatch, call, *args, **kwargs):
-    """The (endpoint, body) the staff bot's own `StaffAPIClient` sends for one call, captured at its HTTP seam."""
-    import asyncio
-
-    from staff_bot.api_client import StaffAPIClient
-
-    bot_client = StaffAPIClient()
-    sent = []
-
-    async def capture(method, endpoint, token=None, data=None, **_kwargs):
-        sent.append((method, endpoint, data))
-
-    monkeypatch.setattr(bot_client, "_make_request", capture)
-    asyncio.run(getattr(bot_client, call)("staff-token", *args, **kwargs))
-    [(method, endpoint, body)] = sent
-    assert method == "POST"
-    return endpoint, body
 
 
 @pytest.mark.parametrize(
@@ -727,7 +736,7 @@ def test_the_staff_bots_own_send_body_is_what_the_endpoint_takes(
     sender, receiver = _pair(db, "50")
     trip = _trip(db, sender, loaded=5, collected=2)
 
-    endpoint, body = _bot_body(monkeypatch, "initiate_bottle_transfer", receiver.id, **amounts)
+    endpoint, body = bot_body(monkeypatch, "initiate_bottle_transfer", receiver.id, **amounts)
     sent = client.post(endpoint, headers=_headers(app, sender.id), json=body)
 
     assert sent.status_code == 201, sent.get_json()
@@ -752,7 +761,7 @@ def test_the_staff_bots_own_confirm_body_is_what_the_endpoint_takes(
     receiver_trip = _trip(db, receiver, loaded=4)
     sent = _send(client, app, sender, {"receiverDriverId": receiver.id, "fullQuantity": 5, "emptyQuantity": 2})
 
-    endpoint, body = _bot_body(monkeypatch, "confirm_bottle_transfer", sent["id"], **count)
+    endpoint, body = bot_body(monkeypatch, "confirm_bottle_transfer", sent["id"], **count)
     answered = client.post(endpoint, headers=_headers(app, receiver.id), json=body)
 
     assert answered.status_code == 200, answered.get_json()

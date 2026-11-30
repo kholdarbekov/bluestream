@@ -1,0 +1,92 @@
+{
+ "case": "transfers_pending_ten_litre_only",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/bottles/transfers/pending"
+ },
+ "response": [
+  {
+   "confirmed_at": null,
+   "confirmed_empty": null,
+   "confirmed_empty_quantity": null,
+   "confirmed_full": null,
+   "confirmed_quantity": null,
+   "confirmed_total": null,
+   "created_at": "<wall-clock>",
+   "declared_empty": 0,
+   "declared_empty_quantity": 0,
+   "declared_full": 0,
+   "declared_quantity": 0,
+   "declared_total": 0,
+   "dispute_notes": null,
+   "id": 1,
+   "lines": [
+    {
+     "asked": false,
+     "confirmed": null,
+     "declared": 0,
+     "empties": {
+      "asked": false,
+      "confirmed": null,
+      "declared": 0,
+      "resolved": null
+     },
+     "kind": "full",
+     "product_id": 2,
+     "product_name": "19 litrlik suv",
+     "resolved": null,
+     "returnable": true
+    },
+    {
+     "asked": false,
+     "confirmed": null,
+     "declared": 0,
+     "kind": "empty",
+     "product_id": null,
+     "product_name": null,
+     "resolved": null,
+     "returnable": true
+    },
+    {
+     "asked": true,
+     "confirmed": null,
+     "declared": 6,
+     "empties": null,
+     "kind": "product",
+     "product_id": 3,
+     "product_name": "10 Litr suv",
+     "resolved": null,
+     "returnable": false
+    }
+   ],
+   "notes": null,
+   "receiver_driver_id": 2,
+   "receiver_name": "Ahmad",
+   "receiver_phone": "+998900000002",
+   "receiver_session_id": null,
+   "rejected_at": null,
+   "resolution_notes": null,
+   "resolved_at": null,
+   "resolved_by_user_id": null,
+   "sender_driver_id": 1,
+   "sender_name": "Aziz",
+   "sender_phone": "+998900000001",
+   "sender_session_id": 1,
+   "sent_at": "<wall-clock>",
+   "status": "pending",
+   "transfer_ref": "TRF-0001-0000",
+   "units": [
+    {
+     "confirmed": null,
+     "declared": 6,
+     "product_id": 3,
+     "product_name": "10 Litr suv",
+     "resolved": null
+    }
+   ],
+   "updated_at": "<wall-clock>"
+  }
+ ],
+ "status": 200
+}

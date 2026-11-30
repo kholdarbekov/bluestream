@@ -1,0 +1,19 @@
+{
+ "case": "sales_stock_check_min_qty",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/sales/stock-check-products"
+ },
+ "response": {
+  "items": [
+   {
+    "id": 4,
+    "is_returnable_bottle": false,
+    "min_order_quantity": 6,
+    "name": "Suv 19 litr"
+   }
+  ]
+ },
+ "status": 200
+}

@@ -20,10 +20,11 @@ from staff_bot.i18n import i18n
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.operator import OperatorKeyboards
 from staff_bot.keyboards.sales import LABEL_MAX, reject_reason_key
-from staff_bot.utils import flow_state
+from staff_bot.utils import flow_state, new_order_pushes
 from staff_bot.utils.formatters import (
     TELEGRAM_TEXT_LIMIT,
     escape_html,
+    format_accept_block_line,
     format_currency,
     format_delivery_window_line,
     format_fail_reason,
@@ -485,15 +486,18 @@ def _render_bottle_event(event: str, payload: dict, language: str) -> Tuple[str,
     unknown = i18n.get('staff.common.unknown_driver', language)
     lines = payload.get('lines')
     if event == BOTTLE_EVENT_TRANSFER_RECEIVED:
-        # Every line, read like an inbox row; a push queued before the backend published `lines` reads as its
-        # full bottles and empties.
-        text = i18n.get(
-            'staff.bottles.notify.transfer_received_lines', language,
-            sender=escape_html(payload.get('sender_name') or unknown),
-            lines=format_transfer_lines(
-                language, DeliveryKeyboards.transfer_declared_counts(payload), field='declared',
-            ),
-        )
+        # The inbox row itself, its [#ref] included. A push queued before the backend published `transfer_ref`
+        # reads the same without the ref; one queued before `lines` reads as its full bottles and empties.
+        if payload.get('transfer_ref'):
+            text = DeliveryKeyboards.transfer_inbox_row(language, payload)
+        else:
+            text = i18n.get(
+                'staff.bottles.notify.transfer_received_lines', language,
+                sender=escape_html(payload.get('sender_name') or unknown),
+                lines=format_transfer_lines(
+                    language, DeliveryKeyboards.transfer_declared_counts(payload), field='declared',
+                ),
+            )
         # The inbox's own keyboard: its confirm and reject buttons are global
         # handlers and its "different count" button a conversation entry point,
         # so all three work from this message exactly as from "📥 Incoming transfers".
@@ -1100,6 +1104,14 @@ class StaffWebhookServer:
         (server-side row lock returns 409 to the rest, which the bot
         gracefully renders as 'already taken').
 
+        Each recipient's buttons follow their `accept_block_codes` entry (B-14,
+        `DeliveryKeyboards.new_order_push`): a driver the accept would refuse
+        reads why instead of getting an Accept. Where each push landed is
+        recorded as it lands (`new_order_pushes.remember`), so the first
+        successful accept turns every other copy into "already taken" (B-15);
+        the broadcast first drops who took the order in an earlier one
+        (`new_order_pushes.begin_broadcast`).
+
         POST /internal/new-order
         """
         try:
@@ -1135,7 +1147,14 @@ class StaffWebhookServer:
                     order_id,
                 )
 
-            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            # One answer per recipient; a body without the field (an older backend) blocks nobody. `joinable` is
+            # one answer for all, and a missing field keeps today's Join (B-18).
+            accept_block_codes = data.get('accept_block_codes') or {}
+            joinable = data.get('joinable', True)
+
+            # A new broadcast starts clean: who took the order in an earlier one does not take these copies back (B-15).
+            if delivery_id:
+                await new_order_pushes.begin_broadcast(int(delivery_id))
 
             sent_count = 0
             failed_ids = []
@@ -1148,25 +1167,28 @@ class StaffWebhookServer:
                         # Accept reuses the existing confirm-accept callback so
                         # the broadcast and pool browse share one downstream
                         # flow (auth, row lock, location prompt, re-opt).
-                        keyboard = InlineKeyboardMarkup([
-                            [
-                                InlineKeyboardButton(
-                                    f"✅ {i18n.get('staff.delivery.accept', language)}",
-                                    callback_data=f"staff_confirm_accept_{int(delivery_id)}",
-                                ),
-                                InlineKeyboardButton(
-                                    f"❌ {i18n.get('staff.cancel', language)}",
-                                    callback_data=f"staff_decline_suggestion_{int(delivery_id)}",
-                                ),
-                            ]
-                        ])
-                    await self.bot_app.bot.send_message(
+                        accept_block_code = accept_block_codes.get(str(tid))
+                        block_line = format_accept_block_line(accept_block_code, language, joinable=joinable)
+                        if block_line:
+                            message = f"{message}\n\n{block_line}"
+                        keyboard = DeliveryKeyboards.new_order_push(
+                            language, int(delivery_id), accept_block_code, joinable=joinable,
+                        )
+                    sent = await self.bot_app.bot.send_message(
                         chat_id=tid, text=message, parse_mode='HTML', reply_markup=keyboard,
                     )
                     sent_count += 1
                 except Exception as e:
                     failed_ids.append(int(tid) if isinstance(tid, (int, str)) else tid)
                     _log_notify_failure(f"Failed to notify delivery person {tid}", e)
+                    continue
+                # Recorded as soon as it lands, so an accept made while the loop still sends finds it (B-15).
+                message_id = getattr(sent, 'message_id', None)
+                if delivery_id and message_id is not None:
+                    await new_order_pushes.remember(
+                        self.bot_app.bot, int(delivery_id), int(tid), message_id,
+                        order_number=order_info.get('order_number'),
+                    )
 
             # F-3: report partial success. The previous return shape was always
             # `success: True`, even when 0/N sends landed — the backend had no
@@ -1741,9 +1763,9 @@ class StaffWebhookServer:
                 await self._release_event(event_id, fallback_key)
                 return web.json_response({'success': False, 'message': 'Send failed'}, status=502)
 
-            row = None
+            row, joinable = None, True
             try:
-                row = await address_change.fetch_active_row(self.bot_app, telegram_id, delivery_id)
+                row, joinable = await address_change.fetch_active_row(self.bot_app, telegram_id, delivery_id)
             except Exception as e:  # noqa: BLE001 -- the alert landed; this is follow-up
                 logger.warning(f"Address change: fetching delivery {delivery_id} failed: {e}", exc_info=True)
             try:
@@ -1754,7 +1776,7 @@ class StaffWebhookServer:
                 logger.warning(f"Address change: snapshot refresh for {telegram_id} failed: {e}", exc_info=True)
             try:
                 await address_change.rerender_borrowed_stop(
-                    self.bot_app, telegram_id, delivery_id, row=row, language=language
+                    self.bot_app, telegram_id, delivery_id, row=row, language=language, joinable=joinable
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Address change: stop redraw for {telegram_id} failed: {e}", exc_info=True)

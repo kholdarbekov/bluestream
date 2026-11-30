@@ -62,7 +62,7 @@ async def test_sales_wrappers_call_the_documented_routes(monkeypatch):
     await client.sales_my_statement("t", "2026-09")
 
     assert calls == [
-        ("GET", "/api/v1/staff/sales/outlets", "t", None, {"scope": "prospects", "page": 2, "per_page": 20, "search": "bahor"}),
+        ("GET", "/api/v1/staff/sales/outlets", "t", None, {"scope": "prospects", "page": 2, "search": "bahor"}),
         # Nearby carries the PIN and no pagination: how many rows come back is
         # `SALES_NEARBY_LIMIT`, a backend tunable, and a `per_page` sent from
         # here would be the bot silently deciding the length of the list.

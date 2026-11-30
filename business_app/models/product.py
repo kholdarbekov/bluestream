@@ -1,5 +1,8 @@
 from decimal import Decimal
+from typing import Optional
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Enum, JSON, Index, Numeric
+from sqlalchemy import event
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import relationship
 from business_app import db
 from business_app.utils.constants import PriceRuleType
@@ -154,6 +157,11 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
         """
         return bool(self.tracks_returnable_bottles) and (self.returnable_bottles_per_unit or 0) > 0
 
+    @classmethod
+    def returnable_bottle_clause(cls):
+        """SQL twin of `is_returnable_bottle`: both columns agree."""
+        return sa.and_(cls.tracks_returnable_bottles.is_(True), cls.returnable_bottles_per_unit > 0)
+
     @property
     def is_trip_one_way_unit(self) -> bool:
         """SSOT: is this product counted on the bottle trip as a one-way unit (no bottle comes back)?
@@ -166,10 +174,33 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
     @classmethod
     def trip_one_way_unit_clause(cls):
         """SQL twin of `is_trip_one_way_unit` (NULL-safe on the setting, like `is_returnable_bottle`)."""
-        return sa.and_(
-            cls.counted_on_bottle_trip.is_(True),
-            sa.not_(sa.and_(cls.tracks_returnable_bottles, cls.returnable_bottles_per_unit > 0)),
-        )
+        return sa.and_(cls.counted_on_bottle_trip.is_(True), sa.not_(cls.returnable_bottle_clause()))
+
+    @property
+    def driver_trip_line_kind(self) -> Optional[str]:
+        """SSOT: which kind of line carries this product on the driver's trip: "returnable" (the bottle columns),
+        "one_way" (a one-way unit line), or None (not on the trip).
+
+        `ProductService.check_product_save` blocks a save that changes it while any trip is open.
+        """
+        if self.is_returnable_bottle:
+            return "returnable"
+        if self.is_trip_one_way_unit:
+            return "one_way"
+        return None
+
+    @property
+    def is_on_driver_trip(self) -> bool:
+        """SSOT: is this product counted on the driver's trip at all, as the returnable line or a one-way line?
+
+        Published to the admin as `on_driver_trip`.
+        """
+        return self.driver_trip_line_kind is not None
+
+    @property
+    def on_driver_trip_locked(self) -> Optional[str]:
+        """Why the admin cannot take this product off the trip, or None: a returnable bottle is always on it."""
+        return "returnable" if self.is_returnable_bottle else None
 
     def returnable_bottles_for(self, quantity) -> Decimal:
         """How many returnable bottles `quantity` units of this product represent.
@@ -265,6 +296,42 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
         from business_app.services.product_fiscal_service import ProductFiscalService
 
         return bool(self.track_inventory) and not ProductFiscalService.is_stock_derived(self)
+
+
+# The fields `Product.driver_trip_line_kind` is derived from.
+_DRIVER_TRIP_LINE_FIELDS = ("counted_on_bottle_trip", "tracks_returnable_bottles", "returnable_bottles_per_unit")
+
+
+@event.listens_for(Product, "load")
+def _snapshot_driver_trip_line_kind_at_load(target, context):
+    """Remember the product's trip line kind as read from the database.
+
+    `ProductService.check_product_save` compares against it, not the attribute history: the admin update route
+    assigns the returnability fields before `set_translations` queries, and that autoflush resets their history.
+    Skipped when a field is deferred, so a `load_only` query never lazy-loads inside the load.
+    """
+    if sa_inspect(target).unloaded.intersection(_DRIVER_TRIP_LINE_FIELDS):
+        return
+    target._driver_trip_line_kind_at_load = target.driver_trip_line_kind
+
+
+@event.listens_for(Product, "refresh")
+def _snapshot_driver_trip_line_kind_at_refresh(target, context, attrs):
+    """The same snapshot for a product the session holds but never loaded (created, then expired by a commit).
+
+    Taken only when absent, only once the three fields are loaded (a partial refresh never loads more) and only while
+    none of them has a pending change, so a refresh that follows the route's own assignments can never record the
+    state the save is establishing. "Only when absent" means a long-lived session that commits and saves the same
+    instance again compares with the first snapshot; every admin route uses a per-request session.
+    """
+    if hasattr(target, "_driver_trip_line_kind_at_load"):
+        return
+    state = sa_inspect(target)
+    if state.unloaded.intersection(_DRIVER_TRIP_LINE_FIELDS):
+        return
+    if any(getattr(state.attrs, name).history.has_changes() for name in _DRIVER_TRIP_LINE_FIELDS):
+        return
+    target._driver_trip_line_kind_at_load = target.driver_trip_line_kind
 
 
 class ProductFiscalProfile(db.Model, TimestampMixin):

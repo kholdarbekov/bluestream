@@ -27,36 +27,32 @@ in?" is the thing that silently rots.
 
 from __future__ import annotations
 
-import importlib.util
+import copy
 import json
 import re
-from pathlib import Path
 
 import pytest
 from telegram.ext import ConversationHandler
 
 from staff_bot.handlers.delivery.bottle_collection import (
     BOTTLE_COLLECTION_SEARCH_INPUT,
-    BOTTLE_SESSION_LOADED_QTY_INPUT,
-    BOTTLE_SESSION_RETURNED_QTY_INPUT,
-    BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT,
-    BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT,
-    BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT,
     BOTTLE_TRANSFER_DRIVER_SELECT,
-    BOTTLE_TRANSFER_EMPTY_QTY_INPUT,
-    BOTTLE_TRANSFER_FULL_QTY_INPUT,
     BOTTLE_TRANSFER_SEND_CHOICE,
-    BOTTLE_TRANSFER_UNIT_QTY_INPUT,
+    TRIP_PICKER_NUMBER,
+    TRIP_PICKER_TAP,
 )
 from staff_bot.utils.formatters import format_quantity
 from staff_bot.utils.search import detect_search_type
 
+from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
     FakeStaffDatabase,
     build_staff_harness,
     staff_backend_failure,
 )
+from tests.staff_bot.staff_copy import translation_table
+from tests.staff_bot.staff_copy import curated as _curated  # other journeys import `_curated` from here
 from tests.staff_bot.test_staff_flow_state_and_escapes import fire_timeout
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -69,19 +65,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 # strings are pulled through `_curated_value`, the SAME function
 # `seed_translations()` calls, instead of being pasted here. Pasting would let
 # a future edit to the seed leave this file asserting copy production no
-# longer ships — i.e. testing the test.
-
-_SEED_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "seed_staff_translations.py"
-
-
-def _load_seed_module():
-    spec = importlib.util.spec_from_file_location("seed_staff_translations", _SEED_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_SEED = _load_seed_module()
+# longer ships — i.e. testing the test. `curated` and `translation_table`
+# live in tests/staff_bot/staff_copy.py.
 
 LANGUAGES = ("en", "uz", "ru")
 
@@ -108,9 +93,6 @@ BOTTLE_KEYS = (
     "staff.bottles.join_session_confirm_note",
     "staff.bottles.confirm_join",
     "staff.bottles.session_owner",
-    "staff.bottles.full_on_truck",
-    "staff.bottles.empties_on_truck",
-    "staff.bottles.free_full_bottles",
     "staff.bottles.no_open_sessions",
     "staff.bottles.join_request_sent",
     "staff.bottles.join_request_approved_owner",
@@ -129,6 +111,11 @@ BOTTLE_KEYS = (
     "staff.menu.my_bottle_accountability",
     "staff.menu.transfer_bottles_to_driver",
     "staff.menu.incoming_transfers",
+    # The 💰 hub's expense rows and My trip's counted 📥 (B-2, B-7), and a Hand over without a trip (S1).
+    "staff.menu.add_expense",
+    "staff.menu.my_expenses",
+    "staff.menu.incoming_transfers_count",
+    "staff.trip.hand_over_no_trip",
     "staff.delivery.enter_bottles_loaded_qty",
     "staff.delivery.enter_bottles_returned_qty",
     "staff.delivery.invalid_bottle_count",
@@ -137,18 +124,64 @@ BOTTLE_KEYS = (
     "staff.delivery.enter_fine_amount",
     "staff.delivery.bottle_session_opened_header",
     "staff.delivery.session_bottles_line",
-    "staff.delivery.session_unit_line",
     "staff.delivery.enter_unit_loaded_qty",
     "staff.delivery.enter_unit_returned_qty",
     "staff.delivery.discrepancy_unit_zero",
     "staff.delivery.discrepancy_unit_line",
     "staff.bottles.unit_on_truck",
     "staff.error.api.bottle_session_return_incomplete",
+    "staff.error.api.trip_unit_not_counted",
     "staff.error.api.membership_already_active_owner_detail",
     "staff.error.api.bottle_session_empty_load",
     "staff.delivery.bottle_session_closed",
     "staff.delivery.bottle_session_already_open",
     "staff.delivery.bottle_session_already_open_close_first",
+    "staff.delivery.bottle_session_already_open_short",
+    # The trip picker and the trip's amounts (spec 2026-11-25 §7.1).
+    "staff.trip.already_open_header",
+    "staff.trip.load_title",
+    "staff.trip.load_prompt",
+    "staff.trip.unit_not_counted_redrawn",
+    "staff.trip.line_full",
+    "staff.trip.line_full_and_empty",
+    "staff.trip.empties_label",
+    "staff.trip.sent_suffix",
+    "staff.trip.picker_confirm",
+    "staff.trip.picker_send",
+    "staff.trip.picker_cancel",
+    "staff.trip.picker_back",
+    "staff.trip.tap_a_line_first",
+    "staff.trip.use_latest_message",
+    "staff.trip.edit_not_read",
+    "staff.trip.line_amount",
+    "staff.trip.empties_amount",
+    # The trip screen and Close (spec 2026-11-25 §7.1).
+    "staff.trip.screen_header",
+    "staff.trip.line_title",
+    "staff.trip.line_loaded_delivered",
+    "staff.trip.line_sent_received",
+    "staff.trip.empties_sent_received",
+    "staff.trip.line_on_board_free",
+    "staff.trip.line_empties",
+    "staff.trip.line_returned",
+    "staff.trip.line_returned_full_and_empty",
+    "staff.trip.close_title",
+    "staff.trip.close_prompt",
+    "staff.trip.close_prompt_returnable",
+    "staff.trip.close_every_line",
+    "staff.trip.closed_header",
+    "staff.trip.closed_line",
+    "staff.trip.closed_line_returnable",
+    # Send → Choose amounts (spec 2026-11-25 §7.1).
+    "staff.trip.send_title",
+    "staff.trip.send_prompt",
+    # The receiver's "Enter other numbers" (spec 2026-11-25 §7.1).
+    "staff.trip.count_title",
+    "staff.trip.count_prompt",
+    "staff.delivery.bottle_session_status.closed",
+    "staff.delivery.bottles_returned_wh_label",
+    "staff.delivery.discrepancy_label",
+    "staff.delivery.bottle_accountability_no_data",
     "staff.delivery.no_active_bottle_session",
     "staff.delivery.discrepancy_zero",
     "staff.delivery.discrepancy_nonzero",
@@ -179,14 +212,10 @@ BOTTLE_KEYS = (
     "staff.delivery.transfer_send_prompt",
     "staff.delivery.transfer_send_all_button",
     "staff.delivery.transfer_choose_amounts_button",
-    "staff.delivery.enter_transfer_full_qty",
-    "staff.delivery.enter_transfer_empty_qty",
     "staff.delivery.bottle_transfer_sent_lines",
-    "staff.delivery.enter_transfer_unit_qty",
     "staff.delivery.transfer_line_full",
     "staff.delivery.transfer_line_empty",
     "staff.delivery.transfer_line_product",
-    "staff.delivery.session_unit_line",
     "staff.error.api.transfer_exceeds_unit_detail",
     "staff.delivery.no_bottles_to_transfer",
     "staff.delivery.no_active_drivers",
@@ -195,13 +224,15 @@ BOTTLE_KEYS = (
     "staff.delivery.transfer_confirm_lines_button",
     "staff.delivery.transfer_custom_count_button",
     "staff.delivery.transfer_reject_button",
+    # Every inbox button names its transfer (B-26).
+    "staff.delivery.transfer_row_custom",
+    "staff.delivery.transfer_row_custom_no_ref",
+    "staff.delivery.transfer_row_reject",
+    "staff.delivery.transfers_more",
     "staff.delivery.transfer_reject_confirm",
     "staff.delivery.transfer_reject_yes",
     "staff.delivery.transfer_reject_back",
     "staff.delivery.transfer_rejected_reply",
-    "staff.delivery.enter_received_full_qty",
-    "staff.delivery.enter_received_empty_qty",
-    "staff.delivery.enter_received_unit_qty",
     "staff.delivery.transfer_confirmed_lines",
     "staff.delivery.transfer_disputed_lines",
     "staff.delivery.transfer_disputed_lines_no_admin",
@@ -239,25 +270,12 @@ BOTTLE_KEYS = (
 # A slip at a count step where 0 is a real answer (Load, Return, Send, the receiver's count, the empties at the
 # door). The fine quantity, which must be at least 1, keeps ``staff.delivery.invalid_bottle_count``.
 ZERO_OK_SLIP = "staff.delivery.invalid_count_zero_ok"
-
-
-def _curated(key: str, language: str = "en") -> str:
-    value = _SEED._curated_value(key, language)
-    assert value, (
-        f"{key} has no curated {language} value in scripts/seed_staff_translations.py — "
-        "production would render a humanised placeholder for it, and this test would "
-        "be asserting against that placeholder rather than the copy a driver sees"
-    )
-    return value
+# The slip at a Load or Send number, where 0 is refused (owner dev review 2).
+POSITIVE_SLIP = "staff.delivery.invalid_bottle_count"
 
 
 def _translation_table(overrides: dict = None) -> dict:
-    table = {}
-    for key in MENU_KEYS + BOTTLE_KEYS:
-        for language in LANGUAGES:
-            table[(language, key)] = _curated(key, language)
-    table.update(overrides or {})
-    return table
+    return translation_table(MENU_KEYS + BOTTLE_KEYS, overrides)
 
 
 # ---------------------------------------------------------------------------
@@ -275,24 +293,55 @@ JOINABLE = "/api/v1/staff/bottles/sessions/joinable"
 JOIN_REQUEST = "/api/v1/staff/bottles/session/join-request"
 JOIN_APPROVE = f"{JOIN_REQUEST}/approve"
 JOIN_DECLINE = f"{JOIN_REQUEST}/decline"
-# `serialize_joinable_session`: 7 full and 2 empties on the owner's truck, 3 of the full free.
+# The driver hub every trip button is drawn from (spec 2026-11-25 §16.5). Left unrouted, the harness's `{"data": {}}`
+# carries no `trip`, which the bot reads as a failed read and draws today's full menus.
+HUB = "/api/v1/staff/driver/hub"
+
+
+def trip_line(
+    product_id: int, product_name: str, *, on_board: int, free: int, returnable: bool = False, empties=None,
+) -> dict:
+    """One `lines` entry of an open trip, every key `trip_lines_payload` publishes, nothing handed over or returned;
+    `empties` is the returnable line's own (spec 2026-11-25 §16.2), None on any other."""
+    return {
+        "product_id": product_id, "product_name": product_name, "returnable": returnable, "loaded": on_board,
+        "delivered": 0, "transferred_in": 0, "transferred_out": 0, "on_board": on_board, "transferable": on_board,
+        "free": free, "asked_at_close": True, "empties": empties, "returned": None, "discrepancy": None,
+    }
+
+
+def trip_empties(on_board: int) -> dict:
+    """The returnable line's `empties`, collected at doors and still on the truck."""
+    return {
+        "collected": on_board, "transferred_in": 0, "transferred_out": 0, "on_board": on_board,
+        "transferable": on_board,
+    }
+
+
+# `serialize_joinable_session`: 7 full 19 L and 2 empties on the owner's truck, 3 of the 19 L free.
 JOINABLE_ROW = {
     "session_id": 12, "owner_name": "Ali <&> Co", "current_inventory": 9, "bottles_loaded": 40,
     "full_bottles_on_board": 7, "empties_on_board": 2, "free_full_bottles": 3,
     "transferable_full": 7, "transferable_empties": 2,
+    "lines": [trip_line(2, "19 litrlik suv", on_board=7, free=3, returnable=True, empties=trip_empties(2))],
 }
-# A second truck, every number distinct from the first: 11 full and 30 empties (41 on board, 41 loaded),
-# 5 of the full free. Before the split its list button read "41/41", a full load.
+# A second truck, every number distinct from the first: 11 full 19 L (5 free), 4 of 10 L (3 free) and 30 empties.
+# Before the split its list button read "41/41", a full load.
 JOINABLE_ROW_2 = {
     "session_id": 14, "owner_name": "Bek Toshev", "current_inventory": 41, "bottles_loaded": 41,
     "full_bottles_on_board": 11, "empties_on_board": 30, "free_full_bottles": 5,
     "transferable_full": 11, "transferable_empties": 30,
+    "lines": [
+        trip_line(2, "19 litrlik suv", on_board=11, free=5, returnable=True, empties=trip_empties(30)),
+        trip_line(3, "10 Litr suv", on_board=4, free=3),
+    ],
 }
-# `serialize_membership_session_info` for the same truck: the colleague's session the driver works under.
+# `serialize_membership_session_info` for the same truck: the colleague's trip the driver works under.
 MEMBERSHIP_ROW = {
     "membership_id": 3, "session_id": 14, "owner_name": "Bek Toshev", "current_inventory": 41,
     "bottles_loaded": 41, "full_bottles_on_board": 11, "empties_on_board": 30, "free_full_bottles": 5,
     "transferable_full": 11, "transferable_empties": 30, "status": "active",
+    "lines": JOINABLE_ROW_2["lines"],
 }
 TRANSFERS = "/api/v1/staff/bottles/transfers"
 TRANSFERS_PENDING = "/api/v1/staff/bottles/transfers/pending"
@@ -347,9 +396,6 @@ def open_session(**overrides) -> dict:
 def load_screen(*, products=(), refusal=None, open_session=None, **extra) -> dict:
     """`serialize_load_screen`: the products a load number is asked for, and the refusal when no trip may open."""
     return {"products": list(products), "refusal": refusal, "open_session": open_session, **extra}
-
-
-TEN_LITRE = {"product_id": 3, "product_name": "10 Litr suv"}
 
 
 def unit_line(**overrides) -> dict:
@@ -506,311 +552,148 @@ def user_data(harness):
 # ===========================================================================
 
 
-async def test_a_driver_loads_forty_bottles_at_the_warehouse_and_that_exact_count_reaches_the_backend(driver):
-    """The whole load journey, from the reply keyboard to the POST body.
-
-    This is the write that starts a driver's financial accountability for the
-    day: everything they later deliver, collect or return is reconciled against
-    it. If the count the driver typed is not the count in the POST — or the
-    prompt never appears because the button is wired to nothing — the driver
-    leaves the depot with an inventory the system does not know about, and the
-    end-of-day discrepancy is charged to them.
-    """
+async def test_the_cash_hub_names_the_trip_buttons_with_the_design_words_and_icons(driver):
+    """Spec 2026-11-25 §7.1: Load water, My trip, Hand over, Collect empties, the empties button under ♻️."""
     driver_updates, labels = await sign_in(driver)
-    hub_buttons = await open_cash_hub(driver, driver_updates, labels)
-    assert "staff_bottle_log_loaded" in hub_buttons, (
-        f"the cash hub no longer offers the load-bottles button: {hub_buttons}"
-    )
 
-    driver.backend.route("POST", SESSION_OPEN, lambda _call: open_session(bottles_loaded=40))
-
-    await driver.send(driver_updates.tap("staff_bottle_log_loaded"))
-    assert driver.telegram.last_shown().text == _curated("staff.delivery.enter_bottles_loaded_qty")
-    assert driver.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-
-    driver.telegram.reset()
-    await driver.send(driver_updates.text("40"))
-
-    posts = backend_calls(driver, "POST", SESSION_OPEN)
-    assert len(posts) == 1, f"expected exactly one session-open write, got {posts}"
-    assert posts[0].data == {"bottles_loaded": 40}, (
-        "the count that reached the backend is not the count the driver typed"
-    )
-
-    assert driver.telegram.last_shown().text == (
-        f"{_curated('staff.delivery.bottle_session_opened_header').format(ref='SES-2026')}\n"
-        f"{_curated('staff.delivery.session_bottles_line').format(n=40)}"
-    )
-    assert driver.conversation_state("staff_bottle_loaded") is None, (
-        "the quantity prompt is still armed after a successful load; the driver's "
-        "next message would be parsed as a second bottle count"
-    )
-
-
-async def test_a_bottle_count_that_is_not_a_number_is_refused_and_the_driver_can_simply_retype_it(driver):
-    """Fat fingers in a cold warehouse: "fourty", "4o", "40 bottles".
-
-    Two things must both hold, and they pull in opposite directions. Nothing
-    may be posted — a garbled count silently rounded to something is an
-    inventory lie. And the conversation must STAY on the prompt, because a
-    flow that ends on a typo forces the driver back through the whole menu and
-    is the reason drivers stop using the bot and phone the operator instead.
-    """
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-    driver.backend.route("POST", SESSION_OPEN, lambda _call: open_session(bottles_loaded=40))
-    await driver.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    for typo in ("fourty", "4o", "40 bottles", "40.5", "  "):
-        driver.telegram.reset()
-        await driver.send(driver_updates.text(typo))
-        assert driver.telegram.last_shown().text == _curated(ZERO_OK_SLIP), (
-            f"{typo!r} was not refused with the invalid-count copy"
-        )
-        assert driver.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT, (
-            f"{typo!r} knocked the driver out of the quantity prompt"
-        )
-        assert not backend_calls(driver, "POST", SESSION_OPEN), (
-            f"{typo!r} reached the backend as a bottle count"
-        )
-
-    driver.telegram.reset()
-    await driver.send(driver_updates.text("40"))
-    assert [call.data for call in backend_calls(driver, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": 40}
-    ]
-
-
-async def test_a_negative_load_never_leaves_the_bot(driver):
-    """"-5" and "-1" are typos or a driver testing the bot: a negative load would make the ledger read as if the
-    warehouse owed the driver bottles. Refused at the keypad, in the driver's words, with the prompt still armed.
-    (Zero is an answer now, see `test_zero_and_zero_reaches_the_backend_and_its_refusal_asks_again`.)"""
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-    await driver.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    for refused in ("-5", "-1"):
-        driver.telegram.reset()
-        await driver.send(driver_updates.text(refused))
-        assert driver.telegram.last_shown().text == _curated(ZERO_OK_SLIP)
-        assert driver.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-
-    assert not backend_calls(driver, "POST", SESSION_OPEN), "a negative bottle count was posted to the ledger"
-
-
-async def test_an_absurd_bottle_count_is_refused_at_the_keypad_not_at_the_column(driver):
-    """A slipped finger on the keypad must be answered, not turned into a 500.
-
-    ``receive_bottles_loaded`` guarded the LOWER bound only (``count <= 0``).
-    Python's ``int()`` has no upper bound, and neither does
-    ``DriverBottleSessionOpenRequest`` (``Field(..., gt=0)``), so a typed phone
-    number — "40000000000" — sailed through the bot and pydantic and landed on
-    ``DriverBottleSession.bottles_loaded``, a 4-byte PostgreSQL ``Integer``
-    whose ceiling is 2147483647. The insert raised a DataError, which reached
-    the driver standing at the depot as a generic 500 with no hint about what
-    was wrong with what they typed.
-
-    The count is now bounded in the bot by ``MAX_BOTTLES_PER_SESSION`` and
-    answered with ``staff.delivery.invalid_count_zero_ok``, exactly as the lower
-    bound already is — and the prompt stays armed so the driver can simply
-    retype it.
-    """
-    from business_app.models.bottle import DriverBottleSession
-    from staff_bot.handlers.delivery.bottle_collection import MAX_BOTTLES_PER_SESSION
-
-    column_ceiling = 2**31 - 1
-    assert DriverBottleSession.__table__.c.bottles_loaded.type.python_type is int, (
-        "bottles_loaded is no longer an integer column — re-derive this bound"
-    )
-    assert 0 < MAX_BOTTLES_PER_SESSION < column_ceiling, (
-        "the bot's ceiling must sit below what the storage column can hold"
-    )
-
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-    driver.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
-    await driver.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    driver.telegram.reset()
-    await driver.send(driver_updates.text("40000000000"))
-
-    assert not backend_calls(driver, "POST", SESSION_OPEN), (
-        "a count the storage column cannot hold was posted anyway"
-    )
-    assert driver.telegram.last_shown().text == _curated(ZERO_OK_SLIP), (
-        "the driver was not told what was wrong with what they typed"
-    )
-    assert driver.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT, (
-        "the refusal dropped the driver out of the prompt they still have to answer"
-    )
-
-    # And the ceiling itself is a legal load-out: this bound exists to catch
-    # typos, not to turn away a truck that really is full.
-    await driver.send(driver_updates.text(str(MAX_BOTTLES_PER_SESSION)))
-    assert [call.data for call in backend_calls(driver, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": MAX_BOTTLES_PER_SESSION}
-    ], "a load-out at the ceiling was refused, or posted as something else"
-
-
-async def test_tapping_the_cash_menu_button_while_the_bot_waits_for_a_bottle_count_navigates_away_and_disarms_the_prompt(driver):
-    """The driver changes their mind halfway and taps a main-menu button.
-
-    The reply keyboard is permanently on screen and sends plain TEXT, so
-    without the menu-escape handler prepended to this state the tap is eaten by
-    the state's own quantity parser. That is the documented state-leak class
-    (``project_staff_bot_text_router_state_leak``): the conversation stays
-    armed, and the driver's NEXT message — a COD amount, a note, anything —
-    silently becomes a bottle count and opens a session nobody asked for.
-
-    So the tap must (a) navigate, (b) END the conversation, and (c) leave
-    nothing behind that would parse the next message.
-    """
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-    driver.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
-    await driver.send(driver_updates.tap("staff_bottle_log_loaded"))
-    assert driver.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-
-    driver.telegram.reset()
     await driver.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
 
-    assert driver.conversation_state("staff_bottle_loaded") is None, (
-        "the abandoned quantity prompt is still armed and will swallow the driver's "
-        "next unrelated message as a bottle count"
-    )
-    assert _curated("staff.cash.hub_title") in driver.telegram.last_shown().text, (
-        "the menu tap did not navigate anywhere"
-    )
-
-    # The proof that it is really disarmed: a bare number afterwards.
-    driver.telegram.reset()
-    await driver.send(driver_updates.text("40"))
-    assert not backend_calls(driver, "POST", SESSION_OPEN), (
-        "a number typed AFTER the driver left the flow still opened a bottle session"
-    )
+    hub = driver.telegram.last_shown()
+    by_tap = dict(zip(hub.callback_data(), hub.button_labels()))
+    assert by_tap["staff_bottle_collect_menu"] == "♻️ Collect empties"
+    assert by_tap["staff_bottle_log_loaded"] == "📦 Load water"
+    assert by_tap["staff_bottle_my_accountability"] == "📊 My trip"
 
 
-async def test_a_driver_who_already_has_an_open_session_is_told_so_and_is_never_asked_for_a_count(monkeypatch):
-    """One truck, one open session. Tapping Load twice must not start a second.
-
-    This is also the trap the bot shipped once already: the blocked arm has to
-    END the conversation, not merely render a message. When it did not, the
-    driver was told "you already have a session" and then had every subsequent
-    message parsed as a bottle count — the bot appeared to keep asking a
-    question it had just refused to ask.
-    """
-    harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", LOAD_SCREEN, lambda _call: load_screen(
-        refusal={
-            "error_code": "BOTTLE_SESSION_ALREADY_OPEN", "owner_name": "Aziz", "session_id": 12,
-            "bottles_on_board": 14, "units": [],
-        },
-        open_session=open_session(),
-    ))
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
-
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels)
-    await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    # A trip with no unit line reads exactly as it did before 10 L was counted on the trip.
-    assert harness.telegram.last_shown().text == (
-        "🚫 <b>Cannot start a new load.</b>\n\n"
-        "You already have an active session started at <b>2026-08-21 06:30</b> with <b>40</b> (18.9 L) bottles "
-        "loaded.\n\n"
-        "Return to the warehouse and close your current session first."
-    )
-    assert harness.conversation_state("staff_bottle_loaded") is None, (
-        "the refusal left the quantity prompt armed"
-    )
-
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("40"))
-    assert not backend_calls(harness, "POST", SESSION_OPEN), (
-        "a number typed after the refusal opened a second session for the same truck"
-    )
+# The load itself (the picker, its numbers, the one open on ✅) is driven in
+# tests/staff_bot/test_trip_load_picker_journey.py. What stays here is leaving it and being refused it.
 
 
-async def uz_driver_with_the_ten_litre_load(monkeypatch, **screen):
+async def uz_driver_at_the_load(monkeypatch, screen: dict):
+    """A uz driver at the Cash hub, whose load screen answers `screen`."""
     harness = await build_driver(monkeypatch, language="uz")
-    harness.backend.route("GET", LOAD_SCREEN, lambda _call: load_screen(**{"products": [TEN_LITRE], **screen}))
+    harness.backend.route("GET", LOAD_SCREEN, lambda _call: copy.deepcopy(screen))
     driver_updates, labels = await sign_in(harness)
     await open_cash_hub(harness, driver_updates, labels, "uz")
     return harness, driver_updates, labels
 
 
-async def test_the_load_asks_both_numbers_and_opens_once_with_both(monkeypatch):
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(monkeypatch)
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session(
-        session_ref="a1b2c3d4-0000", bottles_loaded=40, units=[unit_line(loaded=12)],
-    ))
+def recorded_load_screen(name: str, **open_session_fields) -> dict:
+    """A recorded load screen; `open_session_fields` replace fields of its open trip (its start time is blanked in
+    the recording)."""
+    screen = trip_fixture(name)["response"]
+    if open_session_fields:
+        screen["open_session"].update(open_session_fields)
+    return screen
 
+
+async def test_a_menu_tap_while_the_load_waits_for_a_number_navigates_away_and_disarms_it(monkeypatch):
+    """The driver changes their mind halfway and taps a main-menu button.
+
+    The reply keyboard is permanently on screen and sends plain TEXT, so
+    without the menu-escape handler prepended to this state the tap is eaten by
+    the state's own number parser. That is the documented state-leak class
+    (``project_staff_bot_text_router_state_leak``): the conversation stays
+    armed, and the driver's NEXT message — a COD amount, a note, anything —
+    silently becomes a load number.
+
+    So the tap must (a) navigate, (b) END the conversation, and (c) leave
+    nothing behind that would parse the next message, nor a picker whose ✅ still opens a trip.
+    """
+    harness, driver_updates, labels = await uz_driver_at_the_load(
+        monkeypatch, recorded_load_screen("load_screen_free")
+    )
+    harness.backend.route("POST", SESSION_OPEN, lambda _call: trip_fixture("open_answer_mixed")["response"])
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_bottles_loaded_qty", "uz")
+    message_id = int(harness.telegram.last_shown().params["message_id"])
+    await harness.send(driver_updates.tap("staff_pick_load_0", message_id=message_id))
     await harness.send(driver_updates.text("40"))
-    assert harness.telegram.last_shown().text == "Ombordan nechta 10 Litr suv yuklab olganingizni kiriting:"
-    assert not backend_calls(harness, "POST", SESSION_OPEN), "the load was posted before the second number"
-    assert harness.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-    await harness.send(driver_updates.text("12"))
+    await harness.send(driver_updates.tap("staff_pick_load_1", message_id=message_id))
+    assert harness.conversation_state("staff_bottle_loaded") == TRIP_PICKER_NUMBER
+    assert "pending_load_draft" in user_data(harness)
 
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": 40, "units": [{"product_id": 3, "quantity": 12}]}
-    ]
-    assert harness.telegram.last_shown().text == (
-        "✅ Reys ochildi (#a1b2c3d4)\n💧 18,9 L to'la idish: 40\n🧴 10 Litr suv: 12"
+    harness.telegram.reset()
+    await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash", "uz")))
+
+    assert harness.conversation_state("staff_bottle_loaded") is None, (
+        "the abandoned load is still armed and will swallow the driver's next unrelated message as a number"
     )
-    assert harness.conversation_state("staff_bottle_loaded") is None
     assert "pending_load_draft" not in user_data(harness)
+    assert _curated("staff.cash.hub_title", "uz") in harness.telegram.last_shown().text, (
+        "the menu tap did not navigate anywhere"
+    )
+
+    # The proof that it is really disarmed: a bare number, then the old picker's ✅.
+    await harness.send(driver_updates.text("12"))
+    await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=message_id))
+    assert not backend_calls(harness, "POST", SESSION_OPEN), (
+        "a number or a ✅ AFTER the driver left the load still opened a trip"
+    )
 
 
-async def test_zero_and_zero_reaches_the_backend_and_its_refusal_asks_again(monkeypatch):
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(monkeypatch)
-    replies = iter([
-        staff_backend_failure("empty load", 400, error_code="BOTTLE_SESSION_EMPTY_LOAD", error_type="VALIDATION_ERROR"),
-        open_session(session_ref="a1b2c3d4-0000", bottles_loaded=0, units=[unit_line(loaded=5)]),
-    ])
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: next(replies))
+async def test_a_driver_who_already_has_an_open_trip_is_told_so_with_its_lines_and_asked_nothing(monkeypatch):
+    """One truck, one open trip. Tapping Load twice must not start a second.
+
+    This is also the trap the bot shipped once already: the blocked arm has to
+    END the conversation, not merely render a message. When it did not, the
+    driver was told "you already have a session" and then had every subsequent
+    message parsed as a bottle count. Every line sits under the header, and the instruction to close the trip stays
+    the last paragraph (spec 2026-11-25 §7.1).
+    """
+    harness, driver_updates, _labels = await uz_driver_at_the_load(
+        monkeypatch, recorded_load_screen("load_screen_already_open", started_at="2026-08-21T06:30:00+00:00")
+    )
+    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
+    harness.backend.route("GET", HUB, lambda _call: trip_fixture("driver_hub_owner")["response"])
 
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("0"))
-    await harness.send(driver_updates.text("0"))
 
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": 0, "units": [{"product_id": 3, "quantity": 0}]}
-    ]
-    texts = [shown.text for shown in harness.telegram.shown]
-    assert texts[-2:] == [
-        "❌ " + _curated("staff.error.api.bottle_session_empty_load", "uz"),
-        _curated("staff.delivery.enter_bottles_loaded_qty", "uz"),
-    ]
-    assert harness.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-
-    await harness.send(driver_updates.text("0"))
-    await harness.send(driver_updates.text("5"))
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)][1:] == [
-        {"bottles_loaded": 0, "units": [{"product_id": 3, "quantity": 5}]}
-    ]
-    assert harness.telegram.last_shown().text == (
-        "✅ Reys ochildi (#a1b2c3d4)\n💧 18,9 L to'la idish: 0\n🧴 10 Litr suv: 5"
+    refusal = harness.telegram.last_shown()
+    assert refusal.text == (
+        "🚫 Yangi yuklash mumkin emas. Sizda 2026-08-21 06:30 da ochilgan reys bor:\n"
+        "💧 19 litrlik suv: 40\n"
+        "💧 10 Litr suv: 12\n\n"
+        "Avval omborga qayting va reysni yoping."
     )
+    # Under it, the trip's own buttons as the hub publishes them: no Load to loop on (B-12).
+    assert refusal.callback_data() == [
+        "staff_bottle_session_return", "staff_bottle_transfer_start", "bottles_invite_driver", "staff_cash_hub",
+    ]
+    assert harness.conversation_state("staff_bottle_loaded") is None, "the refusal left the load armed"
+    assert len(backend_calls(harness, "GET", LOAD_SCREEN)) == 1
+    assert not backend_calls(harness, "GET", SESSION_CURRENT)
+
+    await harness.send(driver_updates.text("40"))
+    assert not backend_calls(harness, "POST", SESSION_OPEN), (
+        "a number typed after the refusal opened a second trip for the same truck"
+    )
+
+
+async def test_already_open_leaves_out_a_line_loaded_at_zero_and_escapes_names(monkeypatch):
+    screen = recorded_load_screen("load_screen_already_open", started_at="2026-08-21T06:30:00+00:00")
+    screen["refusal"]["lines"][0]["loaded"] = 0
+    screen["refusal"]["lines"][1]["product_name"] = "10 Litr <suv>"
+    harness, driver_updates, _labels = await uz_driver_at_the_load(monkeypatch, screen)
+
+    await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
+
+    assert harness.telegram.last_shown().text.splitlines()[:2] == [
+        "🚫 Yangi yuklash mumkin emas. Sizda 2026-08-21 06:30 da ochilgan reys bor:",
+        "💧 10 Litr &lt;suv&gt;: 12",
+    ]
 
 
 async def test_a_co_driver_at_load_is_told_whose_trip_and_its_lines_and_asked_nothing(monkeypatch):
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(
-        monkeypatch,
-        refusal={
-            "error_code": "BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE", "owner_name": "Aziz", "session_id": 9,
-            "bottles_on_board": 40, "units": [unit_line(on_board=8, loaded=12)],
-        },
+    harness, driver_updates, _labels = await uz_driver_at_the_load(
+        monkeypatch, recorded_load_screen("load_screen_co_driver")
     )
     harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
 
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
 
     assert harness.telegram.last_shown().text == (
-        "Siz Azizning reysidasiz. O'z reysingizni ochish uchun avval undan chiqing.\n"
-        "💧 18,9 L to'la idish: 40\n🧴 10 Litr suv: 8"
+        "Siz Ahmadning reysidasiz. O'z reysingizni ochish uchun avval undan chiqing.\n"
+        "💧 19 litrlik suv: 40\n💧 10 Litr suv: 12"
     )
     assert harness.conversation_state("staff_bottle_loaded") is None
     await harness.send(driver_updates.text("40"))
@@ -818,110 +701,40 @@ async def test_a_co_driver_at_load_is_told_whose_trip_and_its_lines_and_asked_no
 
 
 async def test_a_co_driver_refused_at_load_can_go_from_the_refusal_to_leaving(monkeypatch):
-    """The refusal tells a co-driver to leave the trip first, so it carries the way there: the membership screen,
-    whose Leave posts the leave. The plain session menu under it had none. Join is not offered: he is on a trip."""
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(
-        monkeypatch,
-        refusal={
-            "error_code": "BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE", "owner_name": "Bek Toshev", "session_id": 14,
-            "bottles_on_board": 11, "units": [],
-        },
-    )
-    harness.backend.route("GET", SESSION_MEMBERSHIP, lambda _call: dict(MEMBERSHIP_ROW))
+    """The refusal tells a co-driver to leave the trip first, so it carries the way: the co-driver's trip buttons
+    as the hub publishes them (B-9), 🚪 Leave and Back, and Leave posts the leave. Neither Load nor Join is offered:
+    they are on a trip."""
+    screen = recorded_load_screen("load_screen_co_driver")
+    screen["refusal"]["owner_name"] = "Bek Toshev"
+    harness, driver_updates, _labels = await uz_driver_at_the_load(monkeypatch, screen)
+    harness.backend.route("GET", HUB, lambda _call: trip_fixture("driver_hub_co_driver")["response"])
     harness.backend.route("POST", SESSION_LEAVE, lambda _call: {"status": "left"})
 
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
 
     refusal = harness.telegram.last_shown()
     assert refusal.text.startswith("Siz Bek Toshevning reysidasiz. O'z reysingizni ochish uchun avval undan chiqing.")
-    assert refusal.callback_data() == [
-        "staff_bottle_session_load", "staff_bottle_session_return", "staff_bottle_transfer_start",
-        "staff_bottle_transfers_pending", "bottles_membership_status", "staff_cash_hub",
-    ]
-    assert f"🤝 {_curated('staff.bottles.current_membership_title', 'uz')}" in refusal.button_labels()
+    assert refusal.callback_data() == ["bottles_leave_session", "staff_cash_hub"]
+    assert refusal.button_labels()[0] == _curated("staff.bottles.leave_session", "uz")
 
-    await harness.send(driver_updates.tap("bottles_membership_status"))
-    assert "bottles_leave_session" in harness.telegram.last_shown().callback_data()
     await harness.send(driver_updates.tap("bottles_leave_session"))
 
     assert len(backend_calls(harness, "POST", SESSION_LEAVE)) == 1
-    assert harness.telegram.last_shown().text == f"✅ {_curated('staff.bottles.left_session', 'uz')}"
-
-
-async def test_already_open_lists_every_line(monkeypatch):
-    """Every line sits under the 18.9 L loaded figure, and the instruction to close the trip stays the last
-    paragraph: a 10 L line printed after it read as if it belonged to the instruction."""
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(
-        monkeypatch,
-        refusal={
-            "error_code": "BOTTLE_SESSION_ALREADY_OPEN", "owner_name": "Aziz", "session_id": 12,
-            "bottles_on_board": 14,
-            "units": [unit_line(loaded=12), unit_line(product_id=4, product_name="5 Litr <suv>", loaded=7)],
-        },
-        open_session=open_session(),
-    )
-
-    await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    assert harness.telegram.last_shown().text == (
-        "🚫 <b>Yangi yuklash boshlash mumkin emas.</b>\n\n"
-        "Sizda allaqachon <b>2026-08-21 06:30</b> da boshlangan va <b>40</b> ta (18,9 l) idish yuklangan "
-        "faol sessiya mavjud.\n"
-        "🧴 10 Litr suv: 12\n"
-        "🧴 5 Litr &lt;suv&gt;: 7\n\n"
-        "Avval omborga qayting va joriy sessiyangizni yoping."
-    )
-    assert harness.conversation_state("staff_bottle_loaded") is None
+    # One tick: the call site draws the ✅, the seeded copy carries none.
+    assert harness.telegram.last_shown().text == "✅ Siz reysdan chiqdingiz."
 
 
 async def test_load_reads_the_load_screen_once_and_ignores_keys_it_does_not_know(monkeypatch):
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(monkeypatch, vehicles=[{"id": 1}])
+    screen = recorded_load_screen("load_screen_free")
+    screen["vehicles"] = [{"id": 1}]
+    harness, driver_updates, _labels = await uz_driver_at_the_load(monkeypatch, screen)
 
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
 
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_bottles_loaded_qty", "uz")
+    assert harness.telegram.last_shown().button_labels()[:2] == ["💧 19 litrlik suv: —", "💧 10 Litr suv: —"]
+    assert harness.conversation_state("staff_bottle_loaded") == TRIP_PICKER_TAP
     assert len(backend_calls(harness, "GET", LOAD_SCREEN)) == 1
     assert not backend_calls(harness, "GET", SESSION_CURRENT)
-
-
-async def test_a_menu_tap_during_the_ten_litre_prompt_drops_the_draft(monkeypatch):
-    harness, driver_updates, labels = await uz_driver_with_the_ten_litre_load(monkeypatch)
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session())
-    await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    await harness.send(driver_updates.text("40"))
-    assert "pending_load_draft" in user_data(harness)
-
-    await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash", "uz")))
-
-    assert harness.conversation_state("staff_bottle_loaded") is None
-    assert "pending_load_draft" not in user_data(harness)
-    await harness.send(driver_updates.text("12"))
-    assert not backend_calls(harness, "POST", SESSION_OPEN)
-
-
-async def test_a_slip_at_the_ten_litre_load_asks_for_zero_or_more_and_zero_loads_none(monkeypatch):
-    """A driver with no 10 L types "o" for "0" at the 10 L step. 0 is the right answer there, and the refusal says
-    so. Told "a positive number", he typed 1: the trip loaded a 10 L he never had, and the close showed a false
-    10 L discrepancy of 1."""
-    harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", LOAD_SCREEN, lambda _call: load_screen(products=[TEN_LITRE]))
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session(units=[unit_line(loaded=0, on_board=0)]))
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels)
-    await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    await harness.send(driver_updates.text("40"))
-    harness.telegram.reset()
-
-    await harness.send(driver_updates.text("o"))
-
-    assert harness.telegram.last_shown().text == "Send a whole number, 0 or more."
-    assert harness.conversation_state("staff_bottle_loaded") == BOTTLE_SESSION_LOADED_QTY_INPUT
-    assert not backend_calls(harness, "POST", SESSION_OPEN)
-
-    await harness.send(driver_updates.text("0"))
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": 40, "units": [{"product_id": 3, "quantity": 0}]}
-    ]
 
 
 # ===========================================================================
@@ -929,169 +742,31 @@ async def test_a_slip_at_the_ten_litre_load_asks_for_zero_or_more_and_zero_loads
 # ===========================================================================
 
 
-async def test_a_driver_closes_the_day_by_returning_bottles_and_the_discrepancy_is_spelled_out(monkeypatch):
-    """The end-of-shift write, and the one the driver is charged against.
+# The close picker's journey (the trip screen above it, every line asked, one close, a line that appeared
+# meanwhile) is tests/staff_bot/test_trip_screen_and_close_journey.py. What stays here is the bound on a typed
+# return and the close that fails: the numbers a phone in a van gets wrong, and the write that must not repeat.
 
-    ``bottles_returned_to_warehouse`` is what closes the session; the
-    difference between it and what the truck should still hold is the
-    discrepancy the driver pays for. It must reach the backend verbatim, and
-    the driver must be shown the discrepancy in the same breath — finding out
-    later, from an admin, is how disputes start.
-    """
-    harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session())
+
+def a_trip_to_close(harness, close_reply=None):
+    """The driver's open trip (19 L with its empties, and 10 L, recorded) and the backend's answer to its close."""
+    harness.backend.route("GET", SESSION_CURRENT, lambda _call: trip_fixture("session_open_mixed")["response"])
     harness.backend.route(
-        "POST",
-        SESSION_CLOSE,
-        lambda _call: open_session(
-            status="closed", bottles_returned_to_warehouse=7, discrepancy=2
-        ),
+        "POST", SESSION_CLOSE, close_reply or (lambda _call: trip_fixture("close_answer_mixed")["response"])
     )
 
-    driver_updates, labels = await sign_in(harness)
-    hub_buttons = await open_cash_hub(harness, driver_updates, labels)
-    assert "staff_bottle_return_warehouse" in hub_buttons
 
+async def close_picker_on_screen(harness, driver_updates) -> int:
+    """Tap 🏢 Return to warehouse: Close asks the 19 L line at once, under the trip (owner dev review 2); return the
+    id of the message the close picker lives in."""
     await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
-    prompt = harness.telegram.last_shown().text
-    assert prompt.endswith(_curated("staff.delivery.enter_bottles_returned_qty")), (
-        "the return prompt is missing; the driver is looking at a session summary "
-        f"with no question attached: {prompt!r}"
-    )
-    assert _curated("staff.delivery.bottles_on_truck_label") in prompt, (
-        "the prompt must state what the truck is supposed to still hold, or the "
-        "driver has nothing to check their own count against"
-    )
-    assert harness.conversation_state("staff_bottle_returned_wh") == BOTTLE_SESSION_RETURNED_QTY_INPUT
-
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("7"))
-
-    posts = backend_calls(harness, "POST", SESSION_CLOSE)
-    assert len(posts) == 1
-    assert posts[0].data == {"bottles_returned_to_warehouse": 7}
-
-    expected = _curated("staff.delivery.bottle_session_closed").format(
-        count=7,
-        disc_line=_curated("staff.delivery.discrepancy_nonzero").format(discrepancy=2),
-        ref="SES-2026",
-    )
-    assert harness.telegram.last_shown().text == expected
-    assert harness.conversation_state("staff_bottle_returned_wh") is None
+    prompt = harness.telegram.last_shown()
+    assert prompt.text.endswith(f"\n\n{nineteen_close_prompt()}"), prompt.text
+    assert harness.conversation_state("staff_bottle_returned_wh") == TRIP_PICKER_NUMBER
+    return int(prompt.params["message_id"])
 
 
-async def test_the_close_asks_both_returns_and_shows_both_discrepancies(monkeypatch):
-    harness = await build_driver(monkeypatch, language="uz")
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(units=[unit_line(on_board=2)]))
-    harness.backend.route("POST", SESSION_CLOSE, lambda _call: open_session(
-        status="closed", bottles_returned_to_warehouse=37, discrepancy=-2,
-        units=[unit_line(on_board=2, returned=0, discrepancy=2)],
-    ))
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels, "uz")
-
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
-    assert harness.telegram.last_shown().text.endswith(_curated("staff.delivery.enter_bottles_returned_qty", "uz"))
-    await harness.send(driver_updates.text("37"))
-    assert harness.telegram.last_shown().text == "Omborga nechta 10 Litr suv qaytarganingizni kiriting:"
-    assert not backend_calls(harness, "POST", SESSION_CLOSE), "the close was posted before the second number"
-    assert harness.conversation_state("staff_bottle_returned_wh") == BOTTLE_SESSION_RETURNED_QTY_INPUT
-    await harness.send(driver_updates.text("0"))
-
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)] == [
-        {"bottles_returned_to_warehouse": 37, "units_returned": [{"product_id": 3, "quantity": 0}]}
-    ]
-    expected = _curated("staff.delivery.bottle_session_closed", "uz").format(
-        count=37,
-        disc_line=_curated("staff.delivery.discrepancy_nonzero", "uz").format(discrepancy=-2),
-        ref="SES-2026",
-    ) + "\n⚠️ 10 Litr suv: 2 ta hisoblanmagan"
-    assert harness.telegram.last_shown().text == expected
-    assert harness.conversation_state("staff_bottle_returned_wh") is None
-    assert "pending_return_draft" not in user_data(harness)
-
-
-async def test_a_unit_line_that_balances_reads_as_zero_and_a_close_missing_a_line_asks_again(monkeypatch):
-    harness = await build_driver(monkeypatch, language="uz")
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(units=[unit_line(on_board=2)]))
-    replies = iter([
-        staff_backend_failure(
-            "incomplete", 400, error_code="BOTTLE_SESSION_RETURN_INCOMPLETE", error_type="VALIDATION_ERROR"
-        ),
-        open_session(
-            status="closed", bottles_returned_to_warehouse=5, discrepancy=0,
-            units=[unit_line(on_board=2, returned=2, discrepancy=0)],
-        ),
-    ])
-    harness.backend.route("POST", SESSION_CLOSE, lambda _call: next(replies))
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels, "uz")
-
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("5"))
-    await harness.send(driver_updates.text("2"))
-    texts = [shown.text for shown in harness.telegram.shown]
-    assert texts[-2:] == [
-        "❌ " + _curated("staff.error.api.bottle_session_return_incomplete", "uz"),
-        _curated("staff.delivery.enter_bottles_returned_qty", "uz"),
-    ]
-    assert harness.conversation_state("staff_bottle_returned_wh") == BOTTLE_SESSION_RETURNED_QTY_INPUT
-
-    await harness.send(driver_updates.text("5"))
-    await harness.send(driver_updates.text("2"))
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)][1:] == [
-        {"bottles_returned_to_warehouse": 5, "units_returned": [{"product_id": 3, "quantity": 2}]}
-    ]
-    assert harness.telegram.last_shown().text.endswith("\n✅ 10 Litr suv: farq 0")
-    assert harness.conversation_state("staff_bottle_returned_wh") is None
-
-
-async def test_a_trip_summary_that_fails_to_draw_still_asks_every_line_and_closes_with_all_of_them(monkeypatch):
-    """The return screen draws the trip above the question, and the drawing can fail (here: a trip with no start
-    time). The lines the close must answer are read before the drawing, so a failed drawing costs the summary,
-    never a line: the driver is still asked the 10 L, and the one close carries it. Read after the drawing, they
-    were lost with it: the close went without `units_returned`, the backend refused it as incomplete, and the
-    driver typed the 18.9 L number twice."""
-    harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(
-        started_at=None, units=[unit_line(on_board=2)],
-    ))
-    harness.backend.route("POST", SESSION_CLOSE, lambda _call: open_session(
-        status="closed", bottles_returned_to_warehouse=37, discrepancy=-2,
-        units=[unit_line(on_board=2, returned=2, discrepancy=0)],
-    ))
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels)
-
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_bottles_returned_qty")
-    await harness.send(driver_updates.text("37"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_unit_returned_qty").format(
-        product="10 Litr suv"
-    )
-    assert not backend_calls(harness, "POST", SESSION_CLOSE), "the close was posted before the 10 L number"
-    await harness.send(driver_updates.text("2"))
-
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)] == [
-        {"bottles_returned_to_warehouse": 37, "units_returned": [{"product_id": 3, "quantity": 2}]}
-    ]
-    assert harness.conversation_state("staff_bottle_returned_wh") is None
-
-
-async def test_the_trip_screen_shows_ten_litre_on_board_and_free(monkeypatch):
-    harness = await build_driver(monkeypatch, language="uz")
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(
-        units=[unit_line(on_board=8, free=5), unit_line(product_id=4, product_name="5 Litr <suv>", on_board=3, free=3)],
-    ))
-    driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels, "uz")
-
-    await harness.send(driver_updates.tap("staff_bottle_my_accountability"))
-
-    lines = harness.telegram.last_shown().text.splitlines()
-    assert "🧴 10 Litr suv: 8 · bo'sh 5" in lines
-    assert "🧴 5 Litr &lt;suv&gt;: 3 · bo'sh 3" in lines
+def nineteen_close_prompt() -> str:
+    return _curated("staff.trip.close_prompt_returnable").format(product="19 litrlik suv")
 
 
 async def test_returning_zero_bottles_is_a_legitimate_answer_even_though_minus_one_is_not(monkeypatch):
@@ -1103,29 +778,26 @@ async def test_returning_zero_bottles_is_a_legitimate_answer_even_though_minus_o
     "-1" is still a typo and must never become a credit.
     """
     harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(current_inventory=0))
-    harness.backend.route(
-        "POST",
-        SESSION_CLOSE,
-        lambda _call: open_session(status="closed", bottles_returned_to_warehouse=0, discrepancy=0),
-    )
-
+    a_trip_to_close(harness)
     driver_updates, labels = await sign_in(harness)
     await open_cash_hub(harness, driver_updates, labels)
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
+    message_id = await close_picker_on_screen(harness, driver_updates)
 
     harness.telegram.reset()
     await harness.send(driver_updates.text("-1"))
-    assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP)
-    assert harness.conversation_state("staff_bottle_returned_wh") == BOTTLE_SESSION_RETURNED_QTY_INPUT
-    assert not backend_calls(harness, "POST", SESSION_CLOSE)
+    assert harness.telegram.last_shown().text == f"{_curated(ZERO_OK_SLIP)}\n\n{nineteen_close_prompt()}"
+    assert harness.conversation_state("staff_bottle_returned_wh") == TRIP_PICKER_NUMBER
+    assert user_data(harness)["pending_return_draft"]["lines"][0]["value"] is None
 
-    harness.telegram.reset()
+    # The 19 L number, then the 10 L line Close asks by itself.
     await harness.send(driver_updates.text("0"))
+    await harness.send(driver_updates.text("0"))
+    assert not backend_calls(harness, "POST", SESSION_CLOSE)
+    await harness.send(driver_updates.tap("staff_pick_close_ok", message_id=message_id))
+
     assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)] == [
-        {"bottles_returned_to_warehouse": 0}
+        {"lines": [{"product_id": 2, "quantity": 0}, {"product_id": 3, "quantity": 0}]}
     ]
-    assert _curated("staff.delivery.discrepancy_zero") in harness.telegram.last_shown().text
     assert harness.conversation_state("staff_bottle_returned_wh") is None
 
 
@@ -1141,7 +813,9 @@ async def test_an_over_return_is_accepted_however_large_but_a_keypad_slip_is_not
     plus every empty collected at a door comes back through this one field, so
     a big return is an ordinary day, not a typo: the bound must refuse nothing
     a driver could actually be holding. ``BOTTLE_RETURN_COLUMN_CEILING``
-    therefore sits at the storage limit, not at a plausible one.
+    therefore sits at the storage limit, not at a plausible one. The close
+    picker takes every line's return under the same bound, the 19 L line's
+    being its full and empty bottles together.
     """
     from staff_bot.handlers.delivery.bottle_collection import (
         BOTTLE_RETURN_COLUMN_CEILING,
@@ -1154,27 +828,18 @@ async def test_an_over_return_is_accepted_however_large_but_a_keypad_slip_is_not
     )
 
     harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session())
-    harness.backend.route(
-        "POST",
-        SESSION_CLOSE,
-        lambda _call: open_session(status="closed", bottles_returned_to_warehouse=0, discrepancy=0),
-    )
-
+    a_trip_to_close(harness)
     driver_updates, labels = await sign_in(harness)
     await open_cash_hub(harness, driver_updates, labels)
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
+    message_id = await close_picker_on_screen(harness, driver_updates)
 
     harness.telegram.reset()
     await harness.send(driver_updates.text("40000000000"))
 
-    assert not backend_calls(harness, "POST", SESSION_CLOSE), (
-        "a count the storage column cannot hold was posted anyway"
-    )
-    assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP), (
+    assert harness.telegram.last_shown().text == f"{_curated(ZERO_OK_SLIP)}\n\n{nineteen_close_prompt()}", (
         "the driver was not told what was wrong with what they typed"
     )
-    assert harness.conversation_state("staff_bottle_returned_wh") == BOTTLE_SESSION_RETURNED_QTY_INPUT, (
+    assert harness.conversation_state("staff_bottle_returned_wh") == TRIP_PICKER_NUMBER, (
         "the refusal dropped the driver out of the prompt they still have to answer"
     )
 
@@ -1182,9 +847,13 @@ async def test_an_over_return_is_accepted_however_large_but_a_keypad_slip_is_not
     # real end of shift, and must post unchanged.
     over_return = MAX_BOTTLES_PER_SESSION * 2
     await harness.send(driver_updates.text(str(over_return)))
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)] == [
-        {"bottles_returned_to_warehouse": over_return}
-    ], "a legitimate over-return was refused, or posted as something else"
+    await harness.send(driver_updates.text(str(BOTTLE_RETURN_COLUMN_CEILING)))
+    await harness.send(driver_updates.tap("staff_pick_close_ok", message_id=message_id))
+    assert [call.data for call in backend_calls(harness, "POST", SESSION_CLOSE)] == [{
+        "lines": [
+            {"product_id": 2, "quantity": over_return}, {"product_id": 3, "quantity": BOTTLE_RETURN_COLUMN_CEILING},
+        ],
+    }], "a legitimate over-return was refused, or posted as something else"
 
 
 async def test_a_driver_with_no_open_session_is_not_asked_for_a_return_count(driver):
@@ -1213,90 +882,50 @@ async def test_a_backend_that_refuses_the_close_says_so_and_does_not_leave_the_c
     ``session/close`` is a POST, and this client deliberately does NOT re-send
     POSTs after an ambiguous failure (``RETRY_SAFE_METHODS``) — a re-sent close
     is a duplicated inventory movement. So the driver must be told, and the
-    flow must end cleanly: a flow left armed here turns their next message into
-    a SECOND close attempt they never asked for.
+    flow must end cleanly: a close picker left armed here turns their next tap
+    on ✅ into a SECOND close attempt they never asked for.
     """
     harness = await build_driver(monkeypatch)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session())
-    harness.backend.route(
-        "POST", SESSION_CLOSE, lambda _call: staff_backend_failure("boom", status_code=500)
-    )
+    a_trip_to_close(harness, lambda _call: staff_backend_failure("boom", status_code=500))
     errors = capture_errors(harness)
 
     driver_updates, labels = await sign_in(harness)
     await open_cash_hub(harness, driver_updates, labels)
-    await harness.send(driver_updates.tap("staff_bottle_return_warehouse"))
+    message_id = await close_picker_on_screen(harness, driver_updates)
+    for number in ["55", "11"]:
+        await harness.send(driver_updates.text(number))
 
     harness.telegram.reset()
-    await harness.send(driver_updates.text("7"))
+    await harness.send(driver_updates.tap("staff_pick_close_ok", message_id=message_id))
 
     assert errors == [], f"the failed close raised instead of explaining itself: {errors}"
     assert harness.telegram.last_shown().text == f"❌ {_curated('staff.error.api.service_unavailable')}"
     assert harness.conversation_state("staff_bottle_returned_wh") is None
+    assert "pending_return_draft" not in user_data(harness)
     assert len(backend_calls(harness, "POST", SESSION_CLOSE)) == 1
 
     harness.telegram.reset()
+    await harness.send(driver_updates.tap("staff_pick_close_ok", message_id=message_id))
     await harness.send(driver_updates.text("7"))
+    assert harness.telegram.shown[0].text == _curated("staff.cancelled")
     assert len(backend_calls(harness, "POST", SESSION_CLOSE)) == 1, (
-        "the driver's next message became a second close attempt"
+        "the driver's next tap became a second close attempt"
     )
-
-
-# The numbers the session screens show (spec 2026-11-09 §4.4, U1). Every value
-# below is distinct, so a line that added two fields, or read the wrong one,
-# shows a number the backend never published.
-SPLIT_SESSION = dict(
-    bottles_transferred_out=3, empties_transferred_out=2,
-    bottles_transferred_in=1, empties_transferred_in=4,
-    full_bottles_on_board=12, empties_on_board=7, free_full_bottles=6, current_inventory=19,
-)
-
-
-def truck_lines(*, full, empties, free_full) -> list:
-    return [
-        "💧 " + _curated("staff.bottles.full_on_truck").format(n=f"<b>{full}</b>"),
-        "♻️ " + _curated("staff.bottles.empties_on_truck").format(n=f"<b>{empties}</b>"),
-        "✅ " + _curated("staff.bottles.free_full_bottles").format(n=f"<b>{free_full}</b>"),
-    ]
 
 
 def owner_line(name_html: str) -> str:
     return f"👤 {_curated('staff.bottles.session_owner')}: <b>{name_html}</b>"
 
 
-async def test_session_screen_shows_backend_numbers(driver):
-    """Full on truck, empties on truck and free full bottles, each the field the
-    backend publishes, and the transfers split into full and empties."""
-    driver.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(**SPLIT_SESSION))
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-
-    await driver.send(driver_updates.tap("staff_bottle_my_accountability"))
-
-    lines = driver.telegram.last_shown().text.splitlines()
-    for expected in [
-        "📤 " + _curated("staff.delivery.bottles_transferred_out_split").format(full="<b>3</b>", empty="<b>2</b>"),
-        "📥 " + _curated("staff.delivery.bottles_transferred_in_split").format(full="<b>1</b>", empty="<b>4</b>"),
-        *truck_lines(full=12, empties=7, free_full=6),
-    ]:
-        assert expected in lines, f"{expected!r} is not on the session screen: {lines}"
-
-
-async def test_the_return_screen_states_the_total_the_backend_expects_back(driver):
-    """The return prompt shows what the truck should still hold: the backend's own
-    total (`current_inventory`, full plus empties), next to its two parts."""
-    driver.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(**SPLIT_SESSION))
-    driver_updates, labels = await sign_in(driver)
-    await open_cash_hub(driver, driver_updates, labels)
-
-    await driver.send(driver_updates.tap("staff_bottle_return_warehouse"))
-
-    lines = driver.telegram.last_shown().text.splitlines()
-    [total] = [line for line in lines if _curated("staff.delivery.bottles_on_truck_label") in line]
-    assert total.endswith("<b>19</b>"), total
-    for expected in truck_lines(full=12, empties=7, free_full=6):
-        assert expected in lines, f"{expected!r} is not on the return screen: {lines}"
-    assert lines[-1] == _curated("staff.delivery.enter_bottles_returned_qty")
+def truck_lines(nineteen, *lines, empties) -> list:
+    """The owner's truck as the co-driver screens draw it (spec 2026-11-25 §16.2): the 19 L line's `(name, on board,
+    free)` with its empties on board right under it, then each other trip line's."""
+    on_truck = _curated("staff.bottles.unit_on_truck")
+    return [
+        on_truck.format(product=nineteen[0], n=nineteen[1], free=nineteen[2]),
+        f"♻️ {nineteen[0]} (empties): {empties}",
+        *(on_truck.format(product=name, n=n, free=free) for name, n, free in lines),
+    ]
 
 
 # ===========================================================================
@@ -1656,15 +1285,35 @@ async def test_a_fine_for_zero_bottles_is_refused_as_not_positive(driver):
 # ===========================================================================
 # Transferring bottles between drivers
 # ===========================================================================
-# A transfer moves full bottles AND empties (spec 2026-11-09 T1-T5). The
-# backend publishes what the sender can hand over (`transferable_full`,
-# `transferable_empties`), caps each number, and books each on its own counter.
-# The bot only shows those numbers and posts what the driver chose: it caps
-# nothing and adds nothing up.
+# A transfer moves each water line of the trip and the empties (spec 2026-11-09
+# T1-T5, 2026-11-25 §7.1). The backend publishes what the sender can hand over
+# (each line's and the empties' `transferable`), caps each number, and books
+# each on its own counter. The bot only shows those numbers and posts what the
+# driver chose on the send picker: it caps nothing and adds nothing up.
+
+
+def send_session(*, full=5, empties=2, units=(), transferable_any=True) -> dict:
+    """The sender's open trip, as `serialize_bottle_session` publishes it: a 19 L line with `full` to hand over and
+    its `empties` nested in it (the line is shown when either is not 0), then each one-way line of `units`
+    (`trip_line`s)."""
+    return open_session(
+        full_bottles_on_board=full,
+        empties_on_board=empties,
+        transferable_full=full,
+        transferable_empties=empties,
+        current_inventory=full + empties,
+        transferable_any=transferable_any,
+        lines=[
+            *([trip_line(
+                2, "19 litrlik suv", on_board=full, free=full, returnable=True, empties=trip_empties(empties),
+            )] if full or empties else []),
+            *units,
+        ],
+    )
 
 
 def transfer_backend(harness, *, full=5, empties=2, drivers=None, transferable_any=True, units=()):
-    """The sender's open trip holds `full` full bottles and `empties` empties.
+    """The sender's open trip holds `full` full bottles, `empties` empties and the one-way lines `units`.
 
     The send answers with the transfer the backend recorded, in the shape
     `serialize_bottle_transfer` publishes (to_dict's `declared_*_quantity` plus
@@ -1678,14 +1327,8 @@ def transfer_backend(harness, *, full=5, empties=2, drivers=None, transferable_a
         },
         open_session=open_session(),
     ))
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(
-        full_bottles_on_board=full,
-        empties_on_board=empties,
-        transferable_full=full,
-        transferable_empties=empties,
-        current_inventory=full + empties,
-        transferable_any=transferable_any,
-        units=list(units),
+    harness.backend.route("GET", SESSION_CURRENT, lambda _call: send_session(
+        full=full, empties=empties, units=units, transferable_any=transferable_any,
     ))
     harness.backend.route(
         "GET",
@@ -1697,15 +1340,33 @@ def transfer_backend(harness, *, full=5, empties=2, drivers=None, transferable_a
     harness.backend.route("POST", TRANSFERS, lambda _call: recorded_transfer(full=full, empty=empties))
 
 
-def recorded_transfer(*, full, empty, units=(), **overrides) -> dict:
-    """A PENDING transfer as the backend serializes it. `units` are (product_id, name, declared) one-way lines;
-    `lines` is `transfer_lines`' shape: full, empty, then one line per unit."""
+# The returnable product, as a backend that names the full line publishes it (the receiver's count posts its id).
+NINETEEN = (2, "19 litrlik suv")
+
+
+def recorded_transfer(*, full, empty, units=(), full_product=NINETEEN, **overrides) -> dict:
+    """A PENDING transfer as the backend serializes it (`tests/fixtures/trip_lines/transfers_pending_mixed.json`).
+    `units` are (product_id, name, declared) one-way lines; `lines` is `transfer_lines`' shape: full, named by the
+    returnable product with its empties nested in it (spec 2026-11-25 §16.2), the `kind: "empty"` alias the old bot
+    reads, then one line per unit, each `asked` when declared. The backend nests `empties` only on a named full line,
+    so a nameless one is never drawn here."""
+    full_id, full_name = full_product
     transfer = {
         "lines": [
-            {"kind": "full", "product_id": None, "product_name": None, "declared": full, "confirmed": None},
-            {"kind": "empty", "product_id": None, "product_name": None, "declared": empty, "confirmed": None},
+            {
+                "kind": "full", "product_id": full_id, "product_name": full_name, "returnable": True,
+                "declared": full, "confirmed": None, "resolved": None, "asked": full > 0,
+                "empties": {"declared": empty, "confirmed": None, "resolved": None, "asked": empty > 0},
+            },
+            {
+                "kind": "empty", "product_id": None, "product_name": None, "returnable": True, "declared": empty,
+                "confirmed": None, "resolved": None, "asked": empty > 0,
+            },
             *(
-                {"kind": "product", "product_id": pid, "product_name": name, "declared": declared, "confirmed": None}
+                {
+                    "kind": "product", "product_id": pid, "product_name": name, "returnable": False,
+                    "declared": declared, "confirmed": None, "resolved": None, "asked": declared > 0, "empties": None,
+                }
                 for pid, name, declared in units
             ),
         ],
@@ -1728,12 +1389,14 @@ def recorded_transfer(*, full, empty, units=(), **overrides) -> dict:
     return transfer
 
 
-def counted_transfer(*, declared, confirmed, status, admins_alerted, transfer_id=TRANSFER_ID, units=()) -> dict:
+def counted_transfer(
+    *, declared, confirmed, status, admins_alerted, transfer_id=TRANSFER_ID, units=(), full_product=NINETEEN,
+) -> dict:
     """The confirm route's answer: the counted transfer, each line with what was declared and counted, plus
     `admins_alerted`. `units` are (product_id, name, declared, confirmed) one-way lines."""
     (dfull, dempty), (cfull, cempty) = declared, confirmed
     transfer = recorded_transfer(
-        full=dfull, empty=dempty,
+        full=dfull, empty=dempty, full_product=full_product,
         units=[(product_id, name, sent) for product_id, name, sent, _counted in units],
         id=transfer_id,
         status=status,
@@ -1745,6 +1408,8 @@ def counted_transfer(*, declared, confirmed, status, admins_alerted, transfer_id
     )
     for line, counted in zip(transfer["lines"], (cfull, cempty, *(c for *_sent, c in units))):
         line["confirmed"] = counted
+        line["asked"] = line["declared"] > 0 or counted > 0
+    transfer["lines"][0]["empties"].update(confirmed=cempty, asked=transfer["lines"][1]["asked"])
     return {**transfer, "admins_alerted": admins_alerted}
 
 
@@ -1789,40 +1454,80 @@ async def start_transfer(harness, driver_updates, labels):
     return send_screen
 
 
-async def choose_amounts(harness, driver_updates, labels):
-    """The send screen's "Choose amounts", ending on the full-bottles prompt."""
+async def choose_amounts(harness, driver_updates, labels) -> int:
+    """The send screen's "Choose amounts", ending on the send picker; return the id of the message it lives in."""
     await start_transfer(harness, driver_updates, labels)
     await harness.send(driver_updates.tap("staff_transfer_choose"))
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_FULL_QTY_INPUT
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP
+    picker = harness.telegram.last_shown()
+    assert picker.text == SEND_PICKER_TITLE
     harness.telegram.reset()
+    return int(picker.params["message_id"])
+
+
+async def type_send_line(harness, driver_updates, message_id: int, index: int, number: str):
+    await harness.send(driver_updates.tap(f"staff_pick_send_{index}", message_id=message_id))
+    await harness.send(driver_updates.text(number))
+
+
+async def send_the_picker(harness, driver_updates, message_id: int):
+    await harness.send(driver_updates.tap("staff_pick_send_ok", message_id=message_id))
+
+
+SEND_PICKER_TITLE = "📦 What are you handing over? (Bekzod Rahimov)"
+SEND, PICKER_CANCEL = "✅ Send", "❌ Cancel"
+NINETEEN_SEND_PROMPT = "19 litrlik suv (full): how many are you handing over? Type a number (up to 5)."
+SEND_SCREEN_TAPS = ["staff_transfer_send_all", "staff_transfer_choose", "staff_cash_hub"]
+SEND_FLOW_KEYS = ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_picker")
+
+
+def send_screen_lines(*, full, empties, units=()) -> list:
+    """The send screen's text below any refusal: the prompt, then one line per trip line with something to hand
+    over, the 19 L line's empties right under it, as the backend published them."""
+    return [
+        _curated("staff.delivery.transfer_send_prompt"),
+        *([f"💧 19 litrlik suv: {full}"] if full else []),
+        *([f"♻️ 19 litrlik suv (empties): {empties}"] if empties else []),
+        *(f"💧 {name}: {n}" for name, n in units),
+    ]
+
+
+def send_all_label(*, full, empties, units=()) -> str:
+    """Send all names each line the trip can hand over, the 19 L full bottles and its empties each by the product
+    (spec 2026-11-25 §16.2 R2)."""
+    fragments = [
+        *([f"19 litrlik suv (full) {full}"] if full else []),
+        *([f"19 litrlik suv (empties) {empties}"] if empties else []),
+        *(f"{name} {n}" for name, n in units),
+    ]
+    return f"📦 Send all ({' · '.join(fragments)})"
 
 
 async def test_the_send_screen_shows_the_backends_transferable_numbers_and_both_ways_to_send(monkeypatch):
     """After picking the colleague, the sender sees what the backend says he can
-    hand over, and two buttons: everything, or his own two numbers. The numbers
-    on the screen and in the button are `transferable_full` / `transferable_empties`
-    as published, never a total the bot made up."""
+    hand over, one line per product and the empties, and two buttons: everything,
+    or the send picker. The numbers on the screen, in the button and as each
+    picker line's cap are each line's `transferable` as published, never a total
+    the bot made up."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     driver_updates, labels = await sign_in(harness)
 
     send_screen = await start_transfer(harness, driver_updates, labels)
 
-    assert send_screen.text.splitlines() == [
-        _curated("staff.delivery.transfer_send_prompt"),
-        "💧 " + _curated("staff.bottles.full_on_truck").format(n="<b>5</b>"),
-        "♻️ " + _curated("staff.bottles.empties_on_truck").format(n="<b>2</b>"),
-    ]
-    assert send_screen.button_labels()[:2] == ["📦 Send all (18.9 L full 5 · empty 2)", "Choose amounts"]
-    assert send_screen.callback_data() == ["staff_transfer_send_all", "staff_transfer_choose", "staff_cash_hub"]
+    assert send_screen.text.splitlines() == send_screen_lines(full=5, empties=2)
+    assert send_screen.button_labels()[:2] == [send_all_label(full=5, empties=2), "Choose amounts"]
+    assert send_screen.callback_data() == SEND_SCREEN_TAPS
 
-    # Choose amounts asks full first, then empties, each with the backend's maximum.
+    # Choose amounts is the send picker, every line untyped under its cap, no ✅ yet, nothing sent yet.
     await harness.send(driver_updates.tap("staff_transfer_choose"))
-    assert harness.telegram.last_shown().text == "How many full bottles? (max 5)"
-    await harness.send(driver_updates.text("5"))
-    assert harness.telegram.last_shown().text == "How many empty bottles? (max 2)"
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_EMPTY_QTY_INPUT
-    assert not backend_calls(harness, "POST", TRANSFERS), "a transfer was sent before the empties were asked"
+    picker = harness.telegram.last_shown()
+    assert picker.text == SEND_PICKER_TITLE
+    assert picker.button_labels() == [
+        "💧 19 litrlik suv (full): — / 5", "♻️ 19 litrlik suv (empties): — / 2", PICKER_CANCEL,
+    ]
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP
+    assert not backend_calls(harness, "POST", TRANSFERS), "a transfer was sent before ✅"
 
 
 async def test_send_all_posts_send_all_and_the_receipt_names_what_the_backend_recorded(monkeypatch):
@@ -1843,11 +1548,11 @@ async def test_send_all_posts_send_all_and_the_receipt_names_what_the_backend_re
     ]
     receipt = harness.telegram.last_shown()
     assert receipt.text == _curated("staff.delivery.bottle_transfer_sent_lines").format(
-        lines="18.9 L full 4 · empty 2", ref="TRF-31-2"
+        lines="19 litrlik suv (full) 4 · 19 litrlik suv (empties) 2", ref="TRF-31-2"
     )
     assert "staff_bottle_transfers_pending" in receipt.callback_data()
     assert harness.conversation_state("staff_bottle_transfer") is None
-    for key in ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_full_qty"):
+    for key in SEND_FLOW_KEYS:
         assert key not in user_data(harness), f"{key} outlived the transfer it belonged to"
 
     # The send screen is still in the chat. Its button cannot send a second batch.
@@ -1859,41 +1564,45 @@ async def test_send_all_posts_send_all_and_the_receipt_names_what_the_backend_re
 
 async def test_choose_amounts_posts_both_numbers_the_driver_typed(monkeypatch):
     """Five full and two empties change trucks. Both numbers reach the backend
-    as typed, on their own fields, with the colleague picked on the screen
-    before. Keypad slips are refused on the spot and the prompt stays open;
-    zero full is a real answer (a driver handing over only empties)."""
+    in one send, the full bottles as the 19 L line, with the colleague picked on
+    the screen before. Keypad slips, and 0, are refused on the spot with the same
+    prompt: a line not handed over is left untyped (a driver handing over only
+    empties types only the empties)."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
 
-    for slip in ("five", "-1", "2.5"):
+    await harness.send(driver_updates.tap("staff_pick_send_0", message_id=message_id))
+    assert harness.telegram.last_shown().text == NINETEEN_SEND_PROMPT
+    for slip in ("0", "five", "-1", "2.5"):
         harness.telegram.reset()
         await harness.send(driver_updates.text(slip))
-        assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP), slip
-        assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_FULL_QTY_INPUT, slip
+        assert harness.telegram.last_shown().text == f"{_curated(POSITIVE_SLIP)}\n\n{NINETEEN_SEND_PROMPT}", slip
+        assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_NUMBER, slip
 
     await harness.send(driver_updates.text("5"))
-    assert user_data(harness)["pending_transfer_full_qty"] == 5
-
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("two"))
-    assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP)
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_EMPTY_QTY_INPUT
+    await type_send_line(harness, driver_updates, message_id, 1, "two")
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_NUMBER
+    await harness.send(driver_updates.text("2"))
+    assert harness.telegram.last_shown().button_labels() == [
+        "💧 19 litrlik suv (full): 5 / 5", "♻️ 19 litrlik suv (empties): 2 / 2", SEND, PICKER_CANCEL,
+    ]
     assert not backend_calls(harness, "POST", TRANSFERS)
 
-    await harness.send(driver_updates.text("2"))
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 5, "empty_quantity": 2}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [{"product_id": 2, "quantity": 5}], "empty_quantity": 2}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.bottle_transfer_sent_lines").format(
-        lines="18.9 L full 5 · empty 2", ref="TRF-31-2"
+        lines="19 litrlik suv (full) 5 · 19 litrlik suv (empties) 2", ref="TRF-31-2"
     )
     assert harness.conversation_state("staff_bottle_transfer") is None
 
-    # Walking away and typing the same number again must not hand over a second batch.
+    # Walking away and typing a number, or tapping ✅ again, must not hand over a second batch.
     await harness.send(driver_updates.text("2"))
+    await send_the_picker(harness, driver_updates, message_id)
     assert len(backend_calls(harness, "POST", TRANSFERS)) == 1
 
 
@@ -1901,57 +1610,62 @@ async def test_only_empties_can_be_sent(monkeypatch):
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
 
-    await harness.send(driver_updates.text("0"))
-    await harness.send(driver_updates.text("2"))
+    await type_send_line(harness, driver_updates, message_id, 1, "2")
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 0, "empty_quantity": 2}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [], "empty_quantity": 2}
     ]
 
 
-def send_screen_lines(*, full, empties, units=()) -> list:
-    """The send screen's text below any refusal: the prompt, the backend's two numbers, one line per unit."""
-    return [
-        _curated("staff.delivery.transfer_send_prompt"),
-        "💧 " + _curated("staff.bottles.full_on_truck").format(n=f"<b>{full}</b>"),
-        "♻️ " + _curated("staff.bottles.empties_on_truck").format(n=f"<b>{empties}</b>"),
-        *(f"🧴 {name}: {n}" for name, n in units),
-    ]
-
-
-def assert_back_on_the_send_screen(harness, *, refusal, full, empties):
-    """A refused amount keeps the colleague and redraws the send screen under the refusal,
-    with the numbers the truck holds now."""
-    screen = harness.telegram.last_shown()
-    assert screen.text.splitlines() == [refusal, "", *send_screen_lines(full=full, empties=empties)]
-    assert screen.button_labels()[:2] == [f"📦 Send all (18.9 L full {full} · empty {empties})", "Choose amounts"]
-    assert screen.callback_data() == ["staff_transfer_send_all", "staff_transfer_choose", "staff_cash_hub"]
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_SEND_CHOICE
+def assert_back_on_the_send_picker(harness, *, old_message_id, refusal, labels, confirm=True) -> int:
+    """A refused ✅ keeps the colleague: the refusal, then the send picker again in a fresh message, its caps read
+    from the trip as it is now and every number the driver typed kept (✅ only when one is: `confirm`); the old
+    picker message loses its buttons. Returns the fresh message's id, the picker from then on."""
+    refused, fresh = harness.telegram.shown[-2:]
+    assert refused.text == refusal
+    confirm_row = [SEND] if confirm else []
+    assert (fresh.method, fresh.button_labels()) == ("sendMessage", [*labels, *confirm_row, PICKER_CANCEL])
+    fresh_id = int(user_data(harness)["pending_transfer_picker"]["message"][1])
+    assert fresh_id != old_message_id
+    assert (old_message_id, None) in [
+        (int(call.params["message_id"]), call.params.get("reply_markup"))
+        for call in harness.telegram.of("editMessageReplyMarkup")
+    ], "the old picker message kept its buttons"
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP
     assert user_data(harness)["pending_transfer_receiver_id"] == RECEIVER_DRIVER_ID
-    assert "pending_transfer_full_qty" not in user_data(harness), "the refused full count is still armed"
+    return fresh_id
 
 
 @pytest.mark.parametrize(
     "typed, details, sentence",
     [
+        (
+            ("6", "2"),
+            {"kind": "full", "product_id": 2, "product_name": "19 litrlik suv", "requested": 6, "available": 4},
+            "❌ 19 litrlik suv: you have only 4 on your trip.",
+        ),
         (("6", "2"), {"kind": "full", "requested": 6, "available": 4}, "❌ You have only 4 full bottles."),
         (("4", "3"), {"kind": "empty", "requested": 3, "available": 2}, "❌ You have only 2 empty bottles."),
     ],
-    ids=["full-over", "empties-over"],
+    ids=["full-over", "full-over-older-backend", "empties-over"],
 )
 async def test_a_number_above_the_truck_goes_to_the_backend_and_its_refusal_names_the_kind(
     monkeypatch, typed, details, sentence
 ):
-    """The bot no longer caps the numbers: the backend does, per kind (T2), and
-    its refusal says which number was too high.
+    """The bot does not cap the numbers: the backend does, per line (T2), and
+    its refusal says which number was too high, the 19 L by its product like
+    every other line. A backend from before the change names no product, so its
+    full-bottles sentence stays.
 
     The refusal is not the end of the handover. A co-driver's delivery took a
     full bottle off the truck while the driver typed (5 became 4), so the bot
-    reads the session again and redraws the send screen with the numbers on the
-    truck now, under the refusal. The colleague stays picked, and fixing one
-    digit is a tap and two numbers, not the whole walk from the Cash menu."""
+    reads the session again and redraws the send picker under the refusal, capped
+    at what is on the truck now, with the numbers the driver typed kept. The
+    colleague stays picked, and fixing one digit is a tap and a number on the
+    fresh picker, not the whole walk from the Cash menu."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
@@ -1962,39 +1676,43 @@ async def test_a_number_above_the_truck_goes_to_the_backend_and_its_refusal_name
         error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
-    harness.backend.route("GET", SESSION_CURRENT, lambda _call: open_session(
-        full_bottles_on_board=4, empties_on_board=2, transferable_full=4, transferable_empties=2,
-    ))
+    message_id = await choose_amounts(harness, driver_updates, labels)
+    harness.backend.route("GET", SESSION_CURRENT, lambda _call: send_session(full=4, empties=2))
 
-    for number in typed:
-        await harness.send(driver_updates.text(number))
+    for index, number in enumerate(typed):
+        await type_send_line(harness, driver_updates, message_id, index, number)
+    await send_the_picker(harness, driver_updates, message_id)
 
     full, empty = (int(number) for number in typed)
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": full, "empty_quantity": empty}
+        {
+            "receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [{"product_id": 2, "quantity": full}],
+            "empty_quantity": empty,
+        }
     ]
-    assert_back_on_the_send_screen(harness, refusal=sentence, full=4, empties=2)
+    fresh_id = assert_back_on_the_send_picker(
+        harness, old_message_id=message_id, refusal=sentence,
+        labels=[f"💧 19 litrlik suv (full): {full} / 4", f"♻️ 19 litrlik suv (empties): {empty} / 2"],
+    )
 
-    # The way back: Choose amounts again, asked with the new maximum, and the corrected pair goes out.
+    # The way back: the corrected pair typed on the fresh picker goes out.
     harness.backend.route("POST", TRANSFERS, lambda _call: recorded_transfer(full=4, empty=1))
-    await harness.send(driver_updates.tap("staff_transfer_choose"))
-    assert harness.telegram.last_shown().text == "How many full bottles? (max 4)"
-    await harness.send(driver_updates.text("4"))
-    await harness.send(driver_updates.text("1"))
+    await type_send_line(harness, driver_updates, fresh_id, 0, "4")
+    await type_send_line(harness, driver_updates, fresh_id, 1, "1")
+    await send_the_picker(harness, driver_updates, fresh_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)][1:] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 4, "empty_quantity": 1}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [{"product_id": 2, "quantity": 4}], "empty_quantity": 1}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.bottle_transfer_sent_lines").format(
-        lines="18.9 L full 4 · empty 1", ref="TRF-31-2"
+        lines="19 litrlik suv (full) 4 · 19 litrlik suv (empties) 1", ref="TRF-31-2"
     )
     assert harness.conversation_state("staff_bottle_transfer") is None
 
 
 async def test_an_older_backends_refusal_without_a_kind_still_names_both_numbers(monkeypatch):
     """During a restart the backend may still be the old one: its refusal names
-    no kind. The bot falls back to the sentence with both numbers."""
+    no kind. The bot falls back to the sentence with both numbers, above the send picker again."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
@@ -2004,19 +1722,22 @@ async def test_an_older_backends_refusal_without_a_kind_still_names_both_numbers
         error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
 
-    await harness.send(driver_updates.text("4"))
-    await harness.send(driver_updates.text("0"))
+    await type_send_line(harness, driver_updates, message_id, 0, "4")
+    await send_the_picker(harness, driver_updates, message_id)
 
-    assert_back_on_the_send_screen(
-        harness,
+    assert_back_on_the_send_picker(
+        harness, old_message_id=message_id,
         refusal="❌ " + _curated("staff.error.api.transfer_exceeds_inventory_detail").format(available=2, requested=4),
-        full=5, empties=2,
+        labels=["💧 19 litrlik suv (full): 4 / 5", "♻️ 19 litrlik suv (empties): — / 2"],
     )
 
 
 async def test_nothing_to_send_is_the_backends_answer(monkeypatch):
+    """✅ does not show before a number is typed; one tapped on an older message is sent as it is, with no line:
+    "nothing to send" is the backend's decision; its refusal comes first, then the send picker again (still without
+    ✅), as a load's all-zero refusal brings the load picker back."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
@@ -2024,19 +1745,19 @@ async def test_nothing_to_send_is_the_backends_answer(monkeypatch):
         error_code="BOTTLE_TRANSFER_NOTHING_TO_SEND", error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
 
-    await harness.send(driver_updates.text("0"))
-    await harness.send(driver_updates.text("0"))
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 0, "empty_quantity": 0}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [], "empty_quantity": 0}
     ]
     assert _curated("staff.error.api.transfer_nothing_to_send") == (
         "Nothing to transfer. Choose at least one bottle to send."
     )
-    assert_back_on_the_send_screen(
-        harness, refusal="❌ " + _curated("staff.error.api.transfer_nothing_to_send"), full=5, empties=2,
+    assert_back_on_the_send_picker(
+        harness, old_message_id=message_id, refusal="❌ " + _curated("staff.error.api.transfer_nothing_to_send"),
+        labels=["💧 19 litrlik suv (full): — / 5", "♻️ 19 litrlik suv (empties): — / 2"], confirm=False,
     )
 
 
@@ -2044,10 +1765,7 @@ async def test_nothing_to_send_is_the_backends_answer(monkeypatch):
     "session_now",
     [
         staff_backend_failure("Service temporarily unavailable", 503),
-        open_session(
-            full_bottles_on_board=0, empties_on_board=0, transferable_full=0, transferable_empties=0,
-            transferable_any=False, units=[],
-        ),
+        send_session(full=0, empties=0, transferable_any=False),
     ],
     ids=["session-read-failed", "truck-now-empty"],
 )
@@ -2060,23 +1778,27 @@ async def test_a_refusal_with_no_send_screen_to_redraw_still_leads_back_to_the_t
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
         "Cannot transfer 6 full bottle(s); the sender has 5 on the truck.", 400,
         error_code="BOTTLE_TRANSFER_EXCEEDS_INVENTORY",
-        details={"kind": "full", "requested": 6, "available": 5, "validation_errors": []},
+        details={
+            "kind": "full", "product_id": 2, "product_name": "19 litrlik suv", "requested": 6, "available": 5,
+            "validation_errors": [],
+        },
         error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
     harness.backend.route("GET", SESSION_CURRENT, lambda _call: session_now)
 
-    await harness.send(driver_updates.text("6"))
-    await harness.send(driver_updates.text("2"))
+    await type_send_line(harness, driver_updates, message_id, 0, "6")
+    await type_send_line(harness, driver_updates, message_id, 1, "2")
+    await send_the_picker(harness, driver_updates, message_id)
 
     screen = harness.telegram.last_shown()
-    assert screen.text == "❌ You have only 5 full bottles."
+    assert screen.text == "❌ 19 litrlik suv: you have only 5 on your trip."
     assert list(zip(screen.button_labels(), screen.callback_data())) == [
         ("🔄 " + _curated("staff.menu.transfer_bottles_to_driver"), "staff_bottle_transfer_start"),
     ]
     assert harness.conversation_state("staff_bottle_transfer") is None
-    for key in ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_full_qty"):
+    for key in SEND_FLOW_KEYS:
         assert key not in user_data(harness), f"{key} outlived the transfer it belonged to"
 
 
@@ -2113,16 +1835,16 @@ async def test_a_truck_with_only_empties_can_still_hand_them_over(monkeypatch):
 
     send_screen = await start_transfer(harness, driver_updates, labels)
 
-    assert send_screen.button_labels()[0] == "📦 Send all (18.9 L full 0 · empty 3)"
+    assert send_screen.button_labels()[0] == send_all_label(full=0, empties=3)
 
 
-TEN_LITRE_TRIP_UNITS = [unit_line(on_board=6, transferable=6, free=6)]
+TEN_LITRE_TRIP_UNITS = [trip_line(3, "10 Litr suv", on_board=6, free=6)]
 
 
-async def test_choose_amounts_asks_full_empties_then_ten_litre_and_sends_once(monkeypatch):
-    """A trip with a 10 L line: Choose amounts asks full, empties, then one prompt per unit line, each with the
-    line's published `transferable` as its maximum. Nothing is posted until the last answer, and the send
-    carries the unit line; the receipt prints every line the backend recorded."""
+async def test_the_send_picker_asks_every_line_of_a_ten_litre_trip_and_sends_once(monkeypatch):
+    """A trip with a 10 L line: the send picker has the 19 L, the 10 L and the empties, each capped at its
+    published `transferable`. Nothing is posted until ✅, and the one send carries every line; the receipt prints
+    every line the backend recorded."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=10, empties=4, units=TEN_LITRE_TRIP_UNITS)
     harness.backend.route("POST", TRANSFERS, lambda _call: recorded_transfer(
@@ -2131,56 +1853,66 @@ async def test_choose_amounts_asks_full_empties_then_ten_litre_and_sends_once(mo
     driver_updates, labels = await sign_in(harness)
     send_screen = await start_transfer(harness, driver_updates, labels)
     assert send_screen.text.splitlines() == send_screen_lines(full=10, empties=4, units=[("10 Litr suv", 6)])
-    assert send_screen.button_labels()[0] == "📦 Send all (18.9 L full 10 · empty 4 · 10 Litr suv 6)"
+    assert send_screen.button_labels()[0] == send_all_label(full=10, empties=4, units=[("10 Litr suv", 6)])
 
     await harness.send(driver_updates.tap("staff_transfer_choose"))
-    await harness.send(driver_updates.text("10"))
-    await harness.send(driver_updates.text("4"))
-
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_UNIT_QTY_INPUT
-    assert harness.telegram.last_shown().text == "How many 10 Litr suv? (max 6)"
-    assert not backend_calls(harness, "POST", TRANSFERS), "a transfer was sent before the 10 L count was asked"
-
+    picker = harness.telegram.last_shown()
+    message_id = int(picker.params["message_id"])
+    assert picker.button_labels() == [
+        "💧 19 litrlik suv (full): — / 10", "♻️ 19 litrlik suv (empties): — / 4", "💧 10 Litr suv: — / 6",
+        PICKER_CANCEL,
+    ]
+    await type_send_line(harness, driver_updates, message_id, 0, "10")
+    await harness.send(driver_updates.tap("staff_pick_send_2", message_id=message_id))
+    assert harness.telegram.last_shown().text == (
+        "10 Litr suv: how many are you handing over? Type a number (up to 6)."
+    )
     await harness.send(driver_updates.text("6"))
+    await type_send_line(harness, driver_updates, message_id, 1, "4")
+    assert not backend_calls(harness, "POST", TRANSFERS), "a transfer was sent before ✅"
+
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
         {
-            "receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 10, "empty_quantity": 4,
-            "units": [{"product_id": 3, "quantity": 6}],
+            "receiver_driver_id": RECEIVER_DRIVER_ID,
+            "lines": [{"product_id": 2, "quantity": 10}, {"product_id": 3, "quantity": 6}],
+            "empty_quantity": 4,
         }
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.bottle_transfer_sent_lines").format(
-        lines="18.9 L full 10 · empty 4 · 10 Litr suv 6", ref="TRF-31-2"
+        lines="19 litrlik suv (full) 10 · 19 litrlik suv (empties) 4 · 10 Litr suv 6", ref="TRF-31-2"
     )
     assert harness.conversation_state("staff_bottle_transfer") is None
-    for key in ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_full_qty",
-                "pending_transfer_empty_qty", "pending_transfer_units"):
+    for key in SEND_FLOW_KEYS:
         assert key not in user_data(harness), f"{key} outlived the transfer it belonged to"
 
 
-async def test_zero_at_the_ten_litre_prompt_sends_the_bottles_and_no_unit_line(monkeypatch):
-    """The common send: a driver hands over 18.9 L and keeps his 10 L for his own stops, so he answers 0 at the
-    10 L prompt. The send carries both 18.9 L numbers and no `units` key at all: a declared-0 line would be a
-    line the receiver has to count."""
+async def test_a_ten_litre_line_left_untyped_is_left_out_of_the_send(monkeypatch):
+    """The common send: a driver hands over 19 L and keeps their 10 L for their own stops, so the 10 L line stays
+    untyped. The send leaves it out, the way Load does: the backend sends none of a line left out, declares it 0 on
+    the transfer and marks it not asked, so the receiver is never asked to count it."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=10, empties=4, units=TEN_LITRE_TRIP_UNITS)
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
 
-    await harness.send(driver_updates.text("10"))
-    await harness.send(driver_updates.text("4"))
-    assert harness.telegram.last_shown().text == "How many 10 Litr suv? (max 6)"
-    await harness.send(driver_updates.text("0"))
+    await type_send_line(harness, driver_updates, message_id, 0, "10")
+    await type_send_line(harness, driver_updates, message_id, 1, "4")
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 10, "empty_quantity": 4}
+        {
+            "receiver_driver_id": RECEIVER_DRIVER_ID,
+            "lines": [{"product_id": 2, "quantity": 10}],
+            "empty_quantity": 4,
+        }
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.bottle_transfer_sent_lines").format(
-        lines="18.9 L full 10 · empty 4", ref="TRF-31-2"
+        lines="19 litrlik suv (full) 10 · 19 litrlik suv (empties) 4", ref="TRF-31-2"
     )
     assert harness.conversation_state("staff_bottle_transfer") is None
-    for key in ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_full_qty",
-                "pending_transfer_empty_qty", "pending_transfer_units"):
+    for key in SEND_FLOW_KEYS:
         assert key not in user_data(harness), f"{key} outlived the transfer it belonged to"
 
 
@@ -2194,13 +1926,13 @@ async def test_the_give_entry_opens_for_a_ten_litre_only_driver(monkeypatch):
     send_screen = await start_transfer(harness, driver_updates, labels)
 
     assert send_screen.text.splitlines() == send_screen_lines(full=0, empties=0, units=[("10 Litr suv", 6)])
-    assert send_screen.button_labels()[0] == "📦 Send all (18.9 L full 0 · empty 0 · 10 Litr suv 6)"
+    assert send_screen.button_labels()[0] == "📦 Send all (10 Litr suv 6)"
     assert _curated("staff.delivery.no_bottles_to_transfer") not in send_screen.text
 
 
-async def test_an_over_cap_ten_litre_send_is_refused_by_name_and_the_send_screen_returns(monkeypatch):
-    """Seven 10 L typed against six on the trip: the backend refuses by product, the bot names it above the send
-    screen (not the end screen, not "no bottles"), keeps the colleague and drops the typed counts."""
+async def test_an_over_cap_ten_litre_send_is_refused_by_name_and_the_send_picker_returns(monkeypatch):
+    """Seven 10 L typed against six on the trip: the backend refuses by product, the bot names it (not the end
+    screen, not "no bottles"), keeps the colleague and draws the send picker again under it with the 7 kept."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=0, empties=0, transferable_any=True, units=TEN_LITRE_TRIP_UNITS)
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
@@ -2213,61 +1945,62 @@ async def test_an_over_cap_ten_litre_send_is_refused_by_name_and_the_send_screen
         error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    await start_transfer(harness, driver_updates, labels)
+    # The 10 L line is the only one to hand over: Choose amounts asks it at once (owner dev review 2).
+    await harness.send(driver_updates.tap("staff_transfer_choose"))
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_NUMBER
+    message_id = int(harness.telegram.last_shown().params["message_id"])
 
-    for number in ("0", "0", "7"):
-        await harness.send(driver_updates.text(number))
+    await harness.send(driver_updates.text("7"))
+    await send_the_picker(harness, driver_updates, message_id)
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {
-            "receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 0, "empty_quantity": 0,
-            "units": [{"product_id": 3, "quantity": 7}],
-        }
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [{"product_id": 3, "quantity": 7}], "empty_quantity": 0}
     ]
-    screen = harness.telegram.last_shown()
     refusal = "❌ " + _curated("staff.error.api.transfer_exceeds_unit_detail").format(
         product="10 Litr suv", available=6,
     )
-    assert screen.text.splitlines() == [
-        refusal, "", *send_screen_lines(full=0, empties=0, units=[("10 Litr suv", 6)]),
-    ]
-    assert screen.callback_data() == ["staff_transfer_send_all", "staff_transfer_choose", "staff_cash_hub"]
-    assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_SEND_CHOICE
-    assert _curated("staff.delivery.no_bottles_to_transfer") not in screen.text
-    assert user_data(harness)["pending_transfer_receiver_id"] == RECEIVER_DRIVER_ID
-    for key in ("pending_transfer_full_qty", "pending_transfer_empty_qty", "pending_transfer_units"):
-        assert key not in user_data(harness), f"the refused count {key} is still armed"
+    assert_back_on_the_send_picker(
+        harness, old_message_id=message_id, refusal=refusal, labels=["💧 10 Litr suv: 7 / 6"],
+    )
+    assert _curated("staff.delivery.no_bottles_to_transfer") not in harness.telegram.texts()
 
 
-async def test_a_menu_tap_while_the_transfer_quantity_is_being_typed_cancels_the_handover(monkeypatch):
+@pytest.mark.parametrize("typed_before_leaving", [False, True], ids=["at-the-number-prompt", "on-the-buttons"])
+async def test_a_menu_tap_while_the_transfer_quantity_is_being_typed_cancels_the_handover(
+    monkeypatch, typed_before_leaving
+):
     """The other driver drives off mid-conversation and the sender gives up.
 
     Same state-leak class as the load flow, with worse consequences: a stale
-    transfer prompt turns the next number the driver types anywhere in the bot
+    send picker turns the next number the driver types anywhere in the bot
     into a handover of that many bottles to a colleague they picked minutes
-    ago. Both prompts, full and empties.
+    ago. Both places on the picker: a line's prompt, and the buttons.
     """
-    for typed_before_leaving in ((), ("5",)):
-        harness = await build_driver(monkeypatch)
-        transfer_backend(harness)
-        driver_updates, labels = await sign_in(harness)
-        await choose_amounts(harness, driver_updates, labels)
-        for number in typed_before_leaving:
-            await harness.send(driver_updates.text(number))
+    harness = await build_driver(monkeypatch)
+    transfer_backend(harness)
+    driver_updates, labels = await sign_in(harness)
+    message_id = await choose_amounts(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_send_0", message_id=message_id))
+    if typed_before_leaving:
+        await harness.send(driver_updates.text("5"))
 
-        await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
+    await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
 
-        assert harness.conversation_state("staff_bottle_transfer") is None, (
-            "the transfer quantity prompt is still armed after the driver navigated away"
-        )
-        assert _curated("staff.cash.hub_title") in harness.telegram.last_shown().text
-        assert "pending_transfer_full_qty" not in user_data(harness)
+    assert harness.conversation_state("staff_bottle_transfer") is None, (
+        "the send picker is still armed after the driver navigated away"
+    )
+    assert _curated("staff.cash.hub_title") in harness.telegram.last_shown().text
+    for key in SEND_FLOW_KEYS:
+        assert key not in user_data(harness), f"{key} outlived the handover the driver walked away from"
 
-        harness.telegram.reset()
-        await harness.send(driver_updates.text("4"))
-        assert not backend_calls(harness, "POST", TRANSFERS), (
-            "a number typed after leaving the flow handed bottles to another driver"
-        )
+    harness.telegram.reset()
+    await harness.send(driver_updates.text("4"))
+    await send_the_picker(harness, driver_updates, message_id)
+    assert harness.telegram.last_shown().text == _curated("staff.cancelled")
+    assert not backend_calls(harness, "POST", TRANSFERS), (
+        "a number typed or a ✅ tapped after leaving the flow handed bottles to another driver"
+    )
 
 
 async def test_walking_away_from_the_driver_picker_disarms_the_stale_send_buttons(monkeypatch):
@@ -2275,9 +2008,9 @@ async def test_walking_away_from_the_driver_picker_disarms_the_stale_send_button
 
     ``pending_transfer_flow`` is what keeps a transfer alive. It is stamped when
     the flow opens and registered with the flow-state SSOT, so walking away takes
-    it with it, and a tap on the picker or the send screen left in the chat is
-    refused out loud instead of handing over bottles that have since left the
-    truck.
+    it with it, and a tap on the colleague list, the send screen or a send picker
+    left in the chat is refused out loud instead of handing over bottles that
+    have since left the truck.
     """
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
@@ -2297,7 +2030,10 @@ async def test_walking_away_from_the_driver_picker_disarms_the_stale_send_button
     # The afternoon happens: the truck is empty now.
     transfer_backend(harness, full=0, empties=0)
 
-    for stale in (f"staff_transfer_driver_{RECEIVER_DRIVER_ID}", "staff_transfer_send_all", "staff_transfer_choose"):
+    for stale in (
+        f"staff_transfer_driver_{RECEIVER_DRIVER_ID}", "staff_transfer_send_all", "staff_transfer_choose",
+        "staff_pick_send_0", "staff_pick_send_ok",
+    ):
         harness.telegram.reset()
         await harness.send(driver_updates.tap(stale))
         stale_tap = harness.telegram.last_shown()
@@ -2345,12 +2081,12 @@ async def test_a_transfer_the_other_driver_never_confirms_credits_nobody_and_is_
 
     inbox = harness.telegram.last_shown()
     assert _curated("staff.delivery.pending_transfers_title") in inbox.text
-    assert "📥 Aziz Karimov sent you: 18.9 L full 5 · empty 2  [ref: TRF-31-2]" in inbox.text
+    assert "📥 Aziz Karimov sent you: 19 litrlik suv (full) 5 · 19 litrlik suv (empties) 2 [#TRF-31-2]" in inbox.text
     buttons = list(zip(inbox.button_labels(), inbox.callback_data()))
     assert buttons[:3] == [
-        ("✅ Confirm 18.9 L full 5 · empty 2", f"staff_transfer_confirm_{TRANSFER_ID}"),
-        ("✏️ Enter other numbers", f"staff_transfer_custom_{TRANSFER_ID}"),
-        ("❌ Reject", f"staff_transfer_reject_{TRANSFER_ID}"),
+        ("✅ Confirm 19 litrlik suv (full) 5 · 19 litrlik suv (empties) 2", f"staff_transfer_confirm_{TRANSFER_ID}"),
+        ("✏️ Other numbers · Aziz Karimov #TRF-31-2", f"staff_transfer_custom_{TRANSFER_ID}"),
+        ("❌ Reject · Aziz Karimov", f"staff_transfer_reject_{TRANSFER_ID}"),
     ], "the receiver can only rubber-stamp the declared counts, or cannot even do that"
 
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), (
@@ -2361,13 +2097,16 @@ async def test_a_transfer_the_other_driver_never_confirms_credits_nobody_and_is_
 
 
 # The spec's receiving screen, in the uz copy the seed ships (§6.7):
-#   📥 Aziz sizga yubordi: 18,9 L to'la 10 · bo'sh 4 · 10 Litr suv 6
-#   [✅ Tasdiqlash]  [✏️ Boshqa son kiritish]  [❌ Rad etish]
-AZIZ_SENT_UZ = "📥 Aziz sizga yubordi: 18,9 L to'la 10 · bo'sh 4 · 10 Litr suv 6"
+#   📥 Aziz sizga yubordi: 19 litrlik suv (to'la) 10 · 19 litrlik suv (bo'sh idish) 4 · 10 Litr suv 6
+#   [✅ Tasdiqlash]  [✏️ Boshqa son · Aziz #ref]  [❌ Rad etish · Aziz]   (each button names its transfer, B-26)
+AZIZ_SENT_UZ = "📥 Aziz sizga yubordi: 19 litrlik suv (to'la) 10 · 19 litrlik suv (bo'sh idish) 4 · 10 Litr suv 6"
 THREE_BUTTONS_UZ = [
-    ("✅ Tasdiqlash: 18,9 L to'la 10 · bo'sh 4 · 10 Litr suv 6", f"staff_transfer_confirm_{TRANSFER_ID}"),
-    ("✏️ Boshqa son kiritish", f"staff_transfer_custom_{TRANSFER_ID}"),
-    ("❌ Rad etish", f"staff_transfer_reject_{TRANSFER_ID}"),
+    (
+        "✅ Tasdiqlash: 19 litrlik suv (to'la) 10 · 19 litrlik suv (bo'sh idish) 4 · 10 Litr suv 6",
+        f"staff_transfer_confirm_{TRANSFER_ID}",
+    ),
+    ("✏️ Boshqa son · Aziz #TRF-31-2", f"staff_transfer_custom_{TRANSFER_ID}"),
+    ("❌ Rad etish · Aziz", f"staff_transfer_reject_{TRANSFER_ID}"),
 ]
 
 
@@ -2395,19 +2134,24 @@ async def test_the_inbox_and_push_show_every_line_and_three_buttons(monkeypatch)
 
     inbox = await open_inbox(harness, driver_updates)
 
-    assert f"{AZIZ_SENT_UZ}  [ref: TRF-31-2]" in inbox.text
+    assert f"{AZIZ_SENT_UZ} [#TRF-31-2]" in inbox.text
     assert list(zip(inbox.button_labels(), inbox.callback_data()))[:3] == THREE_BUTTONS_UZ
 
     push = {
-        "id": TRANSFER_ID, "declared_quantity": 10, "declared_empty_quantity": 4, "sender_name": "Aziz",
-        "lines": azizs_handover()["lines"],
+        "id": TRANSFER_ID, "transfer_ref": "TRF-31-2026", "declared_quantity": 10, "declared_empty_quantity": 4,
+        "sender_name": "Aziz", "lines": azizs_handover()["lines"],
     }
     text, keyboard = _render_bottle_event("transfer_received", push, "uz")
 
-    assert text == AZIZ_SENT_UZ
+    # The push is the inbox row itself, its [#ref] included (spec 2026-11-25 §7.1 "inbox row and push").
+    assert text == f"{AZIZ_SENT_UZ} [#TRF-31-2]"
+    assert text in inbox.text.split("\n")
     assert [(button.text, button.callback_data) for row in keyboard.inline_keyboard for button in row][:3] == (
         THREE_BUTTONS_UZ
     )
+    # A push queued before the backend published `transfer_ref` reads the same lines without the ref.
+    pre_ref = {key: value for key, value in push.items() if key != "transfer_ref"}
+    assert _render_bottle_event("transfer_received", pre_ref, "uz")[0] == AZIZ_SENT_UZ
     assert not [call for call in harness.backend.calls if call.method == "POST" and "/transfers/" in call.endpoint]
 
 
@@ -2423,7 +2167,7 @@ async def test_reject_asks_once_then_rejects(monkeypatch):
     await harness.send(driver_updates.tap(f"staff_transfer_reject_{TRANSFER_ID}"))
 
     question = harness.telegram.last_shown()
-    assert question.text == "Rad etasizmi? Idishlar Azizning reysiga qaytadi."
+    assert question.text == "Rad etasizmi? Yuborilganlar Aziz reysiga qaytadi."
     assert question.reply_markup["inline_keyboard"] == [[
         {"text": "Ha, rad etaman", "callback_data": f"staff_transfer_reject_yes_{TRANSFER_ID}"},
         {"text": "⬅️ Orqaga", "callback_data": "staff_bottle_transfers_pending"},
@@ -2459,17 +2203,17 @@ async def test_back_from_the_reject_question_leaves_it_pending(monkeypatch):
 
 
 async def test_rejecting_the_transfer_being_counted_drops_its_count(monkeypatch):
-    """The receiver began "Enter other numbers" on Aziz's handover, typed the full bottles, then rejected it. His
-    count is of a transfer that is settled now: the next number he types says the step is over and posts no count
-    (the backend would refuse it as already handled)."""
+    """The receiver began "Enter other numbers" on Aziz's handover and tapped the full line, then rejected it. Their
+    count is of a transfer that is settled now: the number they type next says the step is over, and the picker's ✅
+    posts no count (the backend would refuse it as already handled)."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness)
     pending_inbox(harness, azizs_handover())
     harness.backend.route("POST", TRANSFER_REJECT, lambda _call: rejected_transfer())
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
-    await harness.send(driver_updates.text("10"))
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT
+    count_id = await open_different_count(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_NUMBER
 
     await harness.send(driver_updates.tap(f"staff_transfer_reject_{TRANSFER_ID}"))
     await harness.send(driver_updates.tap(f"staff_transfer_reject_yes_{TRANSFER_ID}"))
@@ -2477,37 +2221,39 @@ async def test_rejecting_the_transfer_being_counted_drops_its_count(monkeypatch)
     assert len(backend_calls(harness, "POST", TRANSFER_REJECT)) == 1
     assert [key for key in user_data(harness) if key.startswith("pending_confirm_transfer")] == []
     harness.telegram.reset()
-    for number in ("4", "6"):
-        await harness.send(driver_updates.text(number))
-    assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), "a count of the rejected transfer was posted"
+    await harness.send(driver_updates.text("4"))
     assert harness.telegram.shown[0].text == _curated("staff.flow_timed_out")
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
+    assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), "a count of the rejected transfer was posted"
 
 
 async def test_rejecting_another_transfer_keeps_the_count_being_typed(monkeypatch):
     """Two handovers wait; the receiver counts Aziz's and rejects the other. The count is of a transfer still
-    pending, so it goes on, and posts every line he typed."""
+    pending, so it goes on, and posts every line on the picker."""
     other_reject_path = f"/api/v1/staff/bottles/transfers/{OTHER_TRANSFER_ID}/reject"
     harness = await build_driver(monkeypatch)
     transfer_backend(harness)
-    pending_inbox(harness, azizs_handover(), recorded_transfer(full=2, empty=0, id=OTHER_TRANSFER_ID))
+    pending_inbox(
+        harness, azizs_handover(), recorded_transfer(full=2, empty=0, id=OTHER_TRANSFER_ID),
+    )
     harness.backend.route("POST", other_reject_path, lambda _call: {**rejected_transfer(), "id": OTHER_TRANSFER_ID})
     harness.backend.route("POST", TRANSFER_CONFIRM, lambda _call: counted_transfer(
-        declared=(10, 4), confirmed=(10, 4), status="confirmed", admins_alerted=False,
+        declared=(10, 4), confirmed=(9, 4), status="disputed", admins_alerted=True,
         units=[(3, "10 Litr suv", 6, 6)],
     ))
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
-    await harness.send(driver_updates.text("10"))
+    count_id = await open_different_count(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
 
     await harness.send(driver_updates.tap(f"staff_transfer_reject_{OTHER_TRANSFER_ID}"))
     await harness.send(driver_updates.tap(f"staff_transfer_reject_yes_{OTHER_TRANSFER_ID}"))
     assert len(backend_calls(harness, "POST", other_reject_path)) == 1
-    for number in ("4", "6"):
-        await harness.send(driver_updates.text(number))
+    await harness.send(driver_updates.text("9"))
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFER_CONFIRM)] == [
-        {"confirmed_full": 10, "confirmed_empty": 4, "units": [{"product_id": 3, "quantity": 6}]}
+        {"lines": [{"product_id": 2, "quantity": 9}, {"product_id": 3, "quantity": 6}], "confirmed_empty": 4}
     ]
 
 
@@ -2557,9 +2303,10 @@ async def test_a_transfer_gone_from_the_inbox_is_refused_before_any_question(mon
     assert not [call for call in harness.backend.calls if call.method == "POST" and "/transfers/" in call.endpoint]
 
 
-async def test_other_numbers_ask_every_line_with_the_senders_number(monkeypatch):
-    """One number per line, each prompt showing what the sender declared: full, empties, then the 10 L line.
-    The count goes once, every line in it; a 10 L short of the sender's number is a dispute."""
+async def test_other_numbers_is_the_picker_over_every_asked_line_showing_the_senders_number(monkeypatch):
+    """The count picker: one button per line the sender put on the transfer, each pre-filled with what they sent
+    and saying so, the 10 L line by its product. The count goes once, every line in it; a 10 L short of the
+    sender's number is a dispute."""
     harness = await build_driver(monkeypatch)
     pending_inbox(harness, azizs_handover())
     harness.backend.route("POST", TRANSFER_CONFIRM, lambda _call: counted_transfer(
@@ -2569,47 +2316,51 @@ async def test_other_numbers_ask_every_line_with_the_senders_number(monkeypatch)
     await open_inbox(harness, driver_updates)
 
     await harness.send(driver_updates.tap(f"staff_transfer_custom_{TRANSFER_ID}"))
-    assert harness.telegram.last_shown().text == "✏️ How many full bottles did you receive? (sent: 10)"
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+    picker = harness.telegram.last_shown()
+    count_id = int(picker.params["message_id"])
+    assert picker.text == COUNT_PICKER_TITLE
+    assert picker.button_labels() == [
+        "💧 19 litrlik suv (full): 10 (sent 10)", "♻️ 19 litrlik suv (empties): 4 (sent 4)", "💧 10 Litr suv: 6 (sent 6)",
+        CONFIRM, PICKER_CANCEL,
+    ]
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_TAP
 
-    await harness.send(driver_updates.text("10"))
-    assert harness.telegram.last_shown().text == "✏️ How many empty bottles did you receive? (sent: 4)"
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT
-
-    await harness.send(driver_updates.text("4"))
-    assert harness.telegram.last_shown().text == "✏️ How many 10 Litr suv did you receive? (sent: 6)"
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
+    await harness.send(driver_updates.tap("staff_pick_count_2", message_id=count_id))
+    assert harness.telegram.last_shown().text == TEN_LITRE_COUNT_PROMPT
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_NUMBER
 
     # A keypad slip on the 10 L line is asked again, never posted.
     await harness.send(driver_updates.text("five"))
-    assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP)
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
+    assert harness.telegram.last_shown().text == f"{_curated(ZERO_OK_SLIP)}\n\n{TEN_LITRE_COUNT_PROMPT}"
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_NUMBER
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM)
 
-    harness.telegram.reset()
     await harness.send(driver_updates.text("5"))
+    assert harness.telegram.last_shown().button_labels()[2] == "💧 10 Litr suv: 5 (sent 6)"
+    harness.telegram.reset()
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFER_CONFIRM)] == [
-        {"confirmed_full": 10, "confirmed_empty": 4, "units": [{"product_id": 3, "quantity": 5}]}
+        {"lines": [{"product_id": 2, "quantity": 10}, {"product_id": 3, "quantity": 5}], "confirmed_empty": 4}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.transfer_disputed_lines").format(
-        declared="18.9 L full 10 · empty 4 · 10 Litr suv 6", counted="18.9 L full 10 · empty 4 · 10 Litr suv 5",
+        declared="19 litrlik suv (full) 10 · 19 litrlik suv (empties) 4 · 10 Litr suv 6",
+        counted="19 litrlik suv (full) 10 · 19 litrlik suv (empties) 4 · 10 Litr suv 5",
     )
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
     assert not any(key.startswith("pending_confirm_transfer") for key in user_data(harness))
 
 
 async def test_a_menu_tap_at_the_ten_litre_count_drops_the_whole_count(monkeypatch):
-    """The receiver walks away at the last prompt. Every key the count wrote goes with him, and a number he
-    types later is never posted as somebody's count."""
+    """The receiver walks away at the 10 L line's prompt. Every key the count wrote goes with them, and a number
+    they type or a ✅ they tap later is never posted as somebody's count."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness)
     pending_inbox(harness, azizs_handover())
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
-    for number in ("10", "4"):
-        await harness.send(driver_updates.text(number))
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT
+    count_id = await open_different_count(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_count_2", message_id=count_id))
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_NUMBER
 
     harness.telegram.reset()
     await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
@@ -2619,6 +2370,7 @@ async def test_a_menu_tap_at_the_ten_litre_count_drops_the_whole_count(monkeypat
     assert [key for key in user_data(harness) if key.startswith("pending_confirm_transfer")] == []
 
     await harness.send(driver_updates.text("5"))
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), (
         "a number typed after walking away confirmed somebody else's bottle transfer"
     )
@@ -2647,7 +2399,7 @@ async def test_one_tap_confirm_sends_as_declared(monkeypatch):
     ]
     screen = harness.telegram.last_shown()
     assert screen.text == _curated("staff.delivery.transfer_confirmed_lines").format(
-        lines="18.9 L full 10 · empty 4 · 10 Litr suv 6"
+        lines="19 litrlik suv (full) 10 · 19 litrlik suv (empties) 4 · 10 Litr suv 6"
     )
     assert "staff_bottle_transfers_pending" in screen.callback_data()
 
@@ -2668,13 +2420,14 @@ async def test_an_old_two_button_confirm_still_confirms(monkeypatch):
         {"confirm_as_declared": True}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.transfer_confirmed_lines").format(
-        lines="18.9 L full 10 · empty 0"
+        lines="19 litrlik suv (full) 10"
     )
 
 
 async def test_old_push_without_empty_field_renders_and_its_button_confirms(monkeypatch):
     """A push queued by the old backend names only ``declared_quantity`` and no lines. It
-    renders as that many full and no empties, with the three buttons, and its Confirm confirms as declared."""
+    renders as that many full (the empties, at 0, left out), with the three buttons, and its Confirm confirms as
+    declared. It has no ref, so its count button names only the sender, as Reject does (B-26)."""
     from staff_bot.webhook_server import _render_bottle_event
 
     harness = await build_driver(monkeypatch)
@@ -2687,12 +2440,12 @@ async def test_old_push_without_empty_field_renders_and_its_button_confirms(monk
         "transfer_received", {"id": 7, "declared_quantity": 16, "sender_name": "A"}, "en"
     )
 
-    assert text == "📥 A sent you: 18.9 L full 16 · empty 0"
+    assert text == "📥 A sent you: 18.9 L full 16"
     buttons = [(button.text, button.callback_data) for row in keyboard.inline_keyboard for button in row]
     assert buttons[:3] == [
-        ("✅ Confirm 18.9 L full 16 · empty 0", "staff_transfer_confirm_7"),
-        ("✏️ Enter other numbers", "staff_transfer_custom_7"),
-        ("❌ Reject", "staff_transfer_reject_7"),
+        ("✅ Confirm 18.9 L full 16", "staff_transfer_confirm_7"),
+        ("✏️ Other numbers · A", "staff_transfer_custom_7"),
+        ("❌ Reject · A", "staff_transfer_reject_7"),
     ]
 
     await harness.send(driver_updates.tap(buttons[0][1]))
@@ -2701,12 +2454,24 @@ async def test_old_push_without_empty_field_renders_and_its_button_confirms(monk
     ]
 
 
-async def open_different_count(harness, driver_updates, labels):
+async def open_different_count(harness, driver_updates, labels) -> int:
+    """Cash hub → session menu → inbox → "Enter other numbers": the count picker on screen; return the id of the
+    message it lives in."""
     await open_cash_hub(harness, driver_updates, labels)
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
     await harness.send(driver_updates.tap("staff_bottle_transfers_pending"))
     harness.telegram.reset()
     await harness.send(driver_updates.tap(f"staff_transfer_custom_{TRANSFER_ID}"))
+    picker = harness.telegram.last_shown()
+    assert picker.text == COUNT_PICKER_TITLE
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_TAP
+    return int(picker.params["message_id"])
+
+
+COUNT_PICKER_TITLE = "✏️ How many did you receive?"
+CONFIRM = "✅ Confirm"
+TEN_LITRE_COUNT_PROMPT = "10 Litr suv: how many did you receive? Type a number (sent 6, 0 is fine)."
+EMPTIES_COUNT_PROMPT = "19 litrlik suv (empties): how many did you receive? Type a number (sent 2, 0 is fine)."
 
 
 @pytest.mark.parametrize(
@@ -2714,15 +2479,12 @@ async def open_different_count(harness, driver_updates, labels):
     [(True, "staff.delivery.transfer_disputed_lines"), (False, "staff.delivery.transfer_disputed_lines_no_admin")],
     ids=["admin-alerted", "nobody-alerted"],
 )
-async def test_different_count_asks_full_then_empty_and_says_an_admin_knows_only_when_one_does(
-    monkeypatch, admins_alerted, key
-):
+async def test_different_count_on_the_picker_says_an_admin_knows_only_when_one_does(monkeypatch, admins_alerted, key):
     """Five full and two empties were declared; five full and one empty arrived.
 
-    The receiver types each count, each prompt showing the sender's number. The
-    dispute names every line declared and counted, as the backend recorded them.
-    It says an admin was notified only when the backend says one was
-    (`admins_alerted`); otherwise it asks the driver to tell one."""
+    The receiver changes the empties on the picker, its prompt showing the sender's number. The dispute names
+    every line declared and counted, as the backend recorded them. It says an admin was notified only when the
+    backend says one was (`admins_alerted`); otherwise it asks the driver to tell one."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness)
     pending_inbox(harness, recorded_transfer(full=5, empty=2))
@@ -2730,30 +2492,37 @@ async def test_different_count_asks_full_then_empty_and_says_an_admin_knows_only
         declared=(5, 2), confirmed=(5, 1), status="disputed", admins_alerted=admins_alerted,
     ))
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
+    count_id = await open_different_count(harness, driver_updates, labels)
+    assert harness.telegram.last_shown().button_labels() == [
+        "💧 19 litrlik suv (full): 5 (sent 5)", "♻️ 19 litrlik suv (empties): 2 (sent 2)", CONFIRM, PICKER_CANCEL,
+    ]
 
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_received_full_qty").format(n=5)
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+    await harness.send(driver_updates.tap("staff_pick_count_1", message_id=count_id))
+    assert harness.telegram.last_shown().text == EMPTIES_COUNT_PROMPT
 
-    # A typo here would credit the wrong number of bottles to a real session.
+    # A typo here would credit the wrong number of bottles to a real trip.
     harness.telegram.reset()
     await harness.send(driver_updates.text("five"))
-    assert harness.telegram.last_shown().text == _curated(ZERO_OK_SLIP)
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+    assert harness.telegram.last_shown().text == f"{_curated(ZERO_OK_SLIP)}\n\n{EMPTIES_COUNT_PROMPT}"
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_NUMBER
 
-    await harness.send(driver_updates.text("5"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_received_empty_qty").format(n=2)
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT
+    await harness.send(driver_updates.text("1"))
+    assert harness.telegram.last_shown().button_labels()[:2] == [
+        "💧 19 litrlik suv (full): 5 (sent 5)", "♻️ 19 litrlik suv (empties): 1 (sent 2)",
+    ]
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM)
 
     harness.telegram.reset()
-    await harness.send(driver_updates.text("1"))
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFER_CONFIRM)] == [
-        {"confirmed_full": 5, "confirmed_empty": 1}
+        {"lines": [{"product_id": 2, "quantity": 5}], "confirmed_empty": 1}
     ]
     reply = harness.telegram.last_shown().text
-    assert reply == _curated(key).format(declared="18.9 L full 5 · empty 2", counted="18.9 L full 5 · empty 1")
+    assert reply == _curated(key).format(
+        declared="19 litrlik suv (full) 5 · 19 litrlik suv (empties) 2",
+        counted="19 litrlik suv (full) 5 · 19 litrlik suv (empties) 1",
+    )
     if not admins_alerted:
         assert "notified" not in reply, "the reply claims an admin was told when none was"
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
@@ -2761,52 +2530,49 @@ async def test_different_count_asks_full_then_empty_and_says_an_admin_knows_only
         assert flow_key not in user_data(harness)
 
 
-async def test_a_menu_tap_while_the_received_count_is_being_typed_never_confirms_the_transfer(monkeypatch):
-    """The receiver is interrupted before answering "how many arrived?".
+@pytest.mark.parametrize("at_a_line", [False, True], ids=["on-the-buttons", "at-a-line-prompt"])
+async def test_a_menu_tap_while_the_received_count_is_open_never_confirms_the_transfer(monkeypatch, at_a_line):
+    """The receiver is interrupted on the count picker.
 
-    Leaving this state armed is the worst of the three leaks: the next number
-    the driver types anywhere becomes a confirmed bottle count on somebody
-    else's handover, credited to their own session, with a dispute filed
-    against the sender. Both prompts, full and empties.
+    Leaving it armed is the worst of the leaks: the next number the driver types anywhere, or a ✅ tapped on the
+    picker still in the chat, becomes a confirmed bottle count on somebody else's handover, credited to their own
+    trip, with a dispute filed against the sender. On the buttons and at a line's prompt alike.
     """
-    for typed_before_leaving in ((), ("5",)):
-        harness = await build_driver(monkeypatch)
-        transfer_backend(harness)
-        pending_inbox(harness, recorded_transfer(full=5, empty=2))
-        driver_updates, labels = await sign_in(harness)
-        await open_different_count(harness, driver_updates, labels)
-        for number in typed_before_leaving:
-            await harness.send(driver_updates.text(number))
+    harness = await build_driver(monkeypatch)
+    transfer_backend(harness)
+    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    driver_updates, labels = await sign_in(harness)
+    count_id = await open_different_count(harness, driver_updates, labels)
+    if at_a_line:
+        await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
 
-        harness.telegram.reset()
-        await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
+    harness.telegram.reset()
+    await harness.send(driver_updates.text(menu_label(labels, "staff.menu.cash")))
 
-        assert harness.conversation_state("staff_bottle_transfer_confirm") is None
-        assert _curated("staff.cash.hub_title") in harness.telegram.last_shown().text
-        assert "pending_confirm_transfer_full" not in user_data(harness)
+    assert harness.conversation_state("staff_bottle_transfer_confirm") is None
+    assert _curated("staff.cash.hub_title") in harness.telegram.last_shown().text
+    for key in CONFIRM_FLOW_KEYS:
+        assert key not in user_data(harness)
 
-        harness.telegram.reset()
-        await harness.send(driver_updates.text("3"))
-        assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), (
-            "a number typed after walking away confirmed somebody else's bottle transfer"
-        )
+    harness.telegram.reset()
+    await harness.send(driver_updates.text("3"))
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
+    assert not backend_calls(harness, "POST", TRANSFER_CONFIRM), (
+        "a count the driver walked away from confirmed somebody else's bottle transfer"
+    )
 
 
 # ---------------------------------------------------------------------------
 # Two handovers in one chat: the send and the receiver's count
 # ---------------------------------------------------------------------------
-# Both conversations live in handler group 0 and the send is registered first, so
-# whenever both are armed a typed number goes to the send. Entering either one
-# disarms the other (its draft is dropped), a typed number that reaches a
-# conversation whose draft is gone is answered with the timed-out sentence instead
-# of being swallowed or posted, and each conversation's timeout drops only its own
-# draft.
+# Both are trip pickers in handler group 0, and the send is registered first, so
+# whenever both wait for a line's number a typed number goes to the send.
+# Entering either one disarms the other (its picker is dropped), a typed number
+# or a picker tap that reaches a conversation whose picker is gone is answered
+# instead of being swallowed or posted, and each conversation's timeout drops
+# only its own draft.
 
-CONFIRM_FLOW_KEYS = (
-    "pending_confirm_transfer_id", "pending_confirm_transfer_full", "pending_confirm_transfer_empty",
-    "pending_confirm_transfer_units",
-)
-SEND_FLOW_KEYS = ("pending_transfer_flow", "pending_transfer_receiver_id", "pending_transfer_full_qty")
+CONFIRM_FLOW_KEYS = ("pending_confirm_transfer_id", "pending_confirm_transfer_picker")
 
 
 def counted_a_as_four_and_two(harness):
@@ -2816,118 +2582,141 @@ def counted_a_as_four_and_two(harness):
     ))
 
 
+async def count_a_as_four(harness, driver_updates, count_id: int, *, at_the_line=False):
+    """On A's count picker (in message `count_id`): the full line set to 4, then ✅ (the empties stay at the 2
+    sent)."""
+    if not at_the_line:
+        await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
+    await harness.send(driver_updates.text("4"))
+    await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
+
+
 def assert_a_was_counted_as_four_and_two(harness):
     assert [call.data for call in backend_calls(harness, "POST", TRANSFER_CONFIRM)] == [
-        {"confirmed_full": 4, "confirmed_empty": 2}
+        {"lines": [{"product_id": 2, "quantity": 4}], "confirmed_empty": 2}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.transfer_disputed_lines").format(
-        declared="18.9 L full 5 · empty 2", counted="18.9 L full 4 · empty 2"
+        declared="19 litrlik suv (full) 5 · 19 litrlik suv (empties) 2",
+        counted="19 litrlik suv (full) 4 · 19 litrlik suv (empties) 2",
     )
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
     for key in CONFIRM_FLOW_KEYS:
         assert key not in user_data(harness), f"{key} outlived the count it belonged to"
 
 
-@pytest.mark.parametrize("typed_before_the_tap", [(), ("4",)], ids=["at-full-prompt", "at-empties-prompt"])
-async def test_a_one_tap_confirm_on_another_transfer_keeps_the_count_being_typed(monkeypatch, typed_before_the_tap):
-    """Two pushes in the chat. The receiver is counting transfer A ("Different
-    count") when he one-taps Confirm on transfer B. B is confirmed as declared,
-    and A's count is still his to finish: the two numbers he types next are
-    posted for A, not dropped."""
+def a_to_count():
+    """Transfer A: 5 full and 2 empties, as a backend that names the full line publishes it."""
+    return recorded_transfer(full=5, empty=2)
+
+
+@pytest.mark.parametrize("at_a_line", [False, True], ids=["on-the-buttons", "at-a-line-prompt"])
+async def test_a_one_tap_confirm_on_another_transfer_keeps_the_count_being_typed(monkeypatch, at_a_line):
+    """Two pushes in the chat. The receiver is counting transfer A ("Enter other numbers") when they one-tap
+    Confirm on transfer B's push. B is confirmed as declared, and A's count is still theirs to finish: the number
+    they type next and ✅ post A's count, not dropped."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     counted_a_as_four_and_two(harness)
     harness.backend.route("POST", OTHER_TRANSFER_CONFIRM, lambda _call: counted_transfer(
         transfer_id=OTHER_TRANSFER_ID, declared=(3, 0), confirmed=(3, 0), status="confirmed", admins_alerted=False,
     ))
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
-    for number in typed_before_the_tap:
-        await harness.send(driver_updates.text(number))
+    count_id = await open_different_count(harness, driver_updates, labels)
+    if at_a_line:
+        await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
 
-    await harness.send(driver_updates.tap(f"staff_transfer_confirm_{OTHER_TRANSFER_ID}"))
+    await harness.send(driver_updates.tap(f"staff_transfer_confirm_{OTHER_TRANSFER_ID}", message_id=B_PUSH))
 
     assert [call.data for call in backend_calls(harness, "POST", OTHER_TRANSFER_CONFIRM)] == [
         {"confirm_as_declared": True}
     ]
     assert harness.telegram.last_shown().text == _curated("staff.delivery.transfer_confirmed_lines").format(
-        lines="18.9 L full 3 · empty 0"
+        lines="19 litrlik suv (full) 3"
     )
     assert user_data(harness)["pending_confirm_transfer_id"] == TRANSFER_ID, (
         "confirming transfer B dropped the count the driver is typing for transfer A"
     )
 
-    for number in ("4", "2")[len(typed_before_the_tap):]:
-        await harness.send(driver_updates.text(number))
+    await count_a_as_four(harness, driver_updates, count_id, at_the_line=at_a_line)
 
     assert_a_was_counted_as_four_and_two(harness)
 
 
-@pytest.mark.parametrize("typed_before_the_tap", [(), ("5",)], ids=["at-full-prompt", "at-empties-prompt"])
-async def test_different_count_tapped_mid_send_never_sends_the_receivers_numbers(monkeypatch, typed_before_the_tap):
-    """Drivers A and B swap at the roadside: B is typing how many bottles he
-    hands A when A's push arrives, and B taps "Enter other numbers" on it.
+# The message transfer B's push sits in, apart from the one A's count picker is drawn in.
+B_PUSH = 9_501
+
+
+@pytest.mark.parametrize("waiting_for_a_number", [True, False], ids=["at-the-number-prompt", "on-the-buttons"])
+async def test_different_count_tapped_mid_send_never_sends_the_receivers_numbers(monkeypatch, waiting_for_a_number):
+    """Drivers A and B swap at the roadside: B is choosing what they hand A on
+    the send picker when A's push arrives, and B taps "Enter other numbers" on it.
 
     The send is registered first, so while it stayed armed it took the numbers
-    meant for the receiver's prompt and posted a transfer of bottles that never
-    moved. Now the tap drops the send's draft. The first number lands in the
-    displaced send, which says it is over instead of sending. The driver types
-    the count again, and it reaches the receiver's prompt."""
+    meant for the receiver's count and sent bottles that never moved. Now the
+    tap drops the send's picker. Waiting for a line's number, the send takes the
+    next number and hands it to the one live picker, the count's (on its buttons,
+    so it asks for a tap first), instead of sending; on the buttons it takes no
+    text. Either way the count picker then takes its own number and posts the
+    count."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=12, empties=3)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     counted_a_as_four_and_two(harness)
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
-    for number in typed_before_the_tap:
-        await harness.send(driver_updates.text(number))
+    message_id = await choose_amounts(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_send_0", message_id=message_id))
+    if not waiting_for_a_number:
+        await harness.send(driver_updates.text("5"))
 
     await harness.send(driver_updates.tap(f"staff_transfer_custom_{TRANSFER_ID}"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_received_full_qty").format(n=5)
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+    assert harness.telegram.last_shown().text == COUNT_PICKER_TITLE
+    count_id = int(harness.telegram.last_shown().params["message_id"])
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_TAP
     for key in SEND_FLOW_KEYS:
-        assert key not in user_data(harness), f"the send's {key} is still armed under the receiver's prompt"
+        assert key not in user_data(harness), f"the send's {key} is still armed under the receiver's picker"
 
-    harness.telegram.reset()
-    await harness.send(driver_updates.text("4"))
+    if waiting_for_a_number:
+        harness.telegram.reset()
+        await harness.send(driver_updates.text("4"))
+        assert harness.telegram.texts() == [_curated("staff.trip.tap_a_line_first")]
+        assert harness.conversation_state("staff_bottle_transfer") is None
+        assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_TAP
 
-    assert harness.telegram.last_shown().text == _curated("staff.flow_timed_out")
-    assert harness.conversation_state("staff_bottle_transfer") is None
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
-
-    await harness.send(driver_updates.text("4"))
-    assert harness.telegram.last_shown().text == _curated("staff.delivery.enter_received_empty_qty").format(n=2)
-    await harness.send(driver_updates.text("2"))
+    await count_a_as_four(harness, driver_updates, count_id)
 
     assert not backend_calls(harness, "POST", TRANSFERS), "the receiver's count was posted as a send"
     assert_a_was_counted_as_four_and_two(harness)
 
 
-@pytest.mark.parametrize("typed_before_leaving", [(), ("4",)], ids=["at-full-prompt", "at-empties-prompt"])
-async def test_a_send_started_mid_count_disarms_the_receivers_count(monkeypatch, typed_before_leaving):
-    """The mirror: the receiver leaves his count to start a send of his own
-    (Transfer, still on the session menu above). The count's draft goes. The
-    send carries on, and a number that later reaches the abandoned prompt is
-    answered, never posted as a count of transfer A."""
+@pytest.mark.parametrize("at_a_line", [False, True], ids=["on-the-buttons", "at-a-line-prompt"])
+async def test_a_send_started_mid_count_disarms_the_receivers_count(monkeypatch, at_a_line):
+    """The mirror: the receiver leaves their count to start a send of their own
+    (Transfer, still on the session menu above). The count's picker goes. The
+    send carries on, and a number or a ✅ that later reaches the abandoned count
+    is answered, never posted as a count of transfer A."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     counted_a_as_four_and_two(harness)
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
-    for number in typed_before_leaving:
-        await harness.send(driver_updates.text(number))
+    count_id = await open_different_count(harness, driver_updates, labels)
+    if at_a_line:
+        await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
 
     await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
     assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_DRIVER_SELECT
     for key in CONFIRM_FLOW_KEYS:
         assert key not in user_data(harness), f"the count's {key} is still armed under the send"
 
-    # The picker reads no text, so a number typed now reaches the receiver's prompt behind it.
     harness.telegram.reset()
-    await harness.send(driver_updates.text("3"))
-    assert harness.telegram.last_shown().text == _curated("staff.flow_timed_out")
+    if at_a_line:
+        # The colleague list reads no text, so a number typed now reaches the count's prompt behind it.
+        await harness.send(driver_updates.text("3"))
+        assert harness.telegram.last_shown().text == _curated("staff.flow_timed_out")
+    else:
+        await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=count_id))
+        assert harness.telegram.last_shown().text == _curated("staff.cancelled")
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM)
 
@@ -2940,18 +2729,20 @@ async def test_a_send_started_mid_count_disarms_the_receivers_count(monkeypatch,
 
 
 async def test_the_send_displaced_by_a_count_times_out_in_silence_and_leaves_the_count(monkeypatch):
-    """Five minutes after the Different-count tap, PTB fires the displaced send's
-    timeout. It must not say "timed out" over the count the driver is typing, and
-    must not drop that count's draft."""
+    """Five minutes after the "Enter other numbers" tap, PTB fires the displaced
+    send's timeout. It must not say "timed out" over the count the driver is on,
+    and must not drop that count's picker."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=12, empties=3)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     counted_a_as_four_and_two(harness)
     driver_updates, labels = await sign_in(harness)
-    await choose_amounts(harness, driver_updates, labels)
+    message_id = await choose_amounts(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_send_0", message_id=message_id))
     last_send_update = driver_updates.text("5")
     await harness.send(last_send_update)
     await harness.send(driver_updates.tap(f"staff_transfer_custom_{TRANSFER_ID}"))
+    count_id = int(harness.telegram.last_shown().params["message_id"])
     harness.telegram.reset()
 
     verdict = await fire_timeout(harness, "staff_bottle_transfer", last_send_update)
@@ -2959,22 +2750,22 @@ async def test_the_send_displaced_by_a_count_times_out_in_silence_and_leaves_the
     assert verdict == ConversationHandler.END
     assert harness.telegram.shown == []
     assert user_data(harness)["pending_confirm_transfer_id"] == TRANSFER_ID
-    assert harness.conversation_state("staff_bottle_transfer_confirm") == BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT
+    assert harness.conversation_state("staff_bottle_transfer_confirm") == TRIP_PICKER_TAP
 
-    for number in ("4", "2"):
-        await harness.send(driver_updates.text(number))
+    await count_a_as_four(harness, driver_updates, count_id)
     assert not backend_calls(harness, "POST", TRANSFERS)
     assert_a_was_counted_as_four_and_two(harness)
 
 
 async def test_the_count_displaced_by_a_send_times_out_in_silence_and_leaves_the_send(monkeypatch):
-    """The mirror: the receiver's abandoned count times out while he is choosing
+    """The mirror: the receiver's abandoned count times out while they are choosing
     what to send. The send keeps its colleague and its screen."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     driver_updates, labels = await sign_in(harness)
-    await open_different_count(harness, driver_updates, labels)
+    count_id = await open_different_count(harness, driver_updates, labels)
+    await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
     last_count_update = driver_updates.text("4")
     await harness.send(last_count_update)
     await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
@@ -2989,10 +2780,12 @@ async def test_the_count_displaced_by_a_send_times_out_in_silence_and_leaves_the
     assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_SEND_CHOICE
 
     await harness.send(driver_updates.tap("staff_transfer_choose"))
-    await harness.send(driver_updates.text("5"))
-    await harness.send(driver_updates.text("1"))
+    message_id = int(harness.telegram.last_shown().params["message_id"])
+    await type_send_line(harness, driver_updates, message_id, 0, "5")
+    await type_send_line(harness, driver_updates, message_id, 1, "1")
+    await send_the_picker(harness, driver_updates, message_id)
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "full_quantity": 5, "empty_quantity": 1}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [{"product_id": 2, "quantity": 5}], "empty_quantity": 1}
     ]
     assert not backend_calls(harness, "POST", TRANSFER_CONFIRM)
 
@@ -3003,13 +2796,15 @@ async def test_a_transfer_left_alone_says_so_when_it_times_out_and_drops_its_dra
     menu and drops the conversation's own draft."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
-    pending_inbox(harness, recorded_transfer(full=5, empty=2))
+    pending_inbox(harness, a_to_count())
     driver_updates, labels = await sign_in(harness)
     if conversation == "staff_bottle_transfer":
-        await choose_amounts(harness, driver_updates, labels)
+        message_id = await choose_amounts(harness, driver_updates, labels)
+        await harness.send(driver_updates.tap("staff_pick_send_0", message_id=message_id))
         own_keys = SEND_FLOW_KEYS
     else:
-        await open_different_count(harness, driver_updates, labels)
+        count_id = await open_different_count(harness, driver_updates, labels)
+        await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
         own_keys = CONFIRM_FLOW_KEYS
     last = driver_updates.text("4")
     await harness.send(last)
@@ -3049,51 +2844,54 @@ async def test_a_refused_transfer_confirm_says_why_instead_of_a_fixed_failure(mo
     )
 
 
-async def test_telegram_refusing_to_deliver_the_receipt_does_not_reopen_the_bottle_count_prompt(monkeypatch):
+async def test_telegram_refusing_to_deliver_the_receipt_does_not_reopen_the_load(monkeypatch):
     """Telegram rejects sends routinely — flood limits, a blocked bot, a chat
-    that has gone away — and it does so AFTER the session has been opened.
+    that has gone away — and it does so AFTER the trip has been opened.
 
     Two things must survive that. The exception must not escape into PTB's
     error plumbing, and the conversation must still close. A rendering failure
-    that left the quantity prompt armed would turn the driver's next message
-    into a SECOND load for a truck that already has an open session — which the
-    backend then refuses, stranding them at the depot with a bot that keeps
-    asking for a number.
+    that left the picker armed would let the driver's next ✅ post a SECOND
+    load for a truck that already has an open trip — which the backend then
+    refuses, stranding them at the depot with a bot that keeps asking.
     """
-    harness = await build_driver(monkeypatch)
-    harness.backend.route("POST", SESSION_OPEN, lambda _call: open_session(bottles_loaded=40))
+    harness = await build_driver(monkeypatch, language="uz")
+    harness.backend.route("GET", LOAD_SCREEN, lambda _call: trip_fixture("load_screen_free")["response"])
+    harness.backend.route("POST", SESSION_OPEN, lambda _call: trip_fixture("open_answer_mixed")["response"])
     errors = capture_errors(harness)
 
     driver_updates, labels = await sign_in(harness)
-    await open_cash_hub(harness, driver_updates, labels)
+    await open_cash_hub(harness, driver_updates, labels, "uz")
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-
-    harness.telegram.fail("sendMessage", "Bad Request: message is not modified")
-    harness.telegram.reset()
+    message_id = int(harness.telegram.last_shown().params["message_id"])
+    await harness.send(driver_updates.tap("staff_pick_load_0", message_id=message_id))
     await harness.send(driver_updates.text("40"))
 
+    # The picker's message is gone, and so is the chat.
+    harness.telegram.fail("editMessageText", "Bad Request: message to edit not found")
+    harness.telegram.fail("sendMessage", "Forbidden: bot was blocked by the user", status=403)
+    harness.telegram.reset()
+    await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=message_id))
+
     assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [
-        {"bottles_loaded": 40}
-    ], "the session was not opened at all"
-    attempted = [call.text for call in harness.telegram.of("sendMessage")]
-    assert (
-        f"{_curated('staff.delivery.bottle_session_opened_header').format(ref='SES-2026')}\n"
-        f"{_curated('staff.delivery.session_bottles_line').format(n=40)}"
-    ) in attempted, f"the receipt was never even composed: {attempted}"
+        {"lines": [{"product_id": 2, "quantity": 40}]}
+    ], "the trip was not opened at all"
+    attempted = [call.text for call in harness.telegram.of("editMessageText", "sendMessage")]
+    assert "✅ Reys ochildi (#TRP-0412)\n💧 19 litrlik suv: 40\n💧 10 Litr suv: 12" in attempted, (
+        f"the receipt was never even composed: {attempted}"
+    )
     assert errors == [], (
         f"a Telegram send failure surfaced as a handler error after the write "
         f"had already succeeded: {errors}"
     )
     assert harness.conversation_state("staff_bottle_loaded") is None, (
-        "the quantity prompt survived a rendering failure and will parse the "
-        "driver's next message as another load"
+        "the picker survived a rendering failure and its ✅ would open another load"
     )
 
-    # And the write is not repeated when the driver, seeing nothing, types again.
-    await harness.send(driver_updates.text("40"))
+    # And the write is not repeated when the driver, seeing nothing, taps ✅ again.
+    harness.telegram.clear_failures()
+    await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=message_id))
     assert len(backend_calls(harness, "POST", SESSION_OPEN)) == 1, (
-        "a driver who got no receipt was allowed to open a second session by "
-        "retyping the count"
+        "a driver who got no receipt was allowed to open a second trip by tapping ✅ again"
     )
 
 
@@ -3171,7 +2969,7 @@ async def test_the_membership_screen_shows_the_owners_truck_in_backend_numbers(d
         f"🤝 <b>{_curated('staff.bottles.current_membership_title')}</b>",
         "",
         owner_line("Bek Toshev"),
-        *truck_lines(full=11, empties=30, free_full=5),
+        *truck_lines(("19 litrlik suv", 11, 5), ("10 Litr suv", 4, 3), empties=30),
     ]
     # The Leave copy carries its own door: the button shows it once, not "🚪 🚪 Leave Session".
     assert driver.telegram.last_shown().button_labels() == [
@@ -3250,12 +3048,10 @@ async def test_a_session_owner_can_reach_the_invite_screen_from_their_own_sessio
 
 
 async def test_the_accountability_screen_still_offers_the_session_actions_it_always_did(driver):
-    """The co-driver rows are ADDED to the session menu, not a second copy of it.
-
-    ``DeliveryKeyboards.bottle_session_menu`` is the one definition of "what can
-    I do with my session", rendered from a dozen places in
-    ``bottle_collection.py``. The accountability screen extends it rather than
-    rebuilding it, so a button added there keeps showing up here.
+    """When the driver hub cannot be read (left unrouted here), My trip still
+    offers every session action it always did, plus the co-driver rows:
+    ``DeliveryKeyboards.trip_menu(language, None)`` is today's full menu (audit
+    §0 rule 4), and every handler behind it still refuses what it must.
     """
     driver.backend.route("GET", SESSION_CURRENT, lambda _call: open_session())
     driver_updates, labels = await sign_in(driver)
@@ -3307,8 +3103,9 @@ async def test_only_not_being_a_member_reads_as_no_membership(driver, error_code
 async def test_an_invite_refused_for_want_of_a_session_offers_the_way_to_open_one(driver):
     """A driver with no open session taps "Invite co-driver" from the
     accountability screen. The refusal names the fix, and the screen carries the
-    button to it (the code's remedy) above the Back it always had — a sentence
-    telling them to open a session with only Back under it is a dead end."""
+    button to it (the code's remedy: 📦 Load, B-13) above the Back it always had —
+    a sentence telling them to open a session with only Back under it is a dead
+    end, and My trip would lead back to the same Invite."""
     driver.backend.route(
         "GET", AVAILABLE_DRIVERS,
         lambda _call: staff_backend_failure(
@@ -3325,7 +3122,7 @@ async def test_an_invite_refused_for_want_of_a_session_offers_the_way_to_open_on
 
     screen = driver.telegram.last_shown()
     assert screen.text == f"❌ {_curated('staff.error.api.open_session_to_invite')}"
-    assert screen.callback_data() == ["staff_bottle_my_accountability", "staff_back_to_main"], (
+    assert screen.callback_data() == ["staff_bottle_session_load", "staff_back_to_main"], (
         f"the refusal does not offer the way to open a session: {screen.callback_data()}"
     )
 
@@ -3394,7 +3191,7 @@ async def test_a_driver_with_no_session_finds_join_on_the_accountability_screen_
     confirm = driver.telegram.last_shown()
     assert _curated("staff.bottles.join_session_confirm_title") in confirm.text
     # The owner's truck in the backend's numbers: what joining would let this driver deliver from.
-    for expected in truck_lines(full=7, empties=2, free_full=3):
+    for expected in truck_lines(("19 litrlik suv", 7, 3), empties=2):
         assert expected in confirm.text.splitlines(), f"{expected!r} missing from {confirm.text!r}"
     assert "Ali &lt;&amp;&gt; Co" in confirm.text and "Ali <&> Co" not in confirm.text
     assert "bottles_join_request_12" in confirm.callback_data()
@@ -3425,17 +3222,17 @@ async def test_the_joinable_list_shows_each_truck_in_backend_numbers(driver):
         f"<b>{_curated('staff.bottles.choose_session_to_join')}</b>",
         "",
         owner_line("Ali &lt;&amp;&gt; Co"),
-        *truck_lines(full=7, empties=2, free_full=3),
+        *truck_lines(("19 litrlik suv", 7, 3), empties=2),
         "",
         owner_line("Bek Toshev"),
-        *truck_lines(full=11, empties=30, free_full=5),
+        *truck_lines(("19 litrlik suv", 11, 5), ("10 Litr suv", 4, 3), empties=30),
     ]
     assert screen.button_labels() == ["📦 Ali <&> Co", "📦 Bek Toshev", _curated("staff.back")]
     assert screen.callback_data() == ["bottles_join_confirm_12", "bottles_join_confirm_14", "staff_back_to_main"]
 
 
 async def test_an_owner_does_not_see_join_on_their_own_session(driver):
-    driver.backend.route("GET", SESSION_CURRENT, lambda _call: open_session())
+    driver.backend.route("GET", HUB, lambda _call: trip_fixture("driver_hub_owner")["response"])
     driver_updates, labels = await sign_in(driver)
     await open_cash_hub(driver, driver_updates, labels)
 

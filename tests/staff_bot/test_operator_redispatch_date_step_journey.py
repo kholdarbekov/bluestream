@@ -229,7 +229,8 @@ async def test_a_day_picked_from_the_grid_posts_exactly_that_day(operator):
 
 async def test_tomorrow_is_left_out_when_the_backend_allows_one_day(operator):
     """A grocery contract ending on the published min cuts the bounds to that one day
-    (spec §3.5), so neither Tomorrow nor a second grid day may be offered."""
+    (spec §3.5), so neither Tomorrow nor a second grid day may be offered, and 🗓 Pick a
+    day, whose grid would add no day, is not drawn (button audit B-39)."""
     ops, _labels = await sign_in(operator)
     operator.backend.route(
         "GET", FAILED_ONE, lambda _call: {"delivery": _row(reschedule_max_date=PUBLISHED_MIN)}
@@ -239,10 +240,10 @@ async def test_tomorrow_is_left_out_when_the_backend_allows_one_day(operator):
 
     assert _keyboards(operator)[-1].callback_data() == [
         f"staff_redispatch_on_{DELIVERY_ID}_20310314",
-        f"staff_redispatch_pick_{DELIVERY_ID}_0",
         f"staff_redispatch_back_{DELIVERY_ID}_0",
     ]
 
+    # A 🗓 from an older date step still draws the one-day grid.
     await operator.send(ops.tap(f"staff_redispatch_pick_{DELIVERY_ID}_0"))
 
     assert _keyboards(operator)[-1].callback_data() == [

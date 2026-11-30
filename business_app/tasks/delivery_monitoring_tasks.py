@@ -144,12 +144,13 @@ def reenqueue_stale_pool_deliveries() -> Dict[str, Any]:
 
 @shared_task(time_limit=120, soft_time_limit=90)
 def reoffer_pool_deliveries_task() -> int:
-    """Offer every pool delivery to auto-assign again, now: a driver just gained full bottles.
+    """Offer every pool delivery to auto-assign again, now: a driver just gained water on a trip.
 
     Auto-assign refuses an order no on-shift driver can carry and does not retry it, so the order waits in the pool
-    until the capacity changes: a session opened, a co-driver joined, a transfer's full bottles credited. Those writes
-    publish this task after they commit. It is the stale sweep's selection without its age floor; each delivery goes to
-    `auto_assign_delivery_task` once, and the lock-and-recheck there decides. Returns how many it queued.
+    until the capacity changes: a trip opened, a co-driver joined, a transfer's full water (any trip product) credited
+    or handed back. Those writes publish this task after they commit. It is the stale sweep's selection without its
+    age floor; each delivery goes to `auto_assign_delivery_task` once, and the lock-and-recheck there decides.
+    Returns how many it queued.
     """
     from business_app.tasks.delivery_tasks import auto_assign_delivery_task
 

@@ -490,8 +490,9 @@ class UpdateFactory:
             "message": self._message_envelope(text=text),
         })
 
-    def edited_text(self, text: str) -> Update:
-        """A message the customer went back and EDITED.
+    def edited_text(self, text: str, message_id: int = None) -> Update:
+        """A message the customer went back and EDITED: the one `message_id` names (a message sent earlier through
+        this factory), or a message of its own when not given.
 
         Worth having because `filters.TEXT` MATCHES one of these: PTB's
         `MessageFilter.check_update` tests `update.effective_message`, which
@@ -503,7 +504,7 @@ class UpdateFactory:
         return self._build({
             "update_id": self._next_update_id(),
             "edited_message": self._message_envelope(
-                text=text, edit_date=1_700_000_100,
+                text=text, edit_date=1_700_000_100, **({"message_id": message_id} if message_id else {}),
             ),
         })
 

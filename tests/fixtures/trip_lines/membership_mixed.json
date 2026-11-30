@@ -1,0 +1,83 @@
+{
+ "case": "membership_mixed",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/bottles/session/membership"
+ },
+ "response": {
+  "bottles_loaded": 40,
+  "current_inventory": 44,
+  "empties_on_board": 4,
+  "free_full_bottles": 40,
+  "full_bottles_on_board": 40,
+  "joined_at": "<wall-clock>",
+  "lines": [
+   {
+    "asked_at_close": true,
+    "delivered": 0,
+    "discrepancy": null,
+    "empties": {
+     "collected": 4,
+     "on_board": 4,
+     "transferable": 4,
+     "transferred_in": 0,
+     "transferred_out": 0
+    },
+    "free": 40,
+    "loaded": 40,
+    "on_board": 40,
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "returnable": true,
+    "returned": null,
+    "transferable": 40,
+    "transferred_in": 0,
+    "transferred_out": 0
+   },
+   {
+    "asked_at_close": true,
+    "delivered": 0,
+    "discrepancy": null,
+    "empties": null,
+    "free": 12,
+    "loaded": 12,
+    "on_board": 12,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returnable": false,
+    "returned": null,
+    "transferable": 12,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "membership_id": 3,
+  "owner_name": "Ahmad",
+  "owner_phone": "+998900000002",
+  "owner_user_id": 2,
+  "session_id": 1,
+  "session_ref": "TRP-0412-0000",
+  "started_at": "<wall-clock>",
+  "status": "active",
+  "transferable_any": true,
+  "transferable_empties": 4,
+  "transferable_full": 40,
+  "units": [
+   {
+    "delivered": 0,
+    "discrepancy": null,
+    "free": 12,
+    "loaded": 12,
+    "on_board": 12,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returned": null,
+    "transferable": 12,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ]
+ },
+ "status": 200
+}

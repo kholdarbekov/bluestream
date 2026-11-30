@@ -1,0 +1,28 @@
+{
+ "case": "capacity_refusal_nineteen",
+ "request": {
+  "body": null,
+  "method": "POST",
+  "path": "/api/v1/staff/delivery/accept/1"
+ },
+ "response": {
+  "details": {
+   "available": 2,
+   "product_id": 2,
+   "product_name": "19 litrlik suv",
+   "required": 3,
+   "shortfall": 1,
+   "validation_errors": []
+  },
+  "error": "VALIDATION_ERROR",
+  "error_code": "BOTTLE_SESSION_CAPACITY_EXCEEDED",
+  "message": "Session 1 only has 2 19 litrlik suv bottle(s) available; cannot deliver 3.",
+  "method": "POST",
+  "path": "/api/v1/staff/delivery/accept/1",
+  "request_id": "<request-id>",
+  "status_code": 400,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 400
+}

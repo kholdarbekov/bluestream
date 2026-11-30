@@ -36,13 +36,16 @@ from shared.enums import (
 )
 from staff_bot.handlers.base import BaseHandler
 from tests.integration.test_admin_order_edit import _attach_returnable_address, _seed_paid_cash_delivered_order
-from tests.integration.test_bottle_transfer_split_api import _bot_body, seeded_copy  # noqa: F401 -- a fixture
+from tests.integration.test_bottle_transfer_split_api import seeded_copy  # noqa: F401 -- a fixture
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
-from tests.integration.test_transfer_auto_close_and_alerts import TASHKENT, _dispute_alert, _posted_alert
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
+    TASHKENT,
     big,
     bind,
+    bot_body,
+    dispute_alert,
     owner,
+    posted_alert,
     pushes,
     receiver,
     sender,
@@ -169,15 +172,37 @@ def test_a_send_writes_a_zero_line_for_each_counted_product_not_sent(
         {"product_id": small.id, "product_name": "10 Litr suv", "declared": 0, "confirmed": None, "resolved": None}
     ]
     assert data["lines"] == [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": None, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": None, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 4, "confirmed": None, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 4,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 0,
             "confirmed": None,
             "resolved": None,
+            "asked": False,
+            "empties": None,
         },
     ]
     assert _line_of(db, s.id, small.id).transferred_out == 0
@@ -192,15 +217,37 @@ def test_send_all_includes_every_line(client, db, sender, receiver, small, enque
     assert sent.status_code == 201, sent.get_data(as_text=True)
     data = sent.get_json()["data"]
     assert data["lines"] == [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 5, "confirmed": None, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 2, "confirmed": None, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 5,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 2, "confirmed": None, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 2,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 6,
             "confirmed": None,
             "resolved": None,
+            "asked": True,
+            "empties": None,
         },
     ]
     assert _line_of(db, s.id, small.id).transferred_out == 6
@@ -294,15 +341,37 @@ def test_the_pending_list_and_the_push_carry_every_line(client, db, sender, rece
     assert pending.status_code == 200, pending.get_data(as_text=True)
     [row] = pending.get_json()["data"]
     every_line = [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": None, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": None, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 4, "confirmed": None, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 4,
+            "confirmed": None,
+            "resolved": None,
+            "asked": True,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 6,
             "confirmed": None,
             "resolved": None,
+            "asked": True,
+            "empties": None,
         },
     ]
     assert (row["id"], row["lines"]) == (transfer_id, every_line)
@@ -312,6 +381,7 @@ def test_the_pending_list_and_the_push_carry_every_line(client, db, sender, rece
             "transfer_received",
             {
                 "id": transfer_id,
+                "transfer_ref": row["transfer_ref"],
                 "declared_quantity": 10,
                 "declared_empty_quantity": 4,
                 "sender_name": "Aziz",
@@ -366,15 +436,37 @@ def test_one_tap_confirm_credits_every_line(client, db, sender, receiver, small,
     assert counted.status_code == 200, counted.get_data(as_text=True)
     data = counted.get_json()["data"]
     every_line = [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": 10, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": 4, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": 10,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 4, "confirmed": 4, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 4,
+            "confirmed": 4,
+            "resolved": None,
+            "asked": True,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 6,
             "confirmed": 6,
             "resolved": None,
+            "asked": True,
+            "empties": None,
         },
     ]
     assert (data["status"], data["receiver_session_id"], data["admins_alerted"], data["lines"]) == (
@@ -492,27 +584,49 @@ def test_a_surplus_on_a_zero_line_is_disputed(client, db, enqueued, slack, sende
     assert counted.status_code == 200, counted.get_data(as_text=True)
     data = counted.get_json()["data"]
     every_line = [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": 10, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": 4, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": 10,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 4, "confirmed": 4, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 4,
+            "confirmed": 4,
+            "resolved": None,
+            "asked": True,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 0,
             "confirmed": 1,
             "resolved": None,
+            "asked": True,
+            "empties": None,
         },
     ]
     assert (data["status"], data["admins_alerted"], data["lines"]) == ("disputed", True, every_line)
     transfer = db.session.get(DriverBottleTransfer, transfer_id)
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _dispute_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == dispute_alert(
         transfer.transfer_ref,
         sender="Aziz",
         receiver="Bobur",
-        declared="10 full + 4 empty + 0 × 10 Litr suv",
-        counted="10 full + 4 empty + 1 × 10 Litr suv",
-        difference="0 full, 0 empty, +1 × 10 Litr suv",
+        declared="10 × Water in returnable bottles + 4 empty + 0 × 10 Litr suv",
+        counted="10 × Water in returnable bottles + 4 empty + 1 × 10 Litr suv",
+        difference="Water in returnable bottles 0, 10 Litr suv +1",
         stamp=stamp,
     )
     # Bobur had nothing open: the hand-off opened his trip, which holds what he counted until an admin resolves it.
@@ -645,26 +759,34 @@ def test_a_ten_litre_only_trip_auto_closes_with_zero_on_every_line(
                     {
                         "kind": "full",
                         "product_id": None,
-                        "product_name": None,
+                        "product_name": "Water in returnable bottles",
+                        "returnable": True,
                         "declared": 0,
                         "confirmed": 0,
                         "resolved": None,
+                        "asked": False,
+                        "empties": {"declared": 0, "confirmed": 0, "resolved": None, "asked": False},
                     },
                     {
                         "kind": "empty",
                         "product_id": None,
                         "product_name": None,
+                        "returnable": True,
                         "declared": 0,
                         "confirmed": 0,
                         "resolved": None,
+                        "asked": False,
                     },
                     {
                         "kind": "product",
                         "product_id": small.id,
                         "product_name": "10 Litr suv",
+                        "returnable": False,
                         "declared": 6,
                         "confirmed": 6,
                         "resolved": None,
+                        "asked": True,
+                        "empties": None,
                     },
                 ],
             },
@@ -695,13 +817,35 @@ def test_a_transfer_sent_before_the_tick_and_counted_after_asks_no_ten_litre(
     data = counted.get_json()["data"]
     assert (data["status"], data["units"]) == ("confirmed", [])
     assert data["lines"] == [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": 10, "resolved": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 4, "confirmed": 4, "resolved": None},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": 10,
+            "resolved": None,
+            "asked": True,
+            "empties": {"declared": 4, "confirmed": 4, "resolved": None, "asked": True},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 4,
+            "confirmed": 4,
+            "resolved": None,
+            "asked": True,
+        },
     ]
-    # The trip the count opened reads the setting as it is now: a 10 L line at 0.
+    # The trip the count opened reads the setting as it is now: a 10 L row at 0, which no 10 L came onto, so it is
+    # not published and its Close does not ask it (dev drive O2; `DriverBottleSessionUnit.carried`).
     [opened] = DriverBottleSession.query.filter_by(driver_user_id=receiver.id).all()
     assert (opened.bottles_transferred_in, opened.empties_transferred_in) == (10, 4)
     assert _lines_of(db, opened.id) == [(product.id, 0, 0)]
+    current = client.get(CURRENT, headers=staff_headers(receiver)).get_json()["data"]
+    assert [line["product_id"] for line in current["lines"]] == [None]
 
 
 # --------------------------------------------------------------------------- #
@@ -800,15 +944,37 @@ def test_after_a_resolve_every_line_of_the_drawer_publishes_the_resolved_figure_
     session = drawer.get_json()["data"]
     [transfer] = session["transfers_in"]
     assert transfer["lines"] == [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 10, "confirmed": 10, "resolved": 10},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 0, "confirmed": 0, "resolved": 0},
+        {
+            "kind": "full",
+            "product_id": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
+            "declared": 10,
+            "confirmed": 10,
+            "resolved": 10,
+            "asked": True,
+            "empties": {"declared": 0, "confirmed": 0, "resolved": 0, "asked": False},
+        },
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 0,
+            "confirmed": 0,
+            "resolved": 0,
+            "asked": False,
+        },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": 6,
             "confirmed": 4,
             "resolved": 6,
+            "asked": True,
+            "empties": None,
         },
     ]
     assert [(line["product_id"], line["transferred_in"]) for line in session["units"]] == [(small.id, 6)]
@@ -938,7 +1104,7 @@ def test_the_staff_bots_own_unit_send_body_is_what_the_endpoint_takes(
     """The body comes from the bot's client itself, so a field renamed on either side fails here."""
     trip(db, sender, units={small.id: 6})
 
-    endpoint, body = _bot_body(
+    endpoint, body = bot_body(
         monkeypatch, "initiate_bottle_transfer", receiver.id,
         full_quantity=0, empty_quantity=0, units=[{"product_id": small.id, "quantity": 2}],
     )
@@ -959,7 +1125,7 @@ def test_the_staff_bots_own_count_body_with_a_ten_litre_line_is_what_the_endpoin
     landing = trip(db, receiver, bottles=4, units={small.id: 2})
     transfer_id = _sent(client, sender, receiver, full=10, empty=4, units={small.id: 6})
 
-    endpoint, body = _bot_body(
+    endpoint, body = bot_body(
         monkeypatch, "confirm_bottle_transfer", transfer_id,
         confirmed_full=10, confirmed_empty=4, units=[{"product_id": small.id, "quantity": 6}],
     )

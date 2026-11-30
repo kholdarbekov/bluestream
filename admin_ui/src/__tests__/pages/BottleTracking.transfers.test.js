@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -56,6 +59,42 @@ const transfer = (overrides = {}) => ({
   declared_total: 13,
   confirmed_total: 9,
   sent_at: '2026-11-09T08:00:00',
+  lines: [
+    { kind: 'full', product_id: 2, product_name: '19 litrlik suv', returnable: true, asked: true, declared: 9, confirmed: 6, resolved: null, empties: { asked: true, declared: 4, confirmed: 3, resolved: null } },
+  ],
+  ...overrides,
+});
+
+// The recorded backend answers (written by the Task 13 fixture test), not hand-built payloads.
+// Resolved from this file, so the suite reads the same fixtures whatever directory vitest is started from.
+const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../tests/fixtures/trip_lines');
+// eslint-disable-next-line security/detect-non-literal-fs-filename
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8')).response;
+
+// Keys mirror serialize_bottle_session `lines` / `empties` (business_app/serializers/bottle_serializers.py).
+const emptiesBlock = (overrides = {}) => ({
+  collected: 0,
+  transferred_in: 4,
+  transferred_out: 3,
+  on_board: 5,
+  transferable: 5,
+  ...overrides,
+});
+
+const nineteenLine = (overrides = {}) => ({
+  product_id: 2,
+  product_name: '19 litrlik suv',
+  returnable: true,
+  loaded: 20,
+  delivered: 0,
+  transferred_in: 2,
+  transferred_out: 1,
+  on_board: 17,
+  transferable: 17,
+  free: 13,
+  returned: null,
+  discrepancy: null,
+  empties: emptiesBlock(),
   ...overrides,
 });
 
@@ -77,6 +116,8 @@ const session = (overrides = {}) => ({
   full_bottles_on_board: 17,
   empties_on_board: 5,
   free_full_bottles: 13,
+  has_discrepancy: false,
+  lines: [nineteenLine()],
   ...overrides,
 });
 
@@ -107,53 +148,306 @@ beforeEach(() => {
   adminService.getBottleSessions.mockResolvedValue({ data: { items: [], total: 0 } });
 });
 
-describe('Bottle Transfers tab', () => {
-  it('renders sender, receiver and the declared / confirmed Full and Empty straight from the payload', async () => {
+describe('Transfers tab', () => {
+  it('renders sender, receiver and one product line per asked line, the empties under their product', async () => {
     mockTransfers({ items: [transfer()] });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
 
     const row = (await screen.findByText('Sender Sam')).closest('tr');
     expect(within(row).getByText('Receiver Rita')).toBeInTheDocument();
     const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
     const cell = (title) => row.querySelectorAll('td')[headers.indexOf(title)].textContent;
-    expect(cell('Declared Full')).toBe('9');
-    expect(cell('Declared Empty')).toBe('4');
-    expect(cell('Confirmed Full')).toBe('6');
-    expect(cell('Confirmed Empty')).toBe('3');
+    expect(headers).not.toContain('Declared Full');
+    expect(headers).not.toContain('Confirmed Full');
+    expect(headers).not.toContain('Declared Empty');
+    expect(headers).not.toContain('Confirmed Empty');
+    expect([...row.querySelectorAll('td')[headers.indexOf('Products')].children].map((d) => d.textContent)).toEqual([
+      '19 litrlik suv (full): declared 9, counted 6, resolved —',
+      '19 litrlik suv (empties): declared 4, counted 3, resolved —',
+    ]);
+  });
+
+  it('lists the empties under their product in the Products cell', async () => {
+    mockTransfers({ disputedTotal: 1, items: fixture('admin_transfer_disputed').items });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+
+    const row = (await screen.findByText('Aziz')).closest('tr');
+    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
+    const products = row.querySelectorAll('td')[headers.indexOf('Products')];
+    expect([...products.children].map((d) => d.textContent)).toEqual([
+      '19 litrlik suv (full): declared 5, counted 4, resolved —',
+      '19 litrlik suv (empties): declared 3, counted 3, resolved —',
+      '10 Litr suv: declared 2, counted 2, resolved —',
+    ]);
+  });
+
+  it('lists only the empties row for an empties-only transfer', async () => {
+    mockTransfers({ items: fixture('transfer_pending_empties_only') });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+
+    const row = (await screen.findByText('Aziz')).closest('tr');
+    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
+    const products = row.querySelectorAll('td')[headers.indexOf('Products')];
+    expect([...products.children].map((d) => d.textContent)).toEqual([
+      '19 litrlik suv (empties): declared 5, counted —, resolved —',
+    ]);
+  });
+
+  // The backend publishes `asked` on every line (`transfer_line_asked`); the tab reads it and judges no line by its
+  // numbers, so a line that does not say it is asked is not listed, whatever it carries.
+  it('lists exactly the lines the backend marks asked, deciding nothing from the numbers', async () => {
+    mockTransfers({
+      items: [transfer({
+        lines: [
+          { kind: 'full', product_id: 2, product_name: '19 litrlik suv', returnable: true, asked: true, declared: 9, confirmed: 6, resolved: null, empties: { asked: false, declared: 4, confirmed: 3, resolved: null } },
+          { kind: 'product', product_id: 3, product_name: '10 Litr suv', returnable: false, declared: 2, confirmed: 2, resolved: null },
+        ],
+      })],
+    });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+
+    const row = (await screen.findByText('Sender Sam')).closest('tr');
+    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
+    const products = row.querySelectorAll('td')[headers.indexOf('Products')];
+    expect([...products.children].map((d) => d.textContent)).toEqual([
+      '19 litrlik suv (full): declared 9, counted 6, resolved —',
+    ]);
   });
 
   it('shows an em dash for a transfer that has not been counted yet', async () => {
     mockTransfers({
-      items: [transfer({ status: 'pending', confirmed_quantity: null, confirmed_full: null, confirmed_empty: null, confirmed_total: null })],
+      items: [transfer({ status: 'pending',
+        confirmed_quantity: null,
+        confirmed_full: null,
+        confirmed_empty: null,
+        confirmed_total: null,
+        lines: [
+          { kind: 'full', product_id: 2, product_name: '19 litrlik suv', returnable: true, asked: true, declared: 9, confirmed: null, resolved: null, empties: { asked: true, declared: 4, confirmed: null, resolved: null } },
+        ],
+      })],
     });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
 
     const row = (await screen.findByText('Sender Sam')).closest('tr');
     const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
-    expect(row.querySelectorAll('td')[headers.indexOf('Confirmed Full')].textContent).toBe('—');
-    expect(row.querySelectorAll('td')[headers.indexOf('Confirmed Empty')].textContent).toBe('—');
+    expect([...row.querySelectorAll('td')[headers.indexOf('Products')].children].map((d) => d.textContent)).toEqual([
+      '19 litrlik suv (full): declared 9, counted —, resolved —',
+      '19 litrlik suv (empties): declared 4, counted —, resolved —',
+    ]);
   });
 
-  it('resolves a dispute with exactly {resolvedFull, resolvedEmpty, resolutionNotes}', async () => {
+  it('resolves a dispute with exactly {resolvedLines, resolvedEmpty, resolutionNotes}', async () => {
     mockTransfers({ disputedTotal: 1, items: [transfer({ status: 'disputed' })] });
     adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     await screen.findByText('Sender Sam');
     await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
 
     const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
-    expect(within(modal).getByText(/Sender declared 9 full and 4 empty, receiver confirmed 6 full and 3 empty\./)).toBeInTheDocument();
+    expect(within(modal).getByText('19 litrlik suv (full): declared 9, counted 6')).toBeInTheDocument();
+    expect(within(modal).getByText('19 litrlik suv (empties): declared 4, counted 3')).toBeInTheDocument();
     const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
       .find((el) => el.querySelector('label')?.textContent?.includes(label));
-    await user.type(within(field('Resolved Full')).getByRole('spinbutton'), '5');
-    await user.type(within(field('Resolved Empty')).getByRole('spinbutton'), '2');
+    expect(field('Resolved Full')).toBeUndefined();
+    await user.type(within(field('Resolved 19 litrlik suv (full)')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '2');
     await user.type(within(field('Resolution Notes')).getByRole('textbox'), 'counted twice');
+    await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
+
+    await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
+    expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(7, {
+      resolvedLines: [{ productId: 2, quantity: 5 }],
+      resolvedEmpty: 2,
+      resolutionNotes: 'counted twice',
+    }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
+  });
+
+  it('resolves with the nested empties', async () => {
+    mockTransfers({ disputedTotal: 1, items: fixture('admin_transfer_disputed').items });
+    adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findByText('Resolve');
+    await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
+      .find((el) => el.querySelector('label')?.textContent?.includes(label));
+    expect(within(modal).getByText('19 litrlik suv (full): declared 5, counted 4')).toBeInTheDocument();
+    expect(within(modal).getByText('19 litrlik suv (empties): declared 3, counted 3')).toBeInTheDocument();
+    await user.type(within(field('Resolved 19 litrlik suv (full)')).getByRole('spinbutton'), '4');
+    await user.type(within(field('Resolved 10 Litr suv')).getByRole('spinbutton'), '2');
+    await user.type(within(field('Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '3');
+    await user.type(within(field('Resolution Notes')).getByRole('textbox'), 'recount');
+    await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
+
+    await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
+    expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(1, {
+      resolvedLines: [{ productId: 2, quantity: 4 }, { productId: 3, quantity: 2 }],
+      resolvedEmpty: 3,
+      resolutionNotes: 'recount',
+    }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
+  });
+
+  it('offers only the empties box for an empties-only transfer', async () => {
+    mockTransfers({ items: fixture('transfer_pending_empties_only').map((i) => ({ ...i, status: 'disputed' })) });
+    adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findByText('Resolve');
+    await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    const labels = [...modal.querySelectorAll('.ant-form-item label')].map((l) => l.textContent);
+    expect(labels).toEqual(['Resolved 19 litrlik suv (empties)', 'Resolution Notes (required)']);
+    const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
+      .find((el) => el.querySelector('label')?.textContent?.includes(label));
+    await user.type(within(field('Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolution Notes')).getByRole('textbox'), 'ok');
+    await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
+
+    await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
+    expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(1, {
+      resolvedLines: [],
+      resolvedEmpty: 5,
+      resolutionNotes: 'ok',
+    }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
+  });
+
+  it('offers resolve inputs for the asked lines only', async () => {
+    mockTransfers({ disputedTotal: 1, items: fixture('admin_transfer_disputed_ten_litre_only').items });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findByText('Aziz');
+    await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    const labels = [...modal.querySelectorAll('.ant-form-item label')].map((l) => l.textContent);
+    expect(labels).toEqual(['Resolved 10 Litr suv', 'Resolution Notes (required)']);
+    expect(within(modal).getByText('10 Litr suv: declared 6, counted 5')).toBeInTheDocument();
+    expect(within(modal).queryByText(/19 litrlik suv/)).toBeNull();
+    expect(within(modal).queryByText(/Empties/)).toBeNull();
+  });
+
+  it('resolves with resolvedLines and resolvedEmpty 0 when the empties are not asked', async () => {
+    mockTransfers({ disputedTotal: 1, items: fixture('admin_transfer_disputed_ten_litre_only').items });
+    adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findByText('Aziz');
+    await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
+      .find((el) => el.querySelector('label')?.textContent?.includes(label));
+    await user.type(within(field('Resolved 10 Litr suv')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolution Notes')).getByRole('textbox'), 'recount');
+    await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
+
+    await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
+    expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(1, {
+      resolvedLines: [{ productId: 3, quantity: 5 }],
+      resolvedEmpty: 0,
+      resolutionNotes: 'recount',
+    }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
+  });
+
+  // A transfer read after the office turned the only returnable product off (recorded:
+  // admin_transfer_disputed_no_returnable_product): the full line has no product id and the backend's generic name.
+  // Resolve keeps the old body, and names the full bottles and the empties by that line, like every other transfer.
+  it('sends the old body for a transfer whose full line has no single returnable product, naming its lines', async () => {
+    mockTransfers({ disputedTotal: 1, items: fixture('admin_transfer_disputed_no_returnable_product').items });
+    adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findByText('Resolve');
+
+    const row = within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve').closest('tr');
+    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
+    expect([...row.querySelectorAll('td')[headers.indexOf('Products')].children].map((d) => d.textContent)).toEqual([
+      'Water in returnable bottles (full): declared 5, counted 4, resolved —',
+      'Water in returnable bottles (empties): declared 3, counted 3, resolved —',
+      '10 Litr suv: declared 2, counted 2, resolved —',
+    ]);
+    await user.click(within(row).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    expect(within(modal).getByText('Water in returnable bottles (full): declared 5, counted 4')).toBeInTheDocument();
+    expect(within(modal).getByText('Water in returnable bottles (empties): declared 3, counted 3')).toBeInTheDocument();
+    expect(within(modal).getByText('10 Litr suv: declared 2, counted 2')).toBeInTheDocument();
+    expect(within(modal).queryByText(/full and .* empty/)).toBeNull();
+    const labels = [...modal.querySelectorAll('.ant-form-item label')].map((l) => l.textContent);
+    expect(labels).toEqual([
+      'Resolved Water in returnable bottles (full)',
+      'Resolved Water in returnable bottles (empties)',
+      'Resolved 10 Litr suv',
+      'Resolution Notes (required)',
+    ]);
+    const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
+      .find((el) => el.querySelector('label')?.textContent === label);
+    await user.type(within(field('Resolved Water in returnable bottles (full)')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolved Water in returnable bottles (empties)')).getByRole('spinbutton'), '2');
+    await user.type(within(field('Resolved 10 Litr suv')).getByRole('spinbutton'), '2');
+    await user.type(within(field('Resolution Notes (required)')).getByRole('textbox'), 'counted twice');
+    await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
+
+    await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
+    expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(1, {
+      resolvedFull: 5,
+      resolvedEmpty: 2,
+      resolvedUnits: [{ productId: 3, quantity: 2 }],
+      resolutionNotes: 'counted twice',
+    }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
+  });
+
+  // A full line that carries no name at all (a payload from before the line was named) reads Full bottles; its
+  // empties row reads Empties beside it, never "#null".
+  it('names the empties of a nameless full line beside its Full bottles, never by a missing id', async () => {
+    mockTransfers({
+      items: [transfer({
+        status: 'disputed',
+        lines: [
+          { kind: 'full', product_id: null, product_name: null, returnable: true, asked: true, declared: 9, confirmed: 6, resolved: null, empties: { asked: true, declared: 4, confirmed: 3, resolved: null } },
+        ],
+      })],
+    });
+    adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    const row = (await screen.findByText('Sender Sam')).closest('tr');
+    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
+    expect([...row.querySelectorAll('td')[headers.indexOf('Products')].children].map((d) => d.textContent)).toEqual([
+      'Full bottles: declared 9, counted 6, resolved —',
+      'Empties: declared 4, counted 3, resolved —',
+    ]);
+    expect(within(row).queryByText(/#null/)).toBeNull();
+    await user.click(within(row).getByText('Resolve'));
+
+    const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
+    expect(within(modal).queryByText(/#null/)).toBeNull();
+    const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
+      .find((el) => el.querySelector('label')?.textContent === label);
+    await user.type(within(field('Resolved Full bottles')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolved Empties')).getByRole('spinbutton'), '2');
+    await user.type(within(field('Resolution Notes (required)')).getByRole('textbox'), 'counted twice');
     await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
 
     await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
@@ -166,7 +460,7 @@ describe('Bottle Transfers tab', () => {
   });
 });
 
-describe('Disputed-count badge on the Bottle Transfers tab', () => {
+describe('Disputed-count badge on the Transfers tab', () => {
   it('asks for exactly the disputed total, whichever tab is active', async () => {
     mockTransfers({ disputedTotal: 3 });
     render(<BottleTracking />, { wrapper: createWrapper() });
@@ -179,7 +473,7 @@ describe('Disputed-count badge on the Bottle Transfers tab', () => {
     mockTransfers({ disputedTotal: 3 });
     render(<BottleTracking />, { wrapper: createWrapper() });
     await waitFor(() => {
-      expect(within(tabLabel('Bottle Transfers')).getByTitle('3')).toBeInTheDocument();
+      expect(within(tabLabel('Transfers')).getByTitle('3')).toBeInTheDocument();
     });
   });
 
@@ -187,7 +481,7 @@ describe('Disputed-count badge on the Bottle Transfers tab', () => {
     mockTransfers({ disputedTotal: 0 });
     render(<BottleTracking />, { wrapper: createWrapper() });
     await waitFor(() => expect(adminService.getBottleTransfers).toHaveBeenCalled());
-    expect(tabLabel('Bottle Transfers').querySelector('.ant-badge')).toBeNull();
+    expect(tabLabel('Transfers').querySelector('.ant-badge')).toBeNull();
   });
 
   it('refreshes after a dispute is resolved', async () => {
@@ -204,75 +498,62 @@ describe('Disputed-count badge on the Bottle Transfers tab', () => {
     });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await waitFor(() => expect(within(tabLabel('Bottle Transfers')).getByTitle('1')).toBeInTheDocument());
+    await waitFor(() => expect(within(tabLabel('Transfers')).getByTitle('1')).toBeInTheDocument());
 
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     await screen.findByText('Sender Sam');
     await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
     const modal = [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
     const field = (label) => [...modal.querySelectorAll('.ant-form-item')]
       .find((el) => el.querySelector('label')?.textContent?.includes(label));
-    await user.type(within(field('Resolved Full')).getByRole('spinbutton'), '5');
-    await user.type(within(field('Resolved Empty')).getByRole('spinbutton'), '2');
+    await user.type(within(field('Resolved 19 litrlik suv (full)')).getByRole('spinbutton'), '5');
+    await user.type(within(field('Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '2');
     await user.type(within(field('Resolution Notes')).getByRole('textbox'), 'ok');
     await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
 
     await waitFor(() => {
-      expect(tabLabel('Bottle Transfers').querySelector('.ant-badge')).toBeNull();
+      expect(tabLabel('Transfers').querySelector('.ant-badge')).toBeNull();
     });
   });
 });
 
-describe('Driver session bottle numbers', () => {
+describe('Driver trip bottle numbers', () => {
   beforeEach(() => {
     mockTransfers();
     adminService.getBottleSessions.mockResolvedValue({ data: { items: [session()], total: 1 } });
     adminService.getBottleSession.mockResolvedValue({ data: session({ members: [] }) });
   });
 
-  it('shows full on board, empties on board and free full in the sessions table', async () => {
+  it('shows the same numbers and the split transfer counters in the drawer, per line and for the empties', async () => {
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Driver Sessions'));
-    const row = (await screen.findByText('Sender Sam')).closest('tr');
-    const headers = [...document.querySelectorAll('.ant-tabs-tabpane-active th')].map((th) => th.textContent);
-    const cell = (title) => row.querySelectorAll('td')[headers.indexOf(title)].textContent;
-    expect(cell('Full on Board')).toBe('17');
-    expect(cell('Empties on Board')).toBe('5');
-    expect(cell('Free Full')).toBe('13');
-  });
-
-  it('shows the same numbers and the split transfer counters in the drawer', async () => {
-    const user = userEvent.setup();
-    render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Driver Sessions'));
+    await user.click(tabLabel('Driver trips'));
     await screen.findByText('Sender Sam');
     await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Detail'));
     const drawer = await waitFor(() => {
       const d = document.querySelector('.ant-drawer-content');
       expect(d).not.toBeNull();
-      expect(within(d).getByText('Full on Board')).toBeInTheDocument();
+      expect(within(d).getByText('19 litrlik suv', { selector: '.ant-descriptions-title' })).toBeInTheDocument();
       return d;
     });
-    const value = (label) => within(drawer).getByText(label).closest('th').nextElementSibling.textContent;
-    expect(value('Full on Board')).toBe('17');
-    expect(value('Empties on Board')).toBe('5');
-    expect(value('Free Full')).toBe('13');
-    // bottles_transferred_out / _in count FULL bottles only since the split, so
-    // the label says so; empties have their own pair.
-    expect(value('Full Transferred Out')).toBe('1');
-    expect(value('Full Transferred In')).toBe('2');
-    expect(value('Empties Transferred Out')).toBe('3');
-    expect(value('Empties Transferred In')).toBe('4');
+    const value = (title, label) => within(within(drawer).getByText(title, { selector: '.ant-descriptions-title' })
+      .closest('.ant-descriptions')).getByText(label).closest('th').nextElementSibling.textContent;
+    expect(value('19 litrlik suv', 'On board')).toBe('17');
+    expect(value('19 litrlik suv', 'Free')).toBe('13');
+    // transferred_out / _in are per line; the empties sit inside the 19 L block, not in a block of their own
+    expect(value('19 litrlik suv', 'Sent')).toBe('1');
+    expect(value('19 litrlik suv', 'Received')).toBe('2');
+    expect(value('19 litrlik suv', 'Empties')).toBe('collected 0 · on board 5');
+    expect(within(drawer).queryByText('Empties', { selector: '.ant-descriptions-title' })).toBeNull();
     expect(within(drawer).queryByText('Transferred Out')).toBeNull();
     expect(within(drawer).queryByText('Transferred In')).toBeNull();
   });
 });
 
-// Keys mirror serialize_bottle_session `units` (_unit_lines in bottle_serializers.py).
 const tenLitreLine = (overrides = {}) => ({
   product_id: 3,
   product_name: '10 Litr suv',
+  returnable: false,
   loaded: 12,
   delivered: 4,
   transferred_in: 0,
@@ -290,49 +571,22 @@ const cellOf = (row, title) => row.querySelectorAll('td')[sessionHeaders().index
 
 const openSessionsTab = async (user) => {
   render(<BottleTracking />, { wrapper: createWrapper() });
-  await user.click(tabLabel('Driver Sessions'));
+  await user.click(tabLabel('Driver trips'));
 };
 
 const activeModal = () => [...document.querySelectorAll('.ant-modal-wrap')].filter((m) => m.style.display !== 'none').pop();
 const fieldOf = (modal, label) => [...modal.querySelectorAll('.ant-form-item')]
   .find((el) => el.querySelector('label')?.textContent?.includes(label));
 
-describe('Driver Sessions: one-way unit columns', () => {
+describe('Driver trips: the 10 L line', () => {
   beforeEach(() => {
     mockTransfers();
-  });
-
-  it('shows the 10 L columns and a dash for a trip without the line', async () => {
-    adminService.getBottleSessions.mockResolvedValue({
-      data: {
-        items: [
-          session({ id: 3, driver_name: 'Has Line', units: [tenLitreLine({ returned: 7, discrepancy: 1 })] }),
-          session({ id: 4, driver_name: 'No Line', units: [] }),
-        ],
-        total: 2,
-      },
-    });
-    const user = userEvent.setup();
-    await openSessionsTab(user);
-
-    const withLine = (await screen.findByText('Has Line')).closest('tr');
-    expect(cellOf(withLine, '10 Litr suv loaded')).toBe('12');
-    expect(cellOf(withLine, '10 Litr suv delivered')).toBe('4');
-    expect(cellOf(withLine, '10 Litr suv on board')).toBe('8');
-    expect(cellOf(withLine, '10 Litr suv returned')).toBe('7');
-    expect(cellOf(withLine, '10 Litr suv discrepancy')).toBe('1');
-    const withoutLine = screen.getByText('No Line').closest('tr');
-    expect(cellOf(withoutLine, '10 Litr suv loaded')).toBe('—');
-    expect(cellOf(withoutLine, '10 Litr suv delivered')).toBe('—');
-    expect(cellOf(withoutLine, '10 Litr suv on board')).toBe('—');
-    expect(cellOf(withoutLine, '10 Litr suv returned')).toBe('—');
-    expect(cellOf(withoutLine, '10 Litr suv discrepancy')).toBe('—');
   });
 
   it('marks a trip red for a 10 L-only discrepancy', async () => {
     adminService.getBottleSessions.mockResolvedValue({
       data: {
-        items: [session({ discrepancy: 0, has_discrepancy: true, units: [tenLitreLine({ returned: 6, discrepancy: 2 })] })],
+        items: [session({ discrepancy: 0, has_discrepancy: true, lines: [tenLitreLine({ returned: 6, discrepancy: 2 })] })],
         total: 1,
       },
     });
@@ -344,7 +598,7 @@ describe('Driver Sessions: one-way unit columns', () => {
 
   it('colours the row from has_discrepancy alone', async () => {
     adminService.getBottleSessions.mockResolvedValue({
-      data: { items: [session({ discrepancy: 3, has_discrepancy: false, units: [] })], total: 1 },
+      data: { items: [session({ discrepancy: 3, has_discrepancy: false, lines: [] })], total: 1 },
     });
     const user = userEvent.setup();
     await openSessionsTab(user);
@@ -352,54 +606,33 @@ describe('Driver Sessions: one-way unit columns', () => {
     expect(row).not.toHaveClass('ant-table-row-danger');
   });
 
-  it('sends the 10 L returned box with Force Close', async () => {
-    adminService.getBottleSessions.mockResolvedValue({
-      data: { items: [session({ units: [tenLitreLine()] })], total: 1 },
-    });
-    adminService.forceCloseBottleSession.mockResolvedValue({ success: true });
-    const user = userEvent.setup();
-    await openSessionsTab(user);
-    await screen.findByText('Sender Sam');
-    await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Force Close'));
-
-    const modal = activeModal();
-    await user.clear(within(fieldOf(modal, 'Bottles returned to warehouse')).getByRole('spinbutton'));
-    await user.type(within(fieldOf(modal, 'Bottles returned to warehouse')).getByRole('spinbutton'), '2');
-    await user.type(within(fieldOf(modal, '10 Litr suv returned (if known)')).getByRole('spinbutton'), '5');
-    await user.type(within(fieldOf(modal, 'Reason')).getByRole('textbox'), 'driver left');
-    await user.click(within(modal).getByText('Force Close', { selector: '.ant-modal-footer span' }).closest('button'));
-
-    await waitFor(() => expect(adminService.forceCloseBottleSession).toHaveBeenCalledTimes(1));
-    expect(adminService.forceCloseBottleSession).toHaveBeenCalledWith(3, {
-      reason: 'driver left',
-      bottles_returned_to_warehouse: 2,
-      units_returned: [{ product_id: 3, quantity: 5 }],
-    });
-  });
-
   it('shows each line with sent and received, and marks a rejected transfer, in the drawer', async () => {
-    adminService.getBottleSessions.mockResolvedValue({ data: { items: [session({ units: [tenLitreLine()] })], total: 1 } });
+    adminService.getBottleSessions.mockResolvedValue({ data: { items: [session({ lines: [nineteenLine(), tenLitreLine()] })], total: 1 } });
     const lines = (confirmed) => [
-      { kind: 'full', product_id: null, product_name: null, declared: 9, confirmed, resolved: null },
       {
-        kind: 'empty', product_id: null, product_name: null, declared: 4, confirmed: confirmed === null ? null : 3, resolved: null,
+        kind: 'full', product_id: 2, product_name: '19 litrlik suv', asked: true, declared: 9, confirmed, resolved: null,
+        empties: { asked: true, declared: 4, confirmed: confirmed === null ? null : 3, resolved: null },
       },
-      { kind: 'product', product_id: 3, product_name: '10 Litr suv', declared: 6, confirmed, resolved: null },
+      { kind: 'product', product_id: 3, product_name: '10 Litr suv', asked: true, declared: 6, confirmed, resolved: null },
     ];
     // What the backend publishes for this trip: its only transfer was rejected, so what it carried went back to it
     // (spec §6.11) and counts in no transfer total. 18.9 L: 20 loaded, nothing delivered or collected. 10 L:
     // on board = loaded 12 - delivered 4.
     adminService.getBottleSession.mockResolvedValue({
       data: session({
-        bottles_transferred_out: 0,
-        bottles_transferred_in: 0,
-        empties_transferred_out: 0,
-        empties_transferred_in: 0,
-        current_inventory: 20,
-        full_bottles_on_board: 20,
-        empties_on_board: 0,
-        free_full_bottles: 20,
-        units: [tenLitreLine({ transferred_out: 0, transferred_in: 0, on_board: 8, transferable: 8, free: 8 })],
+        lines: [
+          nineteenLine({
+            transferred_out: 0,
+            transferred_in: 0,
+            on_board: 20,
+            transferable: 20,
+            free: 20,
+            empties: emptiesBlock({
+              transferred_out: 0, transferred_in: 0, on_board: 0, transferable: 0,
+            }),
+          }),
+          tenLitreLine({ transferred_out: 0, transferred_in: 0, on_board: 8, transferable: 8, free: 8 }),
+        ],
         members: [],
         transfers_out: [transfer({ id: 8, status: 'rejected', rejected_at: '2026-11-09T09:30:00', lines: lines(null) })],
         transfers_in: [],
@@ -415,42 +648,46 @@ describe('Driver Sessions: one-way unit columns', () => {
       return d;
     });
     expect(within(drawer).getByText('Rejected')).toBeInTheDocument();
-    // The trip's own 10 L block: a rejected transfer counts in neither total, so Sent and Received stay 0.
+    // The trip's own 10 L block: a rejected transfer counts in neither total, so the line never moved between
+    // drivers and the block draws no Sent / Received (spec §16.4 mock-up).
     const unitBlock = within(drawer).getByText('10 Litr suv', { selector: '.ant-descriptions-title' })
       .closest('.ant-descriptions');
     const figure = (label) => within(unitBlock).getByText(label).closest('th').nextElementSibling.textContent;
-    expect(figure('10 Litr suv loaded')).toBe('12');
-    expect(figure('10 Litr suv delivered')).toBe('4');
-    expect(figure('10 Litr suv on board')).toBe('8');
-    expect(figure('Sent')).toBe('0');
-    expect(figure('Received')).toBe('0');
-    expect(figure('10 Litr suv returned')).toBe('—');
-    expect(figure('10 Litr suv discrepancy')).toBe('—');
-    const tripFigure = (label) => within(drawer).getByText(label).closest('th').nextElementSibling.textContent;
-    expect(tripFigure('Full on Board')).toBe('20');
-    expect(tripFigure('Full Transferred Out')).toBe('0');
-    expect(tripFigure('Empties Transferred Out')).toBe('0');
+    expect(figure('Loaded')).toBe('12');
+    expect(figure('Delivered')).toBe('4');
+    expect(figure('On board')).toBe('8');
+    expect(within(unitBlock).queryByText('Sent')).toBeNull();
+    expect(within(unitBlock).queryByText('Received')).toBeNull();
+    expect(figure('Returned')).toBe('—');
+    expect(figure('Diff')).toBe('—');
+    const nineteenBlock = within(drawer).getByText('19 litrlik suv', { selector: '.ant-descriptions-title' })
+      .closest('.ant-descriptions');
+    const nineteenFigure = (label) => within(nineteenBlock).getByText(label).closest('th').nextElementSibling.textContent;
+    expect(nineteenFigure('On board')).toBe('20');
+    expect(nineteenFigure('Sent')).toBe('0');
+    expect(nineteenFigure('Empties')).toBe('collected 0 · on board 0');
     // The transfer row still shows what the sender declared, and nothing counted.
     expect(within(drawer).getByText(/10 Litr suv: Sent 6 · Received —/)).toBeInTheDocument();
+    expect(within(drawer).getByText('19 litrlik suv (full): Sent 9 · Received —')).toBeInTheDocument();
+    expect(within(drawer).getByText('19 litrlik suv (empties): Sent 4 · Received —')).toBeInTheDocument();
   });
 
   it('shows what the office resolved as received on each line of a resolved transfer, as the trip does', async () => {
-    adminService.getBottleSessions.mockResolvedValue({ data: { items: [session({ units: [tenLitreLine()] })], total: 1 } });
+    adminService.getBottleSessions.mockResolvedValue({ data: { items: [session({ lines: [nineteenLine(), tenLitreLine()] })], total: 1 } });
     // What the backend publishes after Bobur counted 10 full + 4 x 10 L of 10 + 6 and the office resolved 10 / 6: the
     // full line's count was overwritten by the resolve, the 10 L line keeps his 4 beside the resolved 6, and his trip's
     // 10 L line was credited 6.
     adminService.getBottleSession.mockResolvedValue({
       data: session({
-        units: [tenLitreLine({ transferred_out: 0, transferred_in: 6, on_board: 14, transferable: 14, free: 14 })],
+        lines: [nineteenLine(), tenLitreLine({ transferred_out: 0, transferred_in: 6, on_board: 14, transferable: 14, free: 14 })],
         members: [],
         transfers_out: [],
         transfers_in: [transfer({
           id: 10,
           status: 'resolved',
           lines: [
-            { kind: 'full', product_id: null, product_name: null, declared: 10, confirmed: 10, resolved: 10 },
-            { kind: 'empty', product_id: null, product_name: null, declared: 0, confirmed: 0, resolved: 0 },
-            { kind: 'product', product_id: 3, product_name: '10 Litr suv', declared: 6, confirmed: 4, resolved: 6 },
+            { kind: 'full', product_id: 2, product_name: '19 litrlik suv', asked: true, declared: 10, confirmed: 10, resolved: 10, empties: { asked: false, declared: 0, confirmed: 0, resolved: 0 } },
+            { kind: 'product', product_id: 3, product_name: '10 Litr suv', asked: true, declared: 6, confirmed: 4, resolved: 6 },
           ],
         })],
       }),
@@ -473,7 +710,7 @@ describe('Driver Sessions: one-way unit columns', () => {
   });
 });
 
-describe('Bottle Transfers tab: unit lines, Rejected, Resolve', () => {
+describe('Transfers tab: unit lines, Rejected, Resolve', () => {
   it('filters and tags Rejected and offers no Resolve on it', async () => {
     const rejected = transfer({
       id: 9,
@@ -487,7 +724,7 @@ describe('Bottle Transfers tab: unit lines, Rejected, Resolve', () => {
     mockTransfers({ items: [rejected] });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     const row = (await screen.findByText('Sender Sam')).closest('tr');
     const tag = within(row).getByText('Rejected');
     expect(tag.closest('.ant-tag')).toHaveClass('ant-tag-orange');
@@ -506,12 +743,16 @@ describe('Bottle Transfers tab: unit lines, Rejected, Resolve', () => {
     mockTransfers({
       items: [transfer({
         status: 'resolved',
+        lines: [
+          { kind: 'full', product_id: 2, product_name: '19 litrlik suv', returnable: true, asked: true, declared: 9, confirmed: 6, resolved: null, empties: { asked: true, declared: 4, confirmed: 3, resolved: null } },
+          { kind: 'product', product_id: 3, product_name: '10 Litr suv', returnable: false, asked: true, declared: 6, confirmed: 5, resolved: 4 },
+        ],
         units: [{ product_id: 3, product_name: '10 Litr suv', declared: 6, confirmed: 5, resolved: 4 }],
       })],
     });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     const row = (await screen.findByText('Sender Sam')).closest('tr');
     expect(within(row).getByText('10 Litr suv: declared 6, counted 5, resolved 4')).toBeInTheDocument();
   });
@@ -521,28 +762,31 @@ describe('Bottle Transfers tab: unit lines, Rejected, Resolve', () => {
       disputedTotal: 1,
       items: [transfer({
         status: 'disputed',
+        lines: [
+          { kind: 'full', product_id: 2, product_name: '19 litrlik suv', returnable: true, asked: true, declared: 9, confirmed: 6, resolved: null, empties: { asked: true, declared: 4, confirmed: 3, resolved: null } },
+          { kind: 'product', product_id: 3, product_name: '10 Litr suv', returnable: false, asked: true, declared: 6, confirmed: 5, resolved: null },
+        ],
         units: [{ product_id: 3, product_name: '10 Litr suv', declared: 6, confirmed: 5, resolved: null }],
       })],
     });
     adminService.resolveBottleTransferDispute.mockResolvedValue({ success: true });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     await screen.findByText('Sender Sam');
     await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
 
     const modal = activeModal();
-    await user.type(within(fieldOf(modal, 'Resolved Full')).getByRole('spinbutton'), '5');
-    await user.type(within(fieldOf(modal, 'Resolved Empty')).getByRole('spinbutton'), '2');
-    await user.type(within(fieldOf(modal, 'Resolved 10 Litr suv')).getByRole('spinbutton'), '5');
+    await user.type(within(fieldOf(modal, 'Resolved 19 litrlik suv (full)')).getByRole('spinbutton'), '5');
+    await user.type(within(fieldOf(modal, 'Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '2');
+    await user.type(within(fieldOf(modal, 'Resolved 10 Litr suv')).getByRole('spinbutton'), '4');
     await user.type(within(fieldOf(modal, 'Resolution Notes')).getByRole('textbox'), 'counted twice');
     await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
 
     await waitFor(() => expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledTimes(1));
     expect(adminService.resolveBottleTransferDispute).toHaveBeenCalledWith(7, {
-      resolvedFull: 5,
+      resolvedLines: [{ productId: 2, quantity: 5 }, { productId: 3, quantity: 4 }],
       resolvedEmpty: 2,
-      resolvedUnits: [{ productId: 3, quantity: 5 }],
       resolutionNotes: 'counted twice',
     }, { handledErrorCodes: ['BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE'] });
   });
@@ -561,12 +805,12 @@ describe('Bottle Transfers tab: unit lines, Rejected, Resolve', () => {
     });
     const user = userEvent.setup();
     render(<BottleTracking />, { wrapper: createWrapper() });
-    await user.click(tabLabel('Bottle Transfers'));
+    await user.click(tabLabel('Transfers'));
     await screen.findByText('Sender Sam');
     await user.click(within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody')).getByText('Resolve'));
     const modal = activeModal();
-    await user.type(within(fieldOf(modal, 'Resolved Full')).getByRole('spinbutton'), '5');
-    await user.type(within(fieldOf(modal, 'Resolved Empty')).getByRole('spinbutton'), '2');
+    await user.type(within(fieldOf(modal, 'Resolved 19 litrlik suv (full)')).getByRole('spinbutton'), '5');
+    await user.type(within(fieldOf(modal, 'Resolved 19 litrlik suv (empties)')).getByRole('spinbutton'), '2');
     await user.type(within(fieldOf(modal, 'Resolution Notes')).getByRole('textbox'), 'x');
     await user.click(within(modal).getByText('Resolve', { selector: '.ant-modal-footer span' }).closest('button'));
 

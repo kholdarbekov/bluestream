@@ -429,7 +429,11 @@ def get_driver_assignments():
 @delivery_bp.route("/driver/start-delivery/<int:delivery_id>", methods=["POST"])
 @jwt_required()
 def start_delivery(delivery_id):
-    """Start a delivery (mark as picked up)"""
+    """Start a delivery (mark as picked up).
+
+    400 with a code: `{"error", "error_code", "details"}`; `details` is the refusal's own numbers, `{}` when it has
+    none (BOTTLE_SESSION_CAPACITY_EXCEEDED: `product_id`, `product_name`, `available`, `required`, `shortfall`).
+    """
     try:
         current_user_id = get_jwt_identity()
         user = User.query.get(current_user_id)
@@ -468,7 +472,7 @@ def start_delivery(delivery_id):
         if error_code:
             # A coded refusal (BOTTLE_SESSION_REQUIRED, BOTTLE_SESSION_CAPACITY_EXCEEDED) says what
             # to do next; the completion route below answers it the same way.
-            return jsonify({"error": str(ve), "error_code": error_code}), 400
+            return jsonify({"error": str(ve), "error_code": error_code, "details": ve.details or {}}), 400
         # `begin_delivery_in_transit` re-reads the delivery under a lock, so a start whose read
         # above came before a cancel (or any other move) committed is refused there.
         return jsonify({"error": get_translation("api.delivery.error.cannot_start_at_stage")}), 400
@@ -527,7 +531,10 @@ def mark_arrived(delivery_id):
 @jwt_required()
 @validate_json()
 def complete_delivery(delivery_id):
-    """Complete a delivery with optional photos and signature"""
+    """Complete a delivery with optional photos and signature.
+
+    A bottle-trip refusal answers 400 `{"error", "error_code", "details"}`, `details` as in the start route.
+    """
     try:
         current_user_id = get_jwt_identity()
         user = User.query.get(current_user_id)
@@ -556,7 +563,7 @@ def complete_delivery(delivery_id):
             BottleTrackingService().assert_driver_can_progress_delivery(delivery, to_status=DeliveryStatus.DELIVERED)
         except ValidationError as ve:
             return (
-                jsonify({"error": str(ve), "error_code": getattr(ve, "error_code", None)}),
+                jsonify({"error": str(ve), "error_code": getattr(ve, "error_code", None), "details": ve.details or {}}),
                 400,
             )
 

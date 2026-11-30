@@ -1,0 +1,18 @@
+{
+ "case": "sales_earnings_empty",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/sales/me/earnings"
+ },
+ "response": {
+  "as_of": "<wall-clock>",
+  "in_review": [],
+  "last_statement": null,
+  "open_months": [],
+  "penalties": [],
+  "pipeline": null,
+  "state": "not_started"
+ },
+ "status": 200
+}

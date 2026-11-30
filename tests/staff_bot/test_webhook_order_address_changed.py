@@ -30,6 +30,7 @@ from staff_bot.utils import route_card_state
 from staff_bot.utils.delivery_snapshot import find_active_row
 from staff_bot.webhook_server import StaffWebhookServer
 
+from tests.staff_bot.conftest import button_fixture
 from tests.staff_bot.ptb_harness import DEFAULT_DRIVER_TELEGRAM_ID, staff_backend_failure
 from tests.staff_bot.test_route_card_state import _FakeRedis as _CardRedis
 from tests.staff_bot.test_staff_delivery_journey_dispatcher import (  # noqa: F401  (autouse fixture)
@@ -381,6 +382,43 @@ async def test_an_open_stop_detail_is_redrawn_with_the_new_address(monkeypatch):
         assert redrawn.callback_data() == [c.replace(":901", ":902") for c in detail.callback_data()]
 
 
+BLOCKED = button_fixture("active_deliveries_blocked")["response"]  # the recorded blocked-stop answer
+
+
+def _blocked(row: dict) -> dict:
+    """``row`` blocked the way the recorded `active_deliveries_blocked` row is."""
+    return dict(row, progress_block_code=BLOCKED["items"][0]["progress_block_code"])
+
+
+@pytest.mark.parametrize(
+    "joinable, remedy",
+    [(BLOCKED["joinable"], ["bottles_start_session"]), (True, ["bottles_start_session", "bottles_join_session"])],
+    ids=["nothing-to-join", "joinable"],
+)
+async def test_a_blocked_stop_is_redrawn_with_the_remedy_its_payload_allows(monkeypatch, joinable, remedy):
+    """B-21 with B-18 on the redraw: the "Address changed" redraw draws the remedy from the
+    fresh body's `joinable`, the same as the tap that opened the stop. With nothing to join
+    (the recorded answer's `joinable: false`), 🤝 Join stays off the redrawn screen."""
+    async with _driver_hook(monkeypatch, card_state=True) as (harness, post, _server):
+        served = harness.desk._serve_active
+        harness.backend.route("GET", ACTIVE, lambda call: dict(served(call), joinable=joinable))
+        harness.desk.active = [_blocked(active_row(501, "BS-1001", delivery_address_id=901))]
+        _driver, detail = await open_the_stop(harness)
+        rest = ["staff_status_501_failed:{}", "staff_navigate_501", "staff_active_deliveries"]
+        assert detail.callback_data() == [*remedy, *(c.format(901) for c in rest)]
+
+        harness.desk.active = [_blocked(_moved_row())]
+        harness.telegram.reset()
+        assert (await post(NEW))[0] == 200
+
+        [redrawn] = harness.telegram.of("editMessageText")
+        assert redrawn.params["message_id"] == detail.params["message_id"]
+        assert NEW_ADDRESS in redrawn.text and OLD_ADDRESS not in redrawn.text
+        assert redrawn.callback_data() == [*remedy, *(c.format(902) for c in rest)]
+        why = detail.text.rsplit("\n\n", 1)[1]
+        assert why.startswith("⚠️ ") and redrawn.text.rsplit("\n\n", 1)[1] == why  # the same reason line
+
+
 async def test_an_open_navigate_screen_is_redrawn_with_the_new_coordinates(monkeypatch):
     async with _driver_hook(monkeypatch, card_state=True) as (harness, post, _server):
         driver, _detail = await open_the_stop(harness)
@@ -483,11 +521,7 @@ async def test_an_arrived_button_drawn_before_the_change_is_refused_after_the_sn
         assert _snapshot(harness)["delivery_address_id"] == 902
 
         harness.desk.status_outcomes[501] = ADDRESS_CHANGED
-        await harness.send(driver.tap(arrived))
-        confirm = harness.telegram.last_shown()
-        # The id stays in the flow, not on the confirm button.
-        assert confirm.callback_data() == ["staff_execute_status_501_arrived", "staff_view_active_501"]
-        await harness.send(driver.tap(confirm.callback_data()[0]))
+        await harness.send(driver.tap(arrived))  # Arrived posts on the tap (B-23), with the id it was drawn with
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 901})]
         _refused_as_moved(harness)
@@ -501,10 +535,9 @@ async def test_a_refusal_the_alert_never_preceded_re_reads_the_stop(monkeypatch)
         driver, detail = await open_the_stop(harness)
         harness.desk.active = [_moved_row("in_transit")]  # the admin's change; no alert arrives
         harness.desk.status_outcomes[501] = ADDRESS_CHANGED
-        await harness.send(driver.tap(_button(detail, "staff_status_501_arrived")))
         assert _snapshot(harness)["delivery_address_id"] == 901
 
-        await harness.send(driver.tap("staff_execute_status_501_arrived"))
+        await harness.send(driver.tap(_button(detail, "staff_status_501_arrived")))
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 901})]
         _refused_as_moved(harness)
@@ -527,10 +560,9 @@ async def test_a_screen_drawn_after_the_change_sends_the_new_address_and_is_acce
         assert arrived == "staff_status_501_arrived:902"
 
         await harness.send(driver.tap(arrived))
-        await harness.send(driver.tap("staff_execute_status_501_arrived"))
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 902})]
-        # The redraw after the confirm is drawn from the refreshed snapshot, so its next rung names 902 too.
+        # The screen after the tap is drawn from the refreshed snapshot, so its next rung names 902 too.
         assert "staff_status_501_delivered:902" in harness.telegram.last_shown().callback_data()
 
 

@@ -17,11 +17,12 @@ from shared.enums import DriverBottleSessionStatus
 from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING, MAX_BOTTLES_PER_SESSION
 from staff_bot.handlers.base import BaseHandler
 from tests.integration.test_admin_order_edit import _attach_returnable_address, _seed_paid_cash_delivered_order
-from tests.integration.test_bottle_transfer_split_api import _bot_body, seeded_copy  # noqa: F401  (seeded_copy is a fixture)
+from tests.integration.test_bottle_transfer_split_api import seeded_copy  # noqa: F401  (seeded_copy is a fixture)
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
     big,
     bind,
+    bot_body,
     driver,
     pushes,
     receiver,
@@ -118,7 +119,7 @@ def test_missing_ten_litre_never_hides_behind_extra_empties(client, db, driver, 
 def test_the_staff_bots_own_close_body_is_what_the_endpoint_takes(client, db, driver, small, monkeypatch):
     """The body comes from the bot's client itself, so a key renamed on either side fails here."""
     trip(db, driver, bottles=40, units={small.id: 12})
-    endpoint, body = _bot_body(
+    endpoint, body = bot_body(
         monkeypatch, "close_bottle_session", 37, units_returned=[{"product_id": small.id, "quantity": 0}]
     )
 
@@ -245,26 +246,34 @@ def test_auto_close_is_suppressed_while_ten_litre_is_on_board(
                     {
                         "kind": "full",
                         "product_id": None,
-                        "product_name": None,
+                        "product_name": "Water in returnable bottles",
+                        "returnable": True,
                         "declared": 5,
                         "confirmed": 5,
                         "resolved": None,
+                        "asked": True,
+                        "empties": {"declared": 2, "confirmed": 2, "resolved": None, "asked": True},
                     },
                     {
                         "kind": "empty",
                         "product_id": None,
                         "product_name": None,
+                        "returnable": True,
                         "declared": 2,
                         "confirmed": 2,
                         "resolved": None,
+                        "asked": True,
                     },
                     {
                         "kind": "product",
                         "product_id": small.id,
                         "product_name": "10 Litr suv",
+                        "returnable": False,
                         "declared": 0,
                         "confirmed": 0,
                         "resolved": None,
+                        "asked": False,
+                        "empties": None,
                     },
                 ],
             },

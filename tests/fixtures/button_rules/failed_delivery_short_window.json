@@ -1,0 +1,27 @@
+{
+ "case": "failed_delivery_short_window",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/delivery/failed/1"
+ },
+ "response": {
+  "delivery": {
+   "address": "1 Test St, Tashkent",
+   "customer_name": "Bahor Savdo",
+   "customer_phone": "+998900000103",
+   "delivery_attempts": 1,
+   "delivery_id": 1,
+   "driver_name": "Aziz",
+   "failed_at": "<wall-clock>",
+   "failed_delivery_reason": "customer_unavailable",
+   "order_id": 1,
+   "order_number": "ORD-0001",
+   "reschedule_max_date": "<today+1>",
+   "reschedule_min_date": "<today>",
+   "status": "failed",
+   "total_amount": 30000.0
+  }
+ },
+ "status": 200
+}

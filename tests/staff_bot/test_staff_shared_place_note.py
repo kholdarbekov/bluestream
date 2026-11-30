@@ -79,9 +79,8 @@ async def _bot(monkeypatch, question=QUESTION):
 async def _deliver(harness, driver, delivery_id: int, typed="3"):
     """Open the stop, walk it to the door, take the full cash, type the returned count."""
     await harness.send(driver.tap(f"staff_view_active_{delivery_id}"))
-    for status in ("picked_up", "in_transit", "arrived"):
+    for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
         await harness.send(driver.tap(f"staff_status_{delivery_id}_{status}"))
-        await harness.send(driver.tap(f"staff_execute_status_{delivery_id}_{status}"))
     await harness.send(driver.tap(f"staff_status_{delivery_id}_delivered"))
     await harness.send(driver.tap(f"staff_cash_full_{delivery_id}"))
     await harness.send(driver.tap(f"staff_bottles_custom_{delivery_id}"))
@@ -286,11 +285,10 @@ async def test_new_status_change_drops_pending_note(monkeypatch):
     harness, driver, _labels = await _picked(monkeypatch)
 
     await harness.send(driver.tap("staff_view_active_502"))
-    await harness.send(driver.tap("staff_status_502_picked_up"))
+    await harness.send(driver.tap("staff_status_502_picked_up"))  # posts on the tap (B-23)
 
     assert _pending(harness) is None
 
-    await harness.send(driver.tap("staff_execute_status_502_picked_up"))
     await harness.send(driver.text(NOTE))
 
     assert backend_calls(harness, "PUT", _note_url(9)) == []

@@ -8,6 +8,7 @@ bottle binding, ARCH-006, status history, counter sync) are enforced once.
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 from typing import Optional
 
 from flask import current_app
@@ -25,6 +26,27 @@ class AssignmentResult:
     delivery: Delivery
     history_id: Optional[int]
     changed: bool
+
+
+class DriverAcceptState:
+    """The driver's half of `DeliveryAssignmentService.accept_block`, each part read at most once and only when an
+    order asks for it: whether he is blocked from cash orders, and his effective trip. One per request, so a pool page
+    or a broadcast reads a driver's parts once, however many rows it judges. Read-only, no lock."""
+
+    def __init__(self, driver_user_id: int):
+        self.driver_user_id = driver_user_id
+
+    @cached_property
+    def cod_blocked(self) -> bool:
+        from business_app.services.driver_reconciliation_service import DriverReconciliationService
+
+        return DriverReconciliationService().is_driver_blocked_from_cod(self.driver_user_id)
+
+    @cached_property
+    def session(self):
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        return BottleTrackingService().get_effective_session(self.driver_user_id)
 
 
 class DeliveryAssignmentService:
@@ -52,6 +74,40 @@ class DeliveryAssignmentService:
         if status in (DeliveryStatus.RESCHEDULED, DeliveryStatus.FAILED):
             return False
         return allow_in_progress or status in StaffService.CLAIMABLE_DELIVERY_STATUSES
+
+    @staticmethod
+    def accept_block(
+        delivery: Delivery, driver_user_id: int, *, state: Optional[DriverAcceptState] = None
+    ) -> Optional[str]:
+        """The refusal `assign_driver(require_session=True)` gives this driver for this delivery before it looks at
+        capacity, or None. THE decider of the accept refusals: `assign_driver` raises from it, and the pool row
+        (`accept_block_code`) and the new-order push (`accept_block_codes`) publish it (B-14, B-16).
+
+        * `STAFF_DRIVER_COD_BLOCKED`: a cash order, and the driver is blocked from cash orders until reconciliation;
+        * `BOTTLE_SESSION_REQUIRED`: the order has trip units (and is not finished), and the driver has no effective
+          trip (whatever the strict flag);
+        * None otherwise. A trip too short for the order is not a block here: the accept refuses it with the numbers.
+
+        `state` carries the driver's parts across rows (`DriverAcceptState`); one is made when it is not given.
+        Read-only, no lock.
+        """
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        state = state or DriverAcceptState(driver_user_id)
+        order = delivery.order
+        if order is None:
+            return None
+        payment_method = order.payment_method
+        is_cash = payment_method == PaymentMethod.CASH or getattr(payment_method, "value", None) == "cash"
+        if is_cash and state.cod_blocked:
+            return "STAFF_DRIVER_COD_BLOCKED"
+        if (
+            not BottleTrackingService.order_binding_is_historical(order)
+            and BottleTrackingService.trip_units_for_order(order).any
+            and state.session is None
+        ):
+            return "BOTTLE_SESSION_REQUIRED"
+        return None
 
     @staticmethod
     def assign_driver(
@@ -130,18 +186,16 @@ class DeliveryAssignmentService:
         if not dp or not dp.is_active:
             raise NotFoundError("Driver not found", error_code="STAFF_DRIVER_NOT_FOUND")
 
-        # 6. COD-block check for CASH orders.
+        # 6. The accept refusals, decided once (`accept_block`): the COD block for CASH orders refuses every path;
+        #    BOTTLE_SESSION_REQUIRED refuses only require_session (step 7).
         order = delivery.order
-        order_payment_method = order.payment_method if order else None
-        is_cash = order_payment_method == PaymentMethod.CASH or getattr(order_payment_method, "value", None) == "cash"
-        if is_cash:
-            from business_app.services.driver_reconciliation_service import DriverReconciliationService
-
-            if DriverReconciliationService().is_driver_blocked_from_cod(driver_user_id):
-                raise ValidationError(
-                    "Driver is blocked from new cash on delivery assignments until reconciliation issues are resolved",
-                    error_code="STAFF_DRIVER_COD_BLOCKED",
-                )
+        state = DriverAcceptState(driver_user_id)
+        block = DeliveryAssignmentService.accept_block(delivery, driver_user_id, state=state)
+        if block == "STAFF_DRIVER_COD_BLOCKED":
+            raise ValidationError(
+                "Driver is blocked from new cash on delivery assignments until reconciliation issues are resolved",
+                error_code="STAFF_DRIVER_COD_BLOCKED",
+            )
 
         # 7. Trip binding: the order follows the driver's trip only when the trip's FREE figures (on board minus the
         #    stops already under way, this delivery excluded) cover EVERY line of it: the 18.9 L bottles and each
@@ -160,12 +214,13 @@ class DeliveryAssignmentService:
             bottle_svc = BottleTrackingService()
             trip_units = bottle_svc.trip_units_for_order(order)
             if trip_units.any:
-                session = bottle_svc.get_effective_session(driver_user_id)
+                session = state.session
                 if require_session:
-                    if session is None:
+                    if block == "BOTTLE_SESSION_REQUIRED":
                         raise ValidationError(
                             "A bottle session is required to accept this order. "
                             "Please start your own session or join a colleague's.",
+                            details=bottle_svc.session_required_details(driver_user_id),
                             error_code="BOTTLE_SESSION_REQUIRED",
                         )
                     bottle_svc.assert_order_within_session_capacity(

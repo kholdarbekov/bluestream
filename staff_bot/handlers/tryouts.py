@@ -228,6 +228,12 @@ class TryoutHandler(BaseHandler):
         )
 
     def _find_open_pickup_task_id(self, tryout: dict) -> Optional[int]:
+        """The open pickup task to offer ♻️ Record pickup for; None when the try-out has nothing out (B-30).
+
+        A try-out payload without ``outstanding_bottles_total`` keeps the button.
+        """
+        if not (tryout.get('outstanding_bottles_total', 1) or 0) > 0:
+            return None
         for task in tryout.get('tasks') or []:
             if task.get('task_type') == 'pickup' and task.get('status') in {'open', 'assigned'}:
                 return int(task.get('id'))

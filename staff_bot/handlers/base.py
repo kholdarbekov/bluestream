@@ -16,6 +16,7 @@ from staff_bot.i18n import i18n
 from staff_bot.database import db_manager, StaffUserRepository
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.delivery import DeliveryKeyboards
+from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils import auth_refusals, flow_state
 # Module-level so this module carries the same `api_client` seam every
 # handler module does — the guard below reads the backend, and a test that
@@ -133,6 +134,9 @@ class BaseHandler:
         'STAFF_INVALID_FAIL_REASON': 'staff.error.api.invalid_input',
         # Mark-preparing on an order that already left CONFIRMED under the card.
         'STAFF_ORDER_STATUS_INVALID_FOR_PREPARING': 'staff.error.api.not_preparable',
+        # Mark-preparing from a driver's stale pool card: the order was moved to another day or taken by another
+        # driver after the card was drawn (`StaffService.preparing_refusal`, B-17).
+        'STAFF_PREPARING_NOT_CLAIMABLE': 'staff.error.api.preparing_not_claimable',
         # F18: mark-preparing on a confirmed order whose delivery failed. It is
         # waiting for a new date, and no writer may move it forward until then.
         'ORDER_AWAITING_NEW_DATE': 'staff.error.api.awaiting_new_date',
@@ -299,6 +303,9 @@ class BaseHandler:
         # contact BY PHONE) and the same remedy (add a contact on the card),
         # and the handler follows the alert with the screen that points there.
         'SALES_TRYOUT_PHONE_REQUIRED': 'staff.sales.error.phone_required',
+        # P5 (B-41): the try-out write refuses an outlet past the try-out stages. The card hides 🧪 on the
+        # backend's `can_create_tryout`, so only a card drawn before the outlet moved on reaches it.
+        'SALES_TRYOUT_STAGE_INVALID': 'staff.sales.error.tryout_stage',
         'SALES_TRYOUT_ITEMS_INVALID': 'staff.sales.error.tryout_items',
         # Sales-agent pay (business_app/api/staff_sales.py S4): a stale button for a month not yet approved.
         'SALES_PAY_STATEMENT_NOT_AVAILABLE': 'staff.sales.earnings.statement_unavailable',
@@ -423,11 +430,18 @@ class BaseHandler:
         # The backend names the number that was too high (`kind`, spec 2026-11-09 T2). A refusal
         # without it (an older backend) keeps the sentence with both numbers. The product line comes
         # first: its refusal also carries `requested` and `available`, which the last spec matches.
+        # The full bottles read the same product sentence when the refusal names the returnable
+        # product (spec 2026-11-25 §7.1); an older backend's names none and keeps the full-bottles one.
         'BOTTLE_TRANSFER_EXCEEDS_INVENTORY': (
             ErrorDetailCopy(
                 'staff.error.api.transfer_exceeds_unit_detail',
                 {'product': 'product_name', 'available': 'available'},
                 when={'kind': 'product'},
+            ),
+            ErrorDetailCopy(
+                'staff.error.api.transfer_exceeds_unit_detail',
+                {'product': 'product_name', 'available': 'available'},
+                when={'kind': 'full'},
             ),
             ErrorDetailCopy(
                 'staff.error.api.transfer_exceeds_full_detail',
@@ -498,11 +512,13 @@ class BaseHandler:
         # No open session of the driver's own: the accountability screen is
         # where "Log bottles loaded" opens one.
         'BOTTLE_SESSION_NOT_FOUND': ('📊', 'staff.menu.my_bottle_accountability', 'staff_bottle_my_accountability'),
-        'BOTTLE_SESSION_REQUIRED_TO_INVITE': ('📊', 'staff.menu.my_bottle_accountability', 'staff_bottle_my_accountability'),
+        # Inviting needs a trip of their own: the remedy opens one (B-13). My trip would lead back to the same Invite.
+        'BOTTLE_SESSION_REQUIRED_TO_INVITE': ('📦', 'staff.menu.log_bottles_loaded', 'staff_bottle_session_load'),
         # A refused send ends the flow; the accountability screen is the way back to the session.
         'BOTTLE_TRANSFER_RECEIVER_INVALID': ('📊', 'staff.menu.my_bottle_accountability', 'staff_bottle_my_accountability'),
-        # A refused amount redraws the send screen when it can (bottle_collection._submit_transfer). When the
-        # session cannot be read again, or nothing is left to send, the flow ends here, with the transfer start.
+        # A refused amount redraws the send picker (or, for Send all, the send screen) when it can
+        # (bottle_collection._submit_transfer). When the session cannot be read again, or nothing is left to
+        # send, the flow ends here, with the transfer start.
         'BOTTLE_TRANSFER_EXCEEDS_INVENTORY': (
             '🔄', 'staff.menu.transfer_bottles_to_driver', 'staff_bottle_transfer_start',
         ),
@@ -512,10 +528,12 @@ class BaseHandler:
     }
 
     # Codes whose remedy is more than one button: code -> (keyboard builder taking the
-    # language, the label keys it draws). Tried before API_ERROR_REMEDY_BUTTONS.
-    API_ERROR_REMEDY_KEYBOARDS: Dict[str, Tuple[Callable[[str], InlineKeyboardMarkup], Tuple[str, ...]]] = {
+    # language and the refusal's `joinable`, the label keys it draws). Tried before
+    # API_ERROR_REMEDY_BUTTONS.
+    API_ERROR_REMEDY_KEYBOARDS: Dict[str, Tuple[Callable[..., InlineKeyboardMarkup], Tuple[str, ...]]] = {
         # No bottle trip at Picked up or On the way (spec A6, A8): the accept refusal's own
-        # Start / Join a colleague's buttons. The accountability screen has no trip to show.
+        # Start / Join a colleague's buttons, Join only when the refusal's `details.joinable`
+        # says a trip is open to join (B-18). The accountability screen has no trip to show.
         'BOTTLE_SESSION_REQUIRED': (
             DeliveryKeyboards.session_required_remedy,
             tuple(label_key for label_key, _callback in DeliveryKeyboards.SESSION_REQUIRED_REMEDY_BUTTONS),
@@ -547,6 +565,37 @@ class BaseHandler:
             lang = await i18n.get_user_language(update.effective_user.id)
         context.user_data['language'] = lang
         return lang
+
+    @staticmethod
+    async def _read_driver_hub(token: Optional[str]) -> Optional[dict]:
+        """The driver hub (`GET /staff/driver/hub`, spec 2026-11-25 §16.5): the one read every trip button is drawn
+        from. None when it cannot be read (no token, a refusal, no answer, an answer without its `trip`): the caller
+        then draws today's full keyboard (audit §0 rule 4), and every write still refuses what it must. Every read
+        that fails is logged at warning, with the answer's status and error code when there is one, so a broken or
+        rate-limited hub shows in the logs and not only as drivers seeing the full menus."""
+        if not token:
+            return None
+        try:
+            async with api_client as client:
+                response = await client.get_driver_hub(token)
+        except Exception as exc:
+            logger.warning("Driver hub read failed, drawing the full menus: %s", exc)
+            return None
+        if not response.success:
+            logger.warning(
+                "Driver hub read refused (status %s, error_code %s), drawing the full menus",
+                response.status_code, getattr(response, 'error_code', None),
+            )
+            return None
+        hub = response.data
+        if not isinstance(hub, dict) or not isinstance(hub.get('trip'), dict):
+            logger.warning("Driver hub answer has no trip, drawing the full menus")
+            return None
+        return hub
+
+    async def _cash_hub_keyboard(self, token: Optional[str], language: str) -> InlineKeyboardMarkup:
+        """The 💰 Cash hub as the driver hub says it is now (B-1, B-2), or the full hub when it cannot be read."""
+        return MenuKeyboards.cash_hub(language, await self._read_driver_hub(token))
 
     async def _get_auth_token(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
         """Get auth token from context, using token_manager for refresh if needed."""
@@ -838,8 +887,9 @@ class BaseHandler:
         if update.callback_query:
             await update.callback_query.answer()
             await update.callback_query.edit_message_text(text, parse_mode='HTML')
-        elif update.message:
-            await update.message.reply_text(text, parse_mode='HTML')
+        elif update.effective_message:
+            # An Edit of an earlier message is an `edited_message` update (`update.message` is None).
+            await update.effective_message.reply_text(text, parse_mode='HTML')
 
     async def _refuse_stale_card(self, update: Update, language: str, *, text: Optional[str] = None):
         """The tapped delivery is gone from the driver's active list.
@@ -987,12 +1037,16 @@ class BaseHandler:
             html=html,
         )
 
-    def _remedy_keyboard(self, language: str, error_code) -> Optional[InlineKeyboardMarkup]:
-        keyboard = self.API_ERROR_REMEDY_KEYBOARDS.get(str(error_code)) if error_code else None
+    @classmethod
+    def remedy_keyboard(cls, language: str, error_code, details=None) -> Optional[InlineKeyboardMarkup]:
+        """The refusal's way out, or None. ``details`` is the refusal's own: its ``joinable``
+        (B-18) decides 🤝 Join, and a refusal without it keeps today's Join. The stop detail draws
+        the same way out for a step the backend says would be refused (`stop_views`, B-21)."""
+        keyboard = cls.API_ERROR_REMEDY_KEYBOARDS.get(str(error_code)) if error_code else None
         if keyboard:
             build, _label_keys = keyboard
-            return build(language)
-        spec = self.API_ERROR_REMEDY_BUTTONS.get(str(error_code)) if error_code else None
+            return build(language, joinable=DeliveryKeyboards.refusal_joinable(details))
+        spec = cls.API_ERROR_REMEDY_BUTTONS.get(str(error_code)) if error_code else None
         if not spec:
             return None
         emoji, label_key, callback_data = spec
@@ -1000,11 +1054,12 @@ class BaseHandler:
             f"{emoji} {i18n.get(label_key, language)}", callback_data=callback_data,
         )]])
 
-    def _with_remedy(self, language: str, error_code, markup=None):
+    def _with_remedy(self, language: str, error_code, markup=None, details=None):
         """`markup` with the error code's remedy rows (if it has any) placed
         first — for error screens that edit in place with their own keyboard,
-        so the remedy rule lives only in API_ERROR_REMEDY_KEYBOARDS / _BUTTONS."""
-        remedy = self._remedy_keyboard(language, error_code)
+        so the remedy rule lives only in API_ERROR_REMEDY_KEYBOARDS / _BUTTONS.
+        ``details`` is the refusal's (`remedy_keyboard`)."""
+        remedy = self.remedy_keyboard(language, error_code, details)
         if remedy is None:
             return markup
         rows = list(remedy.inline_keyboard)
@@ -1031,7 +1086,7 @@ class BaseHandler:
         )
         await self._notify_user(
             update, f"❌ {text}", show_alert=True,
-            reply_markup=self._remedy_keyboard(language, error_code),
+            reply_markup=self.remedy_keyboard(language, error_code, details),
         )
 
     @staticmethod

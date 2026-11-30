@@ -467,7 +467,7 @@ describe('Delivery page — a move to Returned is confirmed and names its reason
       notes: 'Gate 3',
     }, EXPLAINED_REFUSALS);
     expect(message.error.mock.calls).toEqual([[
-      'This driver has no open bottle session. Ask them to open one or join a colleague, then try again.',
+      "This driver has no open trip. Ask them to open one or join a colleague's trip.",
     ]]);
     expect(message.success).not.toHaveBeenCalled();
   });

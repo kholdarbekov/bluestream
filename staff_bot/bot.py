@@ -71,12 +71,8 @@ from staff_bot.handlers.delivery.bottle_collection import (
     BOTTLE_COLLECTION_SEARCH_INPUT, BOTTLE_COLLECTION_QTY_INPUT,
     BOTTLE_COLLECTION_NOTE_INPUT, BOTTLE_FINE_QTY_INPUT,
     BOTTLE_FINE_AMOUNT_INPUT, BOTTLE_FINE_NOTE_INPUT,
-    BOTTLES_LOADED_INPUT, BOTTLES_RETURNED_WH_INPUT,
-    BOTTLE_SESSION_LOADED_QTY_INPUT, BOTTLE_SESSION_RETURNED_QTY_INPUT,
+    TRIP_PICKER_TAP, TRIP_PICKER_NUMBER,
     BOTTLE_TRANSFER_DRIVER_SELECT, BOTTLE_TRANSFER_SEND_CHOICE,
-    BOTTLE_TRANSFER_FULL_QTY_INPUT, BOTTLE_TRANSFER_EMPTY_QTY_INPUT, BOTTLE_TRANSFER_UNIT_QTY_INPUT,
-    BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT, BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT,
-    BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT,
 )
 from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler
 from staff_bot.handlers.delivery.shared_place import SharedPlaceHandler
@@ -383,6 +379,11 @@ class StaffBot:
             from staff_bot.utils import route_card_state
             route_card_state.configure(self.token_manager.redis if self.token_manager._connected else None)
 
+            # The new-order push ledger (B-15): same Redis, same None fallback. Without it the other drivers'
+            # push copies keep their Accept, which the accept endpoint still refuses.
+            from staff_bot.utils import new_order_pushes
+            new_order_pushes.configure(self.token_manager.redis if self.token_manager._connected else None)
+
             # Build Telegram application
             request = ResilientHTTPXRequest(
                 connection_pool_size=config.telegram.request_connection_pool_size,
@@ -634,31 +635,41 @@ class StaffBot:
             await self._clear_all_pending_flows(context, update)
             return ConversationHandler.END
 
-        async def _cancel_bottle_flow(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            """`/cancel` inside one of the five bottle conversations.
+        def _cancel_flow_saying(answer_key: str):
+            """`/cancel` inside one of the six driver conversations with no cancel handler of their own; it answers
+            `answer_key`.
 
-            They have no cancel handler of their own, so this used to be wired
-            to `start_handler.cancel` -- written for abandoning LOGIN. It
-            answered "Authentication cancelled." (untrue: the driver is still
-            logged in) and, far worse, sent `ReplyKeyboardRemove`.
-            `MenuKeyboards.main_menu` is built `is_persistent=True` precisely
-            because a driver's control surface must always be on screen; one
-            `/cancel` at a bottle-count prompt took it away, from the road,
-            with no visible buttons left to guess a way back from.
+            They used to be wired to `start_handler.cancel` -- written for
+            abandoning LOGIN. It answered "Authentication cancelled." (untrue:
+            the driver is still logged in) and, far worse, sent
+            `ReplyKeyboardRemove`. `MenuKeyboards.main_menu` is built
+            `is_persistent=True` precisely because a driver's control surface
+            must always be on screen; one `/cancel` at a bottle-count prompt
+            took it away, from the road, with no visible buttons left to guess
+            a way back from.
+
+            The four trip flows say the trip operation was cancelled
+            (`_cancel_trip_flow`); Collect empties and Add expense are not trip
+            flows and say the neutral `staff.cancelled` (`_cancel_other_flow`).
             """
-            language = await self._language_handler._get_language(update, context)
-            await self._clear_all_pending_flows(context, update)
-            message = update.effective_message
-            if message is not None:
-                await message.reply_text(
-                    i18n.get('staff.bottle_flow_cancelled', language),
-                    reply_markup=MenuKeyboards.main_menu(
-                        language, context.user_data.get('staff_roles', []) or []
-                    ),
-                    # Drivers are driving: only the head-change alert may ping.
-                    disable_notification=True,
-                )
-            return ConversationHandler.END
+            async def _cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+                language = await self._language_handler._get_language(update, context)
+                await self._clear_all_pending_flows(context, update)
+                message = update.effective_message
+                if message is not None:
+                    await message.reply_text(
+                        i18n.get(answer_key, language),
+                        reply_markup=MenuKeyboards.main_menu(
+                            language, context.user_data.get('staff_roles', []) or []
+                        ),
+                        # Drivers are driving: only the head-change alert may ping.
+                        disable_notification=True,
+                    )
+                return ConversationHandler.END
+            return _cancel
+
+        _cancel_trip_flow = _cancel_flow_saying('staff.bottle_flow_cancelled')
+        _cancel_other_flow = _cancel_flow_saying('staff.cancelled')
 
         async def _start_is_a_hard_reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
             """`/start` inside any flow: end it.
@@ -1172,6 +1183,7 @@ class StaffBot:
                 ORDER_SELECT_QUANTITY: [
                     menu_escape,
                     CallbackQueryHandler(create_order_handler.select_quantity, pattern=r"^staff_op_qty_\d+_\d+$"),
+                    CallbackQueryHandler(create_order_handler.back_to_products, pattern="^staff_op_qty_back$"),
                 ],
                 ORDER_SELECT_PAYMENT: [
                     menu_escape,
@@ -1307,7 +1319,7 @@ class StaffBot:
                 ConversationHandler.TIMEOUT: _flow_timeout(),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_other_flow),
                 start_reset,
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
@@ -1320,26 +1332,41 @@ class StaffBot:
         )
         self.application.add_handler(bottle_collection_conv)
 
-        # Driver logs bottles loaded from warehouse
+        def _trip_picker_taps(callbacks, kind: str) -> list:
+            """A trip picker's buttons (spec 2026-11-25 §7.1), bound to its own kind: a line, ✅, and Back under a
+            line's prompt. Entry points of their conversation as well as its states: a button left in the chat
+            after the picker is gone reaches its handler, which refuses it out loud."""
+            return [
+                CallbackQueryHandler(callbacks.pick, pattern=rf"^staff_pick_{kind}_\d+$"),
+                CallbackQueryHandler(callbacks.confirm, pattern=rf"^staff_pick_{kind}_ok$"),
+                CallbackQueryHandler(callbacks.back, pattern=rf"^staff_pick_{kind}_back$"),
+            ]
+
+        # Driver loads water at the warehouse: the load picker, one number per line, one open on ✅
+        load_picker = bottle_collection_handler.picker_callbacks('load')
         bottle_loaded_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^staff_bottle_log_loaded$"),
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^staff_bottle_session_load$"),
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^bottles_start_session$"),
+                *_trip_picker_taps(load_picker, 'load'),
             ],
             states={
-                BOTTLES_LOADED_INPUT: [
+                TRIP_PICKER_TAP: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_bottles_loaded)
+                    *_trip_picker_taps(load_picker, 'load'),
                 ],
-                BOTTLE_SESSION_LOADED_QTY_INPUT: [
+                TRIP_PICKER_NUMBER: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_bottles_loaded)
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, load_picker.number),
+                    *_trip_picker_taps(load_picker, 'load'),
                 ],
-                ConversationHandler.TIMEOUT: _flow_timeout(),
+                # Displaceable by any other trip picker (it drops this draft): the timeout drops only this flow's
+                # keys, and is silent once they are gone.
+                ConversationHandler.TIMEOUT: _flow_timeout(own_keys=bottle_collection_handler.LOAD_FLOW_KEYS),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_trip_flow),
                 start_reset,
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
@@ -1352,25 +1379,29 @@ class StaffBot:
         )
         self.application.add_handler(bottle_loaded_conv)
 
-        # Driver logs bottles returned to warehouse
+        # Driver closes the trip at the warehouse: the trip, the close picker under it, one close on ✅
+        close_picker = bottle_collection_handler.picker_callbacks('close')
         bottle_returned_wh_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_return_to_warehouse, pattern="^staff_bottle_return_warehouse$"),
                 CallbackQueryHandler(bottle_collection_handler.start_return_to_warehouse, pattern="^staff_bottle_session_return$"),
+                *_trip_picker_taps(close_picker, 'close'),
             ],
             states={
-                BOTTLES_RETURNED_WH_INPUT: [
+                TRIP_PICKER_TAP: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_bottles_returned)
+                    *_trip_picker_taps(close_picker, 'close'),
                 ],
-                BOTTLE_SESSION_RETURNED_QTY_INPUT: [
+                TRIP_PICKER_NUMBER: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_bottles_returned)
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, close_picker.number),
+                    *_trip_picker_taps(close_picker, 'close'),
                 ],
-                ConversationHandler.TIMEOUT: _flow_timeout(),
+                # Displaceable by the load, the send and the count (each drops this draft), as they are by this.
+                ConversationHandler.TIMEOUT: _flow_timeout(own_keys=bottle_collection_handler.RETURN_FLOW_KEYS),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_trip_flow),
                 start_reset,
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
@@ -1383,7 +1414,8 @@ class StaffBot:
         )
         self.application.add_handler(bottle_returned_wh_conv)
 
-        # Driver initiates a bottle transfer to another driver
+        # Driver hands over to another driver: the colleague, the send screen, then Send all or the send picker
+        send_picker = bottle_collection_handler.picker_callbacks('send')
         bottle_transfer_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_transfer_bottles, pattern="^staff_bottle_transfer_start$"),
@@ -1393,42 +1425,40 @@ class StaffBot:
                 # reach no state -- and a tap that lands nowhere is the failure
                 # this wave is about. Each handler refuses out loud when
                 # `pending_transfer_flow` is gone (i.e. the flow is over) and
-                # re-renders the session menu. Registered as entry points, not
+                # re-renders the trip buttons. Registered as entry points, not
                 # second global handlers, so the LIVE flow and the stale tap go to
                 # the same function and cannot answer differently.
                 CallbackQueryHandler(bottle_collection_handler.receive_transfer_driver_select, pattern=r"^staff_transfer_driver_\d+$"),
                 CallbackQueryHandler(bottle_collection_handler.send_all_bottles, pattern="^staff_transfer_send_all$"),
                 CallbackQueryHandler(bottle_collection_handler.choose_transfer_amounts, pattern="^staff_transfer_choose$"),
+                *_trip_picker_taps(send_picker, 'send'),
             ],
             states={
                 BOTTLE_TRANSFER_DRIVER_SELECT: [
                     menu_escape,
                     CallbackQueryHandler(bottle_collection_handler.receive_transfer_driver_select, pattern=r"^staff_transfer_driver_\d+$"),
                 ],
-                # The send screen: everything on the truck, or two numbers.
+                # The send screen: everything the trip can hand over, or the send picker.
                 BOTTLE_TRANSFER_SEND_CHOICE: [
                     menu_escape,
                     CallbackQueryHandler(bottle_collection_handler.send_all_bottles, pattern="^staff_transfer_send_all$"),
                     CallbackQueryHandler(bottle_collection_handler.choose_transfer_amounts, pattern="^staff_transfer_choose$"),
                 ],
-                BOTTLE_TRANSFER_FULL_QTY_INPUT: [
+                TRIP_PICKER_TAP: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_full_quantity)
+                    *_trip_picker_taps(send_picker, 'send'),
                 ],
-                BOTTLE_TRANSFER_EMPTY_QTY_INPUT: [
+                TRIP_PICKER_NUMBER: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_empty_quantity)
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, send_picker.number),
+                    *_trip_picker_taps(send_picker, 'send'),
                 ],
-                BOTTLE_TRANSFER_UNIT_QTY_INPUT: [
-                    menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_unit_quantity)
-                ],
-                # Displaceable by the receiver's "Enter other numbers" below (it drops this flow's keys):
-                # the timeout drops only this flow's keys, and is silent once they are gone.
+                # Displaceable by the load, the return and the receiver's "Enter other numbers" (each drops this
+                # flow's keys): the timeout drops only this flow's keys, and is silent once they are gone.
                 ConversationHandler.TIMEOUT: _flow_timeout(own_keys=bottle_collection_handler.TRANSFER_FLOW_KEYS),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_trip_flow),
                 start_reset,
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
@@ -1441,29 +1471,30 @@ class StaffBot:
         )
         self.application.add_handler(bottle_transfer_conv)
 
-        # Receiver enters the counts he received for a pending transfer: full bottles, empties, then each unit line
+        # Receiver counts a pending transfer ("Enter other numbers"): the count picker over its asked lines, one
+        # count on ✅
+        count_picker = bottle_collection_handler.picker_callbacks('count')
         bottle_transfer_confirm_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_transfer_custom_confirm, pattern=r"^staff_transfer_custom_\d+$"),
+                *_trip_picker_taps(count_picker, 'count'),
             ],
             states={
-                BOTTLE_TRANSFER_CONFIRM_FULL_QTY_INPUT: [
+                TRIP_PICKER_TAP: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_custom_confirm)
+                    *_trip_picker_taps(count_picker, 'count'),
                 ],
-                BOTTLE_TRANSFER_CONFIRM_EMPTY_QTY_INPUT: [
+                TRIP_PICKER_NUMBER: [
                     menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_custom_confirm_empties)
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, count_picker.number),
+                    *_trip_picker_taps(count_picker, 'count'),
                 ],
-                BOTTLE_TRANSFER_CONFIRM_UNIT_QTY_INPUT: [
-                    menu_escape,
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, bottle_collection_handler.receive_transfer_custom_confirm_unit)
-                ],
-                # Displaceable by a send started above (it drops this flow's keys), as the send is by this.
+                # Displaceable by a load, a return or a send started above (each drops this flow's keys), as they
+                # are by this.
                 ConversationHandler.TIMEOUT: _flow_timeout(own_keys=bottle_collection_handler.CONFIRM_FLOW_KEYS),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_trip_flow),
                 start_reset,
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
@@ -1507,7 +1538,7 @@ class StaffBot:
                 ConversationHandler.TIMEOUT: _flow_timeout(own_keys=expense_handler.FLOW_KEYS),
             },
             fallbacks=[
-                CommandHandler("cancel", _cancel_bottle_flow),
+                CommandHandler("cancel", _cancel_other_flow),
                 start_reset,
                 CallbackQueryHandler(expense_handler.cancel_expense, pattern="^staff_expense_cancel$"),
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
@@ -1850,6 +1881,8 @@ class StaffBot:
                     CallbackQueryHandler(visit_handler.open_order_line, pattern=r"^staff_sales_v_oqty_\d+$"),
                     CallbackQueryHandler(visit_handler.set_order_quantity, pattern=r"^staff_sales_v_oqtyset_\d+_\d+$"),
                     CallbackQueryHandler(visit_handler.order_lines_done, pattern="^staff_sales_v_orderdone$"),
+                    # The quantity grid's ⬅️ Back (B-45): the order options' ✏️, which redraws the basket.
+                    CallbackQueryHandler(visit_handler.edit_order, pattern="^staff_sales_v_orderedit$"),
                     # The same button, the same handler, one state further
                     # back: the basket's Back is the order options.
                     CallbackQueryHandler(visit_handler.order_back, pattern="^staff_sales_v_orderback$"),
@@ -2356,6 +2389,7 @@ class StaffBot:
             i18n.get('staff.menu.tryouts', language): 'staff_tryouts_hub',
             i18n.get('staff.menu.cash', language): 'staff_cash_hub',
             i18n.get('staff.menu.my_outlets', language): 'staff_sales_hub',
+            i18n.get('staff.menu.redispatch_failed', language): 'staff_redispatch_failed',
             i18n.get('staff.menu.profile', language): 'staff_profile',
             i18n.get('staff.menu.settings', language): 'staff_settings',
             i18n.get('staff.menu.help', language): 'staff_help',
@@ -2562,6 +2596,7 @@ class StaffBot:
             'staff_tryouts_hub': self._delivery_handlers['tryouts'].show_hub,
             'staff_cash_hub': self._delivery_handlers['status_update'].show_cash_hub,
             'staff_sales_hub': self._sales_handlers['hub'].show_hub,
+            'staff_redispatch_failed': self._operator_handlers['redispatch'].show_failed_deliveries,
             'staff_active_deliveries': self._delivery_handlers['active_delivery'].show_active_deliveries,
             'staff_profile': self._common_handlers['profile'].show_profile,
             'staff_settings': None,  # Handled by language_handler menu below.
@@ -2870,6 +2905,15 @@ class StaffBot:
         shared_place_handler = self._delivery_handlers.get('shared_place')
         if context.user_data.get('pending_shared_place_note') and shared_place_handler:
             await shared_place_handler.receive_note(update, context)
+            return
+
+        # A trip picker showing its buttons (no line tapped) registers no text
+        # handler, so the flows above still get their text first. A number typed
+        # there must not reach the main menu below, whose clear_pending_flows
+        # drops the picker's draft with every number on it: the picker asks for
+        # a tap instead and keeps everything.
+        bottle_handler = self._delivery_handlers.get('bottle_collection')
+        if bottle_handler and await bottle_handler.type_into_live_picker(update, context):
             return
 
         # Not a menu label (handled at the top) and no active flow consumed it →

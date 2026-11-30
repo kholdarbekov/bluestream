@@ -7,11 +7,12 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, ConversationHandler
 
 from staff_bot.handlers.base import BaseHandler
+from staff_bot.handlers.operator.search_user import client_card
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.operator import OperatorKeyboards
 from staff_bot.utils.validators import validate_phone, validate_name
-from staff_bot.utils.formatters import format_user_card, escape_html
+from staff_bot.utils.formatters import escape_html
 from staff_bot.permissions import require_auth, require_operator
 from staff_bot.i18n import i18n
 
@@ -100,13 +101,12 @@ class CreateUserHandler(BaseHandler):
                 # Check for exact phone match
                 for client_user in clients:
                     if client_user.get('phone') == normalized_phone:
-                        # User already exists - show info and offer options
-                        card = format_user_card(client_user, language)
+                        # User already exists - show info and offer options (the search card, B-36)
+                        card, keyboard = client_card(client_user, language)
                         text = (
                             f"{i18n.get('staff.operator.user_exists', language)}\n\n"
                             f"{card}"
                         )
-                        keyboard = OperatorKeyboards.user_found(language, client_user['id'])
                         await update.message.reply_text(
                             text, reply_markup=keyboard, parse_mode='HTML'
                         )

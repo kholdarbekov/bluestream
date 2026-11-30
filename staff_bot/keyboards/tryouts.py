@@ -126,7 +126,10 @@ class TryoutKeyboards:
                 )
             ])
 
-        if task_type == 'pickup' and task_status in {'open', 'assigned'}:
+        # B-30: the backend's own list of what is still out; a task card from a backend that does not publish
+        # it keeps the button.
+        has_outstanding = bool(task.get('outstanding_bottle_products', True))
+        if task_type == 'pickup' and task_status in {'open', 'assigned'} and has_outstanding:
             buttons.append([
                 InlineKeyboardButton(
                     f"♻️ {i18n.get('staff.tryout.record_pickup', language)}",
@@ -209,12 +212,19 @@ class TryoutKeyboards:
                 )
             ])
 
-        keyboard.append([
-            InlineKeyboardButton(
-                f"♻️ {i18n.get('staff.tryout.pickup_fill_all', language)}",
-                callback_data=f"staff_tryout_pickup_all_{task_id}"
-            )
-        ])
+        # B-31: Fill all does nothing once every product already holds its full outstanding count.
+        products = state.get('products', [])
+        all_filled = bool(products) and all(
+            Decimal(str(selected.get(int(row['product_id']), 0) or 0)) == Decimal(str(row.get('units') or 0))
+            for row in products
+        )
+        if not all_filled:
+            keyboard.append([
+                InlineKeyboardButton(
+                    f"♻️ {i18n.get('staff.tryout.pickup_fill_all', language)}",
+                    callback_data=f"staff_tryout_pickup_all_{task_id}"
+                )
+            ])
         keyboard.append([
             InlineKeyboardButton(
                 f"⬅️ {i18n.get('staff.back', language)}",

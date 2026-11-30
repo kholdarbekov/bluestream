@@ -339,7 +339,10 @@ def reconcile_bottle_balance(address_id):
 @jwt_required()
 @validate_admin_action(["view_orders", "manage_orders"])
 def list_bottle_sessions():
-    """Get paginated driver bottle sessions with optional filters."""
+    """Get paginated driver bottle sessions with optional filters.
+
+    Each item is the session payload, with the trip's `lines` (`empties` on the returnable line) beside the old keys.
+    """
     service = BottleTrackingService()
 
     start_date = request.args.get("start_date")
@@ -353,9 +356,10 @@ def list_bottle_sessions():
         start_date=date.fromisoformat(start_date) if start_date else None,
         end_date=date.fromisoformat(end_date) if end_date else None,
     )
+    head = BottleTrackingService.returnable_line_head()  # once per request, not once per row
     return success_response(
         data={
-            "items": [serialize_bottle_session(s) for s in result["items"]],
+            "items": [serialize_bottle_session(s, head=head) for s in result["items"]],
             "total": result["total"],
             "page": result["page"],
             "per_page": result["per_page"],
@@ -369,7 +373,8 @@ def list_bottle_sessions():
 @jwt_required()
 @validate_admin_action(["view_orders", "manage_orders"])
 def get_bottle_session(session_id):
-    """Get full session detail including bound orders and transfers."""
+    """Get full session detail including bound orders and transfers, and the trip's `lines` (`empties` on the
+    returnable line) beside the old keys."""
     service = BottleTrackingService()
     session = service.get_session_detail(session_id)
     if not session:
@@ -388,24 +393,41 @@ def get_bottle_session(session_id):
 def force_close_bottle_session(session_id):
     """Admin force-closes an abandoned open session.
 
-    Body: `{reason, bottles_returned_to_warehouse, units_returned: [{product_id, quantity}]}`. Every number is 0 to
-    BOTTLE_RETURN_COLUMN_CEILING. `bottles_returned_to_warehouse` defaults to 0 when left out; each `units_returned`
-    line must carry its `quantity`, and a trip line left out of `units_returned` counts as 0 returned.
-    200: the force-closed session payload. 400: TRIP_UNIT_NOT_COUNTED (`details.product_id`), a product listed twice,
-    a number out of bounds, or no reason. 404: no such session. 409: the session is not open.
+    Body: `reason` plus one of two shapes (never both: 400 `trip_lines_mixed`). Both write the same columns: the
+    returnable product counts full bottles and empties together, one number.
+      - `{reason, lines: [{product_id, quantity}]}`: the session payload's `lines` whose `asked_at_close` is true,
+        as the driver's close sends them (the returnable line's quantity is the one combined count of full bottles
+        and empties). A line shown but not asked is written 0 returned: it may be left out or sent as 0. A body with
+        neither shape is this one with nothing typed: every line 0. Each line is sorted by the trip's own lines, not
+        by today's product settings: a product with a one-way line on the trip is that line (even if it is
+        returnable now); any other returnable product is the returnable line.
+      - `{reason, bottles_returned_to_warehouse, units_returned: [{product_id, quantity}]}` (the running admin
+        page's): the one combined count; `bottles_returned_to_warehouse` is 0 when only `units_returned` is sent. A
+        `null` count with no `units_returned` line is the new shape with nothing typed. Not checked against
+        `asked_at_close`.
+    Every number is 0 to BOTTLE_RETURN_COLUMN_CEILING, each line carries its `quantity`, and a line left out counts
+    as 0 returned.
+    200: the force-closed session payload, with the trip's `lines` (each with `returned` and `discrepancy`; the
+    returnable line's are the combined `bottles_returned_to_warehouse` and `discrepancy`, and its `empties`) beside
+    the old keys.
+    400: TRIP_LINE_NOT_ASKED (`details.product_id`: a number above 0 for a line not asked), TRIP_UNIT_NOT_COUNTED
+    (`details.product_id`), TRIP_LINE_DUPLICATE (two lines naming the trip's returnable line), a product listed
+    twice, a number out of bounds, or no reason. 404: no such session. 409: the session is
+    not open.
     """
     body = _validated_body(AdminForceCloseSessionRequest)
     if not isinstance(body, AdminForceCloseSessionRequest):
         return body
 
-    current_user_id = get_jwt_identity()
-    service = BottleTrackingService()
-    session = service.admin_force_close_session(
-        session_id=session_id,
-        actor_user_id=current_user_id,
-        bottles_returned_to_warehouse=body.bottles_returned_to_warehouse,
-        units_returned=unit_counts(body.units_returned),
-        reason=body.reason,
+    if body._shape == "lines":
+        returns = {"returned_lines": unit_counts(body.lines or [])}
+    else:
+        returns = {
+            "bottles_returned_to_warehouse": body.bottles_returned_to_warehouse or 0,
+            "units_returned": unit_counts(body.units_returned or []),
+        }
+    session = BottleTrackingService().admin_force_close_session(
+        session_id=session_id, actor_user_id=get_jwt_identity(), **returns, reason=body.reason
     )
     return success_response(
         data=serialize_bottle_session(session),
@@ -423,7 +445,9 @@ def force_close_bottle_session(session_id):
 @jwt_required()
 @validate_admin_action(["view_orders", "manage_orders"])
 def list_bottle_transfers():
-    """Get paginated bottle transfers (filter by status, driver)."""
+    """Get paginated bottle transfers (filter by status, driver). Each item is the transfer
+    (`serialize_bottle_transfer`), with `units` and `lines` (full, empty, then each unit; each with `returnable` and
+    `asked`, the full line named by the returnable product)."""
     service = BottleTrackingService()
     result = service.get_all_transfers(
         **_pagination_args(),
@@ -440,10 +464,25 @@ def list_bottle_transfers():
 def resolve_bottle_transfer_dispute(transfer_id):
     """Admin resolves a disputed driver-to-driver bottle transfer.
 
-    Body: `{resolved_full, resolved_empty, resolved_units: [{product_id, quantity}], resolution_notes}`: what really
-    moved, one `resolved_units` line for every one-way unit line the transfer carries (declared 0 included).
+    Body: what really moved, plus `resolution_notes`, in one of two shapes, never both (400 "Send lines, or the old
+    fields, never both", `trip_lines_mixed`):
+    - `{resolved_lines: [{product_id, quantity}], resolved_empty, resolution_notes}`: one count per `asked` line of the
+      transfer's `lines` (the returnable product's line is the full bottles); `resolved_empty` when the empties line
+      is asked. A line that is not asked may be left out (0). Each line is sorted by the transfer's own lines, not by
+      today's product settings: a product with a one-way line on the transfer is that line; any other returnable
+      product is the full line.
+    - The old body `{resolved_full, resolved_empty, resolved_units: [{product_id, quantity}], resolution_notes}`: both
+      counts required (400 "resolvedFull and resolvedEmpty go together"), one `resolved_units` line for every one-way
+      unit line the transfer carries (declared 0 included).
+    Each number is 0 to BOTTLE_RETURN_COLUMN_CEILING.
+    The receiver's trip gains a line only for a product whose resolved count changes what it was credited.
     400 BOTTLE_TRANSFER_COUNT_INCOMPLETE (`details.missing_product_ids`, `details.extra_product_ids`): a line left
-    out, or one the transfer does not carry.
+    out, or one the transfer does not carry (`resolved_lines` may send it as 0); with `resolved_lines` also
+    `details.missing_empties` (the asked empties left out), and the full line is named by the returnable line's id.
+    400 TRANSFER_LINE_NOT_ASKED (`resolved_lines`
+    only: `details.kind` = `full`, `empty` or `product`, `details.product_id`): a line that was not asked resolved
+    above 0. 400 TRIP_LINE_DUPLICATE (`details.product_ids`): two lines in one `resolved_lines` naming the
+    transfer's full line.
     409 BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE (`details.session_id`, `details.owner_user_id`, `details.owner_name`):
     the receiver was never credited, has no trip of his own and co-drives that one; resolving anything above 0 would
     open him a second. Nothing is written.
@@ -452,15 +491,18 @@ def resolve_bottle_transfer_dispute(transfer_id):
     if not isinstance(body, AdminResolveTransferRequest):
         return body
 
+    # `resolved_lines` goes to the service as sent: it sorts them by the transfer's own lines under its lock.
+    new_shape = body._shape == "lines"
     current_user_id = get_jwt_identity()
     service = BottleTrackingService()
     transfer = service.admin_resolve_transfer_dispute(
         transfer_id=transfer_id,
         actor_user_id=current_user_id,
-        resolved_full=body.resolved_full,
+        resolved_full=None if new_shape else body.resolved_full,
         resolved_empty=body.resolved_empty,
-        resolved_units=unit_counts(body.resolved_units),
+        resolved_units=None if new_shape else unit_counts(body.resolved_units),
         resolution_notes=body.resolution_notes,
+        resolved_lines=unit_counts(body.resolved_lines) if new_shape else None,
     )
     return success_response(
         data=serialize_bottle_transfer(transfer),

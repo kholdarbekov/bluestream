@@ -8,7 +8,7 @@ from staff_bot.api_client import api_client
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.sales.hub import format_outlet_card
 from staff_bot.i18n import i18n
-from staff_bot.keyboards.sales import REJECT_REASONS, SalesKeyboards
+from staff_bot.keyboards.sales import APPROVALS_SHOWN, REJECT_REASONS, SalesKeyboards
 from staff_bot.permissions import require_auth, require_operator
 from staff_bot.utils.formatters import escape_html
 
@@ -68,6 +68,11 @@ class SalesApprovalsHandler(BaseHandler):
                 return
             title = f"⏳ <b>{i18n.get('staff.sales.approvals.title', language)}</b>"
             text = title if items else f"{title}\n{i18n.get('staff.sales.approvals.empty', language)}"
+            if len(items) > APPROVALS_SHOWN:
+                # B-40: the list draws the first rows only, so it says how many there are.
+                text += "\n" + i18n.get(
+                    'staff.sales.approvals.showing_n_of_total', language, shown=APPROVALS_SHOWN, total=len(items)
+                )
             await self._render(update, text, SalesKeyboards.approvals_list(language, items))
         except Exception as e:
             logger.error(f"Error listing activation requests: {e}", exc_info=True)

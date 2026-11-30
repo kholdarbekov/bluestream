@@ -71,6 +71,23 @@ def _send_staff_webhook(endpoint: str, data: dict, timeout: int = 10) -> bool:
         return False
 
 
+def _recipient_accept_block(delivery, user_id: int):
+    """One recipient's `accept_block` for the new-order push. A recipient whose refusal cannot be worked out gets the
+    push without one (the accept itself still refuses what it must) instead of stopping the push for every driver."""
+    from business_app.services.delivery_assignment_service import DeliveryAssignmentService
+
+    try:
+        return DeliveryAssignmentService.accept_block(delivery, user_id)
+    except Exception as exc:
+        logger.warning(
+            "new-order push: accept block for user %s on delivery %s could not be read, sent without one: %s",
+            user_id,
+            delivery.id,
+            exc,
+        )
+        return None
+
+
 @shared_task(name="staff.notify_new_order", bind=True, max_retries=2, default_retry_delay=30)
 def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude_driver_user_id: int = None):
     """
@@ -110,7 +127,7 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
 
         # Get all active delivery persons who haven't muted notifications
         query = (
-            db.session.query(User.telegram_id)
+            db.session.query(User.id, User.telegram_id)
             .join(DeliveryPerson, DeliveryPerson.user_id == User.id)
             .filter(DeliveryPerson.notifications_muted == False, User.telegram_id.isnot(None), User.status == "active")
         )
@@ -118,11 +135,23 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
             query = query.filter(User.id != exclude_driver_user_id)
         delivery_persons = query.all()
 
-        telegram_ids = [dp.telegram_id for dp in delivery_persons if dp.telegram_id]
+        recipients = [dp for dp in delivery_persons if dp.telegram_id]
+        telegram_ids = [dp.telegram_id for dp in recipients]
 
         if not telegram_ids:
             logger.info(f"No delivery persons to notify for order {order_id}")
             return
+
+        # B-14: each recipient's Accept refusal (`accept_block`), so the bot draws the remedy instead of an Accept
+        # that can only be refused. `joinable` is one answer for all: only a driver with no trip is refused for one,
+        # and for them any open trip is joinable.
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        accept_block_codes = {str(dp.telegram_id): _recipient_accept_block(delivery, dp.id) for dp in recipients}
+        session_refused = next(
+            (dp.id for dp in recipients if accept_block_codes[str(dp.telegram_id)] == "BOTTLE_SESSION_REQUIRED"), None
+        )
+        joinable = session_refused is not None and BottleTrackingService().any_joinable_for(session_refused)
 
         # Build order info if not provided. We need delivery_id so the
         # bot can render Accept/Decline buttons that route through the
@@ -172,6 +201,8 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
             "order_id": order_id,
             "delivery_person_telegram_ids": telegram_ids,
             "order_info": order_info,
+            "accept_block_codes": accept_block_codes,
+            "joinable": joinable,
         }
 
         _send_staff_webhook("/internal/new-order", data)

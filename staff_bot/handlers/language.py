@@ -58,14 +58,21 @@ class LanguageHandler(BaseHandler):
     async def set_language(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Set user's preferred language"""
         query = update.callback_query
-        await query.answer()
 
         raw_lang_code = query.data.replace('staff_set_language_', '').strip().lower().replace('_', '-')
         candidate_code = raw_lang_code.split('-', 1)[0]
 
         if candidate_code not in i18n.supported_languages:
+            await query.answer()
             return
         lang_code = i18n.normalize_language(candidate_code)
+
+        # B-48: the ✓ language is the one already in use. Its name as a toast is the whole answer: nothing to
+        # save and no menus to send again.
+        if lang_code == await self._get_language(update, context):
+            await query.answer(i18n.get_language_name(lang_code, lang_code))
+            return
+        await query.answer()
 
         # Update in context and database
         context.user_data['language'] = lang_code

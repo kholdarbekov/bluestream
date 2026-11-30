@@ -37,6 +37,17 @@ ALLOWLIST: set[Tuple[str, str]] = {
     ("staff_bot/handlers/start.py", "language_selected"),
     # /cancel inside the start ConversationHandler.
     ("staff_bot/handlers/start.py", "cancel"),
+    # `BottleCollectionHandler.picker_callbacks`' inner closure: it binds one picker kind and only awaits the method
+    # it wraps (`pick_line`, `type_picker_number`, `back_to_picker`, `confirm_picker`), each of which carries
+    # @require_auth and @require_delivery_driver, so every call re-checks the role there
+    # (test_the_picker_closure_only_wraps_guarded_handlers below pins that).
+    ("staff_bot/handlers/delivery/bottle_collection.py", "bound"),
+    # `BottleCollectionHandler.type_into_live_picker`: the global text router's call for EVERY staff member's stray
+    # text. It only looks for a live trip picker in the caller's own `user_data` and, when one is found, awaits the
+    # guarded `_type_into_driver_picker` (@require_auth + @require_delivery_driver); with none it answers False and
+    # the text falls through to the main menu, so an operator or a sales agent is never told "not allowed" for
+    # typing (test_the_text_router_hook_only_reaches_a_guarded_method below pins that).
+    ("staff_bot/handlers/delivery/bottle_collection.py", "type_into_live_picker"),
 }
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -134,4 +145,47 @@ def test_allowlist_entries_are_real() -> None:
         "ALLOWLIST contains entries that no longer match any handler. Remove "
         "them so the allowlist accurately reflects intentional exceptions:\n\n"
         + "\n".join(stale)
+    )
+
+
+def test_the_picker_closure_only_wraps_guarded_handlers() -> None:
+    """The allowlisted `bound` closure is exempt only because every method `picker_callbacks` binds is guarded."""
+    path = HANDLERS_DIR / "delivery" / "bottle_collection.py"
+    tree = ast.parse(path.read_text())
+    methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)}
+    (factory,) = [
+        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "picker_callbacks"
+    ]
+    bound_methods = [
+        call.args[0].attr
+        for call in ast.walk(factory)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "bind"
+        and call.args
+        and isinstance(call.args[0], ast.Attribute)
+    ]
+
+    assert sorted(bound_methods) == ["back_to_picker", "confirm_picker", "pick_line", "type_picker_number"]
+    unguarded = [
+        name for name in bound_methods if not set(_decorator_names(methods[name].decorator_list)) & GUARD_DECORATORS
+    ]
+    assert not unguarded, unguarded
+
+
+def test_the_text_router_hook_only_reaches_a_guarded_method() -> None:
+    """The allowlisted `type_into_live_picker` is exempt only because the one handler it awaits is guarded."""
+    path = HANDLERS_DIR / "delivery" / "bottle_collection.py"
+    tree = ast.parse(path.read_text())
+    methods = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)}
+    awaited = [
+        node.value.func.attr
+        for node in ast.walk(methods["type_into_live_picker"])
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+    ]
+
+    assert awaited == ["_type_into_driver_picker"]
+    assert {"require_auth", "require_delivery_driver"} <= set(
+        _decorator_names(methods["_type_into_driver_picker"].decorator_list)
     )

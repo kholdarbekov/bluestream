@@ -23,32 +23,66 @@ def _iter_callback_literals() -> List[str]:
 
 
 def _iter_callback_patterns() -> List[str]:
-    """Collect CallbackQueryHandler regex patterns from bot.py."""
+    """Collect CallbackQueryHandler regex patterns from bot.py (plain, raw or f-string literals)."""
     text = BOT_FILE.read_text(encoding="utf-8")
     return [
         m.group(2)
         for m in re.finditer(
-            r"CallbackQueryHandler\([^\n]+pattern\s*=\s*r?(['\"])([^'\"]+)\1", text
+            r"CallbackQueryHandler\([^\n]+pattern\s*=\s*(?:rf|fr|r|f)?(['\"])([^'\"]+)\1", text
         )
     ]
 
 
-def _materialize_literal(value: str) -> str:
-    """Convert f-string callback templates into a concrete sample callback."""
-    # Replace variable placeholders like {user_id} with a numeric sample.
-    return re.sub(r"\{[^{}]+\}", "1", value)
+# The trip picker family (spec 2026-11-25 §7.1): one keyboard draws `staff_pick_{kind}_...` for each picker kind, and
+# bot.py registers one `rf"^staff_pick_{kind}_..."` set per conversation through `_trip_picker_taps(callbacks, kind)`.
+# A `{kind}` placeholder is therefore a family, not a number: literals expand over the kinds the handler draws
+# (`PICKER_DRAFT_KEYS`), patterns over the kinds bot.py registers, so a drawn kind with no registration still fails.
+PICKER_KIND = "{kind}"
+PICKER_HANDLER_FILE = STAFF_BOT_ROOT / "handlers" / "delivery" / "bottle_collection.py"
+
+
+def _picker_kinds_drawn() -> List[str]:
+    text = PICKER_HANDLER_FILE.read_text(encoding="utf-8")
+    block = re.search(r"PICKER_DRAFT_KEYS = \{(.*?)\}", text, re.S)
+    assert block, "PICKER_DRAFT_KEYS not found in bottle_collection.py"
+    return re.findall(r"'(\w+)':", block.group(1))
+
+
+def _picker_kinds_registered() -> List[str]:
+    """Each kind once, however many places (entry points, states) register its taps."""
+    return sorted(set(re.findall(r"_trip_picker_taps\(\w+, '(\w+)'\)", BOT_FILE.read_text(encoding="utf-8"))))
+
+
+def _expand_kind(value: str, kinds: List[str]) -> List[str]:
+    return [value.replace(PICKER_KIND, kind) for kind in kinds] if PICKER_KIND in value else [value]
+
+
+def _materialize_literal(value: str) -> List[str]:
+    """Convert an f-string callback template into concrete sample callbacks: one per picker kind drawn for a
+    `{kind}` family, then every other placeholder (like {user_id}) a numeric sample."""
+    return [re.sub(r"\{[^{}]+\}", "1", each) for each in _expand_kind(value, _picker_kinds_drawn())]
+
+
+def test_the_picker_kind_families_are_read():
+    assert sorted(_picker_kinds_drawn()) == ["close", "count", "load", "send"]
+    assert sorted(_picker_kinds_registered()) == ["close", "count", "load", "send"]
 
 
 def test_staff_callback_literals_have_registered_handlers():
     """Every callback_data literal should match at least one registered handler pattern."""
-    patterns = _iter_callback_patterns()
+    patterns = [
+        expanded
+        for pattern in _iter_callback_patterns()
+        for expanded in _expand_kind(pattern, _picker_kinds_registered())
+    ]
     assert patterns, "No callback handler patterns found in staff_bot/bot.py"
 
     unmatched = []
     for literal in _iter_callback_literals():
-        sample = _materialize_literal(literal)
-        if not any(re.match(pattern, sample) for pattern in patterns):
-            unmatched.append(literal)
+        for sample in _materialize_literal(literal):
+            if not any(re.match(pattern, sample) for pattern in patterns):
+                unmatched.append(literal)
+                break
 
     assert not unmatched, (
         "Unregistered callback_data literals found. Add matching CallbackQueryHandler "
@@ -67,6 +101,7 @@ def test_staff_create_order_conversation_wiring_present():
         'CallbackQueryHandler(create_order_handler.select_address, pattern=r"^staff_op_addr_\\d+$")',
         'CallbackQueryHandler(create_order_handler.select_product, pattern=r"^staff_op_product_\\d+$")',
         'CallbackQueryHandler(create_order_handler.select_quantity, pattern=r"^staff_op_qty_\\d+_\\d+$")',
+        'CallbackQueryHandler(create_order_handler.back_to_products, pattern="^staff_op_qty_back$")',
         'CallbackQueryHandler(create_order_handler.select_payment, pattern=r"^staff_op_pay_")',
         'CallbackQueryHandler(create_order_handler.skip_notes, pattern="^staff_op_skip_notes$")',
         'CallbackQueryHandler(create_order_handler.confirm_order, pattern="^staff_op_confirm_order$")',

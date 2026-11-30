@@ -1,0 +1,77 @@
+{
+ "case": "active_deliveries_blocked",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/delivery/active"
+ },
+ "response": {
+  "items": [
+   {
+    "address": "1 Test St, Tashkent",
+    "amount_collected": 0,
+    "amount_paid": 0.0,
+    "apartment_number": "",
+    "cash_settlement_amount": null,
+    "cod_reserved_prepayment_amount": 0.0,
+    "current_location_lat": null,
+    "current_location_lng": null,
+    "customer_bottle_balance": 0.0,
+    "customer_id": 1,
+    "customer_name": "Test User",
+    "customer_phone": "+998900000103",
+    "delivery_address_id": 1,
+    "delivery_id": 1,
+    "delivery_instructions": "",
+    "delivery_notes": "",
+    "destination_latitude": 41.3111,
+    "destination_longitude": 69.2797,
+    "distance_km_to_next": null,
+    "district": null,
+    "eta_minutes_from_current_location": null,
+    "eta_source": null,
+    "eta_suppressed": false,
+    "expected_cash_to_collect": 75000.0,
+    "expected_returnable_bottles": 5.0,
+    "floor_number": "",
+    "is_next": true,
+    "is_place_grouped": false,
+    "items": [
+     {
+      "product_name": "19 litrlik suv",
+      "quantity": 5,
+      "unit_price": 15000.0
+     }
+    ],
+    "landmark": "",
+    "order_id": 1,
+    "order_number": "ORD-0001",
+    "outstanding_amount": 0,
+    "payment_method": "cash",
+    "payment_status": null,
+    "place_active_cod_debt_count": 0,
+    "place_bottle_balance_signed": 0.0,
+    "place_group_id": null,
+    "place_group_label": null,
+    "place_outstanding_cod_total": 0.0,
+    "progress_block_code": "BOTTLE_SESSION_REQUIRED",
+    "route_position": null,
+    "status": "assigned",
+    "total_amount": 75000.0
+   }
+  ],
+  "joinable": false,
+  "location_status": "missing",
+  "route_summary": {
+   "committed_delivery_id": null,
+   "finish_eta": null,
+   "remaining": 1,
+   "route_locked": false,
+   "stops_completed_today": 0,
+   "stops_total_today": 1,
+   "updated_at": null
+  },
+  "total": 1
+ },
+ "status": 200
+}

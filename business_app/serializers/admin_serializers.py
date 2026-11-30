@@ -881,6 +881,10 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
             "is_returnable_bottle": bool(getattr(product, "is_returnable_bottle", False)),
             # The bottle-trip setting the edit modal shows and sends back (ProductService.check_product_save rules it).
             "counted_on_bottle_trip": bool(product.counted_on_bottle_trip),
+            # The SSOT answers the switch draws: on the driver's trip at all, and "returnable" when the admin cannot
+            # take it off (a returnable bottle is always on the trip), so no client re-derives either.
+            "on_driver_trip": product.is_on_driver_trip,
+            "on_driver_trip_locked": product.on_driver_trip_locked,
             # D22: whether an agent counts this SKU at a sales visit.
             "in_sales_stock_check": bool(getattr(product, "in_sales_stock_check", False)),
             # ...and whether it is actually ON that list, which is the flag AND `is_active`

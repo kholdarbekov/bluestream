@@ -160,6 +160,8 @@ class APIResponse:
     details: Optional[Dict[str, Any]] = None
     server_message: Optional[str] = None
     error_type: Optional[str] = None
+    # Success-only: the envelope's `meta` (a paged route's `has_next`, `pages`, `total`), as the backend sent it.
+    meta: Optional[Dict[str, Any]] = None
 
 
 class StaffAPIClient:
@@ -207,6 +209,25 @@ class StaffAPIClient:
             error_code = payload.get('error_code') or details.get('error_code')
             return error_message, error_code
         return default_message, None
+
+    @staticmethod
+    def _success_response(payload: Any, status_code: int) -> APIResponse:
+        """A 200/201 body read into `APIResponse`: its `data` and, for a paged route, its `meta`.
+
+        A sentinel tells "data key absent" from "data: null". The backend serializes with
+        exclude_none=True, so when data IS null the "data" key is omitted entirely. Without the
+        sentinel, payload.get('data', payload) would fall back to the whole payload dict (truthy)
+        and every "no data" response would look like a real result.
+        """
+        _MISSING = object()
+        raw_data = payload.get('data', _MISSING) if isinstance(payload, dict) else _MISSING
+        meta = payload.get('meta') if isinstance(payload, dict) else None
+        return APIResponse(
+            success=True,
+            data=None if raw_data is _MISSING else raw_data,
+            status_code=status_code,
+            meta=meta if isinstance(meta, dict) else None,
+        )
 
     @staticmethod
     def _failure_context(payload: Any) -> Dict[str, Any]:
@@ -367,20 +388,7 @@ class StaffAPIClient:
                         payload = {}
 
                     if response.status_code in (200, 201):
-                        # Unwrap standardized API response shape: {success, data, ...}
-                        # Use a sentinel to distinguish "data key absent" from "data: null".
-                        # The backend serializes with exclude_none=True, so when data IS null
-                        # the "data" key is omitted entirely.  Without the sentinel,
-                        # payload.get('data', payload) would fall back to the whole payload dict
-                        # (truthy) and every "no data" response would look like a real result.
-                        _MISSING = object()
-                        raw_data = payload.get('data', _MISSING) if isinstance(payload, dict) else _MISSING
-                        response_data = None if raw_data is _MISSING else raw_data
-                        return APIResponse(
-                            success=True,
-                            data=response_data,
-                            status_code=response.status_code
-                        )
+                        return self._success_response(payload, response.status_code)
                     elif response.status_code == 401:
                         self._log_unsuccessful_response(
                             endpoint,
@@ -881,11 +889,14 @@ class StaffAPIClient:
         nearest-first list is -- and a `per_page` that disagreed with the
         backend's limit would truncate it silently, which on this screen means
         hiding the shop the agent is standing next to.
+
+        The paged scopes send no `per_page` either: the page size is the route's
+        own, and the answer's `meta.has_next` says whether there is another (B-40).
         """
         if lat is not None and lng is not None:
             params = {'scope': scope, 'lat': lat, 'lng': lng}
         else:
-            params = {'scope': scope, 'page': page, 'per_page': 20}
+            params = {'scope': scope, 'page': page}
             if search:
                 params['search'] = search
         return await self._make_request(
@@ -1386,32 +1397,49 @@ class StaffAPIClient:
     # --- Bottle Session endpoints ---
 
     async def open_bottle_session(
-        self, token: str, bottles_loaded: int, units: list = None, notes: str = None
+        self, token: str, bottles_loaded: int = None, units: list = None, notes: str = None, *, lines: list = None
     ) -> APIResponse:
-        """Open the trip. `units` is `[{'product_id', 'quantity'}]`, one per product the load screen named; the key
-        is left out when the bot has none to send."""
-        data = {'bottles_loaded': bottles_loaded}
-        if units is not None:
-            data['units'] = units
+        """Open the trip. `lines` is `[{'product_id', 'quantity'}]`, one per line of the load picker (spec
+        2026-11-25 §6.4), and is the body (with `notes`) when given. Without it, the old body: `bottles_loaded` and
+        `units` (one per product the load screen named; the key is left out when there is none to send)."""
+        if lines is not None:
+            data = {'lines': lines}
+        else:
+            data = {'bottles_loaded': bottles_loaded}
+            if units is not None:
+                data['units'] = units
         if notes:
             data['notes'] = notes
         return await self._make_request('POST', '/api/v1/staff/bottles/session/open', token=token, data=data)
 
     async def get_bottle_load_screen(self, token: str) -> APIResponse:
-        """The Load screen in one read: the products to ask a number for, and the refusal when he may not open a trip."""
+        """The Load screen in one read: the lines the load picker lists, and the refusal when they may not open a trip."""
         return await self._make_request('GET', '/api/v1/staff/bottles/session/load-screen', token=token)
 
     async def get_current_bottle_session(self, token: str) -> APIResponse:
         return await self._make_request('GET', '/api/v1/staff/bottles/session/current', token=token)
 
+    async def get_driver_hub(self, token: str) -> APIResponse:
+        """The driver's trip buttons in one read (spec 2026-11-25 §16.5): their role on a trip (`owner`, `co_driver`,
+        `none`), its session, the owner's name for a co-driver, the trip actions open to them, the transfers waiting
+        for them, and whether they may add an expense now."""
+        return await self._make_request('GET', '/api/v1/staff/driver/hub', token=token)
+
     async def close_bottle_session(
-        self, token: str, bottles_returned: int, units_returned: list = None, notes: str = None
+        self, token: str, bottles_returned: int = None, units_returned: list = None, notes: str = None, *,
+        lines: list = None,
     ) -> APIResponse:
-        """Close the trip. `units_returned` is `[{'product_id', 'quantity'}]`, one per line on the trip (the backend
-        refuses a close that leaves one out); the key is left out when the bot has none to send."""
-        data = {'bottles_returned_to_warehouse': bottles_returned}
-        if units_returned is not None:
-            data['units_returned'] = units_returned
+        """Close the trip. `lines` is `[{'product_id', 'quantity'}]`, one per asked line of the close picker, the
+        returnable line's quantity being its full and empty bottles together (spec 2026-11-25 §16.1), and is the
+        body with `notes`. Without it, the old body: `bottles_returned_to_warehouse` and `units_returned`, one per
+        one-way line on the trip (the key is left out when the bot has none to send). The backend refuses a close
+        that leaves an asked line out."""
+        if lines is not None:
+            data = {'lines': lines}
+        else:
+            data = {'bottles_returned_to_warehouse': bottles_returned}
+            if units_returned is not None:
+                data['units_returned'] = units_returned
         if notes:
             data['notes'] = notes
         return await self._make_request('POST', '/api/v1/staff/bottles/session/close', token=token, data=data)
@@ -1461,16 +1489,21 @@ class StaffAPIClient:
     async def initiate_bottle_transfer(
         self, token: str, receiver_driver_id: int, *,
         full_quantity: int = 0, empty_quantity: int = 0, send_all: bool = False, units: Optional[list] = None,
+        lines: Optional[list] = None,
     ) -> APIResponse:
         """Hand full bottles, empties and one-way units to a colleague: the numbers, or `send_all` (spec 2026-11-09 T1).
 
         With `send_all` the backend sends whatever is on the truck when it books the transfer, so no numbers go
-        with it. `units` is `[{"product_id", "quantity"}]`, left out when None. The backend caps each number and
-        refuses a total of 0.
+        with it. `lines` is `[{"product_id", "quantity"}]`, one per line of the send picker (spec 2026-11-25 §6.4,
+        the returnable product's line being the full bottles), and is the body with `empty_quantity`. Without it, the
+        old body: `full_quantity`, `empty_quantity` and `units` (one-way lines only, left out when None). The backend
+        caps each number and refuses a total of 0.
         """
         data = {'receiver_driver_id': receiver_driver_id}
         if send_all:
             data['send_all'] = True
+        elif lines is not None:
+            data.update(lines=lines, empty_quantity=empty_quantity)
         else:
             data.update(full_quantity=full_quantity, empty_quantity=empty_quantity)
             if units is not None:
@@ -1480,16 +1513,20 @@ class StaffAPIClient:
     async def confirm_bottle_transfer(
         self, token: str, transfer_id: int, *,
         confirmed_full: int = None, confirmed_empty: int = None, confirm_as_declared: bool = False,
-        units: Optional[list] = None,
+        units: Optional[list] = None, lines: Optional[list] = None,
     ) -> APIResponse:
-        """The receiver's count: `confirm_as_declared`, or the numbers he counted, one per line of the transfer.
+        """The receiver's count: `confirm_as_declared`, or the numbers they counted.
 
-        `units` is `[{"product_id", "quantity"}]`, one per one-way unit line, sent only with counted numbers and
-        left out when None. The answer carries `admins_alerted`: True only when a disputed count's alert was
-        accepted by the admins' Slack alerts channel.
+        `lines` is `[{"product_id", "quantity"}]`, one per asked line of the count picker (spec 2026-11-25 §6.4, the
+        returnable product's line being the full bottles), and is the body with `confirmed_empty`. Without it, the
+        old body: `confirmed_full`, `confirmed_empty` and `units` (one-way lines only, left out when None). The
+        answer carries `admins_alerted`: True only when a disputed count's alert was accepted by the admins' Slack
+        alerts channel.
         """
         if confirm_as_declared:
             data = {'confirm_as_declared': True}
+        elif lines is not None:
+            data = {'lines': lines, 'confirmed_empty': confirmed_empty}
         else:
             data = {'confirmed_full': confirmed_full, 'confirmed_empty': confirmed_empty}
             if units is not None:

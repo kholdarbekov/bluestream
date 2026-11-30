@@ -22,7 +22,6 @@ from staff_bot.api_client import api_client
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.delivery import DeliveryKeyboards
-from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.permissions import require_auth, require_delivery_driver
 from staff_bot.utils.flow_state import EXPENSE_FLOW_KEY
 from staff_bot.utils.formatters import format_currency
@@ -68,7 +67,10 @@ class ExpenseHandler(BaseHandler):
         ):
             return draft
         if update.callback_query is not None:
-            await self._refuse_stale_tap(update, language, reply_markup=MenuKeyboards.cash_hub(language))
+            await self._refuse_stale_tap(
+                update, language,
+                reply_markup=await self._cash_hub_keyboard(await self._get_auth_token(update, context), language),
+            )
         else:
             await self._answer_gone_flow(update, context, EXPENSE_FLOW_KEY)
         return None
@@ -138,7 +140,7 @@ class ExpenseHandler(BaseHandler):
         if not options.get('has_active_trip') or max_amount <= 0:
             await query.edit_message_text(
                 i18n.get('staff.expense.no_trip_cash', language),
-                reply_markup=MenuKeyboards.cash_hub(language),
+                reply_markup=await self._cash_hub_keyboard(token, language),
                 parse_mode='HTML',
             )
             return ConversationHandler.END
@@ -305,7 +307,7 @@ class ExpenseHandler(BaseHandler):
         context.user_data.pop(EXPENSE_FLOW_KEY, None)
         await query.edit_message_text(
             i18n.get('staff.cancelled', language),
-            reply_markup=MenuKeyboards.cash_hub(language),
+            reply_markup=await self._cash_hub_keyboard(await self._get_auth_token(update, context), language),
             parse_mode='HTML',
         )
         return ConversationHandler.END

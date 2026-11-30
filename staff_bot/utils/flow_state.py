@@ -107,10 +107,14 @@ SALES_SET_PHONE_FLOW_KEY = 'sales_set_phone'
 # idempotency key its Send posts. Named here for the same reasons: a menu tap must drop it, and the conversation
 # imports it rather than spelling it again.
 EXPENSE_FLOW_KEY = 'pending_expense_draft'
-# The trip's Load and Return screens ask one number per line (18.9 L first, then each product the trip counts) and
-# post once at the end: the numbers typed so far live in one draft each. Same rule: a menu tap must drop them.
+# The trip's Load, Return and Send screens and the receiver's "Enter other numbers" ask one number per line and post
+# once at the end: the numbers typed so far live in one draft each, its trip picker (`staff_bot/utils/trip_picker.py`:
+# the lines, the line being typed, the picker's message; Return's also keeps the trip screen it draws above the
+# picker, Send's the colleague's name). Same rule: a menu tap must drop them.
 LOAD_FLOW_KEY = 'pending_load_draft'
 RETURN_FLOW_KEY = 'pending_return_draft'
+SEND_PICKER_KEY = 'pending_transfer_picker'
+COUNT_PICKER_KEY = 'pending_confirm_transfer_picker'
 
 PENDING_FLOW_USER_DATA_KEYS = (
     # -- Text-router flows: while present, the catch-all router feeds the next
@@ -167,7 +171,9 @@ PENDING_FLOW_USER_DATA_KEYS = (
     # The Add expense draft (states 130-132). WRITE-side rule: `handlers/delivery/expenses.py` stamps it, so a menu
     # tap must drop it -- and every Send/category button left in the scrollback is then refused out loud.
     EXPENSE_FLOW_KEY,
-    # The trip Load / Return drafts (`handlers/delivery/bottle_collection.py`): the numbers typed so far.
+    # The trip Load / Return drafts (`handlers/delivery/bottle_collection.py`; the pickers' states are 133-134): the
+    # numbers typed so far. WRITE-side rule: a menu tap must drop them, and the pickers' buttons left in the
+    # scrollback are then refused out loud.
     LOAD_FLOW_KEY,
     RETURN_FLOW_KEY,
     'new_address',
@@ -184,32 +190,25 @@ PENDING_FLOW_USER_DATA_KEYS = (
     #    cleared these before, so an abandoned flow stayed armed with numbers
     #    measured at the moment it opened:
     #      * `pending_transfer_flow` keeps a bottle transfer alive: stamped by
-    #        `start_transfer_bottles` with the backend's transferable full,
-    #        empties and one-way unit lines and its `transferable_any` (what the
-    #        send screen shows; the backend caps the send), and
-    #        checked by every picker and send-screen tap, so a button left in the
-    #        chat is refused once the driver walks away;
+    #        `start_transfer_bottles` with the trip's lines and empties as the
+    #        backend published them (each line's `transferable`), its
+    #        `transferable_any` (what the send screen shows; the backend caps the
+    #        send) and the colleagues' names, and checked by every colleague and
+    #        send-screen tap, so a button left in the chat is refused once the
+    #        driver walks away;
     #      * `pending_transfer_receiver_id` names the colleague the bottles go
-    #        to, chosen from a picker that may be hours old, and
-    #        `pending_transfer_full_qty` the full count typed before the empties,
-    #        `pending_transfer_empty_qty` the empties typed before the unit lines and
-    #        `pending_transfer_units` the unit counts typed so far;
+    #        to, chosen from a list that may be hours old, and
+    #        `SEND_PICKER_KEY` is the send picker, the numbers typed so far;
     #      * the `pending_confirm_transfer_*` keys are the receiver-side mirror:
-    #        the transfer, the full count typed before the empties, the empties
-    #        typed before the unit lines, and `pending_confirm_transfer_units`
-    #        (the transfer's lines read from the inbox, plus the unit counts typed
-    #        so far);
+    #        the transfer being counted, and `COUNT_PICKER_KEY`, the count
+    #        picker over its asked lines (the numbers typed so far);
     #      * `pending_join_session_id` / `pending_invite_driver_id` are the
     #        co-driver flows' breadcrumbs. --
     'pending_transfer_flow',
     'pending_transfer_receiver_id',
-    'pending_transfer_full_qty',
-    'pending_transfer_empty_qty',
-    'pending_transfer_units',
+    SEND_PICKER_KEY,
     'pending_confirm_transfer_id',
-    'pending_confirm_transfer_full',
-    'pending_confirm_transfer_empty',
-    'pending_confirm_transfer_units',
+    COUNT_PICKER_KEY,
     'pending_join_session_id',
     'pending_invite_driver_id',
     # Stamped by `initiate_status_change`. Its `flow_address_id` is what the three

@@ -287,6 +287,7 @@ class TestEchoCounterEndToEnd:
         }
         bot._common_handlers = {"profile": MagicMock(), "help": MagicMock()}
         bot._sales_handlers = {"hub": MagicMock()}
+        bot._operator_handlers = {"redispatch": MagicMock()}
         return bot
 
     def _ctx(self, telegram_bot):

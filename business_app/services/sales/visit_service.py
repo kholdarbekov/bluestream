@@ -172,21 +172,30 @@ class VisitService:
         )
 
     @staticmethod
-    def open_visit_ids_by_outlet(agent_user_id: int, *, open_visit: Optional[Visit] = None) -> Dict[int, int]:
-        """``{outlet_id: visit_id}`` for the agent's open visit — at most one entry.
+    def open_visit_ids(agent_open_visit: Optional[Dict[str, Any]]) -> Dict[int, int]:
+        """The ``{outlet_id: visit_id}`` mapping of an `agent_open_visit` answer: at most one entry.
 
         The list route and `OutletService.card` both have to answer "is the open visit THIS
         outlet's?", and two copies of that comparison is how a card offers *Start visit* while the
-        list next to it offers *Resume* on a different shop. One lookup, one mapping, both
-        surfaces read it.
+        list next to it offers *Resume* on a different shop. One lookup, one mapping, both surfaces
+        read it."""
+        if agent_open_visit is None:
+            return {}
+        return {agent_open_visit["outlet_id"]: agent_open_visit["visit_id"]}
 
-        `open_visit` is that visit when the caller has ALREADY resolved it — `GET
-        /visits/current` loads it to render the screen. The MAPPING is still built here, so
-        passing it drops the second identical query without handing the caller a second
-        expression of the rule.
+    @staticmethod
+    def agent_open_visit(agent_user_id: int, *, open_visit: Optional[Visit] = None) -> Optional[Dict[str, Any]]:
+        """``{visit_id, outlet_id, outlet_name}`` of the agent's open visit, or None (B-42).
+
+        The card and every list row publish it, so a screen can say WHICH shop the agent is
+        standing in while it is showing another one. `VisitService.current` stays the one answer to
+        "which visit is open"; this only names it. Resolved once per request by the route, so a
+        page of rows costs one query. `open_visit` is that visit when the caller already has it.
         """
         visit = open_visit if open_visit is not None else VisitService.current(agent_user_id)
-        return {visit.outlet_id: visit.id} if visit is not None else {}
+        if visit is None:
+            return None
+        return {"visit_id": visit.id, "outlet_id": visit.outlet_id, "outlet_name": visit.outlet.name}
 
     @staticmethod
     def get_owned(visit_id: int, agent_user_id: int, *, must_be_open: bool = True) -> Visit:
@@ -386,14 +395,36 @@ class VisitService:
         )
 
     @staticmethod
+    def _not_active(outlet: Outlet) -> bool:
+        """The ONE rule for "this outlet cannot buy yet": no customer account or no address.
+
+        Both, not either: `create_order` needs a `delivery_address_id` it can put on the order,
+        and a prospect has neither. Approval creates both.
+        """
+        return not outlet.user_id or not outlet.address_id
+
+    @staticmethod
+    def order_block(outlet: Outlet) -> Optional[str]:
+        """Why an agent cannot order for this outlet right now, or None (B-43).
+
+        `not_active` is `_not_active`, the rule `_assert_orderable` raises SALES_OUTLET_NOT_ACTIVE
+        from; `no_payment_method` is an empty `payment_methods` menu, which is an ANSWER (200 + [])
+        and never a refusal. Published as `can_order` / `order_blocked_reason` on
+        `/visits/current`, so the bot hides *Order* instead of finding out on the tap.
+        """
+        if VisitService._not_active(outlet):
+            return "not_active"
+        if not VisitService.payment_methods(outlet):
+            return "no_payment_method"
+        return None
+
+    @staticmethod
     def _assert_orderable(outlet: Outlet) -> None:
         """An outlet can only buy once approval gave it a customer account AND an address.
 
-        Both, not either: `create_order` needs a `delivery_address_id` it can put on the order,
-        and a prospect has neither. One guard, so the menu, the quote and the order agree about
-        what "active" means.
+        One guard, so the menu, the quote and the order agree about what "active" means.
         """
-        if not outlet.user_id or not outlet.address_id:
+        if VisitService._not_active(outlet):
             raise ValidationError(
                 "Outlet has no customer account yet",
                 details={"outlet_id": outlet.id, "stage": outlet.stage},

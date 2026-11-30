@@ -53,13 +53,15 @@ def notify_transfer_received(transfer) -> None:
 
     `declared_quantity` is the full bottles, `declared_empty_quantity` the empties, and `lines` every line of the
     transfer (`transfer_lines`: full, empty, then each one-way unit), as the inbox publishes them. A bot that reads
-    only the first two still renders the push.
+    only the first two still renders the push. `transfer_ref` is the inbox row's ref, so the push reads exactly like
+    that row (`📥 ... [#ref]`, spec 2026-11-25 §7.1); a bot that ignores it renders the push without the ref.
     """
     _push(
         transfer.receiver_driver,
         BOTTLE_EVENT_TRANSFER_RECEIVED,
         {
             "id": transfer.id,
+            "transfer_ref": transfer.transfer_ref,
             "declared_quantity": transfer.declared_quantity,
             "declared_empty_quantity": transfer.declared_empty_quantity,
             "sender_name": _display_name(transfer.sender_driver),
@@ -159,18 +161,28 @@ def _signed(difference: int) -> str:
 def _slack_transfer_lines(
     lines: List[Dict[str, Any]], count: Callable[[Dict[str, Any]], int], joiner: str, *, signed: bool = False
 ) -> str:
-    """THE Slack rendering of a transfer's lines: `lines` is `transfer_lines(transfer)` (full, empty, then each one-way
-    unit, the order the bot renders them), every line printed and none skipped, joined by `joiner`. `count` picks the
-    line's number (declared, counted, or a difference, which `signed` prints as `_signed` does). A line reads
-    `{n} full`, `{n} empty` or `{n} × {product name}`, the name escaped for Slack (`_slack_text`)."""
+    """THE Slack rendering of a transfer's lines: `lines` is `transfer_lines(transfer)` (the full line, then each
+    one-way unit, the order the bot renders them), every line printed and none skipped (the empties inside the full
+    line), joined by `joiner`. `count` picks the line's number: declared or counted reads as a quantity, a line with a
+    product name (the returnable full line included) `{n} × {product name}`, a full line without one (no returnable
+    product) `{n} full`; a difference (`signed`) reads as a change, `{product name} {±n}` (or `full {±n}`), signed as
+    `_signed` does and as the trip's discrepancies read (`_slack_trip_discrepancies`). Names are escaped for Slack
+    (`_slack_text`). The empties belong to the returnable line (spec 2026-11-25 §16.1 R2): the full line adds its
+    `empties` count when it is not 0, ` + {m} empty` to a quantity (`5 × 19 litrlik suv + 3 empty`) and
+    `, empties {±m}` to a difference (`19 litrlik suv 0, empties +3`), and the `kind: "empty"` alias is not printed on
+    its own."""
 
     def rendered(line: Dict[str, Any]) -> str:
-        number = _signed(count(line)) if signed else str(count(line))
-        if line["kind"] == "product":
-            return f"{number} × {_slack_text(line['product_name'])}"
-        return f"{number} {line['kind']}"  # the kind is the word: "full" or "empty"
+        name = _slack_text(line["product_name"]) if line["product_name"] else line["kind"]  # no product: "full"
+        empties = line.get("empties")
+        empties_count = count(empties) if empties is not None else 0
+        if signed:
+            text = f"{name} {_signed(count(line))}"
+            return f"{text}, empties {_signed(empties_count)}" if empties_count else text
+        text = f"{count(line)} × {name}" if line["product_name"] else f"{count(line)} {name}"
+        return f"{text} + {empties_count} empty" if empties_count else text
 
-    return joiner.join(rendered(line) for line in lines)
+    return joiner.join(rendered(line) for line in lines if line["kind"] != "empty")
 
 
 def _slack_alert_footer(action: str) -> str:
@@ -185,15 +197,19 @@ def _slack_alert_footer(action: str) -> str:
 
 
 def _slack_trip_discrepancies(session) -> str:
-    """A closed trip's two discrepancies as an admin reads them, each signed like a difference (`_signed`): the
-    bottles' one (full and empty), then each line's that has its return written, by product name."""
-    parts = [f"bottles {_signed(session.discrepancy or 0)}"]
-    parts.extend(
-        f"{_slack_text(line.product.name)} {_signed(line.discrepancy)}"
-        for line in session.unit_lines
+    """A closed trip's discrepancies as an admin reads them, each signed like a difference (`_signed`), over the
+    lines the trip publishes (`BottleTrackingService.trip_lines`, the one decider of a trip's lines): the returnable
+    line first, by its name, with its one combined discrepancy of full bottles and empties, then each one-way line
+    that has its return written, by product name. A line the trip never carried is left out, as on every other
+    screen."""
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+
+    trip = BottleTrackingService().trip_lines(session)
+    return ", ".join(
+        f"{_slack_text(line.product_name)} {_signed(line.discrepancy)}"
+        for line in trip.lines
         if line.discrepancy is not None
     )
-    return ", ".join(parts)
 
 
 def notify_admins_transfer_disputed(transfer) -> bool:

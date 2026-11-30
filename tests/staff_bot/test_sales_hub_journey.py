@@ -426,7 +426,8 @@ async def test_menu_hub_list_card_and_activation(monkeypatch):
     await harness.send(ops.tap("staff_sales_list_prospects"))
     listing = harness.telegram.last_shown()
     assert "Bahor market" in " ".join(listing.button_labels())
-    assert _calls(harness, "GET", OUTLETS)[-1].params == {"scope": "prospects", "page": 1, "per_page": 20}
+    # No `per_page`: the page size is the route's own, and `meta.has_next` says whether there is more (B-40).
+    assert _calls(harness, "GET", OUTLETS)[-1].params == {"scope": "prospects", "page": 1}
 
     await harness.send(ops.tap("staff_sales_outlet_5"))
     card = harness.telegram.last_shown()
@@ -747,7 +748,7 @@ async def test_the_due_list_leads_the_hub_and_says_how_late_each_call_is(monkeyp
     assert hub.button_labels()[0].strip().endswith(_curated("staff.sales.hub.due"))
 
     await harness.send(ops.tap("staff_sales_list_due"))
-    assert _calls(harness, "GET", OUTLETS)[-1].params == {"scope": "due", "page": 1, "per_page": 20}
+    assert _calls(harness, "GET", OUTLETS)[-1].params == {"scope": "due", "page": 1}
     listing = harness.telegram.last_shown()
     assert _curated("staff.sales.list.title_due") in listing.text
     late, on_time = listing.button_labels()[0], listing.button_labels()[1]

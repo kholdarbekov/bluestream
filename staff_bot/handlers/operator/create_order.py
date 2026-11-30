@@ -8,6 +8,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.operator.manage_address import ManageAddressHandler
+from staff_bot.handlers.operator.search_user import send_client_results
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.operator import OperatorKeyboards
 from staff_bot.keyboards.common import CommonKeyboards
@@ -316,15 +317,8 @@ class CreateOrderHandler(BaseHandler):
                 )
                 return ConversationHandler.END
 
-            # Show client results
-            for client_user in clients[:5]:
-                from staff_bot.utils.formatters import format_user_card
-                card = format_user_card(client_user, language)
-                keyboard = OperatorKeyboards.user_found(language, client_user['id'])
-                await update.message.reply_text(
-                    card, reply_markup=keyboard, parse_mode='HTML'
-                )
-
+            # The same list as 🔍 Search client draws (B-35, B-36).
+            await send_client_results(update.message, response.data, language)
             return ConversationHandler.END
 
         except Exception as e:
@@ -392,7 +386,7 @@ class CreateOrderHandler(BaseHandler):
             text = self._format_cart_summary(context, language)
             text += f"\n\n{i18n.get('staff.operator.select_products', language)}"
 
-            keyboard = OperatorKeyboards.product_list(language, products)
+            keyboard = OperatorKeyboards.product_list(language, products, self._cart(context))
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
             return SELECT_PRODUCTS
 
@@ -429,7 +423,9 @@ class CreateOrderHandler(BaseHandler):
                 f"{i18n.get('staff.operator.select_quantity', language)}"
             )
 
-            keyboard = OperatorKeyboards.quantity_selection(language, product_id)
+            keyboard = OperatorKeyboards.quantity_selection(
+                language, product_id, in_cart=product_id in self._cart(context),
+            )
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
             return SELECT_QUANTITY
 
@@ -441,7 +437,7 @@ class CreateOrderHandler(BaseHandler):
     @require_auth
     @require_operator
     async def select_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle quantity selection - add to cart"""
+        """Handle quantity selection: set, replace or (0) remove the product's cart line"""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -461,42 +457,74 @@ class CreateOrderHandler(BaseHandler):
             if not product:
                 return
 
-            # Add to cart
+            # The number tapped becomes the product's line: it replaces a line already in the cart, keeping its
+            # place, and 0 removes it (B-38).
             order_data = context.user_data.get('new_order', {'items': []})
-            order_data['items'].append({
-                'product_id': product_id,
-                'quantity': quantity,
-                'name': product.get('name', ''),
-                'price': self._display_unit_price(product),
-            })
+            previous_items = list(order_data['items'])
+            items = [dict(item) for item in previous_items]
+            line = next((item for item in items if item['product_id'] == product_id), None)
+            if quantity == 0:
+                items = [item for item in items if item['product_id'] != product_id]
+            elif line is not None:
+                line['quantity'] = quantity
+            else:
+                items.append({
+                    'product_id': product_id,
+                    'quantity': quantity,
+                    'name': product.get('name', ''),
+                    'price': self._display_unit_price(product),
+                })
+            order_data['items'] = items
             context.user_data['new_order'] = order_data
 
             # Re-price the whole basket server-side. The basket and its quote
-            # move together or not at all — on failure the line just added is
-            # rolled back, so the screen never states a total for a basket the
+            # move together or not at all — on failure the basket goes back to
+            # what it was, so the screen never states a total for a basket the
             # server has not priced.
             quote_error = await self._quote_cart(context, token)
             if quote_error is not None:
-                # `_quote_cart` stores nothing on failure, so popping the new
-                # line leaves the previous basket beside its own valid quote.
-                order_data['items'].pop()
+                # `_quote_cart` stores nothing on failure, so the previous
+                # basket is left beside its own valid quote.
+                order_data['items'] = previous_items
                 await self._handle_api_response_error(update, quote_error, language)
                 return SELECT_PRODUCTS
 
-            # Show updated cart + product list
-            text = self._format_cart_summary(context, language)
-            text += f"\n\n{i18n.get('staff.operator.add_more_or_done', language)}"
-
-            # Re-fetch product list
-            all_products = list(products.values())
-            keyboard = OperatorKeyboards.product_list(language, all_products)
-            await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
+            await self._show_product_list(query, context, language)
             return SELECT_PRODUCTS
 
         except Exception as e:
             logger.error(f"Error selecting quantity: {e}", exc_info=True)
             await self._handle_error(update, context)
             return ConversationHandler.END
+
+    @require_auth
+    @require_operator
+    async def back_to_products(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """⬅️ Back on the quantity grid: the product list again, the cart unchanged (B-38)."""
+        query = update.callback_query
+        await query.answer()
+        language = await self._get_language(update, context)
+        try:
+            await self._show_product_list(query, context, language)
+            return SELECT_PRODUCTS
+        except Exception as e:
+            logger.error(f"Error returning to the product list: {e}", exc_info=True)
+            await self._handle_error(update, context)
+            return ConversationHandler.END
+
+    @staticmethod
+    def _cart(context) -> dict:
+        """The basket as product id -> quantity, for the product list's buttons."""
+        items = (context.user_data.get('new_order') or {}).get('items') or []
+        return {item['product_id']: item['quantity'] for item in items}
+
+    async def _show_product_list(self, query, context, language: str) -> None:
+        """The cart, then the product list drawn from it."""
+        text = self._format_cart_summary(context, language)
+        text += f"\n\n{i18n.get('staff.operator.add_more_or_done', language)}"
+        products = list(context.user_data.get('available_products', {}).values())
+        keyboard = OperatorKeyboards.product_list(language, products, self._cart(context))
+        await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
 
     @require_auth
     @require_operator

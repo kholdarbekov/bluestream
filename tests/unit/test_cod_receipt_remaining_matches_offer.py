@@ -136,7 +136,7 @@ def office(db):
 
 def _served_statement(user_id):
     """The payload ``GET /staff/customers/<id>/cod-statement`` actually serves."""
-    return StaffService().get_customer_cod_statement_for_staff(user_id)
+    return StaffService().get_customer_cod_statement_with_collect_scope(user_id)
 
 
 def _next_offer(user_id):

@@ -15,6 +15,7 @@ from flask_jwt_extended.exceptions import (
     WrongTokenError,
 )
 from jwt.exceptions import DecodeError
+from werkzeug.exceptions import BadRequestKeyError
 
 from business_app.utils.error_handlers import ErrorResponse, ExceptionMapper, sanitize_request_data
 from business_app.utils.exceptions import (
@@ -65,6 +66,8 @@ class TestExceptionMapper:
             pytest.param(KeyError("missing_key"), 400, "MISSING_KEY", id="key-error"),
             pytest.param(ConnectionError("network down"), 503, "CONNECTION_ERROR", id="connection-error"),
             pytest.param(TimeoutError("timed out"), 504, "TIMEOUT", id="timeout-error"),
+            # werkzeug's missing-form-key error is a KeyError too: it keeps MISSING_KEY, never the unreadable body.
+            pytest.param(BadRequestKeyError("field"), 400, "MISSING_KEY", id="bad-request-key-error"),
         ],
     )
     def test_get_error_info_for_standard_exceptions(self, exception, expected_status, expected_type):

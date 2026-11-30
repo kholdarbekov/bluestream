@@ -155,7 +155,14 @@ def format_outlet_card(outlet: Dict, language: str) -> str:
             )
     if outlet.get('notes'):
         lines.append(f"📝 {i18n.get('staff.sales.card.notes', language)}: {escape_html(outlet['notes'])}")
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    # B-41: 🧪 is hidden for a missing phone, and the 📞 row is the remedy. When the backend says that row cannot
+    # be drawn either (`can_set_phone`), the card says why there is no try-out. An outlet past the try-out stages is
+    # published as `stage` (asked first by `OutletService.tryout_block`), so it is never told to get a phone.
+    if (outlet.get('can_create_tryout') is False and outlet.get('tryout_blocked_reason') == 'no_phone'
+            and outlet.get('can_set_phone') is False):
+        text += f"\n\n⚠️ {i18n.get('staff.sales.card.tryout_no_phone_locked', language)}"
+    return text
 
 
 class SalesHubHandler(BaseHandler):
@@ -289,7 +296,8 @@ class SalesHubHandler(BaseHandler):
             items = (response.data or {}).get('items', [])
             title = i18n.get(f'staff.sales.list.title_{scope}', language)
             text = f"<b>{title}</b>" if items else f"<b>{title}</b>\n{i18n.get('staff.sales.list.empty', language)}"
-            await self._render(update, text, SalesKeyboards.outlet_list(language, items, scope, page))
+            has_next = (response.meta or {}).get('has_next') is True
+            await self._render(update, text, SalesKeyboards.outlet_list(language, items, scope, page, has_next))
         except Exception as e:
             logger.error(f"Error listing outlets: {e}", exc_info=True)
             await self._handle_error(update, context)

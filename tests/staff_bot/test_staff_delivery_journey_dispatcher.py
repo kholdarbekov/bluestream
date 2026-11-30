@@ -44,6 +44,7 @@ import pytest
 
 from staff_bot.utils import route_card_state
 from staff_bot.utils.formatters import format_currency
+from tests.staff_bot.conftest import button_fixture
 
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
@@ -143,7 +144,7 @@ DELIVERY_KEYS = (
     "staff.bottles.session_required_to_accept",
     "staff.bottles.start_session",
     "staff.bottles.join_session",
-    "staff.delivery.enter_bottles_loaded_qty",
+    "staff.trip.load_title",
     "staff.delivery.pool_empty",
     "staff.delivery.pool_title",
     "staff.delivery.pool_count",
@@ -553,9 +554,10 @@ async def test_the_pool_gives_every_order_its_own_view_and_accept_buttons(bot):
         + copy_for("staff.delivery.pool_count").format(count=2)
         + "\n"
     )
+    # The card's Accept is the claim itself, one tap (button audit B-19).
     assert [card.callback_data() for card in cards] == [
-        ["staff_view_order_501", "staff_accept_order_501"],
-        ["staff_view_order_502", "staff_accept_order_502"],
+        ["staff_view_order_501", "staff_confirm_accept_501"],
+        ["staff_view_order_502", "staff_confirm_accept_502"],
     ]
     assert "#BS-1001" in cards[0].text and "#BS-1002" in cards[1].text
     assert "Yunusobod" in cards[1].text, "each card must describe its OWN order"
@@ -628,12 +630,6 @@ async def test_claiming_an_order_posts_exactly_one_claim_and_leaves_the_menu_alo
     bot.desk.serve(501)
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
-    await bot.send(driver.tap("staff_accept_order_501"))
-
-    confirm = bot.telegram.last_shown()
-    assert confirm.text == copy_for("staff.delivery.confirm_accept")
-    assert confirm.callback_data() == ["staff_confirm_accept_501", "staff_new_orders"]
-
     bot.telegram.reset()
     await bot.send(driver.tap("staff_confirm_accept_501"))
 
@@ -673,7 +669,6 @@ async def test_claiming_an_order_another_driver_already_took_refuses_and_disarms
     )
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
-    await bot.send(driver.tap("staff_accept_order_501"))
     bot.telegram.reset()
     await bot.send(driver.tap("staff_confirm_accept_501"))
 
@@ -715,7 +710,7 @@ async def test_only_a_code_less_409_on_accept_reads_as_already_taken(bot, error_
 @pytest.mark.parametrize(
     "moved_to_another_day, expected_buttons",
     [
-        (False, ["staff_accept_order_501", "staff_mark_preparing_9501", "staff_new_orders"]),
+        (False, ["staff_confirm_accept_501", "staff_mark_preparing_9501", "staff_new_orders"]),
         (True, ["staff_new_orders"]),
     ],
     ids=["still-claimable", "moved-to-another-day"],
@@ -734,13 +729,21 @@ async def test_order_details_offer_accept_only_while_the_backend_says_the_order_
     """
     driver, labels = await sign_in(bot)
     bot.desk.pool = [
-        pool_row(501, "BS-1001", status="confirmed", delivery_status="scheduled", is_claimable=True)
+        pool_row(
+            501, "BS-1001", status="confirmed", delivery_status="scheduled", is_claimable=True,
+            can_mark_preparing=True,
+        )
     ]
     bot.desk.serve(501)
     await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
 
     if moved_to_another_day:
-        bot.desk.pool[0].update(delivery_status="rescheduled", is_claimable=False)
+        # The fields the live backend publishes for that row (`pool_detail_driver_rescheduled`, recorded from the
+        # driver's own detail read): not claimable, and so not markable preparing by a driver (B-17).
+        recorded = button_fixture("pool_detail_driver_rescheduled")["response"]["items"][0]
+        bot.desk.pool[0].update(
+            {field: recorded[field] for field in ("status", "delivery_status", "is_claimable", "can_mark_preparing")}
+        )
 
     bot.telegram.reset()
     await bot.send(driver.tap("staff_view_order_501"))
@@ -796,7 +799,6 @@ async def test_a_driver_deactivated_mid_shift_is_told_why_and_claims_nothing(bot
     )
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
-    await bot.send(driver.tap("staff_accept_order_501"))
     bot.telegram.reset()
     await bot.send(driver.tap("staff_confirm_accept_501"))
 
@@ -806,9 +808,9 @@ async def test_a_driver_deactivated_mid_shift_is_told_why_and_claims_nothing(bot
 
 
 async def test_a_deactivated_driver_still_learns_why_after_the_tap_was_answered(bot):
-    """``execute_status_change`` answers the tap before calling the API, so the
-    refusal can no longer be a popup; it must arrive as a message, and no
-    invisible second answer may be spent on it."""
+    """The status tap is answered before the API is called (Picked up posts on the
+    tap, B-23), so the refusal can no longer be a popup; it must arrive as a
+    message, and no invisible second answer may be spent on it."""
     driver, labels = await sign_in(bot)
     bot.desk.active = [active_row(501, "BS-1001")]
     bot.desk.serve(501)
@@ -819,9 +821,8 @@ async def test_a_deactivated_driver_still_learns_why_after_the_tap_was_answered(
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     await bot.send(driver.tap("staff_view_active_501"))
-    await bot.send(driver.tap("staff_status_501_picked_up"))
     bot.telegram.reset()
-    await bot.send(driver.tap("staff_execute_status_501_picked_up"))
+    await bot.send(driver.tap("staff_status_501_picked_up"))
 
     assert not errors, f"the refusal raised: {errors}"
     expected = f"❌ {copy_for('staff.error.api.account_deactivated')}"
@@ -889,10 +890,9 @@ async def open_the_stop(harness):
 
 
 async def walk_to_the_door(harness, driver):
-    """picked_up → in_transit → arrived, each through its confirm screen."""
+    """picked_up → in_transit → arrived, one tap each (B-23: no confirm on these)."""
     for status in ("picked_up", "in_transit", "arrived"):
         await harness.send(driver.tap(f"staff_status_501_{status}"))
-        await harness.send(driver.tap(f"staff_execute_status_501_{status}"))
 
 
 @pytest.fixture
@@ -906,10 +906,10 @@ async def stop_bot(monkeypatch):
 async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
     """The status ladder, tapped the way a driver taps it.
 
-    Each rung is confirm-then-execute, and the keyboard after each execute must
-    already offer the NEXT rung — otherwise the driver has to navigate back to
-    the card between every step, which on a phone in a moving van is how stops
-    get marked in the wrong order or not at all.
+    Picked up, On the way and Arrived each post on the tap (B-23), and the
+    keyboard after each must already offer the NEXT rung — otherwise the driver
+    has to navigate back to the card between every step, which on a phone in a
+    moving van is how stops get marked in the wrong order or not at all.
 
     The last assertion is the one that matters most: arriving at the door writes
     NOTHING. "Delivered" opens the cash screen instead, so an order with money
@@ -928,16 +928,6 @@ async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
     ]
 
     await stop_bot.send(driver.tap("staff_status_501_picked_up"))
-    confirm = stop_bot.telegram.last_shown()
-    assert copy_for("staff.delivery.confirm_status").format(
-        status=f"📦 {copy_for('staff.delivery.status.picked_up')}"
-    ) in confirm.text
-    assert confirm.callback_data() == [
-        "staff_execute_status_501_picked_up",
-        "staff_view_active_501",
-    ], "the confirm screen must be able to back out to the stop it came from"
-
-    await stop_bot.send(driver.tap("staff_execute_status_501_picked_up"))
     after = stop_bot.telegram.last_shown()
     assert copy_for("staff.delivery.status_updated").format(
         status=f"📦 {copy_for('staff.delivery.status.picked_up')}"
@@ -947,9 +937,7 @@ async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
     )
 
     await stop_bot.send(driver.tap("staff_status_501_in_transit"))
-    await stop_bot.send(driver.tap("staff_execute_status_501_in_transit"))
     await stop_bot.send(driver.tap("staff_status_501_arrived"))
-    await stop_bot.send(driver.tap("staff_execute_status_501_arrived"))
 
     assert not errors, f"walking the status ladder raised {errors}"
     assert status_writes(stop_bot) == [
@@ -1481,7 +1469,7 @@ def visible_answer_texts(harness) -> list[str]:
 async def test_a_refused_pick_up_reaches_the_driver_although_the_tap_was_already_answered(bot):
     """Replay of prod 2026-09-10, delivery 1388: 20 taps, nothing shown.
 
-    ``execute_status_change`` answers the tap bare before calling the API, so
+    The status tap is answered bare before the API is called (B-23), so
     the refusal can no longer be a popup — Telegram shows only the first answer
     to a tap and silently drops the rest. The driver must get it as a message.
     """
@@ -1497,9 +1485,8 @@ async def test_a_refused_pick_up_reaches_the_driver_although_the_tap_was_already
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     await bot.send(driver.tap("staff_view_active_1388"))
-    await bot.send(driver.tap("staff_status_1388_picked_up"))
     bot.telegram.reset()
-    await bot.send(driver.tap("staff_execute_status_1388_picked_up"))
+    await bot.send(driver.tap("staff_status_1388_picked_up"))
 
     assert not errors, f"the refusal raised instead of reaching the driver: {errors}"
     expected = f"❌ {copy_for('staff.error.api.bottle_session_capacity_exceeded')}"
@@ -1530,9 +1517,8 @@ async def test_a_capacity_refusal_names_the_numbers_and_offers_the_session_scree
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     await bot.send(driver.tap("staff_view_active_1388"))
-    await bot.send(driver.tap("staff_status_1388_picked_up"))
     bot.telegram.reset()
-    await bot.send(driver.tap("staff_execute_status_1388_picked_up"))
+    await bot.send(driver.tap("staff_status_1388_picked_up"))
 
     refusal = bot.telegram.last_shown()
     expected = "❌ " + copy_for("staff.error.api.bottle_session_capacity_exceeded_detail").format(
@@ -1574,7 +1560,37 @@ async def test_the_capacity_refusal_names_the_product(monkeypatch):
     await bot.send(driver.tap("staff_confirm_accept_501"))
 
     refusal = bot.telegram.last_shown()
-    assert refusal.text == "❌ Reysingizda 10 Litr suv yetarli emas: bo'sh 2 ta, kerak 4 ta."
+    assert refusal.text == "❌ Reysingizda 10 Litr suv yetarli emas: joy bor 2 ta, kerak 4 ta."
+
+
+async def test_a_nineteen_capacity_refusal_reads_the_product_sentence(monkeypatch):
+    """The 18.9 L refusal as the backend now sends it (``product_name``, recorded fixture): the same one sentence."""
+    recorded = json.loads(
+        (Path(__file__).resolve().parents[1] / "fixtures" / "trip_lines" / "capacity_refusal_nineteen.json")
+        .read_text(encoding="utf-8")
+    )["response"]
+    bot = await build_driver(
+        monkeypatch,
+        language="uz",
+        translations={
+            "staff.error.api.bottle_session_capacity_exceeded_unit_detail": copy_for(
+                "staff.error.api.bottle_session_capacity_exceeded_unit_detail", "uz"
+            )
+        },
+    )
+    driver, _labels = await sign_in(bot)
+    bot.desk.serve(501)
+    bot.desk.accept_outcomes[501] = staff_backend_failure(
+        recorded["message"],
+        status_code=recorded["status_code"],
+        error_code=recorded["error_code"],
+        details=recorded["details"],
+    )
+
+    await bot.send(driver.tap("staff_confirm_accept_501"))
+
+    refusal = bot.telegram.last_shown()
+    assert refusal.text == "❌ Reysingizda 19 litrlik suv yetarli emas: joy bor 2 ta, kerak 3 ta."
 
 
 SESSION_CURRENT = "/api/v1/staff/bottles/session/current"
@@ -1603,9 +1619,8 @@ async def test_a_tap_refused_for_no_bottle_trip_offers_start_or_join_and_start_o
 
     await bot.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     await bot.send(driver.tap("staff_view_active_1388"))
-    await bot.send(driver.tap(f"staff_status_1388_{status}"))
     bot.telegram.reset()
-    await bot.send(driver.tap(f"staff_execute_status_1388_{status}"))
+    await bot.send(driver.tap(f"staff_status_1388_{status}"))
 
     refusal = bot.telegram.last_shown()
     assert refusal.text == f"❌ {copy_for('staff.error.api.bottle_session_required')}"
@@ -1615,7 +1630,7 @@ async def test_a_tap_refused_for_no_bottle_trip_offers_start_or_join_and_start_o
 
     await bot.send(driver.tap(refusal.callback_data()[0]))
 
-    assert bot.telegram.last_shown().text == copy_for("staff.delivery.enter_bottles_loaded_qty")
+    assert bot.telegram.last_shown().text == copy_for("staff.trip.load_title")
 
 
 async def test_an_accept_refused_for_no_bottle_trip_offers_start_join_and_back_to_the_pool(bot):
@@ -1762,7 +1777,6 @@ async def test_a_double_tapped_pick_up_shows_the_status_it_already_recorded(stop
     driver, _detail = await open_the_stop(stop_bot)
     errors = capture_errors(stop_bot)
     await stop_bot.send(driver.tap("staff_status_501_picked_up"))
-    await stop_bot.send(driver.tap("staff_execute_status_501_picked_up"))
     stop_bot.desk.status_outcomes[501] = staff_backend_failure(
         "Cannot transition from 'picked_up' to 'picked_up'. Allowed transitions: ['in_transit']",
         status_code=400, error_code="STAFF_INVALID_STATUS_TRANSITION",
@@ -1770,7 +1784,7 @@ async def test_a_double_tapped_pick_up_shows_the_status_it_already_recorded(stop
     )
     stop_bot.telegram.reset()
 
-    await stop_bot.send(driver.tap("staff_execute_status_501_picked_up"))
+    await stop_bot.send(driver.tap("staff_status_501_picked_up"))
 
     assert not errors, f"the replayed pick-up raised {errors}"
     after = stop_bot.telegram.last_shown()

@@ -1495,6 +1495,14 @@ class RouteOptimizationService:
         threshold = reference - timedelta(seconds=fresh_seconds)
         return "fresh" if _ensure_aware(person.last_location_update) >= threshold else "stale"
 
+    def route_locked(self, driver_id: int) -> bool:
+        """Dispatch has locked today's route for this driver (the route's `manual_override`)."""
+        return self._is_locked(self.current_route(driver_id))
+
+    @staticmethod
+    def _is_locked(route: Optional[DeliveryRoute]) -> bool:
+        return bool(route is not None and route.manual_override)
+
     def build_route_summary(self, driver_id: int, remaining_count: int) -> Dict[str, Any]:
         """Card-header numbers for the staff bot's route card (Phase 3 Task 1).
 
@@ -1545,4 +1553,5 @@ class RouteOptimizationService:
             "committed_delivery_id": committed_id,
             "finish_eta": finish_eta,
             "updated_at": updated_at,
+            "route_locked": self._is_locked(route),
         }

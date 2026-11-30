@@ -51,6 +51,7 @@ from shared.enums import UserRole, UserStatus, OrderStatus, DeliveryStatus, Paym
 from shared.payment_methods import UnknownPaymentMethodError, normalize_payment_method
 from shared.staff_constants import (
     ADDRESS_BOUND_DELIVERY_STATUSES,
+    PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED,
     STAFF_BOT_ROLES,
     STAFF_ACTIONS,
     DELIVERY_STATUS_TRANSITIONS,
@@ -58,22 +59,25 @@ from shared.staff_constants import (
     FAILED_DELIVERY_REASONS,
 )
 from shared.redis_keyspace import RedisKeyspace
+from shared.status_transitions import DRIVER_DELIVERY_STATUS_TRANSITIONS
 from shared.validators import is_deliverable_email
 from business_app import db
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from business_app.services.bottle_tracking_service import DriverTripState
     from business_app.services.order_schedule_service import RescheduleResult
 
 
 class StaffService:
     """Service for staff bot operations"""
 
-    ACTIVE_DELIVERY_STATUSES = (
-        DeliveryStatus.ASSIGNED,
+    # A stop under way: the driver has the order on the truck or is at the door (Picked up, On the way, Arrived).
+    IN_PROGRESS_DELIVERY_STATUSES = (
         DeliveryStatus.PICKED_UP,
         DeliveryStatus.IN_TRANSIT,
         DeliveryStatus.ARRIVED,
     )
+    ACTIVE_DELIVERY_STATUSES = (DeliveryStatus.ASSIGNED, *IN_PROGRESS_DELIVERY_STATUSES)
 
     # Where the dispatch map's "Return to pool" may start from: a stop a driver
     # holds. Anything else is refused with STAFF_DELIVERY_NOT_POOLABLE.
@@ -109,6 +113,28 @@ class StaffService:
         new day (reschedule spec R3).
         """
         return delivery.status in StaffService.CLAIMABLE_DELIVERY_STATUSES and delivery.delivery_person_id is None
+
+    @staticmethod
+    def next_forward_status(status: DeliveryStatus) -> Optional[DeliveryStatus]:
+        """The forward step a driver's stop draws next: the first move of the shared driver transition table
+        (`DRIVER_DELIVERY_STATUS_TRANSITIONS`) that is not FAILED, or None. ASSIGNED → PICKED_UP → IN_TRANSIT →
+        ARRIVED → DELIVERED. Read from the table the bot draws its buttons from, never restated."""
+        return next(
+            (nxt for nxt in DRIVER_DELIVERY_STATUS_TRANSITIONS.get(status, []) if nxt is not DeliveryStatus.FAILED),
+            None,
+        )
+
+    @staticmethod
+    def progress_block_code(delivery: Delivery, *, state: Optional["DriverTripState"] = None) -> Optional[str]:
+        """The refusal the stop's next forward step (`next_forward_status`) would get from the progress guard
+        (`BottleTrackingService.progress_block`), or None: the active row's `progress_block_code` (B-21). `state`
+        is the driver's `DriverTripState`, shared by every row of one request so the trip is read once."""
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        next_status = StaffService.next_forward_status(delivery.status)
+        if next_status is None:
+            return None
+        return BottleTrackingService().progress_block(delivery, next_status, state=state)
 
     @staticmethod
     def _normalize_role_value(value: Any) -> Optional[str]:
@@ -329,8 +355,11 @@ class StaffService:
         return float(max(Decimal("0.00"), quote.total - paid_amount(payment)))
 
     @staticmethod
-    def get_active_delivery_counts(delivery_person_ids: List[int]) -> Dict[int, int]:
-        """Return live active-delivery counts keyed by delivery-person user ID."""
+    def get_active_delivery_counts(
+        delivery_person_ids: List[int], statuses: Optional[Tuple[DeliveryStatus, ...]] = None
+    ) -> Dict[int, int]:
+        """Return live active-delivery counts keyed by delivery-person user ID: over `ACTIVE_DELIVERY_STATUSES`, or
+        over `statuses` when given (the trip auto-close counts only `IN_PROGRESS_DELIVERY_STATUSES`)."""
         person_ids = sorted({int(person_id) for person_id in delivery_person_ids if person_id})
         if not person_ids:
             return {}
@@ -343,7 +372,7 @@ class StaffService:
             )
             .filter(
                 Delivery.delivery_person_id.in_(person_ids),
-                Delivery.status.in_(StaffService.get_active_delivery_statuses()),
+                Delivery.status.in_(statuses or StaffService.get_active_delivery_statuses()),
             )
             .group_by(Delivery.delivery_person_id)
             .all()
@@ -2620,7 +2649,53 @@ class StaffService:
         }
 
     @staticmethod
-    def mark_order_preparing(order_id: int, staff_user_id: int) -> Order:
+    def preparing_needs_claim(staff_roles) -> bool:
+        """Whether "Mark preparing" asks the caller to be able to claim the order: a driver who is not also an
+        operator. The driver's only 🛠️ is on a pool card, next to Accept; an operator marks any confirmed order."""
+        roles = set(staff_roles or ())
+        return "delivery_driver" in roles and "operator" not in roles
+
+    @staticmethod
+    def preparing_refusal(
+        order: Order, *, needs_claim: bool = False, delivery: Optional[Delivery] = None
+    ) -> Optional[ValidationError]:
+        """The first reason "Mark preparing" would be refused for this order, or None (B-17).
+
+        The single home of every rule: it must be `confirmed`, it must not be waiting for a new date (F18), and, when
+        `needs_claim` (`preparing_needs_claim`: a driver), its delivery must still be claimable
+        (`is_delivery_claimable`), so a stale pool card cannot prepare an order moved to a later day or taken by
+        another driver. `delivery` is the order's delivery when the caller already holds it, else it is read.
+        `mark_order_preparing` raises what this returns; `can_mark_preparing` (the pool rows) reads it as a bool.
+        """
+        status_value = order.status.value if hasattr(order.status, "value") else order.status
+        if status_value != OrderStatus.CONFIRMED.value:
+            return ValidationError(
+                f"Order must be in 'confirmed' status to mark as preparing. " f"Current status: {status_value}",
+                error_code="STAFF_ORDER_STATUS_INVALID_FOR_PREPARING",
+            )
+        from business_app.services.order_schedule_service import OrderScheduleService
+
+        try:
+            OrderScheduleService.assert_can_advance(order)
+        except ValidationError as exc:
+            return exc
+        if needs_claim:
+            if delivery is None:
+                delivery = Delivery.query.filter_by(order_id=order.id).first()
+            if delivery is None or not StaffService.is_delivery_claimable(delivery):
+                return ValidationError(
+                    "A driver can only mark an order preparing while they can still accept it",
+                    error_code="STAFF_PREPARING_NOT_CLAIMABLE",
+                )
+        return None
+
+    @staticmethod
+    def can_mark_preparing(order: Order, *, needs_claim: bool = False, delivery: Optional[Delivery] = None) -> bool:
+        """Whether "Mark preparing" would be accepted for this order (B-17): no `preparing_refusal`."""
+        return StaffService.preparing_refusal(order, needs_claim=needs_claim, delivery=delivery) is None
+
+    @staticmethod
+    def mark_order_preparing(order_id: int, staff_user_id: int, *, needs_claim: bool = False) -> Order:
         """
         Mark an order as 'preparing'.
 
@@ -2635,8 +2710,6 @@ class StaffService:
             NotFoundError: If order not found
             ValidationError: If order is not in a valid state for this transition
         """
-        from business_app.services.order_schedule_service import OrderScheduleService
-
         # Locked and re-read before the `confirmed` check. A customer may cancel a confirmed
         # order a driver has accepted (F5, amended 2026-10-21): an unlocked read taken before
         # that cancel committed wrote PREPARING over it and queued a "being prepared" notice for
@@ -2651,16 +2724,10 @@ class StaffService:
         if not order:
             raise NotFoundError("Order not found", error_code="STAFF_ORDER_NOT_FOUND")
 
-        status_value = order.status.value if hasattr(order.status, "value") else order.status
-        if status_value != OrderStatus.CONFIRMED.value:
-            raise ValidationError(
-                f"Order must be in 'confirmed' status to mark as preparing. " f"Current status: {status_value}",
-                error_code="STAFF_ORDER_STATUS_INVALID_FOR_PREPARING",
-            )
-
-        # F18: a confirmed order whose delivery failed is waiting for a new date.
-        # Refused before the write, so no "being prepared" notice is queued.
-        OrderScheduleService.assert_can_advance(order)
+        # Refused before the write (F18 included), so no "being prepared" notice is queued.
+        refusal = StaffService.preparing_refusal(order, needs_claim=needs_claim)
+        if refusal is not None:
+            raise refusal
 
         order.status = OrderStatus.PREPARING
         order.updated_at = datetime.now(timezone.utc)
@@ -2689,7 +2756,7 @@ class StaffService:
             action=STAFF_ACTIONS["ORDER_PREPARING"],
             entity_type="order",
             entity_id=order.id,
-            metadata_={"old_status": status_value, "new_status": "preparing"},
+            metadata_={"old_status": OrderStatus.CONFIRMED.value, "new_status": "preparing"},
         )
 
         current_app.logger.info(f"Order {order_id} marked as preparing by staff user {staff_user_id}")
@@ -3340,6 +3407,21 @@ class StaffService:
         return UserAddress.query.filter_by(user_id=user_id).all()
 
     @staticmethod
+    def phone_order_block(user: User) -> Optional[str]:
+        """Why an operator cannot place a phone order for this customer, or None when one can be placed.
+
+        `"entity_subtype_unassigned"`: an entity customer with no subtype (the admin assigns it first).
+        `get_client_payment_methods` branches on this, and the operator search publishes it, so the button
+        and the refusal read one rule: `OrderService.entity_subtype_unassigned`, the predicate the order write's
+        `customer_order_refusal` raises on.
+        """
+        from business_app.services.order_service import OrderService
+
+        if OrderService.entity_subtype_unassigned(user):
+            return PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED
+        return None
+
+    @staticmethod
     def get_client_payment_methods(user_id: int, delivery_address_id: Optional[int] = None) -> Dict[str, Any]:
         """Return debt-aware payment methods for an operator-created customer order.
 
@@ -3363,14 +3445,14 @@ class StaffService:
 
         # Entity users with no subtype assigned cannot place orders. Surface a
         # clear restriction flag so admin UI can show "assign subtype first".
-        if user.is_entity_user and user.normalized_entity_subtype is None:
+        if StaffService.phone_order_block(user) == PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED:
             return {
                 "customer_id": user_id,
                 "entity_subtype": None,
                 "available_methods": [],
                 "payment_restrictions": {
                     "cod_restricted": True,
-                    "cod_restriction_reason": "entity_subtype_unassigned",
+                    "cod_restriction_reason": PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED,
                     "requires_subtype_assignment": True,
                     "active_cod_debt_count": 0,
                     "available_prepayment_balance": 0.0,
@@ -3540,11 +3622,13 @@ class StaffService:
         """
         users = StaffService.search_cod_collection_users(query_text, search_type)
 
+        from business_app.services.bottle_tracking_service import BottleTrackingService
         from business_app.services.cash_collection_service import CashCollectionService
 
         cash_collection_service = CashCollectionService()
         gate_on = bool(current_app.config.get("PLACE_COD_COLLECTION_ENABLED"))
         staff_service = StaffService()
+        bottles_out = BottleTrackingService.customer_bottles_out([user.id for user in users])
         items: List[Dict[str, Any]] = []
         for user in users:
             if gate_on:
@@ -3570,6 +3654,7 @@ class StaffService:
                     "active_cod_debt_count": debt_count,
                     "total_outstanding_amount": outstanding,
                     "cod_restricted": statement["cod_restricted"],
+                    "bottle_place_balance": bottles_out[user.id],
                 }
             )
 
@@ -3636,11 +3721,12 @@ class StaffService:
             # account is FORCED to personal scope, so a post at this very address
             # settles only its own debt; publishing a place ceiling for it would
             # advertise a coworker's debt no lap can ever pay. Publishing NOTHING
-            # is how this payload already spells "degrade": both consumers —
-            # `CashCollectionHandler._scoped_ceiling` and
-            # :func:`resolve_collect_scope` — treat an absent ceiling as
-            # "cluster-scoped, no address", dropping the figure and the address
-            # TOGETHER. So the fix needs no new key and no new branch anywhere.
+            # is how this payload already spells "degrade": its one consumer,
+            # :func:`resolve_collect_scope` (published to the bot as
+            # `collectible_now` / `collect_scope_address_id` and to the admin as
+            # `collect_scope`), treats an absent ceiling as "cluster-scoped, no
+            # address", dropping the figure and the address TOGETHER. So the fix
+            # needs no new key and no new branch anywhere.
             if not place_widening_applies(cash_service, customer_id, place.get("address_id")):
                 continue
             place_items = cash_service.get_place_cod_statement(int(group_id))["items"] if group_id else []
@@ -3652,6 +3738,22 @@ class StaffService:
             )
             place["place_collect_ceiling_amount"] = ceiling
             place["place_collect_ceiling_debt_count"] = ceiling_count
+        return statement
+
+    def get_customer_cod_statement_with_collect_scope(self, customer_id: int) -> Dict[str, Any]:
+        """The staff statement plus what Collect may offer now: `collectible_now` and `collect_scope_address_id`.
+
+        Both come from `resolve_collect_scope`, the one decision the admin modal's `collect_scope` also publishes,
+        so the driver's Collect button, the full and custom collect flows and the receipt read the figure and the
+        scope the collection settles (a PENDING-only debt is listed in the statement and is 0 here). The bot
+        derives no ceiling of its own (`CashCollectionHandler._collect_offer` reads these two fields).
+        """
+        from business_app.services.cod_collect_ceiling import resolve_collect_scope
+
+        statement = self.get_customer_cod_statement_for_staff(customer_id)
+        scope = resolve_collect_scope(statement)
+        statement["collectible_now"] = scope["amount"]
+        statement["collect_scope_address_id"] = scope["delivery_address_id"]
         return statement
 
     def get_customer_cod_statement_for_admin(self, customer_id: int) -> Dict[str, Any]:
@@ -3671,18 +3773,21 @@ class StaffService:
         Alice still owes 10 000 and 10 000 of BOB's debt is paid. With a PENDING
         order present the displayed figure was 95 000 against the same 45 000.
 
-        The staff bot solved this with ``_scoped_ceiling`` returning the posting
-        scope and the offer from one call; the admin needs the same object, so
-        it is resolved server-side and published as ONE dict. The UI reads it —
-        it does not recompose either half.
+        The fix is one resolution, :func:`resolve_collect_scope`, returning the
+        posting scope and the offer together and published server-side: as ONE
+        dict here for the admin, and as ``collectible_now`` /
+        ``collect_scope_address_id`` for the staff bot
+        (:meth:`get_customer_cod_statement_with_collect_scope`). The UI reads
+        it — it does not recompose either half.
 
         WHY THIS IS A SEPARATE METHOD FROM THE STAFF ONE. The staff payload is
         pinned: gate OFF must be a verbatim pass-through with **no new fields**
-        (plan C0, ``test_gate_off_leaves_the_row_and_the_ceiling_un_widened``),
-        and the driver's screen resolves its place from the address the driver
-        TAPPED, which no server-side derivation can stand in for. The admin has
-        no tap, so its scope is derived from "exactly one grouped place" — and
-        it is published in BOTH gate states, because with the gate off the modal
+        (plan C0, ``test_gate_off_leaves_the_row_and_the_ceiling_un_widened``);
+        the staff route adds its two fields beside it
+        (:meth:`get_customer_cod_statement_with_collect_scope`). The admin takes
+        the same resolution as one ``collect_scope`` dict, its scope derived from
+        "exactly one grouped place" — and it is published in BOTH gate states,
+        because with the gate off the modal
         must still show the figure a cluster-scoped post settles rather than the
         PENDING-inclusive per-account headline.
 

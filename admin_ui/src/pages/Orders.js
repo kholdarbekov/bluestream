@@ -3002,7 +3002,7 @@ const Orders = () => {
                       {/* A reward line and a paid line of one product are two entries with one product_id. */}
                       {changes.map((change, idx) => (
                         <div key={`${change.product_id}-${idx}`}>
-                          Product {change.product_id}: {change.delta_bottles > 0 ? '+' : ''}
+                          {change.product_name}: {change.delta_bottles > 0 ? '+' : ''}
                           {change.delta_bottles} {t('ui.orders.bottles', 'bottles')}
                         </div>
                       ))}
@@ -3015,29 +3015,24 @@ const Orders = () => {
                   // What the apply books on the driver's trip, and whether it reopens it: the backend decides
                   // both (`trip_effect`), so this only shows them.
                   const trip = editPreviewData?.cascade_summary?.trip_effect;
-                  const bottles = Number(trip?.bottles || 0);
-                  const units = trip?.units || [];
+                  const lines = trip?.lines || [];
                   const signed = (value) => `${value > 0 ? '+' : ''}${value}`;
                   return (
                     <div>
-                      {bottles === 0 && !units.length ? (
+                      {!lines.length ? (
                         <div>{t('ui.orders.no_trip_change', "No change on the driver's trip")}</div>
                       ) : null}
-                      {bottles !== 0 ? (
-                        <div>
-                          {signed(bottles)} {t('ui.orders.bottles', 'bottles')}
-                        </div>
-                      ) : null}
-                      {units.map((unit) => (
-                        <div key={unit.product_id}>
-                          {unit.product_name}: {signed(unit.delta)}
+                      {/* The returnable line has no product id when no returnable product is left (row 11). */}
+                      {lines.map((line, idx) => (
+                        <div key={`${line.product_id ?? 'returnable'}-${idx}`}>
+                          {line.product_name}: {signed(line.delta)}
                         </div>
                       ))}
                       {trip?.reopens ? (
                         <div style={{ color: '#fa8c16' }}>
                           {t(
                             'ui.orders.session_will_reopen',
-                            `Driver bottle session #${trip.session_id} will be reopened`,
+                            "Driver's trip will be reopened",
                           )}
                         </div>
                       ) : null}

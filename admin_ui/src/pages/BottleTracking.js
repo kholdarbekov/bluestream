@@ -19,6 +19,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -268,32 +269,144 @@ const FineBalanceContext = ({ place }) => {
 // The refusal the Resolve modal explains itself (named in the request's handledErrorCodes).
 const RESOLVE_CO_DRIVING_CODE = 'BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE';
 
-// One-way unit products across the rows' `units`, by product id: the page re-derives no figure, it only lists
-// which lines exist so each gets its columns.
-const unitProducts = (rows) => {
-  const byId = new Map();
-  (rows || []).forEach((row) => (row.units || []).forEach((u) => {
-    if (!byId.has(u.product_id)) byId.set(u.product_id, u.product_name || `#${u.product_id}`);
+// The name of a trip or transfer line: its product's, or `#id` when the product row has no name.
+const lineName = (line) => line.product_name || `#${line.product_id}`;
+
+// Which column group a trip line belongs to: its product, or, for the returnable line when no single returnable
+// product names it (`product_id` null), the name the backend gives that line.
+const lineKey = (line) => (line.product_id != null ? `id:${line.product_id}` : `name:${lineName(line)}`);
+
+// The trip's water products across the rows' `lines`, returnable first: the page re-derives no figure, it only
+// lists which lines exist so each gets its columns.
+const tripProducts = (rows) => {
+  const byKey = new Map();
+  (rows || []).forEach((row) => (row.lines || []).forEach((l) => {
+    const key = lineKey(l);
+    if (!byKey.has(key)) {
+      byKey.set(key, { key, id: l.product_id, name: lineName(l), returnable: Boolean(l.returnable) });
+    }
   }));
-  return [...byId.entries()].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name }));
+  return [...byKey.values()].sort((x, y) => (Number(y.returnable) - Number(x.returnable)) || ((x.id ?? 0) - (y.id ?? 0)));
 };
 
-const unitLineOf = (row, productId) => (row.units || []).find((u) => u.product_id === productId);
+// The lines a force-close answers: the ones the backend says the close asks (`asked_at_close`), one number each.
+// A line without a product id (an old returnable tally with no returnable product left) cannot be answered.
+const forceCloseLines = (trip) => (trip?.lines || []).filter((l) => l.asked_at_close && l.product_id != null);
+
+const tripLineOf = (row, key) => (row.lines || []).find((l) => lineKey(l) === key);
+
+const DiscrepancyTag = ({ value }) => <Tag color={value === 0 ? 'green' : 'red'}>{value === 0 ? '✓ 0' : value}</Tag>;
+
+// One antd column group per product of the page's trips (returnable first), titled by the product's name. The
+// returnable group also has the empties on board; its Returned and Diff are the combined full + empty figures the
+// backend publishes. A trip without the product shows a dash in every cell of its group.
+const tripLineColumns = (sessions, t) => tripProducts(sessions).map(({ key: groupKey, name, returnable }) => {
+  const cell = (read, tag) => (_, row) => {
+    const line = tripLineOf(row, groupKey);
+    const v = line ? read(line) : null;
+    if (v == null) return '—';
+    return tag ? <DiscrepancyTag value={v} /> : v;
+  };
+  const column = (key, title, read, tag = false) => ({
+    title, key: `line_${groupKey}_${key}`, align: 'right', render: cell(read, tag),
+  });
+  return {
+    title: name,
+    key: `line_${groupKey}`,
+    children: [
+      column('loaded', t('trip_col_loaded', { defaultValue: 'Loaded' }), (l) => l.loaded),
+      column('delivered', t('trip_col_delivered', { defaultValue: 'Delivered' }), (l) => l.delivered),
+      column('on_board', t('trip_col_on_board', { defaultValue: 'On board' }), (l) => l.on_board),
+      ...(returnable ? [column('empties', t('trip_col_empties', { defaultValue: 'Empties' }), (l) => l.empties?.on_board)] : []),
+      column(
+        'returned',
+        returnable
+          ? (
+            <Tooltip title={t('trip_col_returned_tooltip', { defaultValue: 'full + empty' })}>
+              <span>{t('trip_col_returned', { defaultValue: 'Returned' })}</span>
+            </Tooltip>
+          )
+          : t('trip_col_returned', { defaultValue: 'Returned' }),
+        (l) => l.returned,
+      ),
+      column('discrepancy', t('trip_col_discrepancy', { defaultValue: 'Diff' }), (l) => l.discrepancy, true),
+    ],
+  };
+});
 
 // One unit line of a transfer: what the sender declared, the receiver counted and the admin resolved.
 const transferUnitSummary = (t, u) => t('transfer_unit_summary', {
   defaultValue: '{{product}}: declared {{declared}}, counted {{confirmed}}, resolved {{resolved}}',
-  product: u.product_name || `#${u.product_id}`,
+  product: lineName(u),
   declared: u.declared,
   confirmed: u.confirmed ?? '—',
   resolved: u.resolved ?? '—',
 });
 
-// Name of a transfer line: the product's, or Full / Empties for the two 18.9 L lines.
+// Name of a transfer line: the product's (the full line too); a push from before the deploy has no full line
+// name and reads Full bottles.
 const transferLineLabel = (t, line) => {
-  if (line.kind === 'full') return t('line_full', { defaultValue: 'Full bottles' });
-  if (line.kind === 'empty') return t('line_empty', { defaultValue: 'Empties' });
-  return line.product_name || `#${line.product_id}`;
+  if (line.kind === 'full' && !line.product_name) return t('line_full', { defaultValue: 'Full bottles' });
+  return lineName(line);
+};
+
+// The empties row of a transfer's full line, from its nested `empties` (R2: the empties belong to the returnable
+// product, so the row carries that line's product).
+const fullEmptiesRow = (full) => ({
+  ...full.empties, kind: 'full_empties', product_id: full.product_id, product_name: full.product_name,
+});
+
+// The lines the Transfers tab and the drawer list: the asked non-empty lines in order, and right after the full
+// line its empties row when `full.empties.asked`. The standalone `kind: "empty"` entry is a skew alias and is not
+// read. The page judges no line by its numbers.
+const transferWaterLines = (transfer) => (transfer.lines || [])
+  .filter((l) => l.kind !== 'empty')
+  .flatMap((l) => {
+    const rows = l.asked ? [l] : [];
+    if (l.kind === 'full' && l.empties?.asked) rows.push(fullEmptiesRow(l));
+    return rows;
+  });
+
+// "{product} (full)" / "{product} (empties)" for a returnable product's two rows; other lines keep their name. A
+// full line with no name at all (a payload from before the line was named) reads Full bottles, and its empties
+// Empties beside it.
+const transferRowLabel = (t, line) => {
+  if (line.kind === 'full_empties') {
+    if (!line.product_name) return t('line_empty', { defaultValue: 'Empties' });
+    return t('transfer_line_empty', { defaultValue: '{{product}} (empties)', product: lineName(line) });
+  }
+  if (line.kind === 'full' && line.product_name) {
+    return t('transfer_line_full', { defaultValue: '{{product}} (full)', product: lineName(line) });
+  }
+  return transferLineLabel(t, line);
+};
+
+// What Resolve offers (Q2): only the transfer's asked lines, one box each, the empties right under their full
+// bottles (`boxes`: the form field and the line that names it). The backend publishes `asked`; the page decides
+// nothing. An asked full line with no single returnable product cannot be named in `resolvedLines`, so that transfer
+// keeps the old body (resolvedFull / resolvedEmpty / resolvedUnits); its two bottle boxes are still named by the
+// full line and that line's empties.
+const resolveLinesOf = (transfer) => {
+  const lines = transfer?.lines || [];
+  const asked = lines.filter((l) => l.kind !== 'empty' && l.asked);
+  const full = lines.find((l) => l.kind === 'full');
+  const legacy = asked.some((l) => l.kind === 'full' && l.product_id == null);
+  const boxes = legacy
+    ? [
+      { name: 'resolvedFull', line: full },
+      { name: 'resolvedEmpty', line: fullEmptiesRow(full) },
+      ...(transfer.units || []).map((u) => ({ name: `resolved_unit_${u.product_id}`, line: u })),
+    ]
+    : transferWaterLines({ lines }).map((l) => ({
+      name: l.kind === 'full_empties' ? 'resolvedEmpty' : `resolved_line_${l.product_id}`,
+      line: l,
+    }));
+  return {
+    legacy,
+    water: asked,
+    empties: full?.empties?.asked ? fullEmptiesRow(full) : null,
+    boxes,
+  };
 };
 
 const BottleTracking = () => {
@@ -332,6 +445,7 @@ const BottleTracking = () => {
   const [transferStatusFilter, setTransferStatusFilter] = useState();
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolveTarget, setResolveTarget] = useState(null);
+  const resolveShape = resolveLinesOf(resolveTarget);
   const [resolveForm] = Form.useForm();
 
   // Modals
@@ -501,28 +615,6 @@ const BottleTracking = () => {
 
   const transfers = transfersData?.data?.items || transfersData?.data || [];
 
-  // Per one-way unit product: loaded, delivered, on board, returned, discrepancy, from the rows' `units`.
-  // A trip without that line shows a dash.
-  const sessionUnitColumns = unitProducts(sessions).flatMap(({ id, name }) => {
-    const cell = (field, tag) => (_, row) => {
-      // eslint-disable-next-line security/detect-object-injection
-      const v = unitLineOf(row, id)?.[field];
-      if (v == null) return '—';
-      return tag ? <Tag color={v === 0 ? 'green' : 'red'}>{v === 0 ? '✓ 0' : v}</Tag> : v;
-    };
-    return [
-      ['loaded', 'unit_loaded', '{{product}} loaded', false],
-      ['delivered', 'unit_delivered', '{{product}} delivered', false],
-      ['on_board', 'unit_on_board', '{{product}} on board', false],
-      ['returned', 'unit_returned', '{{product}} returned', false],
-      ['discrepancy', 'unit_discrepancy', '{{product}} discrepancy', true],
-    ].map(([field, key, fallback, tag]) => ({
-      title: t(key, { defaultValue: fallback, product: name }),
-      key: `unit_${id}_${field}`,
-      align: 'right',
-      render: cell(field, tag),
-    }));
-  });
   const transfersTotal = transfersData?.data?.total || transfers.length;
   const disputedTransfersTotal = disputedTransfersData?.data?.total || 0;
 
@@ -621,7 +713,7 @@ const BottleTracking = () => {
     mutationFn: ({ sessionId, data }) => adminService.forceCloseBottleSession(sessionId, data),
 
     onSuccess: () => {
-      message.success(t('session_force_closed', { defaultValue: 'Session force-closed' }));
+      message.success(t('session_force_closed', { defaultValue: 'Trip force-closed' }));
       setForceCloseOpen(false);
       setForceCloseTarget(null);
       forceCloseForm.resetFields();
@@ -630,7 +722,7 @@ const BottleTracking = () => {
       });
     },
 
-    onError: (err) => message.error(err?.response?.data?.error || t('force_close_failed', { defaultValue: 'Failed to force-close session' })),
+    onError: (err) => message.error(err?.response?.data?.error || t('force_close_failed', { defaultValue: 'Failed to force-close trip' })),
   });
 
   const resolveTransferMutation = useMutation({
@@ -1142,7 +1234,7 @@ const BottleTracking = () => {
     },
     {
       key: 'sessions',
-      label: t('tab_sessions', { defaultValue: 'Driver Sessions' }),
+      label: t('tab_sessions', { defaultValue: 'Driver trips' }),
       children: (
         <>
           <Space wrap style={{ marginBottom: 12 }}>
@@ -1178,22 +1270,7 @@ const BottleTracking = () => {
               { title: t('driver', { defaultValue: 'Driver' }), dataIndex: 'driver_name', key: 'driver_name', render: (v, r) => v || r.driver_user_id },
               { title: t('started', { defaultValue: 'Started' }), dataIndex: 'started_at', key: 'started_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
               { title: t('closed', { defaultValue: 'Closed' }), dataIndex: 'closed_at', key: 'closed_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
-              { title: t('loaded', { defaultValue: 'Loaded' }), dataIndex: 'bottles_loaded', key: 'bottles_loaded', align: 'right' },
-              { title: t('delivered', { defaultValue: 'Delivered' }), dataIndex: 'bottles_delivered', key: 'bottles_delivered', align: 'right' },
-              { title: t('collected', { defaultValue: 'Collected' }), dataIndex: 'bottles_collected_from_customers', key: 'bottles_collected_from_customers', align: 'right' },
-              { title: t('on_truck', { defaultValue: 'On Truck' }), dataIndex: 'current_inventory', key: 'current_inventory', align: 'right' },
-              { title: t('full_on_board', { defaultValue: 'Full on Board' }), dataIndex: 'full_bottles_on_board', key: 'full_bottles_on_board', align: 'right' },
-              { title: t('empties_on_board', { defaultValue: 'Empties on Board' }), dataIndex: 'empties_on_board', key: 'empties_on_board', align: 'right' },
-              { title: t('free_full', { defaultValue: 'Free Full' }), dataIndex: 'free_full_bottles', key: 'free_full_bottles', align: 'right' },
-              { title: t('returned', { defaultValue: 'Returned' }), dataIndex: 'bottles_returned_to_warehouse', key: 'bottles_returned_to_warehouse', align: 'right', render: (v) => v ?? '—' },
-              {
-                title: t('discrepancy', { defaultValue: 'Discrepancy' }), dataIndex: 'discrepancy', key: 'discrepancy', align: 'right',
-                render: (v) => {
-                  if (v == null) return '—';
-                  return <Tag color={v === 0 ? 'green' : 'red'}>{v === 0 ? '✓ 0' : v}</Tag>;
-                },
-              },
-              ...sessionUnitColumns,
+              ...tripLineColumns(sessions, t),
               {
                 title: t('status', { defaultValue: 'Status' }), dataIndex: 'status', key: 'status',
                 render: (v) => {
@@ -1238,7 +1315,7 @@ const BottleTracking = () => {
       key: 'transfers',
       label: (
         <span>
-          {t('tab_transfers', { defaultValue: 'Bottle Transfers' })}
+          {t('tab_transfers', { defaultValue: 'Transfers' })}
           {disputedTransfersTotal > 0 && <Badge count={disputedTransfersTotal} style={{ marginLeft: 8 }} />}
         </span>
       ),
@@ -1267,15 +1344,16 @@ const BottleTracking = () => {
             columns={[
               { title: t('sender', { defaultValue: 'Sender' }), dataIndex: 'sender_name', key: 'sender_name', render: (v, r) => v || r.sender_driver_id },
               { title: t('receiver', { defaultValue: 'Receiver' }), dataIndex: 'receiver_name', key: 'receiver_name', render: (v, r) => v || r.receiver_driver_id },
-              { title: t('declared_full', { defaultValue: 'Declared Full' }), dataIndex: 'declared_full', key: 'declared_full', align: 'right' },
-              { title: t('declared_empty', { defaultValue: 'Declared Empty' }), dataIndex: 'declared_empty', key: 'declared_empty', align: 'right' },
-              { title: t('confirmed_full', { defaultValue: 'Confirmed Full' }), dataIndex: 'confirmed_full', key: 'confirmed_full', align: 'right', render: (v) => v ?? '—' },
-              { title: t('confirmed_empty', { defaultValue: 'Confirmed Empty' }), dataIndex: 'confirmed_empty', key: 'confirmed_empty', align: 'right', render: (v) => v ?? '—' },
               {
-                title: t('transfer_units', { defaultValue: 'Units' }), key: 'units',
-                render: (_, r) => (r.units || []).length
-                  ? r.units.map((u) => <div key={u.product_id}>{transferUnitSummary(t, u)}</div>)
-                  : '—',
+                title: t('transfer_products', { defaultValue: 'Products' }), key: 'products',
+                render: (_, r) => {
+                  const water = transferWaterLines(r);
+                  return water.length
+                    ? water.map((l) => (
+                      <div key={`${l.kind}-${l.product_id}`}>{transferUnitSummary(t, { ...l, product_name: transferRowLabel(t, l) })}</div>
+                    ))
+                    : '—';
+                },
               },
               { title: t('sent_at', { defaultValue: 'Sent At' }), dataIndex: 'sent_at', key: 'sent_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
               {
@@ -1512,9 +1590,9 @@ const BottleTracking = () => {
         )}
       </Drawer>
 
-      {/* Session Detail Drawer */}
+      {/* Trip Detail Drawer */}
       <Drawer
-        title={t('session_detail_title', { defaultValue: 'Session Detail' })}
+        title={t('session_detail_title', { defaultValue: 'Trip Detail' })}
         open={sessionDetailOpen}
         onClose={() => { setSessionDetailOpen(false); setSessionDetailTarget(null); }}
         width={600}
@@ -1530,38 +1608,42 @@ const BottleTracking = () => {
               </Descriptions.Item>
               <Descriptions.Item label={t('started', { defaultValue: 'Started' })}>{sessionDetail.started_at ? formatDateTimeShort(sessionDetail.started_at) : '—'}</Descriptions.Item>
               <Descriptions.Item label={t('closed', { defaultValue: 'Closed' })}>{sessionDetail.closed_at ? formatDateTimeShort(sessionDetail.closed_at) : '—'}</Descriptions.Item>
-              <Descriptions.Item label={t('loaded', { defaultValue: 'Loaded' })}>{sessionDetail.bottles_loaded}</Descriptions.Item>
-              <Descriptions.Item label={t('delivered', { defaultValue: 'Delivered' })}>{sessionDetail.bottles_delivered}</Descriptions.Item>
-              <Descriptions.Item label={t('collected', { defaultValue: 'Collected' })}>{sessionDetail.bottles_collected_from_customers}</Descriptions.Item>
-              <Descriptions.Item label={t('full_transferred_out', { defaultValue: 'Full Transferred Out' })}>{sessionDetail.bottles_transferred_out}</Descriptions.Item>
-              <Descriptions.Item label={t('full_transferred_in', { defaultValue: 'Full Transferred In' })}>{sessionDetail.bottles_transferred_in}</Descriptions.Item>
-              <Descriptions.Item label={t('empties_transferred_out', { defaultValue: 'Empties Transferred Out' })}>{sessionDetail.empties_transferred_out}</Descriptions.Item>
-              <Descriptions.Item label={t('empties_transferred_in', { defaultValue: 'Empties Transferred In' })}>{sessionDetail.empties_transferred_in}</Descriptions.Item>
-              <Descriptions.Item label={t('full_on_board', { defaultValue: 'Full on Board' })}>{sessionDetail.full_bottles_on_board}</Descriptions.Item>
-              <Descriptions.Item label={t('empties_on_board', { defaultValue: 'Empties on Board' })}>{sessionDetail.empties_on_board}</Descriptions.Item>
-              <Descriptions.Item label={t('free_full', { defaultValue: 'Free Full' })}>{sessionDetail.free_full_bottles}</Descriptions.Item>
-              <Descriptions.Item label={t('returned_to_wh', { defaultValue: 'Returned to WH' })}>{sessionDetail.bottles_returned_to_warehouse ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label={t('discrepancy', { defaultValue: 'Discrepancy' })}>
-                {sessionDetail.discrepancy != null
-                  ? <Tag color={sessionDetail.discrepancy === 0 ? 'green' : 'red'}>{sessionDetail.discrepancy}</Tag>
-                  : '—'}
-              </Descriptions.Item>
               {sessionDetail.force_close_reason && (
                 <Descriptions.Item label={t('force_close_reason_label', { defaultValue: 'Force Close Reason' })} span={2}>{sessionDetail.force_close_reason}</Descriptions.Item>
               )}
             </Descriptions>
-            {(sessionDetail.units || []).map((u) => (
-              <Descriptions key={u.product_id} title={u.product_name} column={2} size="small" bordered style={{ marginBottom: 16 }}>
-                <Descriptions.Item label={t('unit_loaded', { defaultValue: '{{product}} loaded', product: u.product_name })}>{u.loaded}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_delivered', { defaultValue: '{{product}} delivered', product: u.product_name })}>{u.delivered}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_on_board', { defaultValue: '{{product}} on board', product: u.product_name })}>{u.on_board}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_sent', { defaultValue: 'Sent' })}>{u.transferred_out}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_received', { defaultValue: 'Received' })}>{u.transferred_in}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_returned', { defaultValue: '{{product}} returned', product: u.product_name })}>{u.returned ?? '—'}</Descriptions.Item>
-                <Descriptions.Item label={t('unit_discrepancy', { defaultValue: '{{product}} discrepancy', product: u.product_name })}>
-                  {u.discrepancy != null
-                    ? <Tag color={u.discrepancy === 0 ? 'green' : 'red'}>{u.discrepancy}</Tag>
-                    : '—'}
+            {/* Spec 2026-11-25 §16.4 Trip Detail: one block per product, the empties inside the 18.9 L block. A
+                one-way line shows Sent / Received only when it moved between drivers. */}
+            {(sessionDetail.lines || []).map((l) => (
+              <Descriptions key={lineKey(l)} title={lineName(l)} column={2} size="small" bordered style={{ marginBottom: 16 }}>
+                <Descriptions.Item label={t('detail_loaded', { defaultValue: 'Loaded' })}>{l.loaded}</Descriptions.Item>
+                <Descriptions.Item label={t('detail_delivered', { defaultValue: 'Delivered' })}>{l.delivered}</Descriptions.Item>
+                {(l.returnable || l.transferred_out || l.transferred_in) ? (
+                  <>
+                    <Descriptions.Item label={t('detail_sent', { defaultValue: 'Sent' })}>{l.transferred_out}</Descriptions.Item>
+                    <Descriptions.Item label={t('detail_received', { defaultValue: 'Received' })}>{l.transferred_in}</Descriptions.Item>
+                  </>
+                ) : null}
+                <Descriptions.Item label={t('detail_on_board', { defaultValue: 'On board' })}>{l.on_board}</Descriptions.Item>
+                <Descriptions.Item label={t('detail_free', { defaultValue: 'Free' })}>{l.free}</Descriptions.Item>
+                {l.empties && (
+                  <Descriptions.Item label={t('detail_empties_label', { defaultValue: 'Empties' })} span={2}>
+                    {t('detail_empties', {
+                      defaultValue: 'collected {{collected}} · on board {{on_board}}',
+                      collected: l.empties.collected,
+                      on_board: l.empties.on_board,
+                    })}
+                  </Descriptions.Item>
+                )}
+                <Descriptions.Item
+                  label={l.returnable
+                    ? t('detail_returned_full_and_empty', { defaultValue: 'Returned (full + empty)' })
+                    : t('detail_returned', { defaultValue: 'Returned' })}
+                >
+                  {l.returned ?? '—'}
+                </Descriptions.Item>
+                <Descriptions.Item label={t('detail_discrepancy', { defaultValue: 'Diff' })}>
+                  {l.discrepancy != null ? <DiscrepancyTag value={l.discrepancy} /> : '—'}
                 </Descriptions.Item>
               </Descriptions>
             ))}
@@ -1578,9 +1660,9 @@ const BottleTracking = () => {
                   {
                     title: t('transfer_units', { defaultValue: 'Units' }),
                     key: 'lines',
-                    render: (_, r) => (r.lines || []).map((line) => (
+                    render: (_, r) => transferWaterLines(r).map((line) => (
                       <div key={`${line.kind}-${line.product_id ?? ''}`}>
-                        {transferLineLabel(t, line)}: {t('unit_sent', { defaultValue: 'Sent' })} {line.declared} · {t('unit_received', { defaultValue: 'Received' })} {line.resolved ?? line.confirmed ?? '—'}
+                        {transferRowLabel(t, line)}: {t('unit_sent', { defaultValue: 'Sent' })} {line.declared} · {t('unit_received', { defaultValue: 'Received' })} {line.resolved ?? line.confirmed ?? '—'}
                       </div>
                     )),
                   },
@@ -1659,9 +1741,9 @@ const BottleTracking = () => {
         )}
       </Drawer>
 
-      {/* Force Close Session Modal */}
+      {/* Force Close Trip Modal */}
       <Modal
-        title={t('force_close_title', { defaultValue: 'Force Close Session' })}
+        title={t('force_close_title', { defaultValue: 'Force close trip' })}
         open={forceCloseOpen}
         onCancel={() => { setForceCloseOpen(false); setForceCloseTarget(null); forceCloseForm.resetFields(); }}
         onOk={() => forceCloseForm.submit()}
@@ -1671,38 +1753,43 @@ const BottleTracking = () => {
       >
         <p style={{ marginBottom: 16 }}>
           {t('driver_prefix', { defaultValue: 'Driver:' })} <strong>{forceCloseTarget?.driver_name || forceCloseTarget?.driver_user_id}</strong>
-          {' '}{t('loaded_prefix', { defaultValue: '| Loaded:' })} <strong>{forceCloseTarget?.bottles_loaded}</strong>
+          {' '}{t('loaded_prefix', { defaultValue: '| Loaded:' })}{' '}
+          <strong>
+            {(forceCloseTarget?.lines || []).map((l) => t('force_close_loaded_lines', {
+              defaultValue: '{{product}} {{n}}',
+              product: lineName(l),
+              n: l.loaded,
+            })).join(' · ')}
+          </strong>
         </p>
         <Form
           form={forceCloseForm}
           layout="vertical"
-          onFinish={({ reason, bottles_returned_to_warehouse: returned, ...rest }) => forceCloseMutation.mutate({
+          onFinish={({ reason, ...rest }) => forceCloseMutation.mutate({
             sessionId: forceCloseTarget.id,
             data: {
               reason,
-              bottles_returned_to_warehouse: returned,
-              units_returned: (forceCloseTarget.units || []).map((u) => ({
-                product_id: u.product_id,
-                quantity: rest[`unit_${u.product_id}`] ?? 0,
+              lines: forceCloseLines(forceCloseTarget).map((l) => ({
+                product_id: l.product_id,
+                quantity: rest[`line_${l.product_id}`] ?? 0,
               })),
             },
           })}
         >
-          <Form.Item name="bottles_returned_to_warehouse" label={t('bottles_returned_wh_label', { defaultValue: 'Bottles returned to warehouse (if known)' })} initialValue={0}>
-            <InputNumber style={{ width: '100%' }} min={0} />
-          </Form.Item>
-          {(forceCloseTarget?.units || []).map((u) => (
+          {forceCloseLines(forceCloseTarget).map((l) => (
             <Form.Item
-              key={u.product_id}
-              name={`unit_${u.product_id}`}
-              label={t('force_close_unit_returned_label', { defaultValue: '{{product}} returned (if known)', product: u.product_name })}
+              key={l.product_id}
+              name={`line_${l.product_id}`}
+              label={l.returnable
+                ? t('force_close_returnable_returned_label', { defaultValue: '{{product}} returned (full + empty)', product: lineName(l) })
+                : t('force_close_line_returned_label', { defaultValue: '{{product}} returned', product: lineName(l) })}
               initialValue={0}
             >
               <InputNumber style={{ width: '100%' }} min={0} />
             </Form.Item>
           ))}
           <Form.Item name="reason" label={t('reason_label', { defaultValue: 'Reason (required)' })} rules={[{ required: true, message: t('reason_required_msg', { defaultValue: 'Please enter a reason' }) }]}>
-            <Input.TextArea rows={3} placeholder={t('reason_placeholder', { defaultValue: 'Why is this session being force-closed?' })} />
+            <Input.TextArea rows={3} placeholder={t('reason_placeholder', { defaultValue: 'Why is this trip being force-closed?' })} />
           </Form.Item>
         </Form>
       </Modal>
@@ -1718,15 +1805,15 @@ const BottleTracking = () => {
       >
         {resolveTarget && (
           <p style={{ marginBottom: 16 }}>
-            {t('resolve_counts_summary', {
-              defaultValue: 'Sender declared {{declaredFull}} full and {{declaredEmpty}} empty, receiver confirmed {{confirmedFull}} full and {{confirmedEmpty}} empty.',
-              declaredFull: resolveTarget.declared_full,
-              declaredEmpty: resolveTarget.declared_empty,
-              confirmedFull: resolveTarget.confirmed_full ?? '—',
-              confirmedEmpty: resolveTarget.confirmed_empty ?? '—',
-            })}
-            {(resolveTarget.units || []).map((u) => (
-              <span key={u.product_id} style={{ display: 'block' }}>{transferUnitSummary(t, u)}</span>
+            {transferWaterLines(resolveTarget).map((l) => (
+              <span key={`${l.kind}-${l.product_id ?? ''}`} style={{ display: 'block' }}>
+                {t('resolve_line_summary', {
+                  defaultValue: '{{product}}: declared {{declared}}, counted {{confirmed}}',
+                  product: transferRowLabel(t, l),
+                  declared: l.declared,
+                  confirmed: l.confirmed ?? '—',
+                })}
+              </span>
             ))}
           </p>
         )}
@@ -1735,28 +1822,31 @@ const BottleTracking = () => {
           layout="vertical"
           onFinish={({ resolvedFull, resolvedEmpty, resolutionNotes, ...rest }) => resolveTransferMutation.mutate({
             transferId: resolveTarget.id,
-            data: {
-              resolvedFull,
-              resolvedEmpty,
-              resolvedUnits: (resolveTarget.units || []).map((u) => ({
-                productId: u.product_id,
-                quantity: rest[`resolved_unit_${u.product_id}`],
-              })),
-              resolutionNotes,
-            },
+            data: resolveShape.legacy
+              ? {
+                resolvedFull,
+                resolvedEmpty,
+                resolvedUnits: (resolveTarget.units || []).map((u) => ({
+                  productId: u.product_id,
+                  quantity: rest[`resolved_unit_${u.product_id}`],
+                })),
+                resolutionNotes,
+              }
+              : {
+                resolvedLines: resolveShape.water.map((l) => ({
+                  productId: l.product_id,
+                  quantity: rest[`resolved_line_${l.product_id}`],
+                })),
+                resolvedEmpty: resolveShape.empties ? resolvedEmpty : 0,
+                resolutionNotes,
+              },
           })}
         >
-          <Form.Item name="resolvedFull" label={t('resolved_full_label', { defaultValue: 'Resolved Full' })} rules={[{ required: true }]}>
-            <InputNumber style={{ width: '100%' }} min={0} />
-          </Form.Item>
-          <Form.Item name="resolvedEmpty" label={t('resolved_empty_label', { defaultValue: 'Resolved Empty' })} rules={[{ required: true }]}>
-            <InputNumber style={{ width: '100%' }} min={0} />
-          </Form.Item>
-          {(resolveTarget?.units || []).map((u) => (
+          {resolveShape.boxes.map(({ name, line }) => (
             <Form.Item
-              key={u.product_id}
-              name={`resolved_unit_${u.product_id}`}
-              label={t('resolved_unit_label', { defaultValue: 'Resolved {{product}}', product: u.product_name })}
+              key={name}
+              name={name}
+              label={t('resolved_unit_label', { defaultValue: 'Resolved {{product}}', product: transferRowLabel(t, line) })}
               rules={[{ required: true }]}
             >
               <InputNumber style={{ width: '100%' }} min={0} />

@@ -264,11 +264,30 @@ def _crew(pg_db):
     return SimpleNamespace(owner=owner, co_driver=co_driver, trip=trip, water=_water(pg_db))
 
 
-def _closes(driver, returned):
-    """The staff bot's Close trip, with the count he typed."""
-    return lambda client: client.post(
-        CLOSE_SESSION, json={"bottles_returned_to_warehouse": returned}, headers=_bearer(driver)
-    )
+# The two Close bodies the route takes: the old bot's one combined count, and the new bot's picker body (spec
+# 2026-11-25 §6.4), whose branch re-reads the trip's lines under the trip lock before it checks them.
+CLOSE_BODIES = ["legacy", "lines"]
+
+
+def _close_body(shape, returned, *, water_id=None, units=None):
+    """The Close body of `shape`: `returned` bottles of the returnable water `water_id` (the new body's line, the
+    old body's count: one combined count of full bottles and empties either way, the trip having no empties), and
+    `units` ({product_id: count}) per one-way line."""
+    units = units or {}
+    if shape == "legacy":
+        body = {"bottles_returned_to_warehouse": returned}
+        if units:
+            body["units_returned"] = [{"product_id": pid, "quantity": n} for pid, n in units.items()]
+        return body
+    lines = [{"product_id": water_id, "quantity": returned}] if water_id is not None else []
+    lines += [{"product_id": pid, "quantity": n} for pid, n in units.items()]
+    return {"lines": lines}
+
+
+def _closes(driver, returned, *, shape="legacy", water_id=None):
+    """The staff bot's Close trip, with the count he typed, in the old body or the new one (`_close_body`)."""
+    body = _close_body(shape, returned, water_id=water_id)
+    return lambda client: client.post(CLOSE_SESSION, json=body, headers=_bearer(driver))
 
 
 def _taps(driver, delivery_id, status, metadata=None):
@@ -287,8 +306,9 @@ def _binding_of(delivery_id):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("shape", CLOSE_BODIES)
 def test_a_close_and_an_admin_assignment_to_the_same_driver_both_finish(
-    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811 -- `enqueued` is the fixture
+    pg_app, pg_db, monkeypatch, enqueued, shape  # noqa: F811 -- `enqueued` is the fixture
 ):
     """Ali is back at the depot with his 6 full bottles and closes his trip, while an admin assigns him a 3-bottle pool
     order from the Deliveries page. The close holds Ali's row and his trip; the assignment waits for both, finds the
@@ -299,7 +319,9 @@ def test_a_close_and_an_admin_assignment_to_the_same_driver_both_finish(
     pg_db.session.add(trip)
     pg_db.session.commit()
     trip_id = trip.id
-    pool_stop = _stop(pg_db, _water(pg_db), _customer(pg_db, "+998901261004"), bottles=3, status=DeliveryStatus.PENDING)
+    water = _water(pg_db)
+    water_id = water.id
+    pool_stop = _stop(pg_db, water, _customer(pg_db, "+998901261004"), bottles=3, status=DeliveryStatus.PENDING)
     pool_stop_id = pool_stop.id
 
     def admin_assigns(client):
@@ -314,7 +336,7 @@ def test_a_close_and_an_admin_assignment_to_the_same_driver_both_finish(
         pg_db,
         monkeypatch,
         held_method="_release_open_bindings_for_session",
-        first_tap=_closes(driver, 6),
+        first_tap=_closes(driver, 6, shape=shape, water_id=water_id),
         second_tap=admin_assigns,
     )
 
@@ -1236,9 +1258,10 @@ def _ten_litre_line(pg_db, trip_id, product_id, *, delivered):
     pg_db.session.commit()
 
 
+@pytest.mark.parametrize("shape", CLOSE_BODIES)
 @pytest.mark.parametrize("product", ["nineteen", "ten_litre"])
 def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
-    pg_app, pg_db, monkeypatch, enqueued, product  # noqa: F811 -- `enqueued` is the fixture
+    pg_app, pg_db, monkeypatch, enqueued, product, shape  # noqa: F811 -- `enqueued` is the fixture
 ):
     """Dilshod delivered a card order of 2 on his trip and is closing it at the depot, every remaining one returned,
     while the office adds a 3rd to that order. The close holds the trip; the edit waits for it and must then see the
@@ -1246,7 +1269,9 @@ def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
     trip without a reopen, the delivered tally said 3 while the sealed return still said 2 were handed over.
 
     * nineteen: 10 x 18.9 L loaded, the order is 2 of them.
-    * ten_litre: 10 x 18.9 L and 10 x 10 L loaded, the order is 2 of the 10 L."""
+    * ten_litre: 10 x 18.9 L and 10 x 10 L loaded, the order is 2 of the 10 L (no product is returnable here, so the
+      new body answers the 10 L line and the empties only, ruling 11).
+    Each in the old Close body and the new one (`CLOSE_BODIES`)."""
     admin = _user(pg_db, "+998901261079", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261071", delivered=2 if product == "nineteen" else 0)
     trip_id, driver_id = trip.id, driver.id
@@ -1255,12 +1280,12 @@ def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
     if product == "ten_litre":
         _ten_litre_line(pg_db, trip_id, goods_id, delivered=2)
     order_id, line_id = _delivered_on_the_trip(pg_db, driver, trip, goods, "+998901261072")
-    close_body = {"bottles_returned_to_warehouse": LOADED - 2}
-    if product == "ten_litre":
-        close_body = {
-            "bottles_returned_to_warehouse": LOADED,
-            "units_returned": [{"product_id": goods_id, "quantity": LOADED - 2}],
-        }
+    if product == "nineteen":
+        close_body = _close_body(shape, LOADED - 2, water_id=goods_id)
+    elif shape == "legacy":
+        close_body = _close_body(shape, LOADED, units={goods_id: LOADED - 2})
+    else:
+        close_body = _close_body(shape, 0, units={goods_id: LOADED - 2})
     driver_headers = _bearer(driver)
 
     def closes(client):
@@ -1301,12 +1326,13 @@ def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
         assert (session.bottles_delivered, lines) == (0, [(goods_id, 3, None, None)])
 
 
+@pytest.mark.parametrize("shape", CLOSE_BODIES)
 def test_a_close_behind_an_edit_seals_what_the_edit_added(
-    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811 -- `enqueued` is the fixture
+    pg_app, pg_db, monkeypatch, enqueued, shape  # noqa: F811 -- `enqueued` is the fixture
 ):
     """The same two taps the other way round: the office's edit (a 3rd bottle on the delivered order) holds the trip
     when Dilshod closes it returning 8 of his 10. The close waits for the edit and seals the trip from the edited
-    tally: 3 delivered, so 7 should have come back and 8 did (discrepancy -1)."""
+    tally: 3 delivered, so 7 should have come back and 8 did (discrepancy -1), in the old body and the new one."""
     admin = _user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261081", delivered=2)
     trip_id = trip.id
@@ -1322,7 +1348,7 @@ def test_a_close_behind_an_edit_seals_what_the_edit_added(
         owner=BottleTrackingService,
         held_method="add_to_session_tallies",
         first_tap=_admin_edits(admin, order_id, [(line_id, water_id, 3)], "Customer took one more"),
-        second_tap=_closes(driver, LOADED - 2),
+        second_tap=_closes(driver, LOADED - 2, shape=shape, water_id=water_id),
     )
 
     assert edit_status == 200, edit_body
@@ -1336,6 +1362,53 @@ def test_a_close_behind_an_edit_seals_what_the_edit_added(
         3,
         -1,
     )
+    assert session.bottles_returned_to_warehouse == LOADED - 2
+
+
+def test_a_new_body_close_behind_an_edit_that_lands_on_a_ten_litre_line_counts_that_line(
+    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811 -- `enqueued` is the fixture
+):
+    """Dilshod's trip (10 x 18.9 L, 2 delivered on a card order; a 10 L row at 0, as every open gives it) carries no
+    10 L, so his Close screen asks the water only. The office adds one 10 L to that delivered order and holds the
+    trip when he taps Close with that screen's body. The close waits, then reads the trip's lines under its lock: the
+    10 L line now carries 1 delivered. No 10 L came in, so the close does not ask it (spec 2026-11-25 §16.3, B-27): it
+    seals the trip with that line 0 returned and its discrepancy -1, read from the edit's tally (a stale read would
+    seal 0, losing the delivery)."""
+    admin = _user(pg_db, "+998901261099", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    driver, trip = _drivers_trip(pg_db, "+998901261091", delivered=2)
+    trip_id = trip.id
+    water = _water(pg_db)
+    water_id = water.id
+    small_id = ten_litre(pg_db, trip_category(pg_db)).id
+    pg_db.session.add(
+        DriverBottleSessionUnit(session_id=trip_id, product_id=small_id, created_at=datetime.now(UTC) - timedelta(hours=1))
+    )
+    pg_db.session.commit()
+    order_id, line_id = _delivered_on_the_trip(pg_db, driver, trip, water, "+998901261092")
+
+    # Held right after the edit added its 10 L to the trip's line, before it commits.
+    (edit_status, edit_body), (close_status, close_body) = _double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=BottleTrackingService,
+        held_method="add_to_session_tallies",
+        first_tap=_admin_edits(admin, order_id, [(line_id, water_id, 2), (None, small_id, 1)], "One 10 L more"),
+        second_tap=_closes(driver, LOADED - 2, shape="lines", water_id=water_id),
+    )
+
+    assert edit_status == 200, edit_body
+    assert close_status == 200, close_body
+    pg_db.session.expire_all()
+    session = pg_db.session.get(DriverBottleSession, trip_id)
+    assert (session.status, session.bottles_returned_to_warehouse, session.discrepancy) == (
+        DriverBottleSessionStatus.CLOSED,
+        LOADED - 2,
+        0,
+    )
+    assert [(line.product_id, line.delivered, line.returned, line.discrepancy) for line in session.unit_lines] == [
+        (small_id, 1, 0, -1)
+    ]
 
 
 def test_two_edits_of_orders_on_one_closed_trip_reopen_it_once(
@@ -2218,9 +2291,9 @@ def test_a_setting_change_and_a_transfer_opened_trip_serialize(
     with nothing open, taps Confirm while an admin ticks or unticks 10 L's "counted on the bottle trip". The count
     opens Bobur a trip, and like every trip open it takes the trips table in ROW EXCLUSIVE mode before it reads the
     setting; the save holds the table in SHARE mode until it commits. Whichever is first, the other waits for it and
-    reads what it committed: a save first gives the new trip a line for the newly counted product; a count first
-    leaves a trip open, so the save is refused with that trip named, and the trip keeps the line the hand-off carried.
-    Neither deadlocks."""
+    reads what it committed: a save first gives the new trip a row at 0 for the newly counted product (not published:
+    none came onto it, dev drive O2); a count first leaves a trip open, so the save is refused with that trip named,
+    and the trip keeps the line the hand-off carried. Neither deadlocks."""
     admin = _user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = trip_driver(pg_db, "Aziz", telegram_id="900000081")
     receiver = trip_driver(pg_db, "Bobur", telegram_id="900000082")

@@ -158,7 +158,28 @@ def customer_statement(**overrides):
                    "order_status": "delivered"}],
     }
     statement.update(overrides)
+    return published(statement)
+
+
+def published(statement):
+    """The two fields `GET /staff/customers/<id>/cod-statement` adds (`collectible_now`,
+    `collect_scope_address_id`), from the backend's own `resolve_collect_scope` over this payload. The bot reads
+    them; it decides nothing."""
+    from business_app.services.cod_collect_ceiling import resolve_collect_scope
+
+    scope = resolve_collect_scope(statement)
+    statement["collectible_now"] = scope["amount"]
+    statement["collect_scope_address_id"] = scope["delivery_address_id"]
     return statement
+
+
+def gate_off_payload(**overrides):
+    """What a backend with the place gate OFF publishes: the statement without any place ceiling."""
+    statement = customer_statement(**overrides)
+    for place in statement["places"]:
+        place.pop("place_collect_ceiling_amount", None)
+        place.pop("place_collect_ceiling_debt_count", None)
+    return published(statement)
 
 
 def _run_start_collection(monkeypatch, which, statement, pre_user_data=None, customer_id=11):
@@ -351,7 +372,7 @@ def test_full_collection_ignores_an_unresolvable_place(monkeypatch, gate_on):
 
 @pytest.mark.unit
 def test_full_collection_ceiling_unchanged_when_the_gate_is_off(monkeypatch, gate_off):
-    flow = _run_start_collection(monkeypatch, "full", customer_statement())
+    flow = _run_start_collection(monkeypatch, "full", gate_off_payload())
     assert flow["amount"] == 15000.0
 
 
@@ -451,7 +472,7 @@ def test_amount_above_the_place_total_still_warns(monkeypatch, gate_on):
 def test_overpayment_threshold_unchanged_when_the_gate_is_off(monkeypatch, gate_off):
     from staff_bot.handlers.delivery import cash_collection as mod
 
-    state, flow = _run_receive_amount(monkeypatch, customer_statement(), "35000")
+    state, flow = _run_receive_amount(monkeypatch, gate_off_payload(), "35000")
     assert flow["pending_overpayment_amount"] == 35000.0
     assert state == mod.COLLECTION_OVERPAYMENT_CONFIRM
     # P0-degraded: this step re-decides the scope alongside the threshold, so a
@@ -487,27 +508,11 @@ def test_place_total_for_address_is_zero_when_the_gate_is_off(gate_off):
 
 
 @pytest.mark.unit
-def test_overpayment_threshold_follows_the_flows_place_not_a_fresh_resolution(
-    monkeypatch, gate_on
-):
-    """🔴 E4 / invariant 1 on the CUSTOM path. Do not delete this test.
-
-    Unlike `start_full_collection` — one resolution, one instant — the custom
-    path spans two handler invocations: "Collect custom" stores the scope
-    address, and the typed amount prices the threshold against a FRESHLY
-    FETCHED statement. Those two moments are not protected by a
-    ConversationHandler state (`receive_collection_amount` is dispatched by the
-    catch-all text router, staff_bot/bot.py:1092-1100), so the world can move
-    between them.
-
-    A7 removed the sharpest version of that (a tap on a still-live place button
-    in an older message, which `show_place_statement` used to record), but the
-    seam itself is intact: here an admin groups a SECOND address for this
-    customer between the two steps. A fresh resolution would now find two places,
-    refuse to guess (E7), drop to the cluster's 15 000 and fire the overpayment
-    prompt over money that is still settling a coworker's debt. Pricing the
-    STORED address keeps the offer and the post one place.
-    """
+def test_overpayment_threshold_follows_the_fresh_statements_published_figure(monkeypatch, gate_on):
+    """The custom path spans two updates. The threshold is the FRESH statement's `collectible_now` and the scope
+    its `collect_scope_address_id`: the backend decides both, and the bot keeps no place of its own between the
+    taps. An admin grouping a second address in between makes the fresh answer ambiguous, so the backend
+    publishes the cluster figure with no address, and that is what the flow takes."""
     from staff_bot.handlers.delivery import cash_collection as mod
 
     one_place = customer_statement(places=[
@@ -520,14 +525,14 @@ def test_overpayment_threshold_follows_the_flows_place_not_a_fresh_resolution(
         {"address_id": 43, "place_group_id": 8, "place_open_cod_debt_total": 90000.0,
          "place_collect_ceiling_amount": 105000.0},
     ])
+    assert one_place["collect_scope_address_id"] == 42
+    assert regrouped["collect_scope_address_id"] is None
     state, flow = _run_custom_then_amount(
         monkeypatch, one_place, "50000", later_statement=regrouped,
     )
 
-    assert flow["delivery_address_id"] == 42          # the committed place
-    # Place 42's own published ceiling, NOT the cluster fallback a fresh
-    # (now ambiguous) resolution would have produced.
-    assert flow["total_outstanding_amount"] == 20000.0
+    assert flow["delivery_address_id"] is None
+    assert flow["total_outstanding_amount"] == 15000.0
     assert flow["pending_overpayment_amount"] == 50000.0
     assert state == mod.COLLECTION_OVERPAYMENT_CONFIRM
 
@@ -562,7 +567,7 @@ def test_the_custom_path_threshold_is_unchanged_when_the_gate_is_off(monkeypatch
     """
     from staff_bot.handlers.delivery import cash_collection as mod
 
-    state, flow = _run_custom_then_amount(monkeypatch, customer_statement(), "35000")
+    state, flow = _run_custom_then_amount(monkeypatch, gate_off_payload(), "35000")
 
     assert flow["delivery_address_id"] is None
     assert flow["total_outstanding_amount"] == 15000.0

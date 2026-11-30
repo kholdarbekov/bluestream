@@ -5,7 +5,8 @@ needs a row before the route that writes it exists inserts it with these, and th
 """
 
 import itertools
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
@@ -35,9 +36,17 @@ from shared.enums import (
     UserType,
 )
 from tests.integration.eta_plan_builders import make_driver as _make_rostered_driver
-from tests.unit.test_sales_agent_tasks import _spy
+from tests.call_spy import spy
 
 ADMIN_SITE = "https://admin.aqua-element.uz"
+TASHKENT = ZoneInfo("Asia/Tashkent")
+# `delivered_order`'s default delivery time: an hour before the tests start.
+DELIVERED = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+
+CLOSE = "/api/v1/staff/bottles/session/close"
+TRANSFERS = "/api/v1/staff/bottles/transfers"
+CONFIRM = TRANSFERS + "/{}/confirm"
+REJECT = TRANSFERS + "/{}/reject"
 
 _SEQ = itertools.count(1)
 
@@ -252,7 +261,7 @@ def reoffers(enqueued) -> int:
 def slack(app, monkeypatch):
     """Every post to the admins' Slack alerts channel, as `[((text,), kwargs)]`; Slack accepts each."""
     monkeypatch.setitem(app.config, "ADMIN_UI_BASE_URL", ADMIN_SITE)
-    return _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
+    return spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
 
 
 @pytest.fixture
@@ -288,3 +297,102 @@ def sender(db):
 @pytest.fixture
 def receiver(db):
     return trip_driver(db, "Bobur", telegram_id="900000005")
+
+
+# --------------------------------------------------------------------------- #
+# Shared request bodies and Slack alert renderings
+# --------------------------------------------------------------------------- #
+
+
+def delivered_order(db, customer, lines, carrier, session, *, delivered_at=DELIVERED):
+    """A cash order of `lines`, delivered by `carrier` at `delivered_at` (None: no delivery row), bound to `session`."""
+    order = order_with_lines(db, customer, lines, status=OrderStatus.DELIVERED)
+    if delivered_at is not None:
+        delivery = delivery_for(db, order, carrier, DeliveryStatus.DELIVERED)
+        delivery.delivered_at = delivered_at
+        delivery.actual_delivery_time = delivered_at
+        db.session.commit()
+    bind(db, session, order, carrier)
+    return order
+
+
+def edit_body(order, quantities, reason="Customer changed the order at the door"):
+    """What Orders.js sends: every line of the order, with `quantities` ({product id: new quantity}) applied."""
+    return {
+        "items": [
+            {
+                "orderItemId": item.id,
+                "productId": item.product_id,
+                "quantity": quantities.get(item.product_id, item.quantity),
+            }
+            for item in order.order_items
+        ],
+        "reason": reason,
+    }
+
+
+def sent_transfer(client, giver, taker, *, full=0, empty=0, units=None):
+    """The staff bot's send body by amount; its transfer's id."""
+    body = {"receiver_driver_id": taker.id, "full_quantity": full, "empty_quantity": empty}
+    if units is not None:
+        body["units"] = [{"product_id": product_id, "quantity": quantity} for product_id, quantity in units.items()]
+    sent = client.post(TRANSFERS, json=body, headers=staff_headers(giver))
+    assert sent.status_code == 201, sent.get_data(as_text=True)
+    return sent.get_json()["data"]["id"]
+
+
+def bot_body(monkeypatch, call, *args, **kwargs):
+    """The (endpoint, body) the staff bot's own `StaffAPIClient` sends for one call, captured at its HTTP seam."""
+    import asyncio
+
+    from staff_bot.api_client import StaffAPIClient
+
+    bot_client = StaffAPIClient()
+    sent = []
+
+    async def capture(method, endpoint, token=None, data=None, **_kwargs):
+        sent.append((method, endpoint, data))
+
+    monkeypatch.setattr(bot_client, "_make_request", capture)
+    asyncio.run(getattr(bot_client, call)("staff-token", *args, **kwargs))
+    [(method, endpoint, body)] = sent
+    assert method == "POST"
+    return endpoint, body
+
+
+def dispute_alert(ref, *, sender, receiver, declared, counted, difference, stamp):
+    """The Slack alert, line for line. `stamp` is the Time line's local time; the rest is fixed by the transfer."""
+    return (
+        f"⚠️ *Bottle transfer disputed* — {ref}\n"
+        f"Sender: {sender} declared {declared}\n"
+        f"Receiver: {receiver} counted {counted}\n"
+        f"Difference (counted − declared): {difference}\n"
+        f"Time: {stamp} | Env: testing\n"
+        "Action: resolve it on the admin Bottle Tracking page, Bottle Transfers tab: "
+        "https://admin.aqua-element.uz/delivery/bottles"
+    )
+
+
+def reject_alert(ref, *, sender, receiver, lines, trip_line, stamp):
+    """The Slack alert, line for line, written like `dispute_alert`. `stamp` is the Time line's local time; the rest
+    is fixed by the transfer and the sender's trip."""
+    return (
+        f"❌ *Bottle transfer rejected* — {ref}\n"
+        f"Sender: {sender} declared {lines}\n"
+        f"Receiver: {receiver} rejected it, so every line is back on the sender's trip\n"
+        f"Sender's trip: {trip_line}\n"
+        f"Time: {stamp} | Env: testing\n"
+        "Action: review it on the admin Bottle Tracking page, Bottle Transfers tab: "
+        "https://admin.aqua-element.uz/delivery/bottles"
+    )
+
+
+def posted_alert(slack, before, after):
+    """The one post Slack got, and the local time its Time line reads: Tashkent's (+0500), taken during the count."""
+    [((text,), kwargs)] = slack
+    assert kwargs == {}
+    [time_line] = [line for line in text.split("\n") if line.startswith("Time: ")]
+    stamp = datetime.strptime(time_line, "Time: %Y-%m-%d %H:%M:%S %z | Env: testing")
+    assert stamp.utcoffset() == timedelta(hours=5)
+    assert before.replace(microsecond=0) <= stamp <= after
+    return text, stamp.strftime("%Y-%m-%d %H:%M:%S %z")

@@ -88,7 +88,8 @@ def list_outlets():
     # One open visit per agent, so at most one row in the page carries it. Resolved ONCE, here,
     # and published as a field: the bot never decides "is this the shop I am standing in" from
     # its own conversation state, which a restart has already thrown away.
-    open_by_outlet = VisitService.open_visit_ids_by_outlet(actor_id)
+    agent_open_visit = VisitService.agent_open_visit(actor_id)
+    open_by_outlet = VisitService.open_visit_ids(agent_open_visit)
     now = datetime.now(UTC)
     if scope == "nearby":
         # A single top-N screen, not a page (R1): the agent has just sent a pin and wants the
@@ -104,7 +105,11 @@ def list_outlets():
         )
         rows = [
             serialize_outlet_agent_row(
-                outlet, open_visit_id=open_by_outlet.get(outlet.id), now=now, distance_m=distance_m
+                outlet,
+                open_visit_id=open_by_outlet.get(outlet.id),
+                agent_open_visit=agent_open_visit,
+                now=now,
+                distance_m=distance_m,
             )
             for outlet, distance_m in measured
         ]
@@ -124,7 +129,12 @@ def list_outlets():
         page=page,
         per_page=per_page,
     )
-    rows = [serialize_outlet_agent_row(o, open_visit_id=open_by_outlet.get(o.id), now=now) for o in items]
+    rows = [
+        serialize_outlet_agent_row(
+            o, open_visit_id=open_by_outlet.get(o.id), agent_open_visit=agent_open_visit, now=now
+        )
+        for o in items
+    ]
     return paginated_response(items=rows, page=page, per_page=per_page, total=total)
 
 
@@ -290,19 +300,25 @@ def current_visit():
     # The other screen-opening route (ruling 29): a resumed visit renders its own
     # `stock_checks`, a fresh one renders `previous_stock`, and both arrive in one reply.
     data = serialize_visit(visit, previous_stock=VisitService.previous_stock_rows(visit))
+    # B-42: this visit, named once and handed to the card, which would otherwise look it up again.
+    agent_open_visit = VisitService.agent_open_visit(actor_id, open_visit=visit)
     # `OutletService.get`, not `get_for_agent`: the visit IS the ownership proof, and re-asking the
     # assignment question would 403 an agent mid-visit the moment a manager reassigns the outlet.
     outlet = OutletService.get(data["outlet_id"])
-    # The open visit is already in hand, so the card is handed the SAME mapping the due-list
-    # route builds instead of asking the database the question this route has just answered.
+    # The open visit is already in hand, so the card is handed it instead of asking the database
+    # the question this route has just answered.
+    # B-43: the Order button's field, from the twin `_assert_orderable` and `payment_methods` share.
+    order_block = VisitService.order_block(outlet)
     return success_response(
         data={
             "visit": data,
             "outlet": OutletService.card(
                 outlet,
                 viewer_user_id=actor_id,
-                open_visit_ids=VisitService.open_visit_ids_by_outlet(actor_id, open_visit=visit),
+                agent_open_visit=agent_open_visit,
             ),
+            "can_order": order_block is None,
+            "order_blocked_reason": order_block,
         }
     )
 

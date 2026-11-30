@@ -1,0 +1,65 @@
+{
+ "case": "pool_detail_driver_rescheduled",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/delivery/pool?delivery_id=1&include_assigned=true&page=1&per_page=1"
+ },
+ "response": {
+  "items": [
+   {
+    "accept_block_code": null,
+    "address": "1 Test St, Tashkent",
+    "amount_collected": 0,
+    "amount_paid": 0.0,
+    "apartment_number": "",
+    "can_mark_preparing": false,
+    "cash_settlement_amount": null,
+    "cod_reserved_prepayment_amount": 0.0,
+    "created_at": "<wall-clock>",
+    "customer_name": "Test User",
+    "customer_phone": "+998900000103",
+    "delivery_id": 1,
+    "delivery_instructions": "",
+    "delivery_notes": "",
+    "delivery_person_id": null,
+    "delivery_person_name": "",
+    "delivery_status": "rescheduled",
+    "delivery_window": {
+     "end": null,
+     "kind": "anytime",
+     "label": "anytime",
+     "start": null
+    },
+    "district": null,
+    "expected_cash_to_collect": 30000.0,
+    "floor_number": "",
+    "is_claimable": false,
+    "item_count": 1,
+    "items": [
+     {
+      "product_name": "19 litrlik suv",
+      "quantity": 2,
+      "total_price": 30000.0,
+      "unit_price": 15000.0
+     }
+    ],
+    "order_id": 1,
+    "order_number": "ORD-0001",
+    "outstanding_amount": 0,
+    "payment_method": "cash",
+    "payment_status": null,
+    "status": "confirmed",
+    "total_amount": 30000.0
+   }
+  ],
+  "joinable": false,
+  "pagination": {
+   "page": 1,
+   "pages": 1,
+   "per_page": 1,
+   "total": 1
+  }
+ },
+ "status": 200
+}

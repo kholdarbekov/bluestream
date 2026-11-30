@@ -1,6 +1,7 @@
 """Test bootstrap for staff_bot modules with local-style imports."""
 
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -36,3 +37,21 @@ for _bare, _pkg in (("logging_config", "staff_bot.logging_config"),
         except Exception:
             # Leave unresolved; tests that don't import bot.py are unaffected.
             pass
+
+
+TRIP_FIXTURES = BOT_DIR / "tests" / "fixtures" / "trip_lines"
+BUTTON_FIXTURES = BOT_DIR / "tests" / "fixtures" / "button_rules"
+
+
+def trip_fixture(name: str) -> dict:
+    """One recorded trip-lines case (`tests/integration/test_trip_lines_fixtures.py` writes them from the real
+    routes): `{"case", "request": {"method", "path", "body"}, "response", "status"}`. A fresh copy on every call,
+    so a test may edit what it got."""
+    return json.loads((TRIP_FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def button_fixture(name: str) -> dict:
+    """One recorded button-rule case (`tests/integration/test_button_rules_fixtures.py` writes them from the real
+    routes): `{"case", "request": {"method", "path", "body"}, "response", "status"}`. The new-order push is a Celery
+    task, so its `request.method` is `TASK` and its `response` the webhook body. A fresh copy on every call."""
+    return json.loads((BUTTON_FIXTURES / f"{name}.json").read_text(encoding="utf-8"))

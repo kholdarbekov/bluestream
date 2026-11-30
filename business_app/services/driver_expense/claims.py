@@ -189,6 +189,17 @@ class DriverExpenseClaims:
         }
 
     @staticmethod
+    def can_add_expense(driver_user_id: int) -> bool:
+        """Whether the driver may start a claim now: he has an active trip and its "Hand in now" is above 0, read
+        through ``options`` (no lock).
+
+        It mirrors ``submit``'s two trip refusals: no active trip is DRIVER_EXPENSE_NO_ACTIVE_TRIP, and with nothing
+        held every amount (always above 0) is DRIVER_EXPENSE_ABOVE_CASH_HELD. ``submit`` keeps the rule under the lock.
+        """
+        figures = DriverExpenseClaims.options(driver_user_id)
+        return figures["has_active_trip"] and figures["max_amount"] > 0
+
+    @staticmethod
     def submit(driver_user_id: int, body: Mapping[str, Any]) -> ClaimResult:
         """Record one claim on the driver's active trip, in the spec's order (6.3).
 

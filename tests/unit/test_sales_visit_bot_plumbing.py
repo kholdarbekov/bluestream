@@ -290,7 +290,7 @@ def _every_visit_keyboard():
         ("order_options", SalesKeyboards.order_options("en", True, True)),
         ("order_options_bare", SalesKeyboards.order_options("en", False, False)),
         ("order_edit", SalesKeyboards.order_edit("en", ORDER_LINES)),
-        ("order_quantity", SalesKeyboards.order_quantity("en", 11, 8)),
+        ("order_quantity", SalesKeyboards.order_quantity("en", 11, 8, 1)),
         ("no_order_reasons", SalesKeyboards.no_order_reasons("en")),
         ("payment_methods", SalesKeyboards.payment_methods("en", PAYMENT_ROWS)),
         ("delivery_day", SalesKeyboards.delivery_day("en")),
@@ -403,10 +403,10 @@ class TestTheQuantityScreens:
         assert "staff_sales_v_low_11" in _callbacks(on)
 
     def test_the_order_quantity_grid_targets_one_line(self):
-        markup = SalesKeyboards.order_quantity("en", 11, 8)
+        markup = SalesKeyboards.order_quantity("en", 11, 8, 1)
         assert _callbacks(markup) == [
             *(f"staff_sales_v_oqtyset_11_{step}" for step in ORDER_QTY_CHOICES),
-            "staff_sales_v_abandon",
+            "staff_sales_v_orderedit", "staff_sales_v_abandon",
         ]
         assert "• 8" in _labels(markup)
 
@@ -1583,6 +1583,8 @@ class TestTheEarningsRenderers:
             "open_months": [{"month": "2026-11", "configured": True}, {"month": "2026-10", "configured": True}],
             "in_review": [{"month": "2026-09", "status": "closed"}],
             "last_statement": {"month": "2026-08"},
+            "pipeline": {"count": 1, "estimated_total": 9000.0, "items": []},
+            "penalties": [{"id": 3}],
         }
         assert _callbacks(SalesKeyboards.earnings("en", data)) == [
             "staff_sales_earn_l_202611_1", "staff_sales_earn_l_202610_1", "staff_sales_earn_p",

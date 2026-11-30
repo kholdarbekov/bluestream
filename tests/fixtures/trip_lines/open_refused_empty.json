@@ -1,0 +1,34 @@
+{
+ "case": "open_refused_empty",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 0
+    },
+    {
+     "product_id": 3,
+     "quantity": 0
+    }
+   ]
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open"
+ },
+ "response": {
+  "details": {
+   "validation_errors": []
+  },
+  "error": "VALIDATION_ERROR",
+  "error_code": "BOTTLE_SESSION_EMPTY_LOAD",
+  "message": "Load at least one bottle or unit to open a trip",
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open",
+  "request_id": "<request-id>",
+  "status_code": 400,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 400
+}

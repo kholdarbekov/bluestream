@@ -5,7 +5,7 @@ category='ui_bottle_tracking' and BARE keys (see AdminUiTranslationService).
 These are the keys used by the admin BottleTracking page. English values here
 MUST match the inline t(key, { defaultValue: '...' }) fallback strings in
 admin_ui/src/pages/BottleTracking.js (including the `event_<event_type>` keys
-generated dynamically via `t(\`event_${val}\`, { defaultValue: ... })`).
+generated dynamically via t(`event_${val}`, { defaultValue: ... })).
 
 Run inside the business_app container (scripts/ is not mounted, so pipe it in):
     docker compose exec -T business_app python - < scripts/seed_ui_bottle_tracking_translations.py
@@ -27,20 +27,39 @@ UI_BOTTLE_TRACKING_CATEGORY = "ui_bottle_tracking"
 
 UI_BOTTLE_TRACKING_TRANSLATIONS = {
     "en": {
+        "trip_col_loaded": "Loaded",
+        "trip_col_delivered": "Delivered",
+        "trip_col_on_board": "On board",
+        "trip_col_empties": "Empties",
+        "trip_col_returned": "Returned",
+        "trip_col_returned_tooltip": "full + empty",
+        "trip_col_discrepancy": "Diff",
+        "detail_loaded": "Loaded",
+        "detail_delivered": "Delivered",
+        "detail_sent": "Sent",
+        "detail_received": "Received",
+        "detail_on_board": "On board",
+        "detail_free": "Free",
+        "detail_empties_label": "Empties",
+        "detail_empties": "collected {{collected}} · on board {{on_board}}",
+        "detail_returned_full_and_empty": "Returned (full + empty)",
+        "detail_returned": "Returned",
+        "detail_discrepancy": "Diff",
+        "force_close_returnable_returned_label": "{{product}} returned (full + empty)",
+        "force_close_line_returned_label": "{{product}} returned",
         "transfer_status_rejected": "Rejected",
         "rejected_at": "Rejected at",
-        "unit_loaded": "{{product}} loaded",
-        "unit_delivered": "{{product}} delivered",
-        "unit_on_board": "{{product}} on board",
-        "unit_returned": "{{product}} returned",
-        "unit_discrepancy": "{{product}} discrepancy",
+        "force_close_loaded_lines": "{{product}} {{n}}",
         "unit_sent": "Sent",
         "unit_received": "Received",
         "resolved_unit_label": "Resolved {{product}}",
-        "force_close_unit_returned_label": "{{product}} returned (if known)",
         "resolve_receiver_co_driving": "This driver is on {{owner}}'s trip right now. Resolve this transfer after that trip ends.",
         "transfer_units": "Units",
+        "transfer_products": "Products",
+        "resolve_line_summary": "{{product}}: declared {{declared}}, counted {{confirmed}}",
         "transfer_unit_summary": "{{product}}: declared {{declared}}, counted {{confirmed}}, resolved {{resolved}}",
+        "transfer_line_full": "{{product}} (full)",
+        "transfer_line_empty": "{{product}} (empties)",
         "line_full": "Full bottles",
         "line_empty": "Empties",
         "total_bottles_out": "Total Bottles Out",
@@ -72,8 +91,8 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "reconciled_corrected": "Reconciled — balance corrected by {{diff}}",
         "balance_consistent": "Balance is consistent",
         "reconcile_failed": "Reconciliation failed",
-        "session_force_closed": "Session force-closed",
-        "force_close_failed": "Failed to force-close session",
+        "session_force_closed": "Trip force-closed",
+        "force_close_failed": "Failed to force-close trip",
         "transfer_resolved": "Transfer dispute resolved",
         "resolve_failed": "Failed to resolve dispute",
         # Balances-table columns. The first column is the PLACE (BottleTracking.js:578)
@@ -120,7 +139,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "fine_status_paid": "Paid",
         "fine_status_waived": "Waived",
         "create_fine": "Create Fine",
-        "tab_sessions": "Driver Sessions",
+        "tab_sessions": "Driver trips",
         "session_status_open": "Open",
         "session_status_closed": "Closed",
         "session_status_force_closed": "Force Closed",
@@ -129,15 +148,9 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "driver": "Driver",
         "started": "Started",
         "closed": "Closed",
-        "loaded": "Loaded",
-        "delivered": "Delivered",
-        "collected": "Collected",
-        "on_truck": "On Truck",
-        "returned": "Returned",
-        "discrepancy": "Discrepancy",
         "detail": "Detail",
         "force_close": "Force Close",
-        "tab_transfers": "Bottle Transfers",
+        "tab_transfers": "Transfers",
         "transfer_status_pending": "Pending",
         "transfer_status_confirmed": "Confirmed",
         "transfer_status_disputed": "Disputed",
@@ -160,11 +173,8 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         # was resolved from (BottleTracking.js:1304).
         "place_ledger_title": "Place Bottle Ledger",
         "address_id_label": "Address ID",
-        "session_detail_title": "Session Detail",
+        "session_detail_title": "Trip Detail",
         # bottles_transferred_out / _in count full bottles only since the full/empties split.
-        "full_transferred_out": "Full Transferred Out",
-        "full_transferred_in": "Full Transferred In",
-        "returned_to_wh": "Returned to WH",
         "force_close_reason_label": "Force Close Reason",
         "co_drivers_heading": "Co-Drivers ({{count}})",
         "joined": "Joined",
@@ -175,25 +185,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "total": "Total",
         "accepted_by": "Accepted By",
         "added_at": "Added At",
-        "force_close_title": "Force Close Session",
+        "force_close_title": "Force close trip",
         "driver_prefix": "Driver:",
         "loaded_prefix": "| Loaded:",
-        "bottles_returned_wh_label": "Bottles returned to warehouse (if known)",
         "reason_label": "Reason (required)",
         "reason_required_msg": "Please enter a reason",
-        "reason_placeholder": "Why is this session being force-closed?",
-        "declared_full": "Declared Full",
-        "declared_empty": "Declared Empty",
-        "confirmed_full": "Confirmed Full",
-        "confirmed_empty": "Confirmed Empty",
-        "full_on_board": "Full on Board",
-        "empties_on_board": "Empties on Board",
-        "free_full": "Free Full",
-        "empties_transferred_out": "Empties Transferred Out",
-        "empties_transferred_in": "Empties Transferred In",
-        "resolve_counts_summary": "Sender declared {{declaredFull}} full and {{declaredEmpty}} empty, receiver confirmed {{confirmedFull}} full and {{confirmedEmpty}} empty.",
-        "resolved_full_label": "Resolved Full",
-        "resolved_empty_label": "Resolved Empty",
+        "reason_placeholder": "Why is this trip being force-closed?",
         "resolve_dispute_title": "Resolve Transfer Dispute",
         "resolution_notes_label": "Resolution Notes (required)",
         "resolution_notes_required_msg": "Please explain the resolution",
@@ -207,22 +204,41 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_initial_balance": "Initial Balance",
     },
     "uz": {
+        "trip_col_loaded": "Yuklangan",  # NATIVE-READ
+        "trip_col_delivered": "Yetkazilgan",  # NATIVE-READ
+        "trip_col_on_board": "Mashinada",  # NATIVE-READ
+        "trip_col_empties": "Bo'sh idish",  # NATIVE-READ
+        "trip_col_returned": "Qaytarildi",  # NATIVE-READ
+        "trip_col_returned_tooltip": "to'la + bo'sh",  # NATIVE-READ
+        "trip_col_discrepancy": "Farq",  # NATIVE-READ
+        "detail_loaded": "Yuklangan",  # NATIVE-READ
+        "detail_delivered": "Yetkazilgan",  # NATIVE-READ
+        "detail_sent": "Yuborilgan",  # NATIVE-READ
+        "detail_received": "Qabul qilingan",  # NATIVE-READ
+        "detail_on_board": "Mashinada",  # NATIVE-READ
+        "detail_free": "Joy bor",  # NATIVE-READ
+        "detail_empties_label": "Bo'sh idish",  # NATIVE-READ
+        "detail_empties": "yig'ilgan {{collected}} · mashinada {{on_board}}",  # NATIVE-READ
+        "detail_returned_full_and_empty": "Qaytarildi (to'la + bo'sh)",  # NATIVE-READ
+        "detail_returned": "Qaytarildi",  # NATIVE-READ
+        "detail_discrepancy": "Farq",  # NATIVE-READ
+        "force_close_returnable_returned_label": "{{product}} qaytarildi (to'la + bo'sh idish)",  # NATIVE-READ
+        "force_close_line_returned_label": "{{product}} qaytarildi",  # NATIVE-READ
         "transfer_status_rejected": "Rad etilgan",  # NATIVE-READ
         "rejected_at": "Rad etilgan vaqt",  # NATIVE-READ
-        "unit_loaded": "{{product}} yuklangan",  # NATIVE-READ
-        "unit_delivered": "{{product}} yetkazilgan",  # NATIVE-READ
-        "unit_on_board": "{{product}} mashinada",  # NATIVE-READ
-        "unit_returned": "{{product}} qaytarilgan",  # NATIVE-READ
-        "unit_discrepancy": "{{product}} nomuvofiqlik",  # NATIVE-READ
+        "force_close_loaded_lines": "{{product}} {{n}}",  # NATIVE-READ
         "unit_sent": "Yuborilgan",  # NATIVE-READ
         "unit_received": "Qabul qilingan",  # NATIVE-READ
         "resolved_unit_label": "Hal qilingan {{product}}",  # NATIVE-READ
-        "force_close_unit_returned_label": "{{product}} qaytarilgan (agar ma'lum bo'lsa)",  # NATIVE-READ
         "resolve_receiver_co_driving": "Bu haydovchi hozir {{owner}} reysida. Bu o'tkazmani o'sha reys tugagach hal qiling.",  # NATIVE-READ
         "transfer_units": "Birliklar",  # NATIVE-READ
+        "transfer_products": "Mahsulotlar",  # NATIVE-READ
+        "resolve_line_summary": "{{product}}: e'lon qilingan {{declared}}, sanalgan {{confirmed}}",  # NATIVE-READ
         "transfer_unit_summary": "{{product}}: e'lon qilingan {{declared}}, sanalgan {{confirmed}}, hal qilingan {{resolved}}",  # NATIVE-READ
+        "transfer_line_full": "{{product}} (to'la)",  # NATIVE-READ
+        "transfer_line_empty": "{{product}} (bo'sh idish)",  # NATIVE-READ
         "line_full": "To'la butilkalar",  # NATIVE-READ
-        "line_empty": "Bo'shlar",  # NATIVE-READ
+        "line_empty": "Bo'sh idish",  # NATIVE-READ
         "total_bottles_out": "Jami chiqarilgan butilkalar",
         "places_with_balance": "Balansga ega joylar",
         "active_fines": "Faol jarimalar",
@@ -246,8 +262,8 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "reconciled_corrected": "Solishtirildi — balans {{diff}} ga tuzatildi",
         "balance_consistent": "Balans mos keladi",
         "reconcile_failed": "Solishtirish amalga oshmadi",
-        "session_force_closed": "Sessiya majburan yopildi",
-        "force_close_failed": "Sessiyani majburan yopib bo'lmadi",
+        "session_force_closed": "Reys majburan yopildi",  # NATIVE-READ
+        "force_close_failed": "Reysni majburan yopib bo'lmadi",  # NATIVE-READ
         "transfer_resolved": "O'tkazma bo'yicha nizo hal qilindi",
         "resolve_failed": "Nizoni hal qilib bo'lmadi",
         "place": "Joy",
@@ -286,7 +302,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "fine_status_paid": "To'langan",
         "fine_status_waived": "Bekor qilingan",
         "create_fine": "Jarima yaratish",
-        "tab_sessions": "Haydovchi sessiyalari",
+        "tab_sessions": "Haydovchi reyslari",  # NATIVE-READ
         "session_status_open": "Ochiq",
         "session_status_closed": "Yopiq",
         "session_status_force_closed": "Majburan yopilgan",
@@ -295,15 +311,9 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "driver": "Haydovchi",
         "started": "Boshlangan",
         "closed": "Yopilgan",
-        "loaded": "Yuklangan",
-        "delivered": "Yetkazilgan",
-        "collected": "Yig'ib olingan",
-        "on_truck": "Mashinada",
-        "returned": "Qaytarilgan",
-        "discrepancy": "Nomuvofiqlik",
         "detail": "Batafsil",
         "force_close": "Majburan yopish",
-        "tab_transfers": "Butilka o'tkazmalari",
+        "tab_transfers": "O'tkazmalar",  # NATIVE-READ
         "transfer_status_pending": "Kutilmoqda",
         "transfer_status_confirmed": "Tasdiqlangan",
         "transfer_status_disputed": "Bahsli",
@@ -322,10 +332,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "bottles_to_fine_label": "Jarima uchun butilkalar soni",
         "place_ledger_title": "Joy butilka reestri",
         "address_id_label": "Manzil ID",
-        "session_detail_title": "Sessiya tafsilotlari",
-        "full_transferred_out": "Chiqarib yuborilgan to'lalar",
-        "full_transferred_in": "Qabul qilingan to'lalar",
-        "returned_to_wh": "Omborga qaytarilgan",
+        "session_detail_title": "Reys tafsilotlari",  # NATIVE-READ
         "force_close_reason_label": "Majburan yopish sababi",
         "co_drivers_heading": "Yordamchi haydovchilar ({{count}})",
         "joined": "Qo'shilgan",
@@ -336,25 +343,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "total": "Jami",
         "accepted_by": "Qabul qildi",
         "added_at": "Qo'shilgan sana",
-        "force_close_title": "Sessiyani majburan yopish",
+        "force_close_title": "Reysni majburan yopish",  # NATIVE-READ
         "driver_prefix": "Haydovchi:",
         "loaded_prefix": "| Yuklangan:",
-        "bottles_returned_wh_label": "Omborga qaytarilgan butilkalar (agar ma'lum bo'lsa)",
         "reason_label": "Sabab (majburiy)",
         "reason_required_msg": "Sababni kiriting",
-        "reason_placeholder": "Nima uchun bu sessiya majburan yopilmoqda?",
-        "declared_full": "E'lon qilingan (to'la)",
-        "declared_empty": "E'lon qilingan (bo'sh)",
-        "confirmed_full": "Tasdiqlangan (to'la)",
-        "confirmed_empty": "Tasdiqlangan (bo'sh)",
-        "full_on_board": "Mashinada to'la",
-        "empties_on_board": "Mashinada bo'sh",
-        "free_full": "Erkin to'la butilkalar",
-        "empties_transferred_out": "Chiqarib yuborilgan bo'shlar",
-        "empties_transferred_in": "Qabul qilingan bo'shlar",
-        "resolve_counts_summary": "Yuboruvchi {{declaredFull}} ta to'la va {{declaredEmpty}} ta bo'sh e'lon qildi, qabul qiluvchi {{confirmedFull}} ta to'la va {{confirmedEmpty}} ta bo'sh tasdiqladi.",
-        "resolved_full_label": "Hal qilingan to'la",
-        "resolved_empty_label": "Hal qilingan bo'sh",
+        "reason_placeholder": "Nima uchun bu reys majburan yopilmoqda?",  # NATIVE-READ
         "resolve_dispute_title": "O'tkazma bo'yicha nizoni hal qilish",
         "resolution_notes_label": "Hal qilish izohi (majburiy)",
         "resolution_notes_required_msg": "Hal qilish sababini tushuntiring",
@@ -368,22 +362,41 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_initial_balance": "Boshlang'ich balans",
     },
     "ru": {
+        "trip_col_loaded": "Загружено",  # NATIVE-READ
+        "trip_col_delivered": "Доставлено",  # NATIVE-READ
+        "trip_col_on_board": "В машине",  # NATIVE-READ
+        "trip_col_empties": "Пустые",  # NATIVE-READ
+        "trip_col_returned": "Возвращено",  # NATIVE-READ
+        "trip_col_returned_tooltip": "полные + пустые",  # NATIVE-READ
+        "trip_col_discrepancy": "Расхождение",  # NATIVE-READ
+        "detail_loaded": "Загружено",  # NATIVE-READ
+        "detail_delivered": "Доставлено",  # NATIVE-READ
+        "detail_sent": "Отправлено",  # NATIVE-READ
+        "detail_received": "Получено",  # NATIVE-READ
+        "detail_on_board": "В машине",  # NATIVE-READ
+        "detail_free": "Свободно",  # NATIVE-READ
+        "detail_empties_label": "Пустые бутыли",  # NATIVE-READ
+        "detail_empties": "собрано {{collected}} · в машине {{on_board}}",  # NATIVE-READ
+        "detail_returned_full_and_empty": "Возвращено (полные + пустые)",  # NATIVE-READ
+        "detail_returned": "Возвращено",  # NATIVE-READ
+        "detail_discrepancy": "Расхождение",  # NATIVE-READ
+        "force_close_returnable_returned_label": "{{product}} возвращено (полные + пустые бутыли)",  # NATIVE-READ
+        "force_close_line_returned_label": "{{product}} возвращено",  # NATIVE-READ
         "transfer_status_rejected": "Отклонена",  # NATIVE-READ
         "rejected_at": "Отклонена в",  # NATIVE-READ
-        "unit_loaded": "{{product}} загружено",  # NATIVE-READ
-        "unit_delivered": "{{product}} доставлено",  # NATIVE-READ
-        "unit_on_board": "{{product}} в машине",  # NATIVE-READ
-        "unit_returned": "{{product}} возвращено",  # NATIVE-READ
-        "unit_discrepancy": "{{product}} расхождение",  # NATIVE-READ
+        "force_close_loaded_lines": "{{product}} {{n}}",  # NATIVE-READ
         "unit_sent": "Отправлено",  # NATIVE-READ
         "unit_received": "Получено",  # NATIVE-READ
         "resolved_unit_label": "Разрешено {{product}}",  # NATIVE-READ
-        "force_close_unit_returned_label": "{{product}} возвращено (если известно)",  # NATIVE-READ
         "resolve_receiver_co_driving": "Этот водитель сейчас в рейсе {{owner}}. Разрешите эту передачу после окончания того рейса.",  # NATIVE-READ
         "transfer_units": "Единицы",  # NATIVE-READ
+        "transfer_products": "Товары",  # NATIVE-READ
+        "resolve_line_summary": "{{product}}: заявлено {{declared}}, подсчитано {{confirmed}}",  # NATIVE-READ
         "transfer_unit_summary": "{{product}}: заявлено {{declared}}, подсчитано {{confirmed}}, разрешено {{resolved}}",  # NATIVE-READ
+        "transfer_line_full": "{{product}} (полные)",  # NATIVE-READ
+        "transfer_line_empty": "{{product}} (пустые бутыли)",  # NATIVE-READ
         "line_full": "Полные бутыли",  # NATIVE-READ
-        "line_empty": "Пустые",  # NATIVE-READ
+        "line_empty": "Пустые бутыли",  # NATIVE-READ
         "total_bottles_out": "Всего бутылок на руках",
         "places_with_balance": "Места с балансом",
         "active_fines": "Активные штрафы",
@@ -407,8 +420,8 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "reconciled_corrected": "Сверено — баланс скорректирован на {{diff}}",
         "balance_consistent": "Баланс сходится",
         "reconcile_failed": "Сверка не удалась",
-        "session_force_closed": "Сессия принудительно закрыта",
-        "force_close_failed": "Не удалось принудительно закрыть сессию",
+        "session_force_closed": "Рейс принудительно закрыт",  # NATIVE-READ
+        "force_close_failed": "Не удалось принудительно закрыть рейс",  # NATIVE-READ
         "transfer_resolved": "Спор по передаче разрешён",
         "resolve_failed": "Не удалось разрешить спор",
         "place": "Место",
@@ -447,24 +460,18 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "fine_status_paid": "Оплачен",
         "fine_status_waived": "Списан",
         "create_fine": "Создать штраф",
-        "tab_sessions": "Сессии водителей",
-        "session_status_open": "Открыта",
-        "session_status_closed": "Закрыта",
-        "session_status_force_closed": "Принудительно закрыта",
-        "session_status_cancelled": "Отменена",
+        "tab_sessions": "Рейсы водителей",  # NATIVE-READ
+        "session_status_open": "Открыт",  # NATIVE-READ
+        "session_status_closed": "Закрыт",  # NATIVE-READ
+        "session_status_force_closed": "Закрыт принудительно",  # NATIVE-READ
+        "session_status_cancelled": "Отменён",  # NATIVE-READ
         "discrepancies_only": "Только расхождения",
         "driver": "Водитель",
-        "started": "Начата",
-        "closed": "Закрыта",
-        "loaded": "Загружено",
-        "delivered": "Доставлено",
-        "collected": "Собрано",
-        "on_truck": "В машине",
-        "returned": "Возвращено",
-        "discrepancy": "Расхождение",
+        "started": "Начат",  # NATIVE-READ
+        "closed": "Закрыт",  # NATIVE-READ
         "detail": "Подробнее",
         "force_close": "Принудительно закрыть",
-        "tab_transfers": "Передачи бутылок",
+        "tab_transfers": "Передачи",  # NATIVE-READ
         "transfer_status_pending": "Ожидает",
         "transfer_status_confirmed": "Подтверждена",
         "transfer_status_disputed": "Спорная",
@@ -483,10 +490,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "bottles_to_fine_label": "Количество бутылок для штрафа",
         "place_ledger_title": "Журнал бутылок по месту",
         "address_id_label": "ID адреса",
-        "session_detail_title": "Детали сессии",
-        "full_transferred_out": "Полных передано",
-        "full_transferred_in": "Полных принято",
-        "returned_to_wh": "Возвращено на склад",
+        "session_detail_title": "Детали рейса",  # NATIVE-READ
         "force_close_reason_label": "Причина принудительного закрытия",
         "co_drivers_heading": "Со-водители ({{count}})",
         "joined": "Присоединился",
@@ -497,25 +501,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "total": "Итого",
         "accepted_by": "Принял",
         "added_at": "Дата добавления",
-        "force_close_title": "Принудительное закрытие сессии",
+        "force_close_title": "Принудительное закрытие рейса",  # NATIVE-READ
         "driver_prefix": "Водитель:",
         "loaded_prefix": "| Загружено:",
-        "bottles_returned_wh_label": "Бутылок возвращено на склад (если известно)",
         "reason_label": "Причина (обязательно)",
         "reason_required_msg": "Введите причину",
-        "reason_placeholder": "Почему эта сессия принудительно закрывается?",
-        "declared_full": "Заявлено полных",
-        "declared_empty": "Заявлено пустых",
-        "confirmed_full": "Подтверждено полных",
-        "confirmed_empty": "Подтверждено пустых",
-        "full_on_board": "Полных в машине",
-        "empties_on_board": "Пустых в машине",
-        "free_full": "Свободных полных",
-        "empties_transferred_out": "Пустых передано",
-        "empties_transferred_in": "Пустых принято",
-        "resolve_counts_summary": "Отправитель заявил {{declaredFull}} полных и {{declaredEmpty}} пустых, получатель подтвердил {{confirmedFull}} полных и {{confirmedEmpty}} пустых.",
-        "resolved_full_label": "Разрешено полных",
-        "resolved_empty_label": "Разрешено пустых",
+        "reason_placeholder": "Почему этот рейс принудительно закрывается?",  # NATIVE-READ
         "resolve_dispute_title": "Разрешить спор по передаче",
         "resolution_notes_label": "Комментарий к разрешению (обязательно)",
         "resolution_notes_required_msg": "Поясните решение",

@@ -13,7 +13,7 @@ message is recorded instead of sent.
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
@@ -22,12 +22,16 @@ from business_app.models.order import OrderItem
 from business_app.models.product import Product
 from business_app.services.notification_service import NotificationService
 from shared.enums import DeliveryStatus, DriverBottleSessionStatus, OrderStatus
+from tests.call_spy import spy
 from tests.integration.reorder_reminder_builders import captured_logs
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
+    DELIVERED,
     big,
     bind,
+    delivered_order,
     delivery_for,
     driver,
+    edit_body,
     member,
     order_with_lines,
     owner,
@@ -35,7 +39,6 @@ from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
     ten_litre,
     trip,
 )
-from tests.unit.test_sales_agent_tasks import _spy
 
 pytestmark = pytest.mark.integration
 
@@ -43,16 +46,16 @@ EDIT = "/api/v1/admin/orders/{}/edit"
 PREVIEW = "/api/v1/admin/orders/{}/edit-preview"
 ADMIN_PRODUCT = "/api/v1/admin/products/{}"
 
-NOW = datetime.now(UTC).replace(microsecond=0)
+# `delivered_order`'s default delivery time (trip_unit_builders), an hour ago; the line edits are timed around it.
+NOW = DELIVERED + timedelta(hours=1)
 LINE_MADE = NOW - timedelta(hours=2)
-DELIVERED = NOW - timedelta(hours=1)
 CLOSED = DriverBottleSessionStatus.CLOSED
 
 
 @pytest.fixture
 def driver_told(monkeypatch):
     """Every staff Telegram message the apply sends (the reopened trip's driver), as `[(user id, text, kwargs)]`."""
-    calls = _spy(monkeypatch, NotificationService, "send_staff_telegram_message", result={"success": True})
+    calls = spy(monkeypatch, NotificationService, "send_staff_telegram_message", result={"success": True})
     return lambda: [(args[1].id, args[2], kwargs) for args, kwargs in calls]
 
 
@@ -60,8 +63,7 @@ def _reopened_message(session, order):
     """The driver's message for a trip an edit reopened (the test database has no translation row, so the route's
     English text)."""
     return (
-        f"Your bottle session #{session.id} was reopened by admin because order #{order.id} was edited after "
-        "delivery. Please re-close the session when ready."
+        f"🔓 Your trip #{session.id} was reopened by the office because order #{order.id} was edited after delivery."
     )
 
 
@@ -74,33 +76,6 @@ def _line(db, session, product, *, delivered=0, returned=None, made=LINE_MADE):
     line.created_at = made
     db.session.commit()
     return line
-
-
-def _delivered_order(db, customer, lines, carrier, session, *, delivered_at=DELIVERED):
-    """A cash order of `lines`, delivered by `carrier` at `delivered_at` (None: no delivery row), bound to `session`."""
-    order = order_with_lines(db, customer, lines, status=OrderStatus.DELIVERED)
-    if delivered_at is not None:
-        delivery = delivery_for(db, order, carrier, DeliveryStatus.DELIVERED)
-        delivery.delivered_at = delivered_at
-        delivery.actual_delivery_time = delivered_at
-        db.session.commit()
-    bind(db, session, order, carrier)
-    return order
-
-
-def _body(order, quantities, reason="Customer changed the order at the door"):
-    """What Orders.js sends: every line of the order, with `quantities` ({product id: new quantity}) applied."""
-    return {
-        "items": [
-            {
-                "orderItemId": item.id,
-                "productId": item.product_id,
-                "quantity": quantities.get(item.product_id, item.quantity),
-            }
-            for item in order.order_items
-        ],
-        "reason": reason,
-    }
 
 
 def _fresh(db, model, row_id):
@@ -128,9 +103,9 @@ def test_an_edit_adding_ten_litre_reopens_the_closed_trip_and_adds_to_its_line(
     client, db, admin_claim_headers, driver_told, driver, small, sample_user  # noqa: F811
 ):
     s = _closed_trip_with_ten_litre(db, driver, small, delivered=4, returned=8)
-    order = _delivered_order(db, sample_user, [(small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(small, 4)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {small.id: 6}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {small.id: 6}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["data"]["cascade_summary"]["session_reopened"] == {
@@ -161,9 +136,9 @@ def test_an_edit_reopens_a_force_closed_trip_and_clears_what_the_office_sealed(
     s.discrepancy = 0
     db.session.commit()
     _line(db, s, small, delivered=4, returned=8)
-    order = _delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["data"]["cascade_summary"]["session_reopened"] == {
@@ -198,9 +173,9 @@ def test_an_edit_is_refused_while_the_driver_is_on_a_new_trip_of_his_own(
     s.discrepancy = 0
     db.session.commit()
     new_trip = trip(db, driver, bottles=20)
-    order = _delivered_order(db, sample_user, [(big, 2)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {big.id: 3}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {big.id: 3}), headers=admin_claim_headers)
 
     assert r.status_code == 409, r.get_data(as_text=True)
     assert r.get_json()["data"]["error_code"] == "BOTTLE_SESSION_ACTIVE_CONFLICT"
@@ -221,7 +196,7 @@ def test_a_line_whose_product_row_is_gone_breaks_neither_the_preview_nor_the_app
     the missing row is never asked for its name."""
     s = trip(db, driver, bottles=10, units={small.id: 12})
     _line(db, s, small, delivered=4)
-    order = _delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
     (gone_line,) = [item for item in order.order_items if item.product_id == big.id]
     gone_line.product_id = 987654
     db.session.commit()
@@ -239,6 +214,7 @@ def test_a_line_whose_product_row_is_gone_breaks_neither_the_preview_nor_the_app
         "session_id": s.id,
         "bottles": 0.0,
         "units": [{"product_id": small.id, "product_name": "10 Litr suv", "delta": 1}],
+        "lines": [{"product_id": small.id, "product_name": "10 Litr suv", "delta": 1}],
         "reopens": False,
         "reopen_refusal": None,
     }
@@ -253,9 +229,9 @@ def test_an_edit_lowering_ten_litre_takes_it_off_the_line(
 ):
     s = trip(db, driver, units={small.id: 12})
     _line(db, s, small, delivered=4)
-    order = _delivered_order(db, sample_user, [(small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(small, 4)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {small.id: 1}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {small.id: 1}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["data"]["cascade_summary"]["session_reopened"] == {}
@@ -274,9 +250,9 @@ def test_an_edit_that_changes_nothing_on_the_trip_leaves_it_closed_even_while_th
     unticked = ten_litre(db, sample_category, counted=False)
     s = _closed_trip_with_ten_litre(db, driver, small, delivered=0, returned=12)
     new_trip = trip(db, driver, bottles=10)
-    order = _delivered_order(db, sample_user, [(big, 2), (unticked, 2)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2), (unticked, 2)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {unticked.id: 5}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {unticked.id: 5}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["data"]["cascade_summary"]["session_reopened"] == {}
@@ -297,9 +273,9 @@ def test_an_edit_is_refused_while_the_driver_co_drives_another_trip(
     db.session.commit()
     owners_trip = trip(db, owner, bottles=10)
     member(db, owners_trip, driver)
-    order = _delivered_order(db, sample_user, [(big, 2)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2)], driver, s)
 
-    r = client.post(EDIT.format(order.id), json=_body(order, {big.id: 3}), headers=admin_claim_headers)
+    r = client.post(EDIT.format(order.id), json=edit_body(order, {big.id: 3}), headers=admin_claim_headers)
 
     assert r.status_code == 409, r.get_data(as_text=True)
     assert r.get_json()["data"]["error_code"] == "BOTTLE_SESSION_ACTIVE_CONFLICT"
@@ -319,8 +295,8 @@ def test_a_ten_litre_edit_of_an_order_delivered_before_its_trip_had_a_line_neith
     s = trip(db, driver, units={small.id: 5}, status=CLOSED)
     _line(db, s, small, delivered=0, returned=5, made=DELIVERED + timedelta(minutes=30))
     trip(db, driver, bottles=10)  # the trip he is on now
-    order = _delivered_order(db, sample_user, [(small, 4)], driver, s)
-    body = _body(order, {small.id: 6})
+    order = delivered_order(db, sample_user, [(small, 4)], driver, s)
+    body = edit_body(order, {small.id: 6})
 
     preview = client.post(PREVIEW.format(order.id), json=body, headers=admin_claim_headers)
     r = client.post(EDIT.format(order.id), json=body, headers=admin_claim_headers)
@@ -330,6 +306,7 @@ def test_a_ten_litre_edit_of_an_order_delivered_before_its_trip_had_a_line_neith
         "session_id": s.id,
         "bottles": 0.0,
         "units": [],
+        "lines": [],
         "reopens": False,
         "reopen_refusal": None,
     }
@@ -349,12 +326,12 @@ def test_an_edit_after_the_office_unticked_the_product_still_corrects_the_trip_t
     its 10 L delivered is 1. Read through today's setting, the edit moved nothing and the sealed line kept 4 for a
     delivery of 1."""
     s = _closed_trip_with_ten_litre(db, driver, small, delivered=4, returned=8)
-    order = _delivered_order(db, sample_user, [(small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(small, 4)], driver, s)
     unticked = client.put(
         ADMIN_PRODUCT.format(small.id), json={"counted_on_bottle_trip": False}, headers=admin_claim_headers
     )
     assert unticked.status_code == 200, unticked.get_data(as_text=True)
-    body = _body(order, {small.id: 1})
+    body = edit_body(order, {small.id: 1})
 
     preview = client.post(PREVIEW.format(order.id), json=body, headers=admin_claim_headers)
     r = client.post(EDIT.format(order.id), json=body, headers=admin_claim_headers)
@@ -364,6 +341,7 @@ def test_an_edit_after_the_office_unticked_the_product_still_corrects_the_trip_t
         "session_id": s.id,
         "bottles": 0.0,
         "units": [{"product_id": small.id, "product_name": "10 Litr suv", "delta": -3}],
+        "lines": [{"product_id": small.id, "product_name": "10 Litr suv", "delta": -3}],
         "reopens": True,
         "reopen_refusal": None,
     }
@@ -385,10 +363,10 @@ def test_a_ten_litre_edit_of_an_order_with_no_delivery_time_leaves_the_line_and_
     """No delivery row, so nothing says whether the trip had its line when the order was delivered."""
     s = trip(db, driver, units={small.id: 12})
     _line(db, s, small, delivered=4)
-    order = _delivered_order(db, sample_user, [(small, 4)], driver, s, delivered_at=None)
+    order = delivered_order(db, sample_user, [(small, 4)], driver, s, delivered_at=None)
 
     with captured_logs(caplog, logging.getLogger("business_app.services.order_edit_service"), logging.WARNING):
-        r = client.post(EDIT.format(order.id), json=_body(order, {small.id: 6}), headers=admin_claim_headers)
+        r = client.post(EDIT.format(order.id), json=edit_body(order, {small.id: 6}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     s = _fresh(db, DriverBottleSession, s.id)
@@ -407,9 +385,9 @@ def test_the_preview_shows_the_trip_effect(
     client, db, admin_claim_headers, driver, big, small, sample_user  # noqa: F811
 ):
     s = _closed_trip_with_ten_litre(db, driver, small, delivered=4, returned=8)
-    order = _delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2), (small, 4)], driver, s)
 
-    r = client.post(PREVIEW.format(order.id), json=_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
+    r = client.post(PREVIEW.format(order.id), json=edit_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     summary = r.get_json()["data"]["cascade_summary"]
@@ -417,10 +395,16 @@ def test_the_preview_shows_the_trip_effect(
         "session_id": s.id,
         "bottles": 1.0,
         "units": [{"product_id": small.id, "product_name": "10 Litr suv", "delta": 2}],
+        "lines": [
+            {"product_id": big.id, "product_name": "19 Litr suv", "delta": 1.0},
+            {"product_id": small.id, "product_name": "10 Litr suv", "delta": 2},
+        ],
         "reopens": True,
         "reopen_refusal": None,
     }
-    assert summary["bottle_balance"] == {"changes": [{"product_id": big.id, "delta_bottles": 1.0}]}
+    assert summary["bottle_balance"] == {
+        "changes": [{"product_id": big.id, "product_name": "19 Litr suv", "delta_bottles": 1.0}]
+    }
     s = _fresh(db, DriverBottleSession, s.id)
     assert (s.status, s.reopen_count) == (CLOSED, 0)  # a preview writes nothing
 
@@ -429,9 +413,9 @@ def test_the_preview_of_an_edit_on_an_open_trip_reopens_nothing(
     client, db, admin_claim_headers, driver, big, sample_user  # noqa: F811
 ):
     s = trip(db, driver, bottles=10)
-    order = _delivered_order(db, sample_user, [(big, 2)], driver, s)
+    order = delivered_order(db, sample_user, [(big, 2)], driver, s)
 
-    r = client.post(PREVIEW.format(order.id), json=_body(order, {big.id: 3}), headers=admin_claim_headers)
+    r = client.post(PREVIEW.format(order.id), json=edit_body(order, {big.id: 3}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     summary = r.get_json()["data"]["cascade_summary"]
@@ -439,10 +423,13 @@ def test_the_preview_of_an_edit_on_an_open_trip_reopens_nothing(
         "session_id": s.id,
         "bottles": 1.0,
         "units": [],
+        "lines": [{"product_id": big.id, "product_name": "19 Litr suv", "delta": 1.0}],
         "reopens": False,
         "reopen_refusal": None,
     }
-    assert summary["bottle_balance"] == {"changes": [{"product_id": big.id, "delta_bottles": 1.0}]}
+    assert summary["bottle_balance"] == {
+        "changes": [{"product_id": big.id, "product_name": "19 Litr suv", "delta_bottles": 1.0}]
+    }
 
 
 def test_the_preview_says_the_edit_will_be_refused_while_the_driver_co_drives_another_trip(
@@ -450,8 +437,8 @@ def test_the_preview_says_the_edit_will_be_refused_while_the_driver_co_drives_an
 ):
     s = trip(db, driver, bottles=10, status=CLOSED)
     member(db, trip(db, owner, bottles=10), driver)
-    order = _delivered_order(db, sample_user, [(big, 2)], driver, s)
-    body = _body(order, {big.id: 3})
+    order = delivered_order(db, sample_user, [(big, 2)], driver, s)
+    body = edit_body(order, {big.id: 3})
 
     preview = client.post(PREVIEW.format(order.id), json=body, headers=admin_claim_headers)
     r = client.post(EDIT.format(order.id), json=body, headers=admin_claim_headers)
@@ -462,6 +449,7 @@ def test_the_preview_says_the_edit_will_be_refused_while_the_driver_co_drives_an
         "session_id": s.id,
         "bottles": 1.0,
         "units": [],
+        "lines": [{"product_id": big.id, "product_name": "19 Litr suv", "delta": 1.0}],
         "reopens": True,
         "reopen_refusal": "BOTTLE_SESSION_ACTIVE_CONFLICT",
     }
@@ -478,13 +466,14 @@ def test_the_preview_of_an_edit_before_delivery_puts_nothing_on_the_trip(
     delivery_for(db, order, driver, DeliveryStatus.IN_TRANSIT)
     bind(db, s, order, driver)
 
-    r = client.post(PREVIEW.format(order.id), json=_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
+    r = client.post(PREVIEW.format(order.id), json=edit_body(order, {big.id: 3, small.id: 6}), headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["data"]["cascade_summary"]["trip_effect"] == {
         "session_id": s.id,
         "bottles": 0.0,
         "units": [],
+        "lines": [],
         "reopens": False,
         "reopen_refusal": None,
     }

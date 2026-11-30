@@ -2384,8 +2384,11 @@ def preview_order_edit(order_id):
     Body: { items: [{order_item_id?, product_id, quantity}], reason: str }
     Response: { blocking_reasons, warnings, items_before, items_after,
                 totals_before, totals_after, cascade_summary, is_post_delivery }
-    `cascade_summary.trip_effect`: { session_id, bottles, units: [{product_id, product_name, delta}], reopens,
-    reopen_refusal } — what the apply books on the driver's trip, and the code it would refuse with.
+    `cascade_summary.trip_effect`: { session_id, bottles, units: [{product_id, product_name, delta}],
+    lines: [{product_id, product_name, delta}], reopens, reopen_refusal } — what the apply books on the driver's
+    trip, and the code it would refuse with. `lines` names every line it moves: the returnable one first (when
+    `bottles` is not 0), then `units`. `cascade_summary.bottle_balance.changes`: [{product_id, product_name,
+    delta_bottles}].
     """
     try:
         from business_app.serializers.order_serializers import OrderEditRequest
@@ -2526,9 +2529,8 @@ def apply_order_edit(order_id):
                             fallback_body = body
                         else:
                             fallback_body = (
-                                f"Your bottle session #{session_id} was reopened by "
-                                f"admin because order #{edited_order_id} was edited "
-                                "after delivery. Please re-close the session when ready."
+                                f"🔓 Your trip #{session_id} was reopened by the office because "
+                                f"order #{edited_order_id} was edited after delivery."
                             )
                         _NotificationService().send_staff_telegram_message(driver, fallback_body, language=lang)
                 except Exception as notify_exc:  # noqa: BLE001
@@ -3013,7 +3015,12 @@ def get_order_details(order_id):
 @jwt_required()
 @validate_admin_action(["view_products", "manage_products"])
 def get_products_admin():
-    """Get products for admin management"""
+    """Get products for admin management.
+
+    Each item carries `counted_on_bottle_trip` (the stored setting), `on_driver_trip` (bool: counted on the driver's
+    trip at all, `Product.is_on_driver_trip`) and `on_driver_trip_locked` (`"returnable"` for a returnable bottle,
+    which is always on the trip, else null).
+    """
     try:
         # Get query parameters
         page = int(request.args.get("page", 1))
@@ -3146,7 +3153,8 @@ def create_product():
 
     `counted_on_bottle_trip` (bool, default false) counts it on the driver's bottle trip. Refused 400
     TRIP_UNIT_ON_RETURNABLE for a returnable bottle, and 409 TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when
-    ticked while any trip is open (ProductService.check_product_save).
+    the new product is on the driver's trip (counted, or a returnable bottle) while any trip is open
+    (ProductService.check_product_save). The response's product carries `on_driver_trip` and `on_driver_trip_locked`.
     """
     try:
         data = request.get_json()
@@ -3293,7 +3301,10 @@ def update_product(product_id):
 
     `counted_on_bottle_trip` (bool) counts it on the driver's bottle trip. Refused 400 TRIP_UNIT_ON_RETURNABLE when the
     saved product would be a returnable bottle counted on the trip, and 409 TRIP_UNIT_SETTING_BLOCKED
-    (`details.open_trips`) when the setting changes while any trip is open (ProductService.check_product_save).
+    (`details.open_trips`) when, while any trip is open, the save takes the product on or off the driver's trip, or
+    switches it between the returnable line and a one-way line (`Product.driver_trip_line_kind`), through
+    `counted_on_bottle_trip`, `tracks_returnable_bottles` or `returnable_bottles_per_unit`
+    (ProductService.check_product_save). The response's product carries `on_driver_trip` and `on_driver_trip_locked`.
     """
     try:
         data = request.get_json()
@@ -3470,7 +3481,8 @@ def update_product(product_id):
         if "translations" in data:
             product.set_translations(data["translations"])
 
-        # After the route's last query: an autoflush resets the attribute history check_product_save reads.
+        # check_product_save compares with the product's at-load snapshot, so the set_translations autoflush above
+        # cannot hide a flip.
         if "counted_on_bottle_trip" in data:
             product.counted_on_bottle_trip = bool(data["counted_on_bottle_trip"])
         ProductService.check_product_save(product)

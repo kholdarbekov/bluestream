@@ -33,6 +33,9 @@ from business_app.services.sales.replenishment_service import ReplenishmentServi
 from business_app.services.sales.visit_service import VisitService
 from business_app.utils.delivery_window import local_now
 from shared.enums import CorporateContractTrackingMode, OrderStatus, PaymentMethod
+# `_approved_outlet` and `_start` keep their names here: other modules import them from this one.
+from tests.integration.sales_route_builders import approved_outlet as _approved_outlet
+from tests.integration.sales_route_builders import start_visit as _start
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, OUTLETS
 from tests.unit.test_outlet_dedupe import PIN
 from tests.integration.reorder_reminder_builders import add_order_lines, delivered_order, make_product
@@ -103,19 +106,6 @@ def flagged_product(db, sample_product):
     return sample_product
 
 
-def _approved_outlet(client, agent_headers, operator_headers, payload=None):
-    """A live outlet: created by the agent, activated by the operator, so it carries BOTH a
-    `user_id` and an `address_id` -- the two columns every money route gates on."""
-    created = client.post(OUTLETS, json=payload or BOT_PAYLOAD, headers=agent_headers)
-    assert created.status_code == 201, created.get_data(as_text=True)
-    outlet = created.get_json()["data"]["outlet"]
-    requested = client.post(f"{OUTLETS}/{outlet['id']}/request-activation", headers=agent_headers)
-    assert requested.status_code == 200, requested.get_data(as_text=True)
-    approved = client.post(f"{OUTLETS}/{outlet['id']}/approve", json={}, headers=operator_headers)
-    assert approved.status_code == 200, approved.get_data(as_text=True)
-    return approved.get_json()["data"]["outlet"]
-
-
 def _fund_business_account(db, user_id, product):
     """An active workplace contract that covers `product` and has prepaid units behind it.
 
@@ -161,12 +151,6 @@ def _fund_business_account(db, user_id, product):
     )
     db.session.commit()
     return contract
-
-
-def _start(client, headers, outlet_id):
-    started = client.post(f"{OUTLETS}/{outlet_id}/visits", headers=headers)
-    assert started.status_code == 201, started.get_data(as_text=True)
-    return started.get_json()["data"]["visit"]
 
 
 def _at_order_step(client, headers, outlet_id, product, on_hand=3):

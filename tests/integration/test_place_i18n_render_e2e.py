@@ -296,7 +296,7 @@ ALL_STAFF_PLACE_KEYS = tuple(STAFF_LABEL_ONLY_KEYS) + tuple(STAFF_PLACE_CALLS)
 STAFF_REUSED_ON_PLACE_SURFACES = (
     # `staff.delivery.total_outstanding` used to head this list. It labelled the
     # RAW per-account, PENDING-inclusive engine figure on the COD statement
-    # screen while "Collect full" priced itself through `_scoped_ceiling` — the
+    # screen while "Collect full" priced itself through the bot's own ceiling — the
     # fifth show-vs-settle split. The headline is now
     # `staff.delivery.collectible_now` (in STAFF_LABEL_ONLY_KEYS above), so
     # nothing under staff_bot/ reads the old key and `_extract_literal_staff_keys`

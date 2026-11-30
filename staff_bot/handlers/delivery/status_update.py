@@ -13,7 +13,6 @@ from staff_bot.handlers.delivery import shared_place
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.common import CommonKeyboards
-from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils.formatters import (
     format_delivery_status,
     format_currency,
@@ -37,6 +36,11 @@ CASH_NOTE_INPUT = 101
 RECONCILIATION_INPUT = 102
 BOTTLE_RETURN_INPUT = 106
 
+# B-23 (owner default, 2026-11-25): these steps post on the tap. Delivered keeps its confirm (or the
+# cash step) and Failed its reasons: money or bottles are at stake there. Any other status keeps the
+# confirm, so a button left on an old message never posts unasked.
+ONE_TAP_STATUSES = frozenset({'picked_up', 'in_transit', 'arrived'})
+
 
 class StatusUpdateHandler(BaseHandler):
     """Handle delivery status transitions"""
@@ -44,18 +48,19 @@ class StatusUpdateHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def show_cash_hub(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show the cash sub-menu (Reconciliation / Collect COD)."""
+        """Show the cash sub-menu, its trip rows as the driver hub says they are now (spec 2026-11-25 §16.5)."""
         language = await self._get_language(update, context)
         # The cash hub is a navigation destination, never a mid-flow step. Drop
         # any stale flow flags so an inline-Back into the hub can't leave a flow
         # armed to swallow the next text update.
         await flow_state.clear_pending_flows(context, update)
         title = f"💰 <b>{i18n.get('staff.cash.hub_title', language)}</b>"
-        keyboard = MenuKeyboards.cash_hub(language)
 
         try:
             if update.callback_query:
                 await update.callback_query.answer()
+            keyboard = await self._cash_hub_keyboard(await self._get_auth_token(update, context), language)
+            if update.callback_query:
                 await update.callback_query.edit_message_text(
                     title, reply_markup=keyboard, parse_mode='HTML'
                 )
@@ -443,7 +448,8 @@ class StatusUpdateHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def initiate_status_change(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Initiate a delivery status change (confirmation step)"""
+        """A status button: Picked up, On the way and Arrived post at once (`ONE_TAP_STATUSES`, B-23);
+        Failed asks the reason, Delivered the cash (or a confirm), and anything else a confirm."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -517,7 +523,17 @@ class StatusUpdateHandler(BaseHandler):
                     await self._note_status_screen(update, delivery_id, query.message)
                     return
 
-            # Standard confirmation for other statuses
+            if new_status in ONE_TAP_STATUSES:
+                token = await self._get_auth_token(update, context)
+                if not token:
+                    await self._handle_auth_error(update, language)
+                    return
+                await self._apply_status_change(update, context, language, token, delivery_id, new_status)
+                # The tapped message now shows this stop's status answer, as the confirm's did.
+                await self._note_status_screen(update, delivery_id, query.message)
+                return
+
+            # Delivered with no cash due, and any other status, still asks first.
             status_text = format_delivery_status(new_status, language)
             text = (
                 self._order_brief(context, language)
@@ -542,8 +558,8 @@ class StatusUpdateHandler(BaseHandler):
         """This stop's status or at-door prompt is now on `message`: note it (`SCREEN_STATUS`).
 
         Called after every prompt the status tap and its at-door flow draw: the failure
-        reasons, the cash step, the plain confirm, the amount and reason prompts, the note
-        prompt and the bottle prompt. Some of those are edits of the tapped message and some
+        reasons, the cash step, the plain confirm or a one-tap step's answer (B-23), the
+        amount and reason prompts, the note prompt and the bottle prompt. Some of those are edits of the tapped message and some
         are NEW messages (the note prompt after a typed amount, the bottle prompt after a
         typed note), so each re-notes the message it is on, and an order cancel's route push
         takes back the screen the driver is actually looking at. The "Address changed"
@@ -561,7 +577,7 @@ class StatusUpdateHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def execute_status_change(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Execute the confirmed status change"""
+        """Execute the confirmed status change. Also the "Confirm?" left on a message drawn before B-23."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -583,73 +599,86 @@ class StatusUpdateHandler(BaseHandler):
                 await self._refuse_stale_card(update, language)
                 return
 
-            # For non-cash delivered orders: check for returnable bottles first
-            if new_status == 'delivered':
-                expected_bottles = self._get_expected_bottles(context)
-                if expected_bottles > 0:
-                    # Set up flow context and show bottle prompt
-                    context.user_data['pending_delivery_cash_flow'] = {
-                        'delivery_id': delivery_id,
-                        'cash_amount': 0,
-                        'flow_type': 'non_cash_delivered',
-                        'awaiting_bottle_count': False,
-                    }
-                    keyboard, message = self._build_bottle_prompt(language, delivery_id, context)
-                    await query.edit_message_text(
-                        f"{self._order_brief(context, language)}{message}",
-                        reply_markup=keyboard, parse_mode='HTML'
-                    )
-                    await self._note_status_screen(update, delivery_id, query.message)
-                    return
-
-            metadata = context.user_data.pop('status_metadata', {})
-
-            async with api_client as client:
-                response = await client.update_delivery_status(
-                    token, delivery_id, new_status, metadata,
-                    delivery_address_id=self._flow_address_id(context, delivery_id, new_status),
-                )
-
-            if not response.success:
-                # A double tap or a retried PUT: the status already landed.
-                if not self._status_already_applied(response):
-                    await self._handle_api_response_error(update, response, language, context=context)
-                    return
-                logger.warning(
-                    "Delivery %s is already '%s' (%s); treating the refusal as a "
-                    "replay of a recorded change.",
-                    delivery_id, new_status, getattr(response, 'error', None),
-                )
-
-            # Success message
-            status_text = format_delivery_status(new_status, language)
-            success_msg = i18n.get('staff.delivery.status_updated', language, status=status_text)
-
-            # Update current_delivery context
-            if context.user_data.get('current_delivery'):
-                context.user_data['current_delivery']['status'] = new_status
-
-            if new_status in ('delivered', 'failed'):
-                # Terminal status - go back to active deliveries
-                keyboard = CommonKeyboards.back_button(language, "staff_active_deliveries")
-            else:
-                # Non-terminal - show delivery actions again. The screen is titled
-                # from the snapshot (`_order_brief`), so its buttons carry the
-                # snapshot's address (R10).
-                keyboard = DeliveryKeyboards.active_delivery_actions(
-                    language, delivery_id, new_status,
-                    address_id=(context.user_data.get('current_delivery') or {}).get('delivery_address_id'),
-                )
-
-            await query.edit_message_text(
-                f"{self._order_brief(context, language)}✅ {success_msg}",
-                reply_markup=keyboard,
-                parse_mode='HTML'
-            )
+            await self._apply_status_change(update, context, language, token, delivery_id, new_status)
 
         except Exception as e:
             logger.error(f"Error executing status change: {e}", exc_info=True)
             await self._handle_error(update, context)
+
+    async def _apply_status_change(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str,
+        delivery_id: int, new_status: str,
+    ) -> None:
+        """Post the status for the anchored, tapped delivery and draw what follows: the bottle prompt for
+        a Delivered with empties to take, the refusal, or "updated" with the next step. The confirm's
+        execute and a one-tap step (B-23) both end here, so the two post the same body."""
+        query = update.callback_query
+        # For non-cash delivered orders: check for returnable bottles first
+        if new_status == 'delivered':
+            expected_bottles = self._get_expected_bottles(context)
+            if expected_bottles > 0:
+                # Set up flow context and show bottle prompt
+                context.user_data['pending_delivery_cash_flow'] = {
+                    'delivery_id': delivery_id,
+                    'cash_amount': 0,
+                    'flow_type': 'non_cash_delivered',
+                    'awaiting_bottle_count': False,
+                }
+                keyboard, message = self._build_bottle_prompt(language, delivery_id, context)
+                await query.edit_message_text(
+                    f"{self._order_brief(context, language)}{message}",
+                    reply_markup=keyboard, parse_mode='HTML'
+                )
+                await self._note_status_screen(update, delivery_id, query.message)
+                return
+
+        metadata = context.user_data.pop('status_metadata', {})
+
+        async with api_client as client:
+            response = await client.update_delivery_status(
+                token, delivery_id, new_status, metadata,
+                delivery_address_id=self._flow_address_id(context, delivery_id, new_status),
+            )
+
+        if not response.success:
+            # A double tap or a retried PUT: the status already landed.
+            if not self._status_already_applied(response):
+                await self._handle_api_response_error(update, response, language, context=context)
+                return
+            logger.warning(
+                "Delivery %s is already '%s' (%s); treating the refusal as a "
+                "replay of a recorded change.",
+                delivery_id, new_status, getattr(response, 'error', None),
+            )
+
+        # Success message
+        status_text = format_delivery_status(new_status, language)
+        success_msg = i18n.get('staff.delivery.status_updated', language, status=status_text)
+
+        # Update current_delivery context
+        if context.user_data.get('current_delivery'):
+            context.user_data['current_delivery']['status'] = new_status
+
+        if new_status in ('delivered', 'failed'):
+            # Terminal status - go back to active deliveries
+            keyboard = CommonKeyboards.back_button(language, "staff_active_deliveries")
+        else:
+            # Non-terminal - show delivery actions again. The screen is titled
+            # from the snapshot (`_order_brief`), so its buttons carry the
+            # snapshot's address (R10), and 📍 Navigate shows unless the snapshot
+            # holds no coordinates (B-22; a snapshot without the keys keeps it).
+            snapshot = context.user_data.get('current_delivery') or {}
+            keyboard = DeliveryKeyboards.active_delivery_actions(
+                language, delivery_id, new_status,
+                address_id=snapshot.get('delivery_address_id'),
+                navigable=all(snapshot.get(key, 0) is not None for key in ('destination_lat', 'destination_lng')),
+            )
+
+        await query.edit_message_text(
+            f"{self._order_brief(context, language)}✅ {success_msg}",
+            reply_markup=keyboard,
+            parse_mode='HTML'
+        )
 
     @require_auth
     @require_delivery_driver

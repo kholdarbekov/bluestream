@@ -235,7 +235,7 @@ const Products = () => {
     if (code === 'TRIP_UNIT_ON_RETURNABLE') {
       return t(
         'ui.products.trip_unit_on_returnable',
-        'A product counted on the bottle trip cannot be returnable. Untick the setting first.'
+        'Untick the trip setting before making a product returnable.'
       );
     }
     if (code === 'TRIP_UNIT_SETTING_BLOCKED') {
@@ -453,7 +453,8 @@ const Products = () => {
       in_sales_stock_check: Boolean(product.in_sales_stock_check),
       tracks_returnable_bottles: Boolean(product.tracks_returnable_bottles),
       returnable_bottles_per_unit: product.returnable_bottles_per_unit || 0,
-      counted_on_bottle_trip: Boolean(product.counted_on_bottle_trip),
+      // The switch draws the backend's published answer (returnable or one-way); the page holds no rule of its own.
+      counted_on_bottle_trip: Boolean(product.on_driver_trip),
       barcode: product.barcode,
       spic: product.spic,
       package_code: product.package_code,
@@ -494,6 +495,13 @@ const Products = () => {
       okType: 'danger',
       onOk: () => deleteProductMutation.mutate(product.id),
     });
+  };
+
+  // A product the backend publishes as locked on the trip (a returnable bottle) never sends the setting.
+  const withoutLockedTripSetting = (data) => {
+    if (!selectedProduct?.on_driver_trip_locked) return data;
+    const { counted_on_bottle_trip: _locked, ...rest } = data;
+    return rest;
   };
 
   const handleCreateSubmit = async (values) => {
@@ -546,7 +554,7 @@ const Products = () => {
       updateProductMutation.mutate({
         productId: selectedProduct.id,
         productData: {
-          ...prepareProductData(values),
+          ...withoutLockedTripSetting(prepareProductData(values)),
           images,
         },
       });
@@ -1067,6 +1075,8 @@ const Products = () => {
   const buildProductForm = (form, onFinish, fileList, setFileList, loading) => {
     // A product held by a pending price change takes its price from that change only (spec 2026-11-16 §5.2).
     const priceLocked = form === editForm && Boolean(selectedProduct?.price_change_pending);
+    // The saved product's published answer; toggling returnability in the open form never re-derives it (B27).
+    const tripLocked = form === editForm && Boolean(selectedProduct?.on_driver_trip_locked);
     return (
     <Form form={form} layout="vertical" onFinish={onFinish} scrollToFirstError initialValues={{ is_tryout_eligible: true, min_order_quantity: 1, tracks_returnable_bottles: false, returnable_bottles_per_unit: 0, counted_on_bottle_trip: false, in_sales_stock_check: false }}>
       <Tabs
@@ -1273,21 +1283,24 @@ const Products = () => {
         </Col>
       </Row>
 
-      {/* Shown for every product and sent with every save. The page holds no copy of the returnability rule: the
-          backend's ProductService.check_product_save refuses a returnable bottle (TRIP_UNIT_ON_RETURNABLE), and
+      {/* The switch draws the backend's on_driver_trip. A returnable product is locked ON (on_driver_trip_locked) and
+          never sends the setting; for any other product the switch writes counted_on_bottle_trip. The backend's
+          ProductService.check_product_save refuses a returnable bottle (TRIP_UNIT_ON_RETURNABLE), and
           productSaveErrorMessage says so in the admin's language. */}
       <Row gutter={16}>
         <Col span={24}>
           <Form.Item
             name="counted_on_bottle_trip"
-            label={t('ui.products.counted_on_bottle_trip', "Count on the driver's bottle trip")}
+            label={t('ui.products.counted_on_bottle_trip', "Counted on the driver's trip")}
             valuePropName="checked"
-            extra={t(
-              'ui.products.counted_on_bottle_trip_help',
-              "Drivers type this product's load and return on their bottle trip. Change it only when every trip is closed."
-            )}
+            extra={tripLocked
+              ? t('ui.products.on_driver_trip_locked_help', 'A returnable bottle is always counted on the trip.')
+              : t(
+                'ui.products.counted_on_bottle_trip_help',
+                "Drivers type this product's load and return on their trip. Change it only when every trip is closed."
+              )}
           >
-            <Switch />
+            <Switch disabled={tripLocked} />
           </Form.Item>
         </Col>
       </Row>

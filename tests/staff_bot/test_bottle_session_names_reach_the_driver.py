@@ -5,8 +5,9 @@ interpolated value:
 
 * "Joined {name}'s session!"                 — WHOSE session did I just join?
 * "Using {name}'s session — {qty} bottles"   — whose, and how many left?
-  (since the 2026-11-09 split: the session owner, then full on truck, empties
-  on truck and free full bottles, each line its own template)
+  (since 2026-11-25: the trip owner, then one line per water product on the
+  truck with what is free, the returnable one followed by its empties, each
+  line its own template)
 * "{name} has been added as a co-driver"     — who did I just invite?
 
 Each fetched its copy with ``i18n.get(key, language)`` and called ``.format()``
@@ -39,6 +40,7 @@ import pytest
 from staff_bot.handlers.delivery import bottle_session as mod
 from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler
 from staff_bot.i18n import i18n
+from tests.staff_bot.conftest import trip_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
 
@@ -61,10 +63,9 @@ KEYS = (
     "staff.bottles.joined_session",
     "staff.bottles.joined_session_info",
     "staff.bottles.session_owner",
-    "staff.bottles.full_on_truck",
-    "staff.bottles.empties_on_truck",
-    "staff.bottles.free_full_bottles",
     "staff.bottles.unit_on_truck",
+    "staff.trip.empties_amount",
+    "staff.trip.empties_label",
     "staff.bottles.current_membership_title",
     "staff.bottles.leave_session",
     "staff.bottles.codriver_invited",
@@ -148,52 +149,59 @@ def _rendered(query) -> str:
     return call.args[0] if call.args else call.kwargs["text"]
 
 
+def _membership_mixed() -> dict:
+    """`serialize_membership_session_info` as the route answered it (recorded): Ahmad's trip, 19 L 40 on board (all
+    free) with its 4 empties nested in the line, 10 L 12 (all free); `current_inventory` 44 counts the empties too."""
+    return trip_fixture("membership_mixed")["response"]
+
+
 @pytest.mark.parametrize("language", LANGUAGES)
 async def test_membership_status_names_the_owner_and_counts_the_bottles(
     real_copy, handler, monkeypatch, language
 ):
-    # `serialize_membership_session_info`, every number distinct: 13 full + 24 empties = 37 on board.
     monkeypatch.setattr(
-        mod, "api_client",
-        _FakeClient(
-            get_current_session_membership=_ok({
-                "owner_name": "Aziz Karimov", "current_inventory": 37,
-                "full_bottles_on_board": 13, "empties_on_board": 24, "free_full_bottles": 8,
-            })
-        ),
+        mod, "api_client", _FakeClient(get_current_session_membership=_ok(_membership_mixed())),
     )
     update, query = _callback("bottles_membership_status")
 
     await handler.show_membership_status(update, _context(language))
 
-    text = _rendered(query)
-    assert "Aziz Karimov" in text
-    for count in ("<b>13</b>", "<b>24</b>", "<b>8</b>"):
-        assert count in text, (
-            f"{count} missing: the truck's numbers are what the co-driver delivers from; "
+    lines = _rendered(query).splitlines()
+    copy = _seeded_table()[language]
+    for expected in (
+        f"👤 {copy['staff.bottles.session_owner']}: <b>Ahmad</b>",
+        copy["staff.bottles.unit_on_truck"].format(product="19 litrlik suv", n=40, free=40),
+        copy["staff.bottles.unit_on_truck"].format(product="10 Litr suv", n=12, free=12),
+        copy["staff.trip.empties_amount"].format(
+            product=copy["staff.trip.empties_label"].format(product="19 litrlik suv"), n=4,
+        ),
+    ):
+        assert expected in lines, (
+            f"{expected!r} missing: the truck's numbers are what the co-driver delivers from; "
             "dropping them makes this screen worse than useless"
         )
-    assert "37" not in text, "current_inventory counts empties; it is not bottles available"
+    text = "\n".join(lines)
+    assert "44" not in text, "current_inventory counts empties; it is not bottles available"
     assert HUMANISED_MEMBERSHIP not in text
     assert "{" not in text and "}" not in text
 
 
-async def test_the_co_driver_membership_screen_lists_the_owner_lines(real_copy, handler, monkeypatch):
+async def test_the_membership_screen_lists_the_owner_lines(real_copy, handler, monkeypatch):
     monkeypatch.setattr(
-        mod, "api_client",
-        _FakeClient(
-            get_current_session_membership=_ok({
-                "owner_name": "Aziz Karimov", "current_inventory": 37,
-                "full_bottles_on_board": 13, "empties_on_board": 24, "free_full_bottles": 8,
-                "units": [{"product_id": 3, "product_name": "10 Litr suv", "on_board": 9, "free": 4}],
-            })
-        ),
+        mod, "api_client", _FakeClient(get_current_session_membership=_ok(_membership_mixed())),
     )
     update, query = _callback("bottles_membership_status")
 
     await handler.show_membership_status(update, _context("uz"))
 
-    assert "🧴 10 Litr suv: 9 · bo'sh 4" in _rendered(query).splitlines()
+    assert _rendered(query) == "\n".join([
+        f"🤝 <b>{_SEED._curated_value('staff.bottles.current_membership_title', 'uz')}</b>",
+        "",
+        "👤 Reys egasi: <b>Ahmad</b>",
+        "💧 19 litrlik suv: 40 · joy bor 40",
+        "♻️ 19 litrlik suv (bo'sh idish): 4",
+        "💧 10 Litr suv: 12 · joy bor 12",
+    ])
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

@@ -1,0 +1,19 @@
+{
+ "case": "delivery_stats_week",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/delivery/stats?period=week"
+ },
+ "response": {
+  "avg_delivery_time_minutes": null,
+  "avg_rating": null,
+  "delivered": 0,
+  "failed": 0,
+  "period": "week",
+  "success_rate": 0.0,
+  "total_cash_collected": 0.0,
+  "total_deliveries": 0
+ },
+ "status": 200
+}

@@ -506,7 +506,8 @@ def test_a_legacy_payload_states_what_that_payload_can_actually_collect():
     removed. It was a pin on the defect, not on a behaviour worth keeping.
 
     A payload with no cluster figure is a `business_app` older than this bot. The
-    flow offers 0 there (``_scoped_ceiling``'s base is that missing field) and
+    flow offers 0 there (``_collect_offer``'s deploy-skew fallback reads that
+    missing field) and
     ``start_full_collection`` refuses with "no outstanding COD debt". So the
     screen must say 0 — advertising 90 000 over a flow that refuses to take a
     cent is exactly the invariant `staff_service.py:2414` forbids.
@@ -536,10 +537,10 @@ def _customer_statement(**overrides):
     it with the gate ON — i.e. every place carrying its published
     ``place_collect_ceiling_amount``.
 
-    🔴 THAT FIELD IS LOAD-BEARING, NOT DECORATION. `_scoped_ceiling` returns a
-    postable ``delivery_address_id`` ONLY together with that address's own
-    published ceiling; drop the key and the flow correctly degrades to
-    cluster scope with ``delivery_address_id=None``. A fixture without it does
+    🔴 THAT FIELD IS LOAD-BEARING, NOT DECORATION. ``resolve_collect_scope``
+    publishes a postable ``collect_scope_address_id`` ONLY together with that
+    address's own published ceiling; drop the key and the flow correctly
+    degrades to cluster scope with ``delivery_address_id=None``. A fixture without it does
     not describe a live backend, it describes the deploy-skew window — which is
     pinned on real rows in ``test_cod_collect_ceiling_row_pin.py``.
     """
@@ -560,6 +561,13 @@ def _customer_statement(**overrides):
                    "order_status": "delivered"}],
     }
     statement.update(overrides)
+    # The two fields the route adds (`collectible_now`, `collect_scope_address_id`), from the backend's own
+    # decision over this payload. The bot reads them; it decides nothing.
+    from business_app.services.cod_collect_ceiling import resolve_collect_scope
+
+    scope = resolve_collect_scope(statement)
+    statement["collectible_now"] = scope["amount"]
+    statement["collect_scope_address_id"] = scope["delivery_address_id"]
     return statement
 
 

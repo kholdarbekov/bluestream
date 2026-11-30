@@ -855,13 +855,21 @@ class OrderEditService:
             for change in plan.item_changes
             if change.product is not None and change.product.id in effect.units
         }
+        units = [
+            {"product_id": product_id, "product_name": names[product_id], "delta": delta}
+            for product_id, delta in sorted(effect.units.items())
+        ]
+        lines: List[Dict[str, Any]] = []
+        if effect.bottles != 0:
+            head = BottleTrackingService.returnable_line_head()
+            lines.append(
+                {"product_id": head.product_id, "product_name": head.product_name, "delta": float(effect.bottles)}
+            )
         return {
             "session_id": effect.session.id if effect.session is not None else None,
             "bottles": float(effect.bottles),
-            "units": [
-                {"product_id": product_id, "product_name": names[product_id], "delta": delta}
-                for product_id, delta in sorted(effect.units.items())
-            ],
+            "units": units,
+            "lines": lines + units,
             "reopens": effect.reopens,
             "reopen_refusal": self.bottle_service.reopen_conflict(effect.session) if effect.reopens else None,
         }
@@ -936,6 +944,7 @@ class OrderEditService:
                 bottle_changes.append(
                     {
                         "product_id": change.product_id,
+                        "product_name": change.product.name,
                         "delta_bottles": float(delta_bottles),
                     }
                 )

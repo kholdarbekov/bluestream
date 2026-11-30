@@ -1,0 +1,109 @@
+{
+ "case": "admin_sessions_page_no_returnable_product",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/admin/bottles/sessions"
+ },
+ "response": {
+  "items": [
+   {
+    "bottles_collected_from_customers": 5,
+    "bottles_delivered": 0,
+    "bottles_loaded": 10,
+    "bottles_returned_to_warehouse": 15,
+    "bottles_transferred_in": 0,
+    "bottles_transferred_out": 0,
+    "closed_at": "<wall-clock>",
+    "created_at": "<wall-clock>",
+    "current_inventory": 15,
+    "discrepancy": 0,
+    "driver_name": "Aziz",
+    "driver_phone": "+998900000001",
+    "driver_user_id": 1,
+    "empties_on_board": 5,
+    "empties_transferred_in": 0,
+    "empties_transferred_out": 0,
+    "force_close_reason": null,
+    "force_closed": false,
+    "free_full_bottles": 0,
+    "full_bottles_on_board": 10,
+    "has_discrepancy": false,
+    "id": 1,
+    "lines": [
+     {
+      "asked_at_close": true,
+      "delivered": 0,
+      "discrepancy": 0,
+      "empties": {
+       "collected": 5,
+       "on_board": 5,
+       "transferable": 5,
+       "transferred_in": 0,
+       "transferred_out": 0
+      },
+      "free": 0,
+      "loaded": 10,
+      "on_board": 10,
+      "product_id": null,
+      "product_name": "Water in returnable bottles",
+      "returnable": true,
+      "returned": 15,
+      "transferable": 10,
+      "transferred_in": 0,
+      "transferred_out": 0
+     },
+     {
+      "asked_at_close": true,
+      "delivered": 0,
+      "discrepancy": 0,
+      "empties": null,
+      "free": 0,
+      "loaded": 6,
+      "on_board": 6,
+      "product_id": 3,
+      "product_name": "10 Litr suv",
+      "returnable": false,
+      "returned": 6,
+      "transferable": 6,
+      "transferred_in": 0,
+      "transferred_out": 0
+     }
+    ],
+    "notes": null,
+    "reopen_count": 0,
+    "reopened_at": null,
+    "reopened_by_user_id": null,
+    "reopened_reason": null,
+    "session_metadata": {},
+    "session_ref": "TRP-0412-0000",
+    "started_at": "<wall-clock>",
+    "status": "closed",
+    "transferable_any": true,
+    "transferable_empties": 5,
+    "transferable_full": 10,
+    "units": [
+     {
+      "delivered": 0,
+      "discrepancy": 0,
+      "free": 0,
+      "loaded": 6,
+      "on_board": 6,
+      "product_id": 3,
+      "product_name": "10 Litr suv",
+      "returned": 6,
+      "transferable": 6,
+      "transferred_in": 0,
+      "transferred_out": 0
+     }
+    ],
+    "updated_at": "<wall-clock>"
+   }
+  ],
+  "page": 1,
+  "pages": 1,
+  "per_page": 20,
+  "total": 1
+ },
+ "status": 200
+}

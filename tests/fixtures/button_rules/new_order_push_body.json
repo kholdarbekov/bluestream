@@ -1,0 +1,47 @@
+{
+ "case": "new_order_push_body",
+ "request": {
+  "body": {
+   "order_id": 1
+  },
+  "method": "TASK",
+  "path": "notify_staff_new_order"
+ },
+ "response": {
+  "accept_block_codes": {
+   "900000001": "BOTTLE_SESSION_REQUIRED",
+   "900000002": null
+  },
+  "delivery_person_telegram_ids": [
+   "900000001",
+   "900000002"
+  ],
+  "event_id": "new_order:None",
+  "joinable": true,
+  "order_id": 1,
+  "order_info": {
+   "address": "1 Test St, Tashkent",
+   "customer_name": "Test User",
+   "delivery_id": 1,
+   "delivery_window": {
+    "end": null,
+    "kind": "anytime",
+    "label": "anytime",
+    "start": null
+   },
+   "district": null,
+   "item_count": 1,
+   "items": [
+    {
+     "product_name": "19 litrlik suv",
+     "quantity": 2
+    }
+   ],
+   "order_id": 1,
+   "order_number": "ORD-0001",
+   "payment_method": "cash",
+   "total_amount": 30000.0
+  }
+ },
+ "status": 200
+}

@@ -162,7 +162,7 @@ def _crew_world(pg_db, *, co_driver_stop=DeliveryStatus.PICKED_UP):
         "owner": (owner, _stop_on_the_trip(pg_db, customer, product, owner, session, 1)),
         "co_driver": (co_driver, _stop_on_the_trip(pg_db, customer, product, co_driver, session, 2, co_driver_stop)),
     }
-    return SimpleNamespace(session_id=session.id, stops=stops)
+    return SimpleNamespace(session_id=session.id, product_id=product.id, product_name=product.name, stops=stops)
 
 
 def _staff_headers(driver):
@@ -256,6 +256,8 @@ def test_two_crew_members_tapping_on_the_way_at_once_cannot_promise_the_same_bot
     assert second_status == 400, second_body
     assert second_body["error_code"] == "BOTTLE_SESSION_CAPACITY_EXCEEDED"
     assert second_body["details"] == {
+        "product_id": world.product_id,
+        "product_name": "Pure Water 19L",
         "available": LOADED - NEEDED,
         "required": NEEDED,
         "shortfall": NEEDED - (LOADED - NEEDED),
@@ -384,6 +386,8 @@ def _assert_the_tap_counted_the_truck_after_the_delivery(world, answers, owner_s
     assert tap_status == 400, tap_body
     assert tap_body["error_code"] == "BOTTLE_SESSION_CAPACITY_EXCEEDED"
     assert tap_body["details"] == {
+        "product_id": world.product_id,
+        "product_name": "Pure Water 19L",
         "available": LOADED - NEEDED,
         "required": NEEDED,
         "shortfall": NEEDED - (LOADED - NEEDED),

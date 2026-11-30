@@ -1,0 +1,112 @@
+{
+ "case": "close_answer_mixed",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 55
+    },
+    {
+     "product_id": 3,
+     "quantity": 11
+    }
+   ]
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/close"
+ },
+ "response": {
+  "bottles_collected_from_customers": 18,
+  "bottles_delivered": 0,
+  "bottles_loaded": 40,
+  "bottles_returned_to_warehouse": 55,
+  "bottles_transferred_in": 0,
+  "bottles_transferred_out": 0,
+  "closed_at": "<wall-clock>",
+  "created_at": "<wall-clock>",
+  "current_inventory": 58,
+  "discrepancy": 3,
+  "driver_name": "Aziz",
+  "driver_phone": "+998900000001",
+  "driver_user_id": 1,
+  "empties_on_board": 18,
+  "empties_transferred_in": 0,
+  "empties_transferred_out": 0,
+  "force_close_reason": null,
+  "force_closed": false,
+  "free_full_bottles": 0,
+  "full_bottles_on_board": 40,
+  "has_discrepancy": true,
+  "id": 1,
+  "lines": [
+   {
+    "asked_at_close": true,
+    "delivered": 0,
+    "discrepancy": 3,
+    "empties": {
+     "collected": 18,
+     "on_board": 18,
+     "transferable": 18,
+     "transferred_in": 0,
+     "transferred_out": 0
+    },
+    "free": 0,
+    "loaded": 40,
+    "on_board": 40,
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "returnable": true,
+    "returned": 55,
+    "transferable": 40,
+    "transferred_in": 0,
+    "transferred_out": 0
+   },
+   {
+    "asked_at_close": true,
+    "delivered": 0,
+    "discrepancy": 1,
+    "empties": null,
+    "free": 0,
+    "loaded": 12,
+    "on_board": 12,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returnable": false,
+    "returned": 11,
+    "transferable": 12,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "notes": null,
+  "reopen_count": 0,
+  "reopened_at": null,
+  "reopened_by_user_id": null,
+  "reopened_reason": null,
+  "session_metadata": {},
+  "session_ref": "TRP-0412-0000",
+  "started_at": "<wall-clock>",
+  "status": "closed",
+  "transferable_any": true,
+  "transferable_empties": 18,
+  "transferable_full": 40,
+  "units": [
+   {
+    "delivered": 0,
+    "discrepancy": 1,
+    "free": 0,
+    "loaded": 12,
+    "on_board": 12,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returned": 11,
+    "transferable": 12,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "updated_at": "<wall-clock>"
+ },
+ "status": 200
+}

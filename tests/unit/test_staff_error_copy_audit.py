@@ -37,6 +37,7 @@ AUDIT: list[tuple[str, str]] = [
     ("DELIVERY_NOT_RESCHEDULABLE", "staff.error.api.order_closed_for_redispatch"),
     ("ORDER_RESCHEDULE_PAST_CONTRACT_END", "staff.error.api.past_contract_end"),
     ("STAFF_ORDER_STATUS_INVALID_FOR_PREPARING", "staff.error.api.not_preparable"),
+    ("STAFF_PREPARING_NOT_CLAIMABLE", "staff.error.api.preparing_not_claimable"),
     ("STAFF_ORDER_NOT_FOUND", "staff.error.api.order_not_found"),
     ("STAFF_DELIVERY_NOT_CLAIMABLE", "staff.error.api.delivery_not_claimable"),
     # Task 7: bottle sessions, transfers, collections.

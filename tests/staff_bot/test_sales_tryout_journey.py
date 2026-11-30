@@ -233,8 +233,10 @@ async def test_an_empty_catalogue_never_opens_a_basket_that_cannot_be_sent(monke
 
 
 async def test_an_active_outlet_is_never_offered_a_tryout(monkeypatch):
+    """The card draws 🧪 from the backend's answer (B-41), which refuses an active outlet for its stage."""
     harness, ops, _labels = await _agent(monkeypatch)
-    harness.backend.route("GET", f"{OUTLETS}/5", lambda c: {"outlet": _card(stage="active")})
+    harness.backend.route("GET", f"{OUTLETS}/5", lambda c: {"outlet": _card(
+        stage="active", can_create_tryout=False, tryout_blocked_reason="stage")})
     await harness.send(ops.tap("staff_sales_outlet_5"))
     assert "staff_sales_tryout_5" not in harness.telegram.last_shown().callback_data()
 

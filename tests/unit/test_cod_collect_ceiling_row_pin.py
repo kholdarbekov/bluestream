@@ -111,13 +111,14 @@ def _scope_and_ceiling(user_id, statement=None):
     """The scope the collect flow will POST and the ceiling it will ENFORCE —
     from the one call that decides both, exactly as the handler does it.
 
-    This calls the handler's own ``_collect_offer`` rather than re-composing
-    ``_resolved_place`` → ``_scoped_ceiling`` here: a helper that reproduced the
-    composition would keep passing if the handler stopped using it, which is the
-    shape of every defect this file pins.
+    This calls the handler's own ``_collect_offer`` (which reads the published
+    ``collect_scope_address_id`` / ``collectible_now``) rather than re-composing
+    the scope here: a helper that reproduced the composition would keep passing
+    if the handler stopped using it, which is the shape of every defect this file
+    pins.
     """
     if statement is None:
-        statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+        statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
     return CashCollectionHandler._collect_offer(statement)
 
 
@@ -125,7 +126,7 @@ def _rendered_statement(user_id, statement=None, language="en"):
     """The screen the driver actually reads, from the REAL formatter on the REAL
     served payload — never a hand-built string."""
     if statement is None:
-        statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+        statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
     return CashCollectionHandler._format_statement(statement, language)
 
 
@@ -134,15 +135,26 @@ def _ceiling(user_id):
     return _scope_and_ceiling(user_id)[1]
 
 
+def _republish_collect_scope(statement):
+    """The two fields the route publishes (`collectible_now`, `collect_scope_address_id`), recomputed by the
+    backend's own `resolve_collect_scope` over THIS payload. The bot reads them and derives nothing, so a degraded
+    payload degrades through the backend, which is the one place that decides."""
+    from business_app.services.cod_collect_ceiling import resolve_collect_scope
+
+    scope = resolve_collect_scope(statement)
+    statement["collectible_now"] = scope["amount"]
+    statement["collect_scope_address_id"] = scope["delivery_address_id"]
+    return statement
+
+
 def _strip_published_ceilings(statement):
-    """The payload a business_app OLDER than this bot serves: the raw engine
-    statement, carrying no ``place_collect_ceiling_*`` keys at all. Exactly what
-    `get_customer_cod_statement_for_staff` returns before the P0 fix, and what it
-    still returns with the gate off."""
+    """The payload a business_app OLDER than the ceiling serves: the raw engine statement, carrying no
+    ``place_collect_ceiling_*`` keys at all (what it still returns with the gate off), then re-published through
+    the backend's scope decision."""
     for place in statement.get("places") or []:
         place.pop("place_collect_ceiling_amount", None)
         place.pop("place_collect_ceiling_debt_count", None)
-    return statement
+    return _republish_collect_scope(statement)
 
 
 def _collect_full(monkeypatch, user_id, statement=None):
@@ -151,7 +163,7 @@ def _collect_full(monkeypatch, user_id, statement=None):
     from staff_bot.utils import flow_state
 
     if statement is None:
-        statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+        statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
 
     class _AsyncClient:
         def __init__(self):
@@ -200,7 +212,7 @@ def _collect_custom(monkeypatch, user_id, typed_amount, statement=None):
     from staff_bot.utils import flow_state
 
     if statement is None:
-        statement = StaffService().get_customer_cod_statement_for_staff(user_id)
+        statement = StaffService().get_customer_cod_statement_with_collect_scope(user_id)
     posted = {}
 
     async def _record(_token, payload):
@@ -310,7 +322,7 @@ def test_every_person_row_equals_its_own_collect_ceiling(app, db, office):
 def test_the_published_ceiling_carries_the_matching_debt_count(app, db, office):
     """The count travels with the amount, so a surface can state "3 debts,
     45 000" without recomputing either half."""
-    statement = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     place = next(p for p in statement["places"]
                  if p["place_group_id"] == office["group"].id)
     assert place["place_collect_ceiling_amount"] == 45000.0
@@ -376,7 +388,7 @@ def test_gate_off_leaves_the_row_and_the_ceiling_un_widened(app, db, monkeypatch
     row = _row(office["alice"].id)
     assert row["total_outstanding_amount"] == 25000.0          # her own two debts
 
-    statement = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     assert all("place_collect_ceiling_amount" not in p for p in statement["places"])
     assert _ceiling(office["alice"].id) == 25000.0
     assert _collect_full(monkeypatch, office["alice"].id)["amount"] == 25000.0
@@ -397,7 +409,7 @@ def test_the_ceiling_is_delivered_only_on_both_steps(app, db, office):
     delivered_cod_order(db, office["alice"], address=office["alice_home"],
                         total=Decimal("70000.00"), status=OrderStatus.PENDING)
 
-    statement = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     # The engine's per-account headline DOES count the pending order...
     assert statement["total_outstanding_amount"] == 95000.0
     # ...and the ceiling does not.
@@ -504,7 +516,7 @@ def test_degraded_ceiling_forces_cluster_scope_so_the_promised_surplus_is_real(
     """
     service = CashCollectionService()
     statement = _strip_published_ceilings(
-        StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+        StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     )
 
     flow = _collect_full(monkeypatch, office["alice"].id, statement=statement)
@@ -557,7 +569,7 @@ def test_degraded_custom_flow_posts_cluster_scoped_end_to_end(app, db, monkeypat
     """
     service = CashCollectionService()
     statement = _strip_published_ceilings(
-        StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+        StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     )
 
     posted, overpayment_shown = _collect_custom(
@@ -595,9 +607,9 @@ def test_the_custom_flow_re_decides_scope_when_the_ceiling_disappears_mid_flow(
     from staff_bot.handlers.delivery import cash_collection as mod
     from staff_bot.utils import flow_state
 
-    fresh = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    fresh = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     stale_free = _strip_published_ceilings(
-        StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+        StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     )
     served = [fresh, stale_free, stale_free]
     posted = {}
@@ -669,9 +681,10 @@ def test_an_unparseable_published_ceiling_also_drops_the_place(app, db, monkeypa
     """Every degradation drops the address, not just the missing-key one — a
     malformed ceiling is the same information (we do not know the settlement
     set) and must not be paired with a place-scoped post."""
-    statement = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     for place in statement["places"]:
         place["place_collect_ceiling_amount"] = "not-a-number"
+    _republish_collect_scope(statement)
 
     assert _scope_and_ceiling(office["alice"].id, statement=statement) == (None, 25000.0)
     flow = _collect_full(monkeypatch, office["alice"].id, statement=statement)
@@ -794,7 +807,8 @@ def test_the_office_is_collectible_only_through_a_person(
 # A7 left exactly one doorway standing: the person COD statement screen. It
 # rendered `statement['total_outstanding_amount']` (per-account, PENDING-
 # inclusive) and `places[].place_open_cod_debt_total` straight off the raw engine
-# payload, while "💸 Collect full" priced itself through `_scoped_ceiling`.
+# payload, while "💸 Collect full" priced itself through the bot's own ceiling
+# (since replaced by the published `collectible_now`).
 # On the canonical rows the screen read 25 000 / 🏢 35 000 and then offered
 # 45 000 — a number that appeared NOWHERE on it, and the number the debtor list
 # that got the driver there had advertised. One PENDING order widened the
@@ -845,7 +859,7 @@ def test_the_screen_never_shows_the_raw_per_account_total_as_a_figure(
     ``total_outstanding_amount`` is 25 000 — her own two debts, excluding Bob's
     20 000 that the very same tap will settle. It headed the screen as "Total
     outstanding" under a 45 000 offer, so it must not survive anywhere on it."""
-    statement = StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     assert statement["total_outstanding_amount"] == 25000.0, "fixture must reproduce A6"
 
     screen = CashCollectionHandler._format_statement(statement, "en")
@@ -871,7 +885,7 @@ def test_the_pending_order_shape_shows_the_collectible_figure_not_the_gross(
     delivered_cod_order(db, office["alice"], address=office["alice_home"],
                         total=Decimal("70000.00"), status=OrderStatus.PENDING)
 
-    statement = StaffService().get_customer_cod_statement_for_staff(alice)
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(alice)
     assert statement["total_outstanding_amount"] == 95000.0, "fixture must be PENDING-inflated"
 
     screen = CashCollectionHandler._format_statement(statement, "en")
@@ -933,7 +947,7 @@ def test_the_screen_degrades_with_the_offer_when_no_ceiling_is_published(
     pointing the other way.
     """
     statement = _strip_published_ceilings(
-        StaffService().get_customer_cod_statement_for_staff(office["alice"].id)
+        StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
     )
     screen = CashCollectionHandler._format_statement(statement, "en")
     flow = _collect_full(monkeypatch, office["alice"].id, statement=statement)
@@ -942,6 +956,24 @@ def test_the_screen_degrades_with_the_offer_when_no_ceiling_is_published(
     assert flow["delivery_address_id"] is None
     assert "25,000" in _money_lines(screen)[0], screen
     assert "45,000" not in screen, screen
+
+
+@pytest.mark.unit
+def test_backend_without_collectible_now_keeps_todays_collect_full(app, db, monkeypatch, office):
+    """Deploy skew the OTHER way: a backend that publishes NEITHER `collectible_now` nor
+    `collect_scope_address_id`. Collect full must still arm with the cluster's delivered debt and no place
+    address (today's behaviour), instead of refusing with 'no COD debt'."""
+    statement = StaffService().get_customer_cod_statement_with_collect_scope(office["alice"].id)
+    statement.pop("collectible_now", None)
+    statement.pop("collect_scope_address_id", None)
+
+    assert CashCollectionHandler._collect_offer(statement) == (
+        None, float(statement["cluster_delivered_outstanding_amount"])
+    )
+    flow = _collect_full(monkeypatch, office["alice"].id, statement=statement)
+
+    assert flow["amount"] == 25000.0
+    assert flow["delivery_address_id"] is None
 
 
 @pytest.mark.unit
@@ -970,7 +1002,7 @@ def test_every_person_screen_states_that_persons_own_offer(app, db, monkeypatch,
     assert rows, "the scenario must produce person rows or this test asserts nothing"
 
     for row in rows:
-        statement = StaffService().get_customer_cod_statement_for_staff(row["id"])
+        statement = StaffService().get_customer_cod_statement_with_collect_scope(row["id"])
         _addr, offer = CashCollectionHandler._collect_offer(statement)
         screen = CashCollectionHandler._format_statement(statement, "en")
         assert f"{offer:,.0f}" in _money_lines(screen)[0], (

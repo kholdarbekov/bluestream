@@ -34,6 +34,8 @@ from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
     member,
     order_with_lines,
     owner,
+    receiver,
+    sender,
     small,
     staff_headers,
     strict,
@@ -46,6 +48,9 @@ STATUS = "/api/v1/staff/delivery/{}/status"
 ACTIVE = "/api/v1/staff/delivery/active"
 ORDER_STATUS = "/api/v1/admin/orders/{}/status"
 ORDER_EDIT = "/api/v1/admin/orders/{}/edit"
+TRANSFERS = "/api/v1/staff/bottles/transfers"
+CURRENT = "/api/v1/staff/bottles/session/current"
+CLOSE = "/api/v1/staff/bottles/session/close"
 
 
 def _delivered(client, by, delivery_id, metadata=None):
@@ -205,6 +210,7 @@ def test_a_legacy_delivered_that_tallied_nothing_leaves_the_order_on_no_trip_so_
         "session_id": None,
         "bottles": 0.0,
         "units": [],
+        "lines": [],
         "reopens": False,
         "reopen_refusal": None,
     }
@@ -212,3 +218,47 @@ def test_a_legacy_delivered_that_tallied_nothing_leaves_the_order_on_no_trip_so_
     assert (s.status, s.reopen_count, s.bottles_delivered) == (DriverBottleSessionStatus.CLOSED, 0, 0)
     assert [(line.product_id, line.delivered) for line in s.unit_lines] == [(small.id, 0)]
     assert DriverBottleSessionOrder.query.filter_by(order_id=order.id).count() == 0
+
+
+def test_a_ten_litre_delivered_on_a_trip_a_hand_off_opened_shows_on_its_line_and_closes_at_0(
+    app, client, db, monkeypatch, enqueued, sender, receiver, big, small, sample_user  # noqa: F811
+):
+    """Legacy mode. Bobur had nothing open; Aziz handed him 3 x 19 L only, and his count opened him a trip. He then
+    delivers a 10 L order on it (no 10 L ever came onto that trip). The Delivered is tallied on the trip's 10 L line,
+    so the line shows delivered 1, on board -1. Nothing of it came in, so his Close does not ask it (spec 2026-11-25
+    §16.3, B-27) and writes it 0 returned: the delivery is counted, as a discrepancy, never nowhere."""
+    strict(app, monkeypatch, False)
+    trip(db, sender, bottles=10)
+    sent = client.post(
+        TRANSFERS,
+        json={"receiver_driver_id": receiver.id, "lines": [{"product_id": big.id, "quantity": 3}]},
+        headers=staff_headers(sender),
+    )
+    assert sent.status_code == 201, sent.get_data(as_text=True)
+    counted = client.post(
+        f"{TRANSFERS}/{sent.get_json()['data']['id']}/confirm",
+        json={"lines": [{"product_id": big.id, "quantity": 3}]},
+        headers=staff_headers(receiver),
+    )
+    assert counted.status_code == 200, counted.get_data(as_text=True)
+    opened = DriverBottleSession.query.filter_by(driver_user_id=receiver.id).one()
+    _order, d = _stop(db, sample_user, [(small, 1)], receiver, opened)
+
+    r = _delivered(client, receiver, d.id)
+
+    assert r.status_code == 200, r.get_data(as_text=True)
+    data = client.get(CURRENT, headers=staff_headers(receiver)).get_json()["data"]
+    shown = [
+        (line["product_id"], line["delivered"], line["on_board"], line["asked_at_close"]) for line in data["lines"]
+    ]
+    assert shown == [(big.id, 0, 3, True), (small.id, 1, -1, False)]
+    closed = client.post(
+        CLOSE,
+        json={"lines": [{"product_id": big.id, "quantity": 3}]},
+        headers=staff_headers(receiver),
+    )
+    assert closed.status_code == 200, closed.get_data(as_text=True)
+    returns = [
+        (line["product_id"], line["returned"], line["discrepancy"]) for line in closed.get_json()["data"]["lines"]
+    ]
+    assert returns == [(big.id, 3, 0), (small.id, 0, -1)]

@@ -62,6 +62,7 @@ from staff_bot.handlers.sales.visit import V_CLOSE, V_DAY, V_NOTES
 from staff_bot.handlers.start import SELECT_LANGUAGE as AUTH_SELECT_LANGUAGE
 from staff_bot.utils.flow_state import PENDING_FLOW_USER_DATA_KEYS
 
+from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
     FakeStaffDatabase,
@@ -134,6 +135,7 @@ MESSAGE_KEYS = (
 LOGIN_ENDPOINT = "/api/v1/staff/auth/login"
 SESSION_ENDPOINT = "/api/v1/staff/bottles/session/current"
 OPEN_SESSION_ENDPOINT = "/api/v1/staff/bottles/session/open"
+LOAD_SCREEN_ENDPOINT = "/api/v1/staff/bottles/session/load-screen"
 AVAILABLE_DRIVERS_ENDPOINT = "/api/v1/staff/bottles/sessions/available-drivers"
 TRANSFER_RECIPIENTS_ENDPOINT = "/api/v1/staff/bottles/transfers/recipients"
 TRANSFERS_ENDPOINT = "/api/v1/staff/bottles/transfers"
@@ -154,10 +156,19 @@ OPEN_SESSION = {
     "transferable_any": True,
     "units": [],
     "current_inventory": 25,
+    # The trip's lines, the empties nested in the returnable one, as `trip_lines_payload` publishes them: what the
+    # send screen shows.
+    "lines": [{
+        "product_id": 2, "product_name": "19 litrlik suv", "returnable": True, "loaded": 40, "delivered": 20,
+        "transferred_in": 0, "transferred_out": 0, "on_board": 20, "transferable": 20, "free": 20,
+        "asked_at_close": True,
+        "empties": {"collected": 5, "transferred_in": 0, "transferred_out": 0, "on_board": 5, "transferable": 5},
+        "returned": None, "discrepancy": None,
+    }],
 }
 OTHER_DRIVERS = [{"id": 12, "first_name": "Bek", "last_name": "Toshev", "name": "Bek Toshev"}]
 # The transfer `staff_transfer_custom_9` counts, as the receiver's inbox publishes it: 3 full, 1 empty and
-# 2 x 10 L, so the count asks three numbers.
+# 2 x 10 L, every line asked, so the count picker has three lines.
 PENDING_TRANSFER = {
     "id": 9,
     "transfer_ref": "TRF-9",
@@ -166,9 +177,18 @@ PENDING_TRANSFER = {
     "declared_quantity": 3,
     "declared_empty_quantity": 1,
     "lines": [
-        {"kind": "full", "product_id": None, "product_name": None, "declared": 3, "confirmed": None},
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 1, "confirmed": None},
-        {"kind": "product", "product_id": 4, "product_name": "10 Litr suv", "declared": 2, "confirmed": None},
+        {
+            "kind": "full", "product_id": 2, "product_name": "19 litrlik suv", "returnable": True, "declared": 3,
+            "confirmed": None, "asked": True,
+        },
+        {
+            "kind": "empty", "product_id": None, "product_name": None, "returnable": True, "declared": 1,
+            "confirmed": None, "asked": True,
+        },
+        {
+            "kind": "product", "product_id": 4, "product_name": "10 Litr suv", "returnable": False, "declared": 2,
+            "confirmed": None, "asked": True,
+        },
     ],
 }
 
@@ -377,8 +397,9 @@ LEAKY_ON_MENU_TAP = set()
 def prepare_backend(harness, name):
     """Backend state the conversation's entry point needs to get past its guards."""
     if name == "staff_bottle_loaded":
-        # "Open a session" refuses outright when one is already open.
+        # "Open a session" refuses outright when one is already open; the load picker lists the screen's lines.
         harness.backend.route("GET", SESSION_ENDPOINT, lambda _call: None)
+        harness.backend.route("GET", LOAD_SCREEN_ENDPOINT, lambda _call: trip_fixture("load_screen_free")["response"])
     elif name in {"staff_bottle_returned_wh", "staff_bottle_transfer"}:
         # Returning / transferring both refuse when there is no open session.
         harness.backend.route("GET", SESSION_ENDPOINT, lambda _call: dict(OPEN_SESSION))
@@ -695,15 +716,15 @@ async def test_abandoning_a_conversation_drops_every_documented_pending_flow_fla
 async def test_two_flows_opened_back_to_back_do_not_cross_wire_the_number_typed(monkeypatch):
     """A number typed into flow B must not be read by flow A.
 
-    Bottle collection asks for a customer SEARCH; opening a session asks for a
-    bottle COUNT. Both are plain text in the same chat, and both conversations
+    Bottle collection asks for a customer SEARCH; the load picker asks for a
+    line's NUMBER. Both are plain text in the same chat, and both conversations
     sit in the same handler group — the search one registered first, so if it
     is still armed it wins. "12" would then be searched for as a customer and
-    the session would never open, with the driver watching a prompt that never
+    the trip would never open, with the driver watching a prompt that never
     advances.
 
     This is the exact ordering a driver produces in a warehouse: start a
-    collection, realise they are at the depot, tap Cash, open the session.
+    collection, realise they are at the depot, tap Cash, open the trip.
     """
     harness = await build_staff(monkeypatch)
     staff_member, labels = await sign_in(harness)
@@ -714,16 +735,19 @@ async def test_two_flows_opened_back_to_back_do_not_cross_wire_the_number_typed(
 
     harness.backend.route("POST", OPEN_SESSION_ENDPOINT, lambda _call: dict(OPEN_SESSION))
     await open_conversation(harness, staff_member, "staff_bottle_loaded")
+    picker_message = user_data(harness)["pending_load_draft"]["message"][1]
+    await harness.send(staff_member.tap("staff_pick_load_0", message_id=picker_message))
 
     harness.backend.calls.clear()
     await harness.send(staff_member.text("12"))
+    await harness.send(staff_member.tap("staff_pick_load_ok", message_id=picker_message))
 
     opened = [call for call in harness.backend.calls if call.endpoint == OPEN_SESSION_ENDPOINT]
     assert opened, (
-        "typing the bottle count never reached the session-open call; some earlier "
+        "typing the load number never reached the trip-open call; some earlier "
         f"conversation claimed it (backend saw {[c.endpoint for c in harness.backend.calls]})"
     )
-    assert opened[0].data == {"bottles_loaded": 12}
+    assert opened[0].data == {"lines": [{"product_id": 2, "quantity": 12}]}
     assert not [
         call for call in harness.backend.calls if call.endpoint == CUSTOMER_SEARCH_ENDPOINT
     ], "the abandoned bottle-collection search consumed the driver's bottle count"
@@ -1132,10 +1156,9 @@ async def test_walking_out_of_the_transfer_picker_disarms_the_transfer(monkeypat
 
     await open_conversation(harness, staff_member, "staff_bottle_transfer")
     assert user_data(harness)["pending_transfer_flow"] == {
-        "transferable_full": OPEN_SESSION["transferable_full"],
-        "transferable_empties": OPEN_SESSION["transferable_empties"],
+        "lines": OPEN_SESSION["lines"],
         "transferable_any": True,
-        "units": [],
+        "receivers": {12: "Bek Toshev"},
     }, "fixture: opening the transfer arms the flow this test is about"
 
     await harness.send(staff_member.text(menu_label(labels, "staff.menu.cash")))
@@ -1181,8 +1204,9 @@ async def test_a_stale_driver_button_can_no_longer_transfer_bottles_that_left_th
     await harness.send(staff_member.tap("staff_transfer_driver_12"))
     await harness.send(staff_member.tap("staff_transfer_send_all"))
     await harness.send(staff_member.tap("staff_transfer_choose"))
+    await harness.send(staff_member.tap("staff_pick_send_0"))
     await harness.send(staff_member.text("20"))
-    await harness.send(staff_member.text("0"))
+    await harness.send(staff_member.tap("staff_pick_send_ok"))
 
     assert not [c for c in harness.backend.calls if c.endpoint == TRANSFERS_ENDPOINT], (
         "an abandoned transfer still reached the backend: 20 bottles handed to a colleague "
@@ -1397,17 +1421,15 @@ async def test_leaving_a_flow_clears_every_key_that_flow_wrote(monkeypatch):
         "adds anywhere is filed against a customer they walked away from"
     )
 
-    # The receiver-side transfer flow left its own orphan behind. Counted up to its last prompt, the 10 L
-    # line, it has written every key it has: the transfer, its lines, the full and the empties typed.
+    # The receiver-side transfer flow left its own orphan behind. With a number typed on its picker it has
+    # written every key it has: the transfer, and the count picker with the number on it.
     await open_conversation(harness, staff_member, "staff_bottle_transfer_confirm")
     assert user_data(harness)["pending_confirm_transfer_id"] == 9
-    for number in ("3", "1"):
-        await harness.send(staff_member.text(number))
+    await harness.send(staff_member.tap("staff_pick_count_0"))
+    await harness.send(staff_member.text("2"))
+    assert user_data(harness)["pending_confirm_transfer_picker"]["lines"][0]["value"] == 2
     written = {key for key in user_data(harness) if key.startswith("pending_confirm_transfer")}
-    assert written == {
-        "pending_confirm_transfer_id", "pending_confirm_transfer_full", "pending_confirm_transfer_empty",
-        "pending_confirm_transfer_units",
-    }
+    assert written == {"pending_confirm_transfer_id", "pending_confirm_transfer_picker"}
     await harness.send(staff_member.text(menu_label(labels, "staff.menu.cash")))
 
     assert harness.conversation_state("staff_bottle_transfer_confirm") is None
@@ -1769,6 +1791,34 @@ async def test_cancelling_a_bottle_flow_keeps_the_drivers_menu_on_screen(monkeyp
     assert operator_answer.reply_markup != {"remove_keyboard": True}, (
         "the operator flows have regressed into stripping the keyboard too"
     )
+
+
+@pytest.mark.parametrize(
+    "name, said",
+    [
+        ("staff_bottle_loaded", "staff.bottle_flow_cancelled"),
+        ("staff_bottle_returned_wh", "staff.bottle_flow_cancelled"),
+        ("staff_bottle_transfer", "staff.bottle_flow_cancelled"),
+        ("staff_bottle_transfer_confirm", "staff.bottle_flow_cancelled"),
+        # Not trip flows: Collect empties is the customer's bottle balance, Add expense is cash. Each says the
+        # neutral "Cancelled", never "Trip operation cancelled".
+        ("staff_bottle_collection_search", "staff.cancelled"),
+        ("staff_expense", "staff.cancelled"),
+    ],
+)
+async def test_cancel_names_the_trip_only_in_a_trip_flow(monkeypatch, name, said):
+    """`/cancel` in each of the six driver conversations that share the bottle-flow cancel: the four trip flows say
+    the trip operation was cancelled; Collect empties and Add expense say the neutral "Cancelled". Each puts back
+    the driver's main menu and closes its conversation."""
+    harness = await build_staff(monkeypatch)
+    staff_member, labels = await sign_in(harness)
+
+    await open_conversation(harness, staff_member, name)
+    await harness.send(staff_member.command("cancel"))
+
+    answer = harness.telegram.last_shown()
+    assert (answer.text, answer.button_labels()) == (_curated(said, "en"), labels)
+    assert harness.conversation_state(name) is None
 
 
 @pytest.mark.parametrize("name", sorted(ENTRY_TAP))

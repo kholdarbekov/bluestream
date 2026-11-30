@@ -69,6 +69,12 @@ class FakeStaffBackend:
         responder = self.routes.get((call.method, endpoint))
         body = responder(call) if responder is not None else self._default(call)
 
+        if isinstance(body, _StaffWire):
+            # The whole 200 body (`{data, meta}`), read by the client's own reader, so a paged answer reaches
+            # the bot exactly as production unwraps it.
+            from staff_bot.api_client import StaffAPIClient
+
+            return StaffAPIClient._success_response(body.payload, 200)
         if isinstance(body, _StaffFailure):
             # 409s (and only 409s) keep the backend's error body on `data` in
             # the real client (staff_bot/api_client.py:415-431), which is how
@@ -102,6 +108,17 @@ class FakeStaffBackend:
         if call.endpoint.startswith("/api/v1/delivery/orders"):
             return {"data": {"orders": list(self.orders.values())}}
         return {"data": {}}
+
+
+@dataclass
+class _StaffWire:
+    payload: dict
+
+
+def staff_backend_wire(payload: dict):
+    """A 200 answered as its whole wire body (`{"data": ..., "meta": ...}`), the shape a recorded paged
+    fixture keeps. A plain responder return is the `data` alone and carries no `meta`."""
+    return _StaffWire(payload)
 
 
 @dataclass

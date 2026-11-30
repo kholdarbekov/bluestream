@@ -15,9 +15,8 @@ request's session refusing every later use until it is rolled back.
 
 import importlib.util
 import inspect
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 import requests
@@ -41,7 +40,7 @@ from shared.enums import DeliveryStatus, DriverBottleSessionStatus
 from staff_bot.i18n import i18n
 from staff_bot.webhook_server import _render_bottle_event
 from tests.integration.test_bottle_transfer_split_api import _confirm, _pair, _send, _trip
-from tests.integration.trip_unit_builders import small  # noqa: F401 -- a fixture
+from tests.integration.trip_unit_builders import TASHKENT, dispute_alert, posted_alert, small  # noqa: F401 -- a fixture
 from tests.unit.test_bottle_transfer_and_join_requests import _driver
 from tests.unit.test_sales_agent_tasks import _spy
 from tests.unit.test_staff_error_endpoints import _assigned_delivery, _order_with_bottles
@@ -53,7 +52,6 @@ RESOLVE = "/api/v1/admin/bottles/transfers/{}/resolve"
 ADMIN_SITE = "https://admin.aqua-element.uz"
 # RFC 2606 `.invalid`: a well-formed webhook that can never resolve, for the test that drives the real Slack helper.
 UNREACHABLE_WEBHOOK = "https://hooks.slack-must-not-be-reached.invalid/services/T000/B000/dispute-test"
-TASHKENT = ZoneInfo("Asia/Tashkent")
 # What the staff bot reads from the confirm route's answer: the transfer it counted, and whether an admin was alerted.
 RESPONSE_KEYS = (
     "id",
@@ -78,6 +76,9 @@ SENDER_COPY = (
     "staff.delivery.transfer_line_full",
     "staff.delivery.transfer_line_empty",
     "staff.delivery.transfer_line_product",
+    # The 19 L full bottles and its nested empties, each by the product (spec 2026-11-25 §16.2 R2).
+    "staff.trip.line_full",
+    "staff.trip.empties_label",
 )
 
 _seed_spec = importlib.util.spec_from_file_location(
@@ -199,25 +200,31 @@ def test_send_all_exact_confirm_auto_closes_sender(app, client, db, anchor_spy, 
                 {
                     "kind": "full",
                     "product_id": None,
-                    "product_name": None,
+                    "product_name": "Water in returnable bottles",
+                    "returnable": True,
                     "declared": 5,
                     "confirmed": 5,
                     "resolved": None,
+                    "asked": True,
+                    "empties": {"declared": 2, "confirmed": 2, "resolved": None, "asked": True},
                 },
                 {
                     "kind": "empty",
                     "product_id": None,
                     "product_name": None,
+                    "returnable": True,
                     "declared": 2,
                     "confirmed": 2,
                     "resolved": None,
+                    "asked": True,
                 },
             ],
         },
     )
     text, keyboard = _render_bottle_event(event, payload, "en")
     assert text == (
-        "Vali Driver confirmed 18.9 L full 5 · empty 2.\nYour trip was closed: nothing is left on your truck."
+        "Vali Driver confirmed Water in returnable bottles (full) 5 · Water in returnable bottles (empties) 2.\n"
+        "Your trip was closed: nothing is left on your truck."
     )
     assert keyboard is None
     assert reoffers == [((), {})]
@@ -227,9 +234,9 @@ def _second_receiver(db):
     return _driver(db, "+998901255203", "Gani")
 
 
-# The driver's stops not yet delivered (T4): each one keeps his trip open.
+# The driver's stops already under way (T4, owner ruling 2026-11-30): each one keeps his trip open. A stop only
+# Assigned does not (`test_an_assigned_stop_does_not_keep_the_trip_open`).
 UNDELIVERED = {
-    "undelivered_assigned": DeliveryStatus.ASSIGNED,
     "undelivered_picked_up": DeliveryStatus.PICKED_UP,
     "undelivered_in_transit": DeliveryStatus.IN_TRANSIT,
     "undelivered_arrived": DeliveryStatus.ARRIVED,
@@ -255,6 +262,8 @@ def test_no_auto_close_when(app, client, db, anchor_spy, pushes, sample_user, sa
     send = {"receiverDriverId": receiver.id, "sendAll": True}
     count = {"confirmAsDeclared": True}
     confirmed_pair = (5, 2)
+    # The full line is named by the returnable product: only the undelivered stops make one (`_order_with_bottles`).
+    full_line = (None, "Water in returnable bottles")
     if blocker == "disputed":
         count, confirmed_pair = {"confirmedFull": 5, "confirmedEmpty": 1}, (5, 1)
     elif blocker in UNDELIVERED:
@@ -262,6 +271,7 @@ def test_no_auto_close_when(app, client, db, anchor_spy, pushes, sample_user, sa
         # still his to deliver.
         order = _order_with_bottles(db, sample_user, sample_product, quantity=3)
         _assigned_delivery(db, order, sender, status=UNDELIVERED[blocker])
+        full_line = (sample_product.id, "Pure Water 19L")
     elif blocker == "active_codriver":
         db.session.add(
             DriverSessionMembership(
@@ -306,18 +316,23 @@ def test_no_auto_close_when(app, client, db, anchor_spy, pushes, sample_user, sa
                     {
                         "kind": "full",
                         "product_id": None,
-                        "product_name": None,
+                        "product_name": "Water in returnable bottles",
+                        "returnable": True,
                         "declared": 5,
                         "confirmed": 5,
                         "resolved": None,
+                        "asked": True,
+                        "empties": {"declared": 2, "confirmed": 1, "resolved": None, "asked": True},
                     },
                     {
                         "kind": "empty",
                         "product_id": None,
                         "product_name": None,
+                        "returnable": True,
                         "declared": 2,
                         "confirmed": 1,
                         "resolved": None,
+                        "asked": True,
                     },
                 ],
             },
@@ -334,42 +349,75 @@ def test_no_auto_close_when(app, client, db, anchor_spy, pushes, sample_user, sa
                 "lines": [
                     {
                         "kind": "full",
-                        "product_id": None,
-                        "product_name": None,
+                        "product_id": full_line[0],
+                        "product_name": full_line[1],
+                        "returnable": True,
                         "declared": confirmed_pair[0],
                         "confirmed": confirmed_pair[0],
                         "resolved": None,
+                        "asked": True,
+                        "empties": {
+                            "declared": confirmed_pair[1],
+                            "confirmed": confirmed_pair[1],
+                            "resolved": None,
+                            "asked": True,
+                        },
                     },
                     {
                         "kind": "empty",
                         "product_id": None,
                         "product_name": None,
+                        "returnable": True,
                         "declared": confirmed_pair[1],
                         "confirmed": confirmed_pair[1],
                         "resolved": None,
+                        "asked": True,
                     },
                 ],
             },
         )
 
 
+def test_an_assigned_stop_does_not_keep_the_trip_open(app, client, db, anchor_spy, pushes, sample_user, sample_product):
+    """Owner ruling 2026-11-30: only a stop under way (Picked up, On the way, Arrived) keeps a trip open after a full
+    hand-off. A stop still Assigned stays the driver's; he loads again before he picks it up."""
+    sender, receiver = _pair(db, "54")
+    sender_trip = _trip(db, sender, loaded=5, collected=2)
+    _trip(db, receiver, loaded=4)
+    order = _order_with_bottles(db, sample_user, sample_product, quantity=3)
+    delivery = _assigned_delivery(db, order, sender)
+    sent = _send(client, app, sender, {"receiverDriverId": receiver.id, "sendAll": True})
+
+    confirmed = _confirm(client, app, sent["id"], receiver, {"confirmAsDeclared": True})
+
+    assert confirmed.status_code == 200, confirmed.get_json()
+    db.session.refresh(sender_trip)
+    db.session.refresh(delivery)
+    assert (sender_trip.status, sender_trip.discrepancy) == (DriverBottleSessionStatus.CLOSED, 0)
+    assert anchor_spy == []
+    assert (delivery.status, delivery.delivery_person_id) == (DeliveryStatus.ASSIGNED, sender.id)
+    assert _sender_message(pushes, sender)[1]["auto_closed"] is True
+
+
 def test_the_conditions_are_read_when_the_close_runs_not_when_the_count_was_written(
     app, client, db, pushes, sample_user, sample_product, monkeypatch
 ):
-    """An admin assigns the sender an order between the receiver's committed count and the auto-close: the trip is his
-    to deliver from, so it stays open."""
+    """The sender picks up an order between the receiver's committed count and the auto-close: the trip is his to
+    deliver from, so it stays open."""
     sender, receiver = _pair(db, "53")
     sender_trip = _trip(db, sender, loaded=5, collected=2)
     _trip(db, receiver, loaded=4)
     sent = _send(client, app, sender, {"receiverDriverId": receiver.id, "sendAll": True})
     real_auto_close = BottleTrackingService._auto_close_sender_if_emptied
 
-    def an_admin_assigns_first(self, transfer):
+    def a_pick_up_lands_first(self, transfer):
         assert db.session.get(DriverBottleTransfer, transfer.id).status.value == "confirmed"
-        _assigned_delivery(db, _order_with_bottles(db, sample_user, sample_product, quantity=3), sender)
+        _assigned_delivery(
+            db, _order_with_bottles(db, sample_user, sample_product, quantity=3), sender, status=DeliveryStatus.PICKED_UP
+        )
         return real_auto_close(self, transfer)
 
-    monkeypatch.setattr(BottleTrackingService, "_auto_close_sender_if_emptied", an_admin_assigns_first)
+    monkeypatch.setattr(BottleTrackingService, "_auto_close_sender_if_emptied", a_pick_up_lands_first)
 
     confirmed = _confirm(client, app, sent["id"], receiver, {"confirmAsDeclared": True})
 
@@ -413,18 +461,23 @@ def test_a_failed_auto_close_never_fails_the_receivers_count(app, client, db, pu
                 {
                     "kind": "full",
                     "product_id": None,
-                    "product_name": None,
+                    "product_name": "Water in returnable bottles",
+                    "returnable": True,
                     "declared": 5,
                     "confirmed": 5,
                     "resolved": None,
+                    "asked": True,
+                    "empties": {"declared": 2, "confirmed": 2, "resolved": None, "asked": True},
                 },
                 {
                     "kind": "empty",
                     "product_id": None,
                     "product_name": None,
+                    "returnable": True,
                     "declared": 2,
                     "confirmed": 2,
                     "resolved": None,
+                    "asked": True,
                 },
             ],
         },
@@ -543,7 +596,7 @@ def test_a_last_read_the_database_refuses_still_answers_a_ten_litre_line_as_comm
     data = confirmed.get_json()["data"]
     assert (data["id"], data["status"], data["sender_name"]) == (sent["id"], "confirmed", "Ali Driver")
     assert [(line["kind"], line["product_name"], line["declared"]) for line in data["lines"]] == [
-        ("full", None, 5),
+        ("full", "Water in returnable bottles", 5),
         ("empty", None, 2),
         ("product", "10 Litr suv", 3),
     ]
@@ -552,30 +605,6 @@ def test_a_last_read_the_database_refuses_still_answers_a_ten_litre_line_as_comm
 # --------------------------------------------------------------------------- #
 # Disputes (T5)
 # --------------------------------------------------------------------------- #
-
-
-def _dispute_alert(ref, *, sender, receiver, declared, counted, difference, stamp):
-    """The Slack alert, line for line. `stamp` is the Time line's local time; the rest is fixed by the transfer."""
-    return (
-        f"⚠️ *Bottle transfer disputed* — {ref}\n"
-        f"Sender: {sender} declared {declared}\n"
-        f"Receiver: {receiver} counted {counted}\n"
-        f"Difference (counted − declared): {difference}\n"
-        f"Time: {stamp} | Env: testing\n"
-        "Action: resolve it on the admin Bottle Tracking page, Bottle Transfers tab: "
-        "https://admin.aqua-element.uz/delivery/bottles"
-    )
-
-
-def _posted_alert(slack, before, after):
-    """The one post Slack got, and the local time its Time line reads: Tashkent's (+0500), taken during the count."""
-    [((text,), kwargs)] = slack
-    assert kwargs == {}
-    [time_line] = [line for line in text.split("\n") if line.startswith("Time: ")]
-    stamp = datetime.strptime(time_line, "Time: %Y-%m-%d %H:%M:%S %z | Env: testing")
-    assert stamp.utcoffset() == timedelta(hours=5)
-    assert before.replace(microsecond=0) <= stamp <= after
-    return text, stamp.strftime("%Y-%m-%d %H:%M:%S %z")
 
 
 def test_dispute_alerts_admins_and_tells_sender(app, client, db, pushes, slack, bot_copy, admin_claim_headers):
@@ -595,14 +624,14 @@ def test_dispute_alerts_admins_and_tells_sender(app, client, db, pushes, slack, 
     )
     transfer = db.session.get(DriverBottleTransfer, sent["id"])
     # One post to the admins' Slack alerts channel, every fact on its own line.
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _dispute_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == dispute_alert(
         transfer.transfer_ref,
         sender="Ali Driver",
         receiver="Vali Driver",
-        declared="5 full + 2 empty",
-        counted="4 full + 1 empty",
-        difference="-1 full, -1 empty",
+        declared="5 × Water in returnable bottles + 2 empty",
+        counted="4 × Water in returnable bottles + 1 empty",
+        difference="Water in returnable bottles -1, empties -1",
         stamp=stamp,
     )
 
@@ -621,25 +650,31 @@ def test_dispute_alerts_admins_and_tells_sender(app, client, db, pushes, slack, 
                 {
                     "kind": "full",
                     "product_id": None,
-                    "product_name": None,
+                    "product_name": "Water in returnable bottles",
+                    "returnable": True,
                     "declared": 5,
                     "confirmed": 4,
                     "resolved": None,
+                    "asked": True,
+                    "empties": {"declared": 2, "confirmed": 1, "resolved": None, "asked": True},
                 },
                 {
                     "kind": "empty",
                     "product_id": None,
                     "product_name": None,
+                    "returnable": True,
                     "declared": 2,
                     "confirmed": 1,
                     "resolved": None,
+                    "asked": True,
                 },
             ],
         },
     )
     text, keyboard = _render_bottle_event(event, payload, "en")
     assert text == (
-        "Vali Driver counted 18.9 L full 4 · empty 1; you sent 18.9 L full 5 · empty 2. An admin will check it."
+        "Vali Driver counted Water in returnable bottles (full) 4 · Water in returnable bottles (empties) 1; "
+        "you sent Water in returnable bottles (full) 5 · Water in returnable bottles (empties) 2. An admin will check it."
     )
     assert keyboard is None
 
@@ -657,7 +692,7 @@ def test_dispute_alerts_admins_and_tells_sender(app, client, db, pushes, slack, 
 def test_a_drivers_name_never_pings_the_channel_and_each_difference_is_its_own(app, client, db, pushes, slack):
     """A name is the driver's own text: Slack's control characters in it are escaped, so `<!channel>` reads as
     written instead of notifying everyone. More empties counted than sent, the full ones matching: each component's
-    difference stands apart, signed, a match as 0."""
+    difference is signed, a match as 0, the empties' on their product's line (spec 2026-11-25 §16.1 R2)."""
     sender = _driver(db, "+99890125631", "<!channel> & Ali")
     receiver = _driver(db, "+99890125632", "Vali")
     _trip(db, sender, loaded=7, collected=3)
@@ -670,14 +705,14 @@ def test_a_drivers_name_never_pings_the_channel_and_each_difference_is_its_own(a
 
     assert disputed.status_code == 200, disputed.get_json()
     assert disputed.get_json()["data"]["admins_alerted"] is True
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _dispute_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == dispute_alert(
         db.session.get(DriverBottleTransfer, sent["id"]).transfer_ref,
         sender="&lt;!channel&gt; &amp; Ali Driver",
         receiver="Vali Driver",
-        declared="3 full + 2 empty",
-        counted="3 full + 5 empty",
-        difference="0 full, +3 empty",
+        declared="3 × Water in returnable bottles + 2 empty",
+        counted="3 × Water in returnable bottles + 5 empty",
+        difference="Water in returnable bottles 0, empties +3",
         stamp=stamp,
     )
 
@@ -742,7 +777,8 @@ def test_a_dispute_slack_did_not_take_never_says_an_admin_will_check(
     assert (event, payload["admins_alerted"]) == ("transfer_disputed", False)
     text, _keyboard = _render_bottle_event(event, payload, "en")
     assert text == (
-        "Vali Driver counted 18.9 L full 4 · empty 1; you sent 18.9 L full 5 · empty 2. "
+        "Vali Driver counted Water in returnable bottles (full) 4 · Water in returnable bottles (empties) 1; "
+        "you sent Water in returnable bottles (full) 5 · Water in returnable bottles (empties) 2. "
         "Please tell an admin so they can settle it."
     )
     assert "admin will check" not in text

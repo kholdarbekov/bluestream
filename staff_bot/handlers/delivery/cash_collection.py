@@ -135,17 +135,15 @@ class CashCollectionHandler(BaseHandler):
 
         ⚠️ THE ADDRESS THIS RETURNS IS A CANDIDATE, NOT A POSTABLE SCOPE. Never
         store it on a flow and never post it. It becomes a scope only by coming
-        back out of :meth:`_scoped_ceiling` paired with that address's own
-        published ceiling — see the P0-degraded note there. This method answers
-        "which place did the driver mean"; that one answers "may we post against
-        it, and for how much", and both halves of the second answer are produced
-        together on purpose.
+        back out of :meth:`_collect_offer`, which reads the backend's
+        ``collect_scope_address_id`` paired with ``collectible_now``. This method
+        answers "which place did the driver mean"; the backend answers "may we
+        post against it, and for how much".
 
         The customer statement screen reads the TOTAL half for its Collect gate;
-        the collection flows read the ADDRESS half and immediately price it
-        through :meth:`_scoped_ceiling`, so the figure the driver is offered and
-        the place the collection will actually post against can never be two
-        different places (plan E4).
+        the collection flows read :meth:`_collect_offer`, so the figure the driver
+        is offered and the place the collection posts against come from one
+        backend answer (plan E4).
 
         Returns a ``0.0`` total — "nothing to widen" — in three cases:
 
@@ -157,9 +155,7 @@ class CashCollectionHandler(BaseHandler):
 
         The address half is returned unconditionally with the gate OFF because it
         is only a candidate and the gate-off *display* has no use for a refusal.
-        Nothing posts it: with the gate off :meth:`_scoped_ceiling` drops it, so
-        the rollback path posts no ``delivery_address_id`` at all — which is what
-        Plan D did (``git show HEAD`` of this file has no such key).
+        Nothing posts it: the backend's ``collect_scope_address_id`` is what posts.
 
         ``place_open_cod_debt_total`` is DELIVERED open COD at the place, i.e.
         the same debt definition ring 1 allocates against — so it is a
@@ -184,22 +180,13 @@ class CashCollectionHandler(BaseHandler):
     def _place_total_for_address(cls, statement: dict, address_id) -> float:
         """Open delivered COD debt at ONE place, named by an ALREADY-CHOSEN address.
 
-        The pricing half of :meth:`_resolved_place`, split out so a step that
-        has already committed to a place can price THAT place instead of
-        resolving a fresh one.
-
-        WHY THAT MATTERS (plan E4 / invariant 1). ``start_full_collection``
-        resolves and posts in a single instant, so one ``_resolved_place`` call
-        is enough there. The CUSTOM path does not: ``start_custom_collection``
-        stores ``delivery_address_id`` and ``receive_collection_amount`` prices
-        the overpayment threshold one or more Telegram updates later. Nothing
-        holds those two moments together: ``receive_collection_amount`` is
-        dispatched by the catch-all text router (``staff_bot/bot.py:1092-1100``)
-        rather than by a ConversationHandler state, so an unrelated update can
-        land between them and the customer's grouped addresses can be re-grouped
-        by an admin in the meantime. Pricing the STORED address — rather than
-        re-resolving a fresh one from a fresh statement — makes the offer and
-        the post provably one place.
+        The pricing half of :meth:`_resolved_place`, read only by the customer
+        statement screen's Collect gate (does this place owe anything at all).
+        It prices nothing a collection posts: the full and custom collect flows,
+        the overpayment threshold and the receipt all read the backend's
+        published ``collectible_now`` with its ``collect_scope_address_id``
+        through :meth:`_collect_offer`, so the offer and the post are one
+        backend answer.
 
         Returns ``0.0`` — "nothing to widen" — when the gate is off (C0), when
         no address was resolved at all (E7's ambiguity refusal arrives here as
@@ -216,133 +203,26 @@ class CashCollectionHandler(BaseHandler):
                     return 0.0
         return 0.0
 
-    @classmethod
-    def _scoped_ceiling(cls, statement: dict, address_id) -> tuple:
-        """``(delivery_address_id_to_post, ceiling)`` — **ONE decision, never two.**
+    @staticmethod
+    def _collect_offer(statement: dict) -> tuple:
+        """``(delivery_address_id_to_post, amount)``: what Collect may offer now, as the backend published it.
 
-        🔴 THE OFFER AND THE SETTLEMENT SCOPE ARE DECIDED HERE, TOGETHER, AND
-        NOWHERE ELSE. Do not split them apart again and do not re-derive either
-        half at a call site. Splitting them is the ONLY bug this seam has ever
-        had, and it has now been shipped twice:
-
-        * P0 — the debtor row was a UNION while the ceiling was
-          ``max(own, cluster, place)``. ``max(25k, 25k, 35k)`` is 35 000 where
-          the row and the settlement are both 45 000, so the list advertised a
-          total the flow refused and the surplus copy fired over a window that
-          was still paying a coworker's debt.
-        * P0-degraded — the ceiling fell back to the cluster-only figure when no
-          place ceiling was published, **but the caller still posted
-          ``delivery_address_id``**. The post stayed PLACE-scoped and still
-          settled ring 1 ∪ ring 2, so a 25 000 ceiling sat over a 45 000
-          settlement: the driver was promised 20 000 of prepayment and the
-          measured ``unapplied_amount`` was ``0.00`` while the coworker's debt
-          went to zero. "Under-offering is the safe direction" was FALSE — a
-          ceiling BELOW the settlement set is exactly what makes the shipped
-          overpayment copy untrue.
-
-        Hence the invariant this method exists to enforce, in one line:
-
-            **an address is returned ONLY together with that address's own
-            published ceiling; every degradation drops the address too.**
-
-        Cluster-scoped post ⇒ the engine settles the cluster's own delivered COD
-        debt only (``resolve_allocation_scope`` falls through to CLUSTER/PERSONAL
-        when ``delivery_address_id is None`` — ``cash_collection_service.py:603``,
-        ``:629-631``), which is exactly ``cluster_delivered_outstanding_amount``.
-        So in the degraded shape the offer and the settlement agree again and the
-        surplus copy is true — the price being that the coworkers' debt is simply
-        not collected, which is Plan D's behaviour, not a lie.
-
-        A6/R-B — THE CEILING IS READ, NOT RECOMPOSED.
-        ``StaffService.get_customer_cod_statement_for_staff`` composes it with the
-        same :func:`collectible_cod_total` the debtor row is composed with and
-        publishes it as ``places[].place_collect_ceiling_amount``; this method
-        only *selects* which place applies. There is deliberately no ``max`` and
-        no addition anywhere in it.
-
-        Degrades to ``(None, own cluster debt)`` — the un-widened row, i.e.
-        exactly what Plan D offered and posted — in every case where no place
-        ceiling applies:
-
-        * the gate ``PLACE_COD_COLLECTION_ENABLED`` is off (C0 rollback path:
-          Plan D posted no ``delivery_address_id`` at all, so dropping it here is
-          what makes the rollback a real rollback for the money and not only for
-          the payload);
-        * no place resolved (E7 ambiguity arrives here as ``address_id is None``);
-        * the address names none of this customer's places;
-        * the payload carries no ceiling for it, which is what a business_app
-          older than this bot sends. The bot then collects cluster-scoped: less
-          money settled, nothing mis-stated.
-
-        DELIVERED-ONLY, CLUSTER-WIDE, in every branch. ``cluster_delivered_
-        outstanding_amount`` is the only base used, never the per-account
-        ``total_outstanding_amount``: the allocation engine's candidate rings
-        select DELIVERED orders only (``cash_collection_service.py:183-196``,
-        ``:245-259``), so cash offered against a pending order settles nothing and
-        silently becomes prepayment. ``start_full_collection`` and
-        ``receive_collection_amount`` used to disagree on that point — one summed
-        DELIVERED items, the other took the per-account headline — which is a
-        third desynchronisation of the same family.
+        The statement carries ``collect_scope_address_id`` and ``collectible_now`` (`resolve_collect_scope`, the
+        one decision the admin modal shares), so the screen, the full-collect flow, the overpayment threshold and
+        the receipt all read the same two fields. The bot derives no ceiling of its own, with ONE deploy-skew
+        fallback: a statement with no ``collectible_now`` at all (bot deployed ahead of its backend) is today's
+        behaviour, the cluster's delivered debt with no place address, so Collect still works.
         """
-        base = float(statement.get('cluster_delivered_outstanding_amount') or 0)
-        if not business_config.PLACE_COD_COLLECTION_ENABLED or address_id is None:
-            return None, base
-        for place in (statement.get('places') or []):
-            if place.get('address_id') != address_id:
-                continue
-            ceiling = place.get('place_collect_ceiling_amount')
-            if ceiling is None:
-                return None, base
+        if statement.get('collectible_now') is None:
             try:
-                return address_id, float(ceiling)
+                return None, max(0.0, float(statement.get('cluster_delivered_outstanding_amount') or 0))
             except (TypeError, ValueError):
-                return None, base
-        return None, base
-
-    @classmethod
-    def _collect_offer(cls, statement: dict) -> tuple:
-        """``(delivery_address_id_to_post, amount)`` — THE offer, for the screen
-        AND for the flow, from one call.
-
-        🔴 FIFTH INSTANCE OF THE SHOW-VS-SETTLE SPLIT. This method exists so the
-        driver's statement screen and the collection it starts can never again be
-        two independent expressions of "how much".
-
-        What was shipped: :meth:`_format_statement` printed
-        ``statement['total_outstanding_amount']`` (per-account, PENDING-inclusive)
-        and ``places[].place_open_cod_debt_total`` (the place's whole debt,
-        including the part this cluster already owns) straight off the raw engine
-        payload, while "💸 Collect full" priced itself through
-        :meth:`_scoped_ceiling`. Measured on the canonical A6 rows the screen read
-        *Total outstanding 25 000* over *🏢 office 35 000* and then offered
-        **45 000** — a figure that appeared nowhere on it, and the one the debtor
-        list that got the driver there had advertised. Adding a single PENDING
-        order widened the headline to 95 000 against the same 45 000 offer. That
-        is verbatim the defect ``resolve_collect_scope``
-        (``business_app/services/cod_collect_ceiling.py``) exists to make
-        impossible for the ADMIN modal; the driver's copy of it was never fixed.
-
-        It was money-safe — the engine's rings are DELIVERED-only, so the surplus
-        landed as this customer's prepayment and no coworker was charged — but
-        ``staff_service.py:2414`` states the invariant in so many words: *"never
-        advertise a total the collect flow refuses"*, and this screen sat between
-        the row and the offer showing neither.
-
-        This is deliberately a two-line composition rather than new arithmetic:
-        :meth:`_resolved_place` nominates WHICH place, :meth:`_scoped_ceiling`
-        decides whether it may be posted and for how much. Adding a third
-        expression of the ceiling is what caused every instance of this defect —
-        so do not inline either half at a call site, and do not compute a
-        "display total" beside it.
-
-        NOT used by ``receive_collection_amount``: that step must price the place
-        ``start_custom_collection`` already COMMITTED to (see
-        :meth:`_place_total_for_address`), never a place freshly re-resolved from
-        a statement fetched updates later. It calls :meth:`_scoped_ceiling`
-        directly with the stored address for exactly that reason.
-        """
-        candidate_address_id, _place_total = cls._resolved_place(statement)
-        return cls._scoped_ceiling(statement, candidate_address_id)
+                return None, 0.0
+        try:
+            amount = max(0.0, float(statement.get('collectible_now') or 0))
+        except (TypeError, ValueError):
+            amount = 0.0
+        return statement.get('collect_scope_address_id'), amount
 
     @classmethod
     def _format_statement(cls, statement: dict, language: str) -> str:
@@ -567,6 +447,7 @@ class CashCollectionHandler(BaseHandler):
                     language,
                     customer_id,
                     can_collect=can_collect,
+                    collect_full=self._collect_offer(statement)[1] > 0,
                     back_callback=f"staff_cod_list_page_{context.user_data.get('cod_list_page', 1)}",
                 ),
                 parse_mode='HTML',
@@ -724,11 +605,11 @@ class CashCollectionHandler(BaseHandler):
 
         if response.success:
             statement = response.data or {}
-            # Plan E E4: price the place this flow will ACTUALLY post against —
-            # the address `start_custom_collection` already resolved and stored
-            # in the flow — never a fresh resolution, which an admin re-grouping
-            # the customer's addresses between the two steps could move. Fresh
-            # statement, committed place.
+            # Plan E E4: price the scope this flow will ACTUALLY post against —
+            # the FRESH statement's published scope (`collect_scope_address_id`
+            # with `collectible_now`), written back onto the flow below, so an
+            # admin re-grouping the customer's addresses between the two steps
+            # moves the offer and the post together.
             #
             # WHY THE OVERPAYMENT COPY IS TRUE ABOVE THIS THRESHOLD (A6/R-D).
             # Not because the number is "raised" — the previous comment argued
@@ -745,16 +626,14 @@ class CashCollectionHandler(BaseHandler):
             # max and the union was still settling a coworker's debt while the
             # confirmation told the driver it was becoming prepayment.
             #
-            # ONE DECISION (P0-degraded): `_scoped_ceiling` hands back the scope
-            # AND the ceiling from the same call, and the scope is WRITTEN BACK
+            # ONE DECISION (P0-degraded): `_collect_offer` hands back the scope
+            # AND the ceiling from the same backend answer, and the scope is WRITTEN BACK
             # onto the flow so `receive_collection_note` posts exactly the scope
             # this threshold was priced for. If the fresh statement no longer
             # publishes a ceiling for the committed address, the address is
             # dropped here and the collection posts cluster-scoped — the offer
             # and the settlement move together or not at all.
-            scope_address_id, total_outstanding = self._scoped_ceiling(
-                statement, flow.get('delivery_address_id')
-            )
+            scope_address_id, total_outstanding = self._collect_offer(statement)
             flow['delivery_address_id'] = scope_address_id
             flow['total_outstanding_amount'] = total_outstanding
             if total_outstanding > 0 and amount > total_outstanding:

@@ -227,12 +227,9 @@ def test_the_delivery_page_no_bottle_trip_refusal_is_seeded_as_the_page_writes_i
     _assert_seeded_as_the_delivery_page_writes_it(
         {
             "ui.delivery.status_error.BOTTLE_SESSION_REQUIRED": {
-                "en": "This driver has no open bottle session. Ask them to open one or join a colleague, "
-                "then try again.",
-                "uz": "Bu haydovchida ochiq idish sessiyasi yo'q. Undan sessiya ochishini yoki hamkasbining "
-                "sessiyasiga qo'shilishini so'rang, so'ng qayta urinib ko'ring.",
-                "ru": "У этого водителя нет открытой сессии по таре. Попросите его открыть сессию или "
-                "присоединиться к коллеге, затем повторите попытку.",
+                "en": "This driver has no open trip. Ask them to open one or join a colleague's trip.",
+                "uz": "Bu haydovchining ochiq reysi yo'q. Reys ochishini yoki hamkasbi reysiga qo'shilishini so'rang.",
+                "ru": "У этого водителя нет открытого рейса. Попросите открыть рейс или присоединиться к рейсу коллеги.",
             },
         }
     )

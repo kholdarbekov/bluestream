@@ -4,11 +4,13 @@ Shows delivery history and performance statistics for delivery persons.
 """
 import logging
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
+from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.utils.formatters import (
     format_delivery_status,
     format_delivery_stats,
@@ -138,6 +140,16 @@ class HistoryHandler(BaseHandler):
             logger.error(f"Error in history pagination: {e}", exc_info=True)
             await self._handle_error(update, context)
 
+    @staticmethod
+    async def _edit_stats(query, text: str, keyboard) -> None:
+        """Edit the stats card. Telegram's "message is not modified" agrees the card already shows this window,
+        so it is a quiet success (B-32); any other rejection is a real fault and propagates."""
+        try:
+            await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
+        except BadRequest as exc:
+            if 'not modified' not in str(exc).lower():
+                raise
+
     @require_auth
     @require_delivery_driver
     async def show_stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -162,32 +174,10 @@ class HistoryHandler(BaseHandler):
             stats = response.data or {}
             text = format_delivery_stats(stats, language)
 
-            # Period selection buttons
-            keyboard = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.day', language),
-                        callback_data="staff_stats_period_day"
-                    ),
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.week', language),
-                        callback_data="staff_stats_period_week"
-                    ),
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.month', language),
-                        callback_data="staff_stats_period_month"
-                    ),
-                ],
-                [InlineKeyboardButton(
-                    f"⬅️ {i18n.get('staff.back', language)}",
-                    callback_data="staff_back_to_main"
-                )]
-            ])
+            keyboard = DeliveryKeyboards.stats_periods(language, stats.get('period') or '')
 
             if update.callback_query:
-                await update.callback_query.edit_message_text(
-                    text, reply_markup=keyboard, parse_mode='HTML'
-                )
+                await self._edit_stats(update.callback_query, text, keyboard)
             else:
                 await update.message.reply_text(
                     text, reply_markup=keyboard, parse_mode='HTML'
@@ -225,30 +215,9 @@ class HistoryHandler(BaseHandler):
             stats = response.data or {}
             text = format_delivery_stats(stats, language)
 
-            keyboard = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.day', language),
-                        callback_data="staff_stats_period_day"
-                    ),
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.week', language),
-                        callback_data="staff_stats_period_week"
-                    ),
-                    InlineKeyboardButton(
-                        i18n.get('staff.stats.period.month', language),
-                        callback_data="staff_stats_period_month"
-                    ),
-                ],
-                [InlineKeyboardButton(
-                    f"⬅️ {i18n.get('staff.back', language)}",
-                    callback_data="staff_back_to_main"
-                )]
-            ])
+            keyboard = DeliveryKeyboards.stats_periods(language, stats.get('period') or period)
 
-            await query.edit_message_text(
-                text, reply_markup=keyboard, parse_mode='HTML'
-            )
+            await self._edit_stats(query, text, keyboard)
 
         except Exception as e:
             logger.error(f"Error changing stats period: {e}", exc_info=True)

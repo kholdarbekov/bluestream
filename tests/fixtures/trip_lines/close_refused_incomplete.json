@@ -1,0 +1,33 @@
+{
+ "case": "close_refused_incomplete",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 38
+    }
+   ]
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/close"
+ },
+ "response": {
+  "details": {
+   "missing_product_ids": [
+    3
+   ],
+   "validation_errors": []
+  },
+  "error": "VALIDATION_ERROR",
+  "error_code": "BOTTLE_SESSION_RETURN_INCOMPLETE",
+  "message": "Type the return for every line on the trip",
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/close",
+  "request_id": "<request-id>",
+  "status_code": 400,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 400
+}

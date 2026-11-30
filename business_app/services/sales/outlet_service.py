@@ -1981,6 +1981,27 @@ class OutletService:
         return outlet
 
     # ------------------------------------------------------------------ try-out from the field
+    # The stages at which a try-out is the next move (B-41). `active` is deliberately absent -- a
+    # shop that already orders is not a prospect to convert -- and so is `lost`. Read by
+    # `tryout_block`, which the card publishes and `create_tryout_from_field` refuses from.
+    TRYOUT_STAGES = ("prospect", "activation_requested", "trial")
+
+    @staticmethod
+    def tryout_block(outlet: Outlet) -> Optional[str]:
+        """Why a try-out cannot be left at this outlet, or None: `"no_phone"` or `"stage"`.
+
+        The non-raising twin of `create_tryout_from_field`'s two refusals (SALES_TRYOUT_PHONE_REQUIRED,
+        SALES_TRYOUT_STAGE_INVALID), which call it, so the card's button and the write agree. The
+        stage is asked first: it is the reason a phone cannot change, so an outlet past the try-out
+        stages is never told to get a phone that would not bring a try-out back.
+        """
+        if outlet.stage not in OutletService.TRYOUT_STAGES:
+            return "stage"
+        contact = outlet.primary_contact
+        if contact is None or not contact.phone:
+            return "no_phone"
+        return None
+
     @staticmethod
     def create_tryout_from_field(outlet: Outlet, payload: Dict[str, Any], agent_user_id: int) -> "ProductTryout":
         """Leave a try-out at the counter (D8, spec *Try-out from the field*).
@@ -2002,13 +2023,21 @@ class OutletService:
         """
         from business_app.services.tryout_service import TryoutService
 
-        contact = outlet.primary_contact
-        if contact is None or not contact.phone:
+        block = OutletService.tryout_block(outlet)
+        if block == "no_phone":
             raise ValidationError(
                 "The outlet needs a contact phone before a try-out",
                 details={"outlet_id": outlet.id},
                 error_code="SALES_TRYOUT_PHONE_REQUIRED",
             )
+        if block == "stage":
+            raise ValidationError(
+                "A try-out can only be left at an outlet in one of these stages: "
+                + ", ".join(OutletService.TRYOUT_STAGES),
+                details={"outlet_id": outlet.id, "stage": outlet.stage},
+                error_code="SALES_TRYOUT_STAGE_INVALID",
+            )
+        contact = outlet.primary_contact
 
         items = [
             {"product_id": int(item["product_id"]), "quantity": int(item["quantity"])}
@@ -2161,7 +2190,7 @@ class OutletService:
         outlet: Outlet,
         *,
         viewer_user_id: Optional[int] = None,
-        open_visit_ids: Optional[Dict[int, int]] = None,
+        agent_open_visit: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """The full outlet card. `viewer_user_id` is whoever is LOOKING at it, not the assignee.
 
@@ -2170,9 +2199,9 @@ class OutletService:
         viewer is given, from `can_approve`, so neither the staff card nor the admin drawer
         (`admin_sales.get_outlet_admin`) offers Approve to the outlet's own onboarder.
 
-        `open_visit_ids` is `VisitService.open_visit_ids_by_outlet`'s mapping when the caller
-        already holds it; without one the card asks for it below. Either way the answer comes
-        from that one function."""
+        `agent_open_visit` is `VisitService.agent_open_visit`'s answer when the caller already holds it;
+        without one the card asks for it below. Either way `open_visit_id` and `agent_open_visit` come
+        from that one lookup (`VisitService.open_visit_ids` maps it)."""
         from business_app.models.order import Order
         from business_app.serializers.sales_serializers import _iso, serialize_order_brief, serialize_outlet
         from business_app.services.bottle_tracking_service import BottleTrackingService
@@ -2288,9 +2317,16 @@ class OutletService:
         data["overdue_days"] = overdue_days(outlet.next_visit_due_at, now)
         # `is not None`, not truthiness: a viewer id is an identity, and "0 is falsy" is how
         # an identity test quietly becomes a value test.
-        if open_visit_ids is None:
-            open_visit_ids = VisitService.open_visit_ids_by_outlet(viewer_user_id) if viewer_user_id is not None else {}
-        data["open_visit_id"] = open_visit_ids.get(outlet.id)
+        # B-42: the viewer's open visit, named. Read ONCE: the caller hands it in when it already
+        # has it, otherwise the one lookup below feeds both `open_visit_id` and `agent_open_visit`.
+        if agent_open_visit is None and viewer_user_id is not None:
+            agent_open_visit = VisitService.agent_open_visit(viewer_user_id)
+        data["open_visit_id"] = VisitService.open_visit_ids(agent_open_visit).get(outlet.id)
+        data["agent_open_visit"] = agent_open_visit
+        # B-41: the try-out button's field, from the twin the write path refuses with.
+        tryout_block = OutletService.tryout_block(outlet)
+        data["can_create_tryout"] = tryout_block is None
+        data["tryout_blocked_reason"] = tryout_block
         # R5 (D31) does not depend on who is looking, so it is published for every viewer.
         data["can_request_activation"] = OutletService.can_request_activation(outlet)
         # R4 (D31.2), likewise for every viewer: the card's Add/Change phone button reads it, and

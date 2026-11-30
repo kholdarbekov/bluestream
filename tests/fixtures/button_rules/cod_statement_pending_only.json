@@ -1,0 +1,49 @@
+{
+ "case": "cod_statement_pending_only",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/customers/1/cod-statement"
+ },
+ "response": {
+  "account_active_cod_debt_count": 0,
+  "active_cod_debt_count": 0,
+  "available_prepayment_balance": 0.0,
+  "cluster_delivered_outstanding_amount": 0.0,
+  "cluster_member_count": 1,
+  "cod_restricted": false,
+  "collect_scope_address_id": null,
+  "collectible_now": 0.0,
+  "customer_id": 1,
+  "entity_subtype": null,
+  "first_name": "Qarzdor",
+  "grocery_debt": null,
+  "gross_outstanding_amount": 40000.0,
+  "items": [
+   {
+    "amount": 40000.0,
+    "amount_collected": 0.0,
+    "created_at": "<wall-clock>",
+    "is_collectible_target": true,
+    "net_outstanding_amount": 40000.0,
+    "order_id": 1,
+    "order_number": "ORD-DEBT-0001",
+    "order_status": "pending",
+    "outstanding_amount": 40000.0,
+    "paid_at": null,
+    "payment_id": 1,
+    "payment_method": "cash",
+    "reserved_prepayment_amount": 0.0,
+    "status": "pending"
+   }
+  ],
+  "last_name": "Mijoz",
+  "net_outstanding_amount": 40000.0,
+  "phone": "+998900000103",
+  "places": [],
+  "reserved_prepayment_total": 0.0,
+  "total_outstanding_amount": 40000.0,
+  "unreserved_prepayment_balance": 0.0
+ },
+ "status": 200
+}

@@ -70,10 +70,12 @@ def _bound(db, session, order, driver):
     db.session.commit()
 
 
-def _capacity_refusal(available, required):
-    """The wire `details` of BOTTLE_SESSION_CAPACITY_EXCEEDED. `@handle_api_exception` folds the
-    `validation_errors: []` every ValidationError carries into it."""
+def _capacity_refusal(product, available, required):
+    """The wire `details` of BOTTLE_SESSION_CAPACITY_EXCEEDED: the returnable line's product, then the numbers.
+    `@handle_api_exception` folds the `validation_errors: []` every ValidationError carries into it."""
     return {
+        "product_id": product.id,
+        "product_name": product.name,
         "available": available,
         "required": required,
         "shortfall": required - available,
@@ -117,7 +119,7 @@ def test_picked_up_refused_when_only_empties(
     body = response.get_json()
     assert response.status_code == 400, body
     assert body["error_code"] == "BOTTLE_SESSION_CAPACITY_EXCEEDED"
-    assert body["details"] == _capacity_refusal(available=3, required=8)
+    assert body["details"] == _capacity_refusal(sample_product, available=3, required=8)
     db.session.expire_all()
     assert _status_of(delivery.id) is DeliveryStatus.ASSIGNED
     assert DeliveryStatusHistory.query.filter_by(delivery_id=delivery.id).count() == 0
@@ -151,7 +153,7 @@ def test_second_on_the_way_refused(
     body = second.get_json()
     assert second.status_code == 400, body
     assert body["error_code"] == "BOTTLE_SESSION_CAPACITY_EXCEEDED"
-    assert body["details"] == _capacity_refusal(available=2, required=8)
+    assert body["details"] == _capacity_refusal(sample_product, available=2, required=8)
     db.session.expire_all()
     assert (_status_of(d1.id), _status_of(d2.id)) == (DeliveryStatus.IN_TRANSIT, DeliveryStatus.PICKED_UP)
     assert _customer_updates(enqueued) == [
@@ -201,19 +203,21 @@ def test_assigned_straight_to_in_transit_checks_once(
     delivery = _assigned_delivery(db, order, driver)
     _bound(db, session, order, driver)
     checks = []
-    real_check = BottleTrackingService.assert_order_within_session_capacity
+    real_check = BottleTrackingService.trip_shortfall
 
-    def recorded(self, checked_session, trip_units, *, exclude_delivery_id=None):
-        checks.append((checked_session.id, trip_units, exclude_delivery_id))
-        return real_check(self, checked_session, trip_units, exclude_delivery_id=exclude_delivery_id)
+    def recorded(self, checked_session, trip_units, *, exclude_delivery_id=None, free=None):
+        checks.append((checked_session.id, trip_units, exclude_delivery_id, free))
+        return real_check(self, checked_session, trip_units, exclude_delivery_id=exclude_delivery_id, free=free)
 
-    monkeypatch.setattr(BottleTrackingService, "assert_order_within_session_capacity", recorded)
+    # The guard's one count of the trip's free figures (`_progress_refusal` → `trip_shortfall`), read fresh under its
+    # locks: no figures handed in (`free` is only the active list's per-request read, `DriverTripState`).
+    monkeypatch.setattr(BottleTrackingService, "trip_shortfall", recorded)
 
     response = client.post(START_DELIVERY.format(delivery.id), headers=_headers(app, driver.id))
 
     body = response.get_json()
     assert response.status_code == expected_status, body
-    assert checks == [(session.id, TripUnits(Decimal("8.00"), {}), delivery.id)]
+    assert checks == [(session.id, TripUnits(Decimal("8.00"), {}), delivery.id, None)]
     db.session.expire_all()
     if expected_status == 200:
         assert _status_of(delivery.id) is DeliveryStatus.IN_TRANSIT

@@ -7000,6 +7000,17 @@ BACKEND_TRANSLATIONS = {
         'ru': '🔁 Заказы по вашей подписке, созданные с {date}, будут по новой цене.'  # NATIVE-READ
     },
 
+    # ============================================================================
+    # Driver's bottle trip (bottle.trip.*): BottleTrackingService.returnable_line_head
+    # ============================================================================
+    # The returnable line's name when several products are returnable (they share the trip's bottle columns), or none.
+    # Session payloads carry the uz value.
+    'bottle.trip.returnable_line_name': {
+        'en': 'Water in returnable bottles',
+        'uz': 'Idishli suv',  # NATIVE-READ
+        'ru': 'Вода в возвратной таре'  # NATIVE-READ
+    },
+
 }
 
 
@@ -7353,9 +7364,9 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         'Резервная книга договора будет скорректирована',
     ),
     'ui.orders.session_will_reopen': _ui_tr(
-        'Driver bottle session will be reopened',
-        'Haydovchining idish sessiyasi qayta ochiladi',
-        'Сессия по таре курьера будет переоткрыта',
+        "Driver's trip will be reopened",
+        'Haydovchi reysi qayta ochiladi',  # NATIVE-READ
+        'Рейс водителя будет переоткрыт',  # NATIVE-READ
     ),
     # The edit preview's "Driver trip" row: what the edit changes on the driver's trip (`cascade_summary.trip_effect`).
     'ui.orders.trip_impact': _ui_tr(
@@ -7762,16 +7773,21 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.category_required': _ui_tr('Category is required'),
     'ui.products.close': _ui_tr('Close', 'Yopish', 'Закрыть'),
     'ui.products.counted_on_bottle_trip': _ui_tr(
-        "Count on the driver's bottle trip",
-        "Haydovchining idish reysida hisoblash",  # NATIVE-READ
-        'Учитывать в рейсе водителя с тарой',  # NATIVE-READ
+        "Counted on the driver's trip",
+        "Haydovchi reysida hisoblanadi",  # NATIVE-READ
+        'Учитывается в рейсе водителя',  # NATIVE-READ
     ),
     'ui.products.counted_on_bottle_trip_help': _ui_tr(
-        "Drivers type this product's load and return on their bottle trip. Change it only when every trip is closed.",
-        "Haydovchilar bu mahsulotning yuklangan va qaytgan sonini idish reysida kiritadi. "  # NATIVE-READ
+        "Drivers type this product's load and return on their trip. Change it only when every trip is closed.",
+        "Haydovchilar bu mahsulotning yuklangan va qaytgan sonini reysda kiritadi. "  # NATIVE-READ
         "Faqat barcha reyslar yopilganda o'zgartiring.",
-        'Водители вводят загрузку и возврат этого товара в рейсе с тарой. '  # NATIVE-READ
+        'Водители вводят загрузку и возврат этого товара в рейсе. '  # NATIVE-READ
         'Меняйте только когда все рейсы закрыты.',
+    ),
+    'ui.products.on_driver_trip_locked_help': _ui_tr(
+        'A returnable bottle is always counted on the trip.',
+        'Qaytariladigan idish har doim reysda hisoblanadi.',  # NATIVE-READ
+        'Возвратная бутыль всегда учитывается в рейсе.',  # NATIVE-READ
     ),
     'ui.products.create_failed': _ui_tr('Failed to create product'),
     'ui.products.create_marking_codes': _ui_tr('Create Codes'),
@@ -7862,7 +7878,11 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.requires_marking_codes': _ui_tr('Requires Marking Codes', 'Markirovka kodlari talab qilinadi', 'Требуются коды маркировки'),
     'ui.products.reserved': _ui_tr('Reserved', 'Band qilingan', 'Зарезервировано'),
     'ui.products.restore': _ui_tr('Restore', 'Qayta tiklash', 'Восстановить'),
-    'ui.products.returnable_bottles_per_unit': _ui_tr('Returnable Bottles Per Unit'),
+    'ui.products.returnable_bottles_per_unit': _ui_tr(
+        'Returnable Bottles Per Unit',
+        'Har bir dona uchun qaytariladigan idishlar',  # NATIVE-READ
+        'Возвратных бутылей на единицу',  # NATIVE-READ
+    ),
     'ui.products.returnable_bottles_per_unit_required': _ui_tr(
         'Must be greater than 0 while this product tracks returnable bottles',
         'Ushbu mahsulot qaytariladigan idishlarni hisobga olar ekan, 0 dan katta bo\'lishi kerak',
@@ -7908,16 +7928,20 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.total_inventory_value': _ui_tr('Total Inventory Value', 'Jami ombor qiymati', 'Общая стоимость запасов'),
     'ui.products.total_products': _ui_tr('Total Products', 'Jami mahsulotlar', 'Всего товаров'),
     'ui.products.trip_unit_on_returnable': _ui_tr(
-        'A product counted on the bottle trip cannot be returnable. Untick the setting first.',
-        "Idish reysida hisoblanadigan mahsulot qaytariladigan bo'lishi mumkin emas. Avval sozlamani o'chiring.",  # NATIVE-READ
-        'Товар, учитываемый в рейсе с тарой, не может быть возвратным. Сначала снимите галочку.',  # NATIVE-READ
+        'Untick the trip setting before making a product returnable.',
+        "Reysda hisoblanadigan mahsulotni qaytariladigan qilishdan oldin reys sozlamasini o'chiring.",  # NATIVE-READ
+        'Перед тем как сделать товар возвратным, снимите настройку рейса.',  # NATIVE-READ
     ),
     'ui.products.trip_unit_setting_blocked': _ui_tr(
         'Close these open trips first: {{trips}}',
         'Avval bu ochiq reyslarni yoping: {{trips}}',  # NATIVE-READ
         'Сначала закройте эти открытые рейсы: {{trips}}',  # NATIVE-READ
     ),
-    'ui.products.tracks_returnable_bottles': _ui_tr('Tracks Returnable Bottles'),
+    'ui.products.tracks_returnable_bottles': _ui_tr(
+        'Tracks Returnable Bottles',
+        'Qaytariladigan idishlarni hisobga oladi',  # NATIVE-READ
+        'Учитывает возвратную тару',  # NATIVE-READ
+    ),
     'ui.products.tracks_returnable_bottles_help': _ui_tr(
         'On = every unit sold leaves an empty bottle the customer owes back, and delivering it '
         'moves their bottle balance. Off = the customer keeps the container (e.g. the 10 L bottle).',
@@ -8369,11 +8393,9 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     # Spec 2026-11-09 A9: an admin status move skips the bottle count but still needs the driver on a
     # bottle trip. Delivery.js shows this for BOTTLE_SESSION_REQUIRED instead of the backend's driver text.
     'ui.delivery.status_error.BOTTLE_SESSION_REQUIRED': _ui_tr(
-        'This driver has no open bottle session. Ask them to open one or join a colleague, then try again.',
-        "Bu haydovchida ochiq idish sessiyasi yo'q. Undan sessiya ochishini yoki hamkasbining "
-        "sessiyasiga qo'shilishini so'rang, so'ng qayta urinib ko'ring.",
-        'У этого водителя нет открытой сессии по таре. Попросите его открыть сессию или '
-        'присоединиться к коллеге, затем повторите попытку.',
+        "This driver has no open trip. Ask them to open one or join a colleague's trip.",
+        "Bu haydovchining ochiq reysi yo'q. Reys ochishini yoki hamkasbi reysiga qo'shilishini so'rang.",  # NATIVE-READ
+        'У этого водителя нет открытого рейса. Попросите открыть рейс или присоединиться к рейсу коллеги.',  # NATIVE-READ
     ),
     # The update action on a row with no status move (failed, delivered, cancelled,
     # returned, held): the same form, for its notes only.

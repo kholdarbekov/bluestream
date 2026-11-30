@@ -1,0 +1,59 @@
+{
+ "case": "tryout_pool_nothing_outstanding",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/tryout-tasks/pool"
+ },
+ "response": {
+  "items": [
+   {
+    "address_snapshot": {
+     "city": "Tashkent",
+     "company_name": "Bahor market",
+     "delivery_notes": null,
+     "district": "chilanzar",
+     "full_address": "Chilonzor 5-kvartal, 12",
+     "label": "Bahor market",
+     "latitude": 41.3111,
+     "longitude": 69.2797,
+     "phone": "+998900000103",
+     "trial_contact_id": 1,
+     "trial_contact_name": "Olim aka"
+    },
+    "assigned_driver_name": null,
+    "assigned_driver_user_id": null,
+    "completed_at": null,
+    "completed_by_user_id": null,
+    "completion_payload": {},
+    "created_at": "<wall-clock>",
+    "created_by_user_id": 3,
+    "due_at": null,
+    "id": 1,
+    "notes": "Initial handoff task",
+    "outstanding_bottle_products": [],
+    "outstanding_bottles_total": 0,
+    "pickup_state": "no_returnables",
+    "status": "open",
+    "task_type": "handoff",
+    "trial_contact": {
+     "company_name": "Bahor market",
+     "created_at": "<wall-clock>",
+     "first_name": "Olim aka",
+     "full_name": "Olim aka",
+     "id": 1,
+     "last_name": null,
+     "notes": null,
+     "phone": "+998900000103",
+     "preferred_language": "uz",
+     "updated_at": "<wall-clock>"
+    },
+    "tryout_id": 1,
+    "tryout_number": "TRY_000001_YY",
+    "updated_at": "<wall-clock>"
+   }
+  ],
+  "total": 1
+ },
+ "status": 200
+}

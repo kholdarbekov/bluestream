@@ -2,80 +2,102 @@
 Main menu keyboards for Staff Bot - Role-aware keyboard generation
 """
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
-from typing import List
+from typing import List, Optional
 
 from staff_bot.i18n import i18n
+
+
+def _driver(roles) -> bool:
+    return 'delivery_driver' in roles
+
+
+def _operator_only(roles) -> bool:
+    return 'operator' in roles and 'delivery_driver' not in roles
+
+
+def _driver_and_operator(roles) -> bool:
+    return 'operator' in roles and 'delivery_driver' in roles
+
+
+def _operator(roles) -> bool:
+    return 'operator' in roles
+
+
+def _sales_agent(roles) -> bool:
+    return 'sales_agent' in roles
+
+
+def _everyone(_roles) -> bool:
+    return True
 
 
 class MenuKeyboards:
     """Role-aware menu keyboard builder"""
 
+    # The main menu, row by row: (who sees the row, its buttons as (icon, translation key, callback)). The reply
+    # keyboard and the inline main menu both draw from it, so the two cannot drift apart (button audit B-33). The
+    # unified New Orders button leads for any driver or operator; the handler routes by role. A driver who is also
+    # an operator keeps New Orders beside Active deliveries and gets the operator buttons on rows of their own.
+    MAIN_MENU_ROWS = (
+        (_driver, (
+            ("📦", 'staff.menu.new_orders', "staff_new_orders_unified"),
+            ("🚚", 'staff.menu.active_deliveries', "staff_active_deliveries"),
+        )),
+        (_driver, (
+            ("🧪", 'staff.menu.tryouts', "staff_tryouts_hub"),
+            ("💰", 'staff.menu.cash', "staff_cash_hub"),
+        )),
+        (_operator_only, (
+            ("📦", 'staff.menu.new_orders', "staff_new_orders_unified"),
+            ("👤", 'staff.menu.create_client', "staff_create_client"),
+        )),
+        (_driver_and_operator, (
+            ("👤", 'staff.menu.create_client', "staff_create_client"),
+            ("🔍", 'staff.menu.search_client', "staff_search_client"),
+        )),
+        (_driver_and_operator, (
+            ("📦", 'staff.menu.create_order', "staff_create_order"),
+        )),
+        (_operator_only, (
+            ("📦", 'staff.menu.create_order', "staff_create_order"),
+            ("🔍", 'staff.menu.search_client', "staff_search_client"),
+        )),
+        # Operator/dispatcher: the failed deliveries waiting for a new date. Always drawn; the empty list says
+        # "No failed deliveries are waiting for a new date."
+        (_operator, (
+            ("🔄", 'staff.menu.redispatch_failed', "staff_redispatch_failed"),
+        )),
+        # Sales agent: the outlets hub and field onboarding are this role's whole control surface.
+        (_sales_agent, (
+            ("📍", 'staff.menu.my_outlets', "staff_sales_hub"),
+            ("🏪", 'staff.menu.new_outlet', "staff_sales_new_outlet"),
+        )),
+        (_everyone, (
+            ("👤", 'staff.menu.profile', "staff_profile"),
+            ("⚙️", 'staff.menu.settings', "staff_settings"),
+        )),
+        (_everyone, (
+            ("❓", 'staff.menu.help', "staff_help"),
+        )),
+    )
+
+    @staticmethod
+    def _main_menu_rows(language: str, staff_roles: Optional[List[str]]):
+        """The rows `staff_roles` sees, each button as (label, callback)."""
+        roles = staff_roles or []
+        return [
+            [(f"{icon} {i18n.get(key, language)}", callback) for icon, key, callback in buttons]
+            for shown_to, buttons in MenuKeyboards.MAIN_MENU_ROWS
+            if shown_to(roles)
+        ]
+
     @staticmethod
     def main_menu(language: str, staff_roles: List[str] = None) -> ReplyKeyboardMarkup:
-        """
-        Build reply keyboard main menu based on staff roles.
-        Unified `New Orders` row is shown whenever the user has any staff role;
-        the handler routes by role. Delivery-specific and operator-specific
-        rows follow, then shared rows.
-        """
-        if staff_roles is None:
-            staff_roles = []
-
-        is_driver = 'delivery_driver' in staff_roles
-        is_operator = 'operator' in staff_roles
-
-        keyboard = []
-
-        # Unified New Orders button + role-specific companion
-        if is_driver:
-            keyboard.append([
-                f"📦 {i18n.get('staff.menu.new_orders', language)}",
-                f"🚚 {i18n.get('staff.menu.active_deliveries', language)}",
-            ])
-            keyboard.append([
-                f"🧪 {i18n.get('staff.menu.tryouts', language)}",
-                f"💰 {i18n.get('staff.menu.cash', language)}",
-            ])
-        elif is_operator:
-            # Operator-only users still need the New Orders entry point
-            keyboard.append([
-                f"📦 {i18n.get('staff.menu.new_orders', language)}",
-                f"👤 {i18n.get('staff.menu.create_client', language)}",
-            ])
-
-        # Operator-specific rows (skipped for operator-only since New Orders row already
-        # paired with Create Client above)
-        if is_operator and is_driver:
-            keyboard.append([
-                f"👤 {i18n.get('staff.menu.create_client', language)}",
-                f"🔍 {i18n.get('staff.menu.search_client', language)}",
-            ])
-            keyboard.append([
-                f"📦 {i18n.get('staff.menu.create_order', language)}",
-            ])
-        elif is_operator:
-            keyboard.append([
-                f"📦 {i18n.get('staff.menu.create_order', language)}",
-                f"🔍 {i18n.get('staff.menu.search_client', language)}",
-            ])
-
-        # Sales agent: the outlets hub and field onboarding are this role's
-        # whole control surface.
-        if 'sales_agent' in staff_roles:
-            keyboard.append([
-                f"📍 {i18n.get('staff.menu.my_outlets', language)}",
-                f"🏪 {i18n.get('staff.menu.new_outlet', language)}",
-            ])
-
-        # Common items (all staff)
-        keyboard.append([
-            f"👤 {i18n.get('staff.menu.profile', language)}",
-            f"⚙️ {i18n.get('staff.menu.settings', language)}",
-        ])
-        keyboard.append([
-            f"❓ {i18n.get('staff.menu.help', language)}",
-        ])
-
+        """The reply keyboard main menu for `staff_roles` (`MAIN_MENU_ROWS`)."""
+        keyboard = [
+            [label for label, _callback in row]
+            for row in MenuKeyboards._main_menu_rows(language, staff_roles)
+        ]
         # is_persistent (Bot API 6.4): the driver's control surface must
         # always be on screen. Without it the client is free to collapse the
         # keyboard behind the "⌨" affordance, which drivers do not find.
@@ -83,120 +105,11 @@ class MenuKeyboards:
 
     @staticmethod
     def main_menu_inline(language: str, staff_roles: List[str] = None) -> InlineKeyboardMarkup:
-        """
-        Build inline keyboard main menu based on staff roles.
-        Used when editing messages.
-        """
-        if staff_roles is None:
-            staff_roles = []
-
-        is_driver = 'delivery_driver' in staff_roles
-        is_operator = 'operator' in staff_roles
-
-        keyboard = []
-
-        if is_driver:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"📦 {i18n.get('staff.menu.new_orders', language)}",
-                    callback_data="staff_new_orders_unified",
-                ),
-                InlineKeyboardButton(
-                    f"🚚 {i18n.get('staff.menu.active_deliveries', language)}",
-                    callback_data="staff_active_deliveries",
-                ),
-            ])
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"🧪 {i18n.get('staff.menu.tryouts', language)}",
-                    callback_data="staff_tryouts_hub",
-                ),
-                InlineKeyboardButton(
-                    f"💰 {i18n.get('staff.menu.cash', language)}",
-                    callback_data="staff_cash_hub",
-                ),
-            ])
-        elif is_operator:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"📦 {i18n.get('staff.menu.new_orders', language)}",
-                    callback_data="staff_new_orders_unified",
-                ),
-                InlineKeyboardButton(
-                    f"👤 {i18n.get('staff.menu.create_client', language)}",
-                    callback_data="staff_create_client",
-                ),
-            ])
-
-        if is_operator and is_driver:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"👤 {i18n.get('staff.menu.create_client', language)}",
-                    callback_data="staff_create_client",
-                ),
-                InlineKeyboardButton(
-                    f"🔍 {i18n.get('staff.menu.search_client', language)}",
-                    callback_data="staff_search_client",
-                ),
-            ])
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"📦 {i18n.get('staff.menu.create_order', language)}",
-                    callback_data="staff_create_order",
-                ),
-            ])
-        elif is_operator:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"📦 {i18n.get('staff.menu.create_order', language)}",
-                    callback_data="staff_create_order",
-                ),
-                InlineKeyboardButton(
-                    f"🔍 {i18n.get('staff.menu.search_client', language)}",
-                    callback_data="staff_search_client",
-                ),
-            ])
-
-        # Operator/dispatcher: the failed deliveries waiting for a new date.
-        if is_operator:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"🔄 {i18n.get('staff.menu.redispatch_failed', language)}",
-                    callback_data="staff_redispatch_failed",
-                ),
-            ])
-
-        if 'sales_agent' in staff_roles:
-            keyboard.append([
-                InlineKeyboardButton(
-                    f"📍 {i18n.get('staff.menu.my_outlets', language)}",
-                    callback_data="staff_sales_hub",
-                ),
-                InlineKeyboardButton(
-                    f"🏪 {i18n.get('staff.menu.new_outlet', language)}",
-                    callback_data="staff_sales_new_outlet",
-                ),
-            ])
-
-        # Common items
-        keyboard.append([
-            InlineKeyboardButton(
-                f"👤 {i18n.get('staff.menu.profile', language)}",
-                callback_data="staff_profile",
-            ),
-            InlineKeyboardButton(
-                f"⚙️ {i18n.get('staff.menu.settings', language)}",
-                callback_data="staff_settings",
-            ),
+        """The inline main menu for `staff_roles` (`MAIN_MENU_ROWS`), used when editing messages."""
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton(label, callback_data=callback) for label, callback in row]
+            for row in MenuKeyboards._main_menu_rows(language, staff_roles)
         ])
-        keyboard.append([
-            InlineKeyboardButton(
-                f"❓ {i18n.get('staff.menu.help', language)}",
-                callback_data="staff_help",
-            ),
-        ])
-
-        return InlineKeyboardMarkup(keyboard)
 
     @staticmethod
     def tryouts_hub(language: str) -> InlineKeyboardMarkup:
@@ -221,45 +134,32 @@ class MenuKeyboards:
         ])
 
     @staticmethod
-    def cash_hub(language: str) -> InlineKeyboardMarkup:
-        """Sub-menu for cash-handling actions (delivery driver only)."""
+    def cash_hub(language: str, hub: Optional[dict] = None) -> InlineKeyboardMarkup:
+        """Sub-menu for cash-handling actions (delivery driver only).
+
+        `hub` is the driver hub read (`GET /staff/driver/hub`, spec 2026-11-25 §16.5); each trip row is drawn from
+        what it publishes: exactly one of 📦 Load (`trip.actions.load`) and 🏢 Return (`trip.actions.close`), neither
+        for a co-driver (B-1), and ⛽ Add expense only while `add_expense` (B-2). The other rows lead to screens whose
+        empty state explains itself (B-3). Without a hub (its read failed) every row is drawn, as before the hub
+        existed (audit §0 rule 4): the handlers behind them still refuse what they must."""
+        full = hub is None
+        actions = ((hub or {}).get('trip') or {}).get('actions') or {}
+        load, close = full or bool(actions.get('load')), full or bool(actions.get('close'))
+        rows = [
+            ("🧾", 'staff.menu.cash_reconciliation', "staff_reconcile_session", True),
+            ("💸", 'staff.menu.collect_cod_debt', "staff_cod_collect_menu", True),
+            ("♻️", 'staff.menu.bottle_collection', "staff_bottle_collect_menu", True),
+            ("📦", 'staff.menu.log_bottles_loaded', "staff_bottle_log_loaded", load),
+            ("🏢", 'staff.menu.return_to_warehouse', "staff_bottle_return_warehouse", close),
+            ("📊", 'staff.menu.my_bottle_accountability', "staff_bottle_my_accountability", True),
+            ("⛽", 'staff.menu.add_expense', "staff_expense_start", full or bool(hub.get('add_expense'))),
+            ("🧾", 'staff.menu.my_expenses', "staff_expense_list", True),
+            ("⬅️", 'staff.back', "staff_back_to_main", True),
+        ]
         return InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                f"🧾 {i18n.get('staff.menu.cash_reconciliation', language)}",
-                callback_data="staff_reconcile_session",
-            )],
-            [InlineKeyboardButton(
-                f"💸 {i18n.get('staff.menu.collect_cod_debt', language)}",
-                callback_data="staff_cod_collect_menu",
-            )],
-            [InlineKeyboardButton(
-                f"📦 {i18n.get('staff.menu.bottle_collection', language)}",
-                callback_data="staff_bottle_collect_menu",
-            )],
-            [InlineKeyboardButton(
-                f"📦 {i18n.get('staff.menu.log_bottles_loaded', language)}",
-                callback_data="staff_bottle_log_loaded",
-            )],
-            [InlineKeyboardButton(
-                f"↩️ {i18n.get('staff.menu.return_to_warehouse', language)}",
-                callback_data="staff_bottle_return_warehouse",
-            )],
-            [InlineKeyboardButton(
-                f"📊 {i18n.get('staff.menu.my_bottle_accountability', language)}",
-                callback_data="staff_bottle_my_accountability",
-            )],
-            [InlineKeyboardButton(
-                f"⛽ {i18n.get('staff.menu.add_expense', language)}",
-                callback_data="staff_expense_start",
-            )],
-            [InlineKeyboardButton(
-                f"🧾 {i18n.get('staff.menu.my_expenses', language)}",
-                callback_data="staff_expense_list",
-            )],
-            [InlineKeyboardButton(
-                f"⬅️ {i18n.get('staff.back', language)}",
-                callback_data="staff_back_to_main",
-            )],
+            [InlineKeyboardButton(f"{icon} {i18n.get(key, language)}", callback_data=callback)]
+            for icon, key, callback, drawn in rows
+            if drawn
         ])
 
     @staticmethod

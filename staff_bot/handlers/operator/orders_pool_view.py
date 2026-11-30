@@ -12,6 +12,7 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.permissions import require_auth, require_operator
+from staff_bot.utils import pool_paging
 from staff_bot.utils.formatters import format_currency, format_order_card, escape_html
 
 logger = logging.getLogger(__name__)
@@ -20,10 +21,19 @@ logger = logging.getLogger(__name__)
 class OperatorOrdersPoolViewHandler(BaseHandler):
     """Read-only pool view for operators."""
 
+    async def _fetch_pool_page(self, token, page):
+        """Fetch a single page of the unassigned-order pool."""
+        async with api_client as client:
+            return await client.get_order_pool(token, filters={'page': page, 'per_page': 10})
+
     @require_auth
     @require_operator
-    async def show_pool(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show unassigned order pool for operators (read-only)."""
+    async def show_pool(self, update: Update, context: ContextTypes.DEFAULT_TYPE, reset_page: bool = True):
+        """Show unassigned order pool for operators (read-only).
+
+        A fresh open starts at page 1; the pagination handler passes `reset_page=False` to keep the page tapped
+        (B-34, the same paging as the driver's pool).
+        """
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -31,9 +41,9 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
             return
 
         try:
-            page = context.user_data.get('op_pool_page', 1)
-            async with api_client as client:
-                response = await client.get_order_pool(token, filters={'page': page, 'per_page': 10})
+            page, response = await pool_paging.fetch_page(
+                context.user_data, 'op_pool_page', lambda p: self._fetch_pool_page(token, p), reset=reset_page,
+            )
 
             if not response.success:
                 if response.status_code == 401:
@@ -42,7 +52,7 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
                     await self._handle_api_response_error(update, response, language)
                 return
 
-            orders = response.data.get('items', [])
+            orders = [order for order in response.data.get('items', []) if order.get('order_id')]
             pagination = response.data.get('pagination', {})
             total = pagination.get('total', len(orders))
 
@@ -67,11 +77,11 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
             else:
                 await update.message.reply_text(header, parse_mode='HTML')
 
-            for order in orders:
-                order_id = order.get('order_id')
-                if not order_id:
-                    continue
-
+            # The last card carries the page row.
+            total_pages = pagination.get('pages', 1)
+            target = update.callback_query.message if update.callback_query else update.message
+            for index, order in enumerate(orders):
+                order_id = order['order_id']
                 card = format_order_card(order, language)
                 keyboard = InlineKeyboardMarkup([[
                     InlineKeyboardButton(
@@ -79,18 +89,9 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
                         callback_data=f"staff_op_view_order_{order_id}"
                     )
                 ]])
-                target = update.callback_query.message if update.callback_query else update.message
+                if index == len(orders) - 1:
+                    keyboard = pool_paging.with_page_row(keyboard, language, page, total_pages, 'staff_op_pool')
                 await target.reply_text(card, reply_markup=keyboard, parse_mode='HTML')
-
-            total_pages = pagination.get('pages', 1)
-            if total_pages > 1:
-                page_buttons = CommonKeyboards.pagination(language, page, total_pages, 'staff_op_pool')
-                page_keyboard = InlineKeyboardMarkup([page_buttons])
-                target = update.callback_query.message if update.callback_query else update.message
-                await target.reply_text(
-                    f"{i18n.get('staff.page', language)} {page}/{total_pages}",
-                    reply_markup=page_keyboard
-                )
         except Exception as e:
             logger.error(f"Error showing operator pool: {e}", exc_info=True)
             await self._handle_error(update, context)
@@ -190,7 +191,13 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
                 lines.append(f"💬 {escape_html(notes)}")
 
             keyboard_rows = []
-            if status == 'confirmed':
+            # B-17: the backend's `can_mark_preparing` (StaffService.can_mark_preparing), the same
+            # answer the driver's pool reads. A backend that does not publish it gets the operator's
+            # today's 🛠️ (a confirmed order, audit §0 rule 4) instead of none.
+            can_mark_preparing = order.get('can_mark_preparing')
+            if can_mark_preparing is None:
+                can_mark_preparing = order.get('status') == 'confirmed'
+            if can_mark_preparing:
                 keyboard_rows.append([InlineKeyboardButton(
                     f"🛠️ {i18n.get('staff.delivery.mark_preparing', language)}",
                     callback_data=f"staff_op_mark_preparing_{order_id}"
@@ -248,7 +255,7 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
         try:
             page = int(query.data.split('_')[-1])
             context.user_data['op_pool_page'] = page
-            await self.show_pool(update, context)
+            await self.show_pool(update, context, reset_page=False)
         except Exception as e:
             logger.error(f"Error paginating operator pool: {e}", exc_info=True)
             await self._handle_error(update, context)

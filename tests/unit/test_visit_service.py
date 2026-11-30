@@ -230,11 +230,13 @@ def test_serialize_outlet_agent_row_adds_overdue_and_open_visit(db, outlet):
     outlet.next_visit_due_at = now - timedelta(days=3, hours=2)
     db.session.commit()
 
-    row = serialize_outlet_agent_row(outlet, open_visit_id=77, now=now)
+    named = {"visit_id": 77, "outlet_id": outlet.id, "outlet_name": outlet.name}
+    row = serialize_outlet_agent_row(outlet, open_visit_id=77, now=now, agent_open_visit=named)
 
     assert set(row) == set(serialize_outlet(outlet)) | {
-        "overdue_days", "has_open_visit", "open_visit_id", "distance_m",
+        "overdue_days", "has_open_visit", "open_visit_id", "agent_open_visit", "distance_m",
     }
+    assert row["agent_open_visit"] == named
     assert row["overdue_days"] == 3
     assert row["has_open_visit"] is True
     assert row["open_visit_id"] == 77

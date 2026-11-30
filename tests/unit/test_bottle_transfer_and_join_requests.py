@@ -394,6 +394,7 @@ def test_a_saved_transfer_is_pushed_to_the_receiver(app, client, db, pushes):
                 "transfer_received",
                 {
                     "id": transfer["id"],
+                    "transfer_ref": transfer["transfer_ref"],
                     "declared_quantity": 4,
                     "declared_empty_quantity": 0,
                     "sender_name": "Ali Driver",
@@ -401,18 +402,23 @@ def test_a_saved_transfer_is_pushed_to_the_receiver(app, client, db, pushes):
                         {
                             "kind": "full",
                             "product_id": None,
-                            "product_name": None,
+                            "product_name": "Water in returnable bottles",
+                            "returnable": True,
                             "declared": 4,
                             "confirmed": None,
                             "resolved": None,
+                            "asked": True,
+                            "empties": {"declared": 0, "confirmed": None, "resolved": None, "asked": False},
                         },
                         {
                             "kind": "empty",
                             "product_id": None,
                             "product_name": None,
+                            "returnable": True,
                             "declared": 0,
                             "confirmed": None,
                             "resolved": None,
+                            "asked": False,
                         },
                     ],
                 },
@@ -652,7 +658,16 @@ def test_a_transfer_confirmed_before_the_empties_split_reads_zero_empties_in_lin
     [item] = [i for i in listed.get_json()["data"]["items"] if i["id"] == transfer["id"]]
     empties = [line for line in item["lines"] if line["kind"] == "empty"]
     assert empties == [
-        {"kind": "empty", "product_id": None, "product_name": None, "declared": 0, "confirmed": 0, "resolved": None}
+        {
+            "kind": "empty",
+            "product_id": None,
+            "product_name": None,
+            "returnable": True,
+            "declared": 0,
+            "confirmed": 0,
+            "resolved": None,
+            "asked": False,
+        }
     ]
     assert item["confirmed_empty"] == 0
 

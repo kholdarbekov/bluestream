@@ -1,0 +1,26 @@
+{
+ "case": "driver_hub_none",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/driver/hub"
+ },
+ "response": {
+  "add_expense": false,
+  "trip": {
+   "actions": {
+    "close": false,
+    "hand_over": false,
+    "invite": false,
+    "join": false,
+    "leave": false,
+    "load": true
+   },
+   "incoming_pending": 0,
+   "owner_name": null,
+   "role": "none",
+   "session": null
+  }
+ },
+ "status": 200
+}

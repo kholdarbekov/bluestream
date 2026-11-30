@@ -944,6 +944,8 @@ def test_a_legacy_start_refused_for_want_of_a_bottle_session_says_so(
             "session; open a session to continue delivering this order."
         ),
         "error_code": "BOTTLE_SESSION_REQUIRED",
+        # B-18: every BOTTLE_SESSION_REQUIRED says whether there is a trip to join; no trip is open here.
+        "details": {"joinable": False},
     }
     db.session.expire_all()
     assert db.session.get(Delivery, delivery_id).status is DeliveryStatus.ASSIGNED

@@ -1137,7 +1137,7 @@ def test_single_actionable_negative_place_auto_skips_with_collect_hidden(
     callbacks = _callbacks(_edited_markup(update))
     assert f"staff_bottle_fine_{u.id}_{a.id}" in callbacks
     assert f"staff_bottle_collect_{u.id}_{a.id}" not in callbacks
-    assert "staff_back_to_main" in callbacks
+    assert "staff_cash_hub" in callbacks
 
 
 def test_multi_place_picker_hides_collect_only_for_the_negative_place(

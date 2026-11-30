@@ -71,56 +71,202 @@ def format_quantity(value: Any) -> str:
     return text or '0'
 
 
-def format_truck_bottle_lines(language: str, *, full, empties, free_full=None, units=None) -> List[str]:
-    """The truck's bottles as the bottle screens show them (spec 2026-11-09 U1), one HTML line each.
+def _empties_amount(language: str, line: dict, n) -> str:
+    """The returnable line's empties as one amount line, named by the product they belong to, the way the trip picker
+    names them ("♻️ 19 litrlik suv (bo'sh idish): N", spec 2026-11-25 §16.2 R2): never a bare "Bo'sh idish", so the
+    line still says whose empties they are when the product's own line is left out (its figure is 0)."""
+    return i18n.get(
+        'staff.trip.empties_amount', language,
+        product=i18n.get('staff.trip.empties_label', language, product=escape_html(line.get('product_name'))),
+        n=escape_html(n),
+    )
 
-    Every number is a field the backend published (full / empties on board, free full bottles, or the two
-    transferable numbers on the send screen), shown as it came: the bot adds nothing up. `free_full` is left
-    out where a screen has no use for it. `units` are the trip's one-way unit lines (the session payload's
-    `units`): one more line each, what is on board and what is free.
+
+def format_trip_amounts(language: str, lines, *, field: str) -> List[str]:
+    """One HTML line per trip line whose `field` is not 0 ("💧 {product}: {n}"), each followed by its own empties'
+    (`_empties_amount`) when the line carries `empties` whose `field` is not 0: the empties are the returnable line's
+    (spec 2026-11-25 §16.2). Every number is the backend's, as published (spec 2026-11-25 §7.1: `loaded` on a trip
+    just opened or already open, `on_board` on a colleague's, `transferable` on the send screen); the empties publish
+    no `loaded`, so a load's amounts never name them.
     """
-    lines = [
-        f"💧 {i18n.get('staff.bottles.full_on_truck', language, n=f'<b>{escape_html(full)}</b>')}",
-        f"♻️ {i18n.get('staff.bottles.empties_on_truck', language, n=f'<b>{escape_html(empties)}</b>')}",
-    ]
-    if free_full is not None:
-        lines.append(
-            f"✅ {i18n.get('staff.bottles.free_full_bottles', language, n=f'<b>{escape_html(free_full)}</b>')}"
-        )
-    return lines + format_session_unit_lines(language, units, field='on_board', with_free=True)
+    amounts = []
+    for line in lines or []:
+        if line.get(field):
+            amounts.append(i18n.get(
+                'staff.trip.line_amount', language,
+                product=escape_html(line.get('product_name')), n=escape_html(line.get(field)),
+            ))
+        empties = line.get('empties')
+        if empties and empties.get(field):
+            amounts.append(_empties_amount(language, line, empties.get(field)))
+    return amounts
 
 
-def format_session_unit_lines(language: str, units, *, field: str, with_free: bool = False) -> List[str]:
-    """One HTML line per one-way unit line of a trip, the number being the line's `field` as the backend published it
-    (`loaded` on a trip just opened, `on_board` on the trip a co-driver is on). With `with_free` the line also names
-    the line's `free`. Nothing for an empty list."""
-    key = 'staff.bottles.unit_on_truck' if with_free else 'staff.delivery.session_unit_line'
-    return [
-        i18n.get(
-            key, language,
-            product=escape_html(unit.get('product_name')), n=escape_html(unit.get(field)),
-            **({'free': escape_html(unit.get('free'))} if with_free else {}),
+def format_trip_on_board(language: str, lines) -> List[str]:
+    """A colleague's truck on the co-driver screens (the joinable list, the join confirm, the membership): one HTML
+    line per trip line with what is on board and what is still free, the returnable line followed by its empties on
+    board (spec 2026-11-25 §16.2). Every number is the backend's `on_board` / `free`, as published."""
+    on_board = []
+    for line in lines or []:
+        on_board.append(i18n.get(
+            'staff.bottles.unit_on_truck', language,
+            product=escape_html(line.get('product_name')), n=escape_html(line.get('on_board') or 0),
+            free=escape_html(line.get('free') or 0),
+        ))
+        empties = line.get('empties')
+        if empties is not None:
+            on_board.append(_empties_amount(language, line, empties.get('on_board') or 0))
+    return on_board
+
+
+# The trip screen's figures sit under their line's title, indented as the spec draws them.
+_TRIP_FIGURES_INDENT = "   "
+
+
+def _trip_mark(discrepancy) -> str:
+    """✅ for a line that came back exactly, ⚠️ for one with bottles missing or extra."""
+    return "✅" if discrepancy == 0 else "⚠️"
+
+
+def _trip_figure(value) -> str:
+    return escape_html(value or 0)
+
+
+def _trip_sent_received(language: str, block: dict) -> str:
+    return i18n.get(
+        'staff.trip.line_sent_received', language,
+        sent=_trip_figure(block.get('transferred_out')), received=_trip_figure(block.get('transferred_in')),
+    )
+
+
+def _trip_empties(language: str, empties: dict) -> str:
+    """The returnable line's empties: collected and on board, then sent and received when one is not 0, every label
+    after the line's own in lower case, as one line reads."""
+    figure = i18n.get(
+        'staff.trip.line_empties', language,
+        collected=_trip_figure(empties.get('collected')), on_board=_trip_figure(empties.get('on_board')),
+    )
+    if empties.get('transferred_out') or empties.get('transferred_in'):
+        sent_received = i18n.get(
+            'staff.trip.empties_sent_received', language,
+            sent=_trip_figure(empties.get('transferred_out')), received=_trip_figure(empties.get('transferred_in')),
         )
-        for unit in units or []
-    ]
+        figure = f"{figure} · {sent_received}"
+    return figure
+
+
+def _trip_returned(language: str, line: dict) -> List[str]:
+    """A closed line's return and discrepancy, nothing while it has none. The returnable line's are full and empty
+    bottles together (spec 2026-11-25 §16.1), and it says so."""
+    if line.get('returned') is None:
+        return []
+    key = 'staff.trip.line_returned_full_and_empty' if line.get('returnable') else 'staff.trip.line_returned'
+    return [i18n.get(
+        key, language,
+        returned=_trip_figure(line.get('returned')), d=_trip_figure(line.get('discrepancy')),
+        mark=_trip_mark(line.get('discrepancy')),
+    )]
+
+
+def format_trip_screen(language: str, session: dict) -> str:
+    """The trip ("📊 Mening reysim", and above the close picker), spec 2026-11-25 §16.7, in HTML.
+
+    One block per trip line, every line by the same template (title; loaded and delivered; sent and received, left
+    out when both are 0; on board and free; the returnable line's empties; returned and discrepancy once closed).
+    Every number is the backend's `lines`, as published: the bot adds nothing up.
+    """
+    status = session.get('status') or 'open'
+    ref = (session.get('session_ref') or '')[:8]
+    text = [i18n.get(
+        'staff.trip.screen_header', language, ref=escape_html(ref),
+        status=escape_html(i18n.get(f'staff.delivery.bottle_session_status.{status}', language)),
+    )]
+    for line in session.get('lines') or []:
+        figures = [i18n.get(
+            'staff.trip.line_loaded_delivered', language,
+            loaded=_trip_figure(line.get('loaded')), delivered=_trip_figure(line.get('delivered')),
+        )]
+        if line.get('transferred_out') or line.get('transferred_in'):
+            figures.append(_trip_sent_received(language, line))
+        figures.append(i18n.get(
+            'staff.trip.line_on_board_free', language,
+            on_board=_trip_figure(line.get('on_board')), free=_trip_figure(line.get('free')),
+        ))
+        if line.get('empties') is not None:
+            figures.append(_trip_empties(language, line['empties']))
+        figures += _trip_returned(language, line)
+        text.append(i18n.get('staff.trip.line_title', language, product=escape_html(line.get('product_name'))))
+        text += [_TRIP_FIGURES_INDENT + figure for figure in figures]
+    return "\n".join(text)
+
+
+def format_trip_close_result(language: str, session: dict) -> List[str]:
+    """The answer to a close (spec 2026-11-25 §16.7): the trip's reference, then each line's return and
+    discrepancy as the backend published them on the closed trip, the returnable line's full and empty together."""
+    result = [i18n.get(
+        'staff.trip.closed_header', language, ref=escape_html((session.get('session_ref') or '')[:8]),
+    )]
+    for line in session.get('lines') or []:
+        if line.get('returned') is None:
+            continue
+        result.append(i18n.get(
+            'staff.trip.closed_line_returnable' if line.get('returnable') else 'staff.trip.closed_line',
+            language, product=escape_html(line.get('product_name')),
+            returned=_trip_figure(line.get('returned')), d=_trip_figure(line.get('discrepancy')),
+            mark=_trip_mark(line.get('discrepancy')),
+        ))
+    return result
 
 
 def format_transfer_lines(language: str, lines, *, field: str, html: bool = True) -> str:
-    """A transfer's lines on one line, the number of each being its `field` as the backend published it
-    (`declared` or `confirmed` on a transfer, `transferable` on the send screen's lines): the full bottles, the
-    empties, then one fragment per one-way unit line, joined with " · ". `html=False` for a button label."""
+    """A transfer's lines on one line, joined with " · ", the number of each being its `field` as the backend
+    published it (`declared` or `confirmed` on a transfer, `transferable` on the send screen's lines). `html=False`
+    for a button label.
+
+    A water line reads "{product} {n}". The returnable line carries its empties nested (`empties`, spec 2026-11-25
+    §16.2 R2): its full bottles read "{product} (to'la) {n}" and its empties right after it "{product} (bo'sh idish)
+    {n}", by the same template, and the `kind: "empty"` entry beside them (the old bot's alias) is not read. Lines with
+    no nested `empties` (a push queued before the deploy) read as before: the `kind: "empty"` entry by its own word,
+    and a `full` line with no `product_name` (queued before the backend named it) by the old full-bottles fragment.
+    A line the backend says was not asked (`asked` False) is left out; a line from before `asked` was published is
+    left out only when both its `declared` and its `field` are 0, so a count of 0 on a declared line still shows what
+    was short (spec 2026-11-25 §7.1, pre-flight ruling 21). The nested empties follow the same rule.
+    """
     safe = escape_html if html else str
+    lines = lines or []
+    nested = any('empties' in line for line in lines)
+
+    def shown(figures: dict) -> bool:
+        asked = figures.get('asked')
+        return not (asked is False or (asked is None and not figures.get('declared') and not figures.get(field)))
+
+    def fragment(key: str, n, **values) -> str:
+        return i18n.get(key, language, n=safe(n or 0), **values)
+
     fragments = []
-    for line in lines or []:
-        n = safe(line.get(field) or 0)
-        if line.get('kind') == 'full':
-            fragments.append(i18n.get('staff.delivery.transfer_line_full', language, n=n))
-        elif line.get('kind') == 'empty':
-            fragments.append(i18n.get('staff.delivery.transfer_line_empty', language, n=n))
-        else:
-            fragments.append(i18n.get(
-                'staff.delivery.transfer_line_product', language, product=safe(line.get('product_name')), n=n,
-            ))
+    for line in lines:
+        if line.get('kind') == 'empty':
+            if not nested and shown(line):
+                fragments.append(fragment('staff.delivery.transfer_line_empty', line.get(field)))
+            continue
+        name = line.get('product_name')
+        empties = line.get('empties') if isinstance(line.get('empties'), dict) else None
+        if shown(line):
+            if line.get('kind') == 'full' and not name:
+                fragments.append(fragment('staff.delivery.transfer_line_full', line.get(field)))
+            else:
+                label = safe(name)
+                if empties is not None:
+                    label = i18n.get('staff.trip.line_full', language, product=label)
+                fragments.append(fragment('staff.delivery.transfer_line_product', line.get(field), product=label))
+        if empties is not None and shown(empties):
+            if name:
+                fragments.append(fragment(
+                    'staff.delivery.transfer_line_product', empties.get(field),
+                    product=i18n.get('staff.trip.empties_label', language, product=safe(name)),
+                ))
+            else:
+                fragments.append(fragment('staff.delivery.transfer_line_empty', empties.get(field)))
     return " · ".join(fragments)
 
 
@@ -306,6 +452,40 @@ def format_delivery_window_line(order: Dict[str, Any], language: str) -> str:
         window_time = window.get('start')
 
     return f"🕐 {i18n.get(f'staff.delivery.window.{window_kind}', language, time=window_time)}"
+
+
+# The accept refusals the backend publishes per driver (`DeliveryAssignmentService.accept_block`: `accept_block_code` on
+# a pool row, `accept_block_codes` on the new-order push) that take Accept away, each with the line saying why (button
+# audit B-14, B-16). Any other code, or none, keeps Accept: the accept endpoint still answers it. BOTTLE_SESSION_REQUIRED's
+# line is chosen by `format_accept_block_line` from the remedies drawn under it.
+ACCEPT_BLOCK_LINE_KEYS = {
+    'BOTTLE_SESSION_REQUIRED': 'staff.delivery.push_needs_trip',
+    'STAFF_DRIVER_COD_BLOCKED': 'staff.error.api.driver_cod_blocked',
+}
+
+
+def format_accept_block_line(
+    accept_block_code: Optional[str], language: str, *, joinable: bool = True, pool: bool = False,
+) -> Optional[str]:
+    """Why this driver gets no Accept (`ACCEPT_BLOCK_LINE_KEYS`), or None when Accept stays.
+
+    The trip line names only the remedies drawn under it: "open or join" while 🤝 Join is drawn (`joinable`, B-18),
+    else "open"; and `pool` (the 📦 New orders header, above every card) speaks of the pool's orders, not "this
+    order"."""
+    if accept_block_code == 'BOTTLE_SESSION_REQUIRED':
+        if pool:
+            text = (
+                i18n.get('staff.delivery.pool_needs_trip', language) if joinable
+                else i18n.get('staff.delivery.pool_needs_trip_open', language)
+            )
+        else:
+            text = (
+                i18n.get('staff.delivery.push_needs_trip', language) if joinable
+                else i18n.get('staff.delivery.push_needs_trip_open', language)
+            )
+        return f"⚠️ {text}"
+    key = ACCEPT_BLOCK_LINE_KEYS.get(accept_block_code) if accept_block_code else None
+    return f"⚠️ {i18n.get(key, language)}" if key else None
 
 
 def format_order_card(order: Dict[str, Any], language: str) -> str:

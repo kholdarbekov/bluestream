@@ -43,7 +43,7 @@ describe('BottleTracking pagination resets on filter change', () => {
   it('resets session pagination to page 1 when the status filter changes', async () => {
     render(<BottleTracking />, { wrapper: createWrapper() });
 
-    fireEvent.click(screen.getByText('Driver Sessions'));
+    fireEvent.click(screen.getByText('Driver trips'));
 
     await waitFor(() => {
       expect(adminService.getBottleSessions).toHaveBeenCalledWith(
@@ -75,7 +75,7 @@ describe('BottleTracking pagination resets on filter change', () => {
   it('resets session pagination to page 1 when "Discrepancies only" is toggled', async () => {
     render(<BottleTracking />, { wrapper: createWrapper() });
 
-    fireEvent.click(screen.getByText('Driver Sessions'));
+    fireEvent.click(screen.getByText('Driver trips'));
     await waitFor(() => {
       expect(adminService.getBottleSessions).toHaveBeenCalledWith(
         expect.objectContaining({ page: 1 })
@@ -101,7 +101,7 @@ describe('BottleTracking pagination resets on filter change', () => {
   it('resets transfer pagination to page 1 when the status filter changes', async () => {
     render(<BottleTracking />, { wrapper: createWrapper() });
 
-    fireEvent.click(screen.getByText('Bottle Transfers'));
+    fireEvent.click(screen.getByText('Transfers'));
     await waitFor(() => {
       expect(adminService.getBottleTransfers).toHaveBeenCalledWith(
         expect.objectContaining({ page: 1 })

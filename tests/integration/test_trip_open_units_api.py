@@ -19,10 +19,11 @@ from business_app.utils.exceptions import ValidationError
 from shared.enums import DriverBottleSessionStatus, DriverBottleTransferStatus
 from shared.staff_constants import MAX_BOTTLES_PER_SESSION
 from staff_bot.handlers.base import BaseHandler
-from tests.integration.test_bottle_transfer_split_api import _bot_body, seeded_copy  # noqa: F401 -- seeded_copy is a fixture
+from tests.integration.test_bottle_transfer_split_api import seeded_copy  # noqa: F401 -- seeded_copy is a fixture
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
     big,
+    bot_body,
     co_driver,
     driver,
     member,
@@ -88,7 +89,7 @@ def test_zero_nineteen_and_twelve_ten_litre_opens(client, db, driver, small, enq
 
 def test_the_staff_bots_own_open_body_is_what_the_endpoint_takes(client, db, driver, small, monkeypatch, enqueued):  # noqa: F811
     """The body comes from the bot's client itself, so a key renamed on either side fails here."""
-    endpoint, body = _bot_body(
+    endpoint, body = bot_body(
         monkeypatch, "open_bottle_session", 40, units=[{"product_id": small.id, "quantity": 12}]
     )
 
@@ -304,14 +305,16 @@ def test_the_bot_words_each_open_refusal(
 
     assert shown == [
         "You are on Olim's trip. Leave it first to open your own.",
-        "You're already in another driver's session. Leave it before joining a new one.",
+        "You're already on another driver's trip. Leave it before joining a new one.",
         "Type how many you loaded: at least one number must be above 0.",
-        "This product is not counted on the bottle trip. Open the load screen again.",
+        "This product is not counted on the trip. Open the load screen again.",
     ]
 
 
-def test_a_transfer_opened_trip_gets_zero_lines(client, db, sender, receiver, small, enqueued):  # noqa: F811
-    """Bobur has nothing open and confirms Aziz's 3 full bottles: the trip the hand-off opens has a 10 L line too."""
+def test_a_transfer_opened_trip_carries_only_what_arrived(client, db, sender, receiver, small, enqueued):  # noqa: F811
+    """Bobur has nothing open and confirms Aziz's 3 full bottles: like every open, the trip the hand-off opens gets a
+    10 L row at 0 (the old `units` key lists it), but it publishes no 10 L line, because none came onto it (dev drive
+    O2; `DriverBottleSessionUnit.carried`)."""
     trip(db, sender, bottles=10)
     sent = client.post(
         TRANSFERS,
@@ -333,6 +336,7 @@ def test_a_transfer_opened_trip_gets_zero_lines(client, db, sender, receiver, sm
         3,
         [_line(small.id, loaded=0)],
     )
+    assert [line["product_id"] for line in current["lines"]] == [None]
 
 
 def test_the_deprecated_load_and_return_shims_are_gone(client, driver):
@@ -356,13 +360,17 @@ def test_the_load_screen_lists_counted_products_and_nothing_else_for_a_free_driv
     data = client.get(LOAD_SCREEN, headers=staff_headers(driver)).get_json()["data"]
 
     assert data == {
+        "lines": [
+            {"product_id": big.id, "product_name": "19 Litr suv", "returnable": True},
+            {"product_id": small.id, "product_name": "10 Litr suv", "returnable": False},
+        ],
         "products": [{"product_id": small.id, "product_name": "10 Litr suv"}],
         "refusal": None,
         "open_session": None,
     }
 
 
-def test_the_load_screen_refuses_a_co_driver_with_the_owners_lines(client, db, owner, co_driver, small):
+def test_the_load_screen_refuses_a_co_driver_with_the_owners_lines(client, db, owner, co_driver, big, small):
     s = trip(db, owner, bottles=40, units={small.id: 12})
     member(db, s, co_driver)
 
@@ -387,6 +395,46 @@ def test_the_load_screen_refuses_a_co_driver_with_the_owners_lines(client, db, o
                 "returned": None,
                 "discrepancy": None,
             }
+        ],
+        "lines": [
+            {
+                "product_id": big.id,
+                "product_name": "19 Litr suv",
+                "returnable": True,
+                "loaded": 40,
+                "delivered": 0,
+                "transferred_in": 0,
+                "transferred_out": 0,
+                "on_board": 40,
+                "transferable": 40,
+                "free": 40,
+                "asked_at_close": True,
+                "empties": {
+                    "collected": 0,
+                    "transferred_in": 0,
+                    "transferred_out": 0,
+                    "on_board": 0,
+                    "transferable": 0,
+                },
+                "returned": None,
+                "discrepancy": None,
+            },
+            {
+                "product_id": small.id,
+                "product_name": "10 Litr suv",
+                "returnable": False,
+                "loaded": 12,
+                "delivered": 0,
+                "transferred_in": 0,
+                "transferred_out": 0,
+                "on_board": 12,
+                "transferable": 12,
+                "free": 12,
+                "asked_at_close": True,
+                "empties": None,
+                "returned": None,
+                "discrepancy": None,
+            },
         ],
     }
     assert data["open_session"] is None

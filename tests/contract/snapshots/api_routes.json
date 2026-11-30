@@ -4243,6 +4243,13 @@
     "rule": "/api/v1/staff/delivery/stats"
   },
   {
+    "endpoint": "staff.get_driver_hub",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/staff/driver/hub"
+  },
+  {
     "endpoint": "staff.list_driver_expenses",
     "methods": [
       "GET"

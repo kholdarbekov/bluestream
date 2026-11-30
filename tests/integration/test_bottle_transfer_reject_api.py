@@ -4,9 +4,9 @@ Only the named receiver, only while the transfer is PENDING: another driver (the
 BOTTLE_TRANSFER_NOT_RECEIVER, a confirmed, disputed, resolved or rejected transfer BOTTLE_TRANSFER_NOT_PENDING. The
 units go back to the trip they left: every line's `transferred_out` on the sender's trip drops by what it declared
 (full, empties, each 10 L line), even on a closed or force-closed trip, whose two discrepancies are then recomputed.
-The receiver is credited nothing and nothing opens for him. The sender gets a push, Slack gets a post every time, and
-full bottles back on an OPEN trip re-offer the pool (empties or 10 L alone do not). The office never resolves a
-rejected transfer.
+The receiver is credited nothing and nothing opens for them. The sender gets a push, Slack gets a post every time, and
+full water of any trip product back on an OPEN trip re-offers the pool (empties alone do not). The office never
+resolves a rejected transfer.
 
 Driven through the routes the staff bot and the admin pages call, with the bodies they send. Only the outbound calls
 are recorded: the Celery publish (`enqueued`) and the Slack post (`slack`).
@@ -22,11 +22,13 @@ from business_app.services.bottle_tracking_service import BottleTrackingService
 from shared.enums import DriverBottleSessionStatus, DriverBottleTransferStatus
 from tests.integration.reorder_reminder_builders import captured_logs
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
-from tests.integration.test_transfer_auto_close_and_alerts import TASHKENT, _posted_alert
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
+    TASHKENT,
     driver,
+    posted_alert,
     pushes,
     receiver,
+    reject_alert,
     reoffers,
     sender,
     slack,
@@ -77,47 +79,42 @@ def _status_of(db, transfer_id):
 
 
 def _lines(small, *, full, empty, units):  # noqa: F811
-    """The transfer's `lines` as published before anyone counted them: full, empty, then the 10 L line."""
+    """The transfer's `lines` as published before anyone counted them: full, empty, then the 10 L line. Every caller
+    sends some of each, so all three are asked."""
     return [
         {
             "kind": "full",
             "product_id": None,
-            "product_name": None,
+            "product_name": "Water in returnable bottles",
+            "returnable": True,
             "declared": full,
             "confirmed": None,
             "resolved": None,
+            "asked": True,
+            "empties": {"declared": empty, "confirmed": None, "resolved": None, "asked": True},
         },
         {
             "kind": "empty",
             "product_id": None,
             "product_name": None,
+            "returnable": True,
             "declared": empty,
             "confirmed": None,
             "resolved": None,
+            "asked": True,
         },
         {
             "kind": "product",
             "product_id": small.id,
             "product_name": "10 Litr suv",
+            "returnable": False,
             "declared": units,
             "confirmed": None,
             "resolved": None,
+            "asked": True,
+            "empties": None,
         },
     ]
-
-
-def _reject_alert(ref, *, sender, receiver, lines, trip_line, stamp):  # noqa: F811
-    """The Slack alert, line for line, written like `_dispute_alert`. `stamp` is the Time line's local time; the rest
-    is fixed by the transfer and the sender's trip."""
-    return (
-        f"❌ *Bottle transfer rejected* — {ref}\n"
-        f"Sender: {sender} declared {lines}\n"
-        f"Receiver: {receiver} rejected it, so every line is back on the sender's trip\n"
-        f"Sender's trip: {trip_line}\n"
-        f"Time: {stamp} | Env: testing\n"
-        "Action: review it on the admin Bottle Tracking page, Bottle Transfers tab: "
-        "https://admin.aqua-element.uz/delivery/bottles"
-    )
 
 
 def test_the_named_receiver_rejects_and_every_line_goes_back(
@@ -165,12 +162,12 @@ def test_the_named_receiver_rejects_and_every_line_goes_back(
             },
         )
     ]
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _reject_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == reject_alert(
         transfer.transfer_ref,
         sender="Aziz",
         receiver="Bobur",
-        lines="10 full + 4 empty + 6 × 10 Litr suv",
+        lines="10 × Water in returnable bottles + 4 empty + 6 × 10 Litr suv",
         trip_line="still open",
         stamp=stamp,
     )
@@ -292,34 +289,65 @@ def test_a_reject_onto_a_closed_trip_recomputes_both_discrepancies(
             },
         )
     ]
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _reject_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == reject_alert(
         transfer.transfer_ref,
         sender="Aziz",
         receiver="Bobur",
-        lines="10 full + 4 empty + 6 × 10 Litr suv",
-        trip_line="closed before the reject; discrepancies recomputed: bottles 0, 10 Litr suv 0",
+        lines="10 × Water in returnable bottles + 4 empty + 6 × 10 Litr suv",
+        trip_line="closed before the reject; discrepancies recomputed: Water in returnable bottles 0, 10 Litr suv 0",
         stamp=stamp,
     )
     assert reoffers(enqueued) == 0
 
 
-def test_a_reject_of_empties_and_ten_litre_only_reoffers_nothing(
-    client, db, enqueued, slack, sender, receiver, small  # noqa: F811
-):
-    """Aziz hands Bobur 4 empties and 6 x 10 L, no full bottle; Bobur rejects. Everything goes back to Aziz's open trip,
-    and both are told, but no full bottle came back, so the pool is not re-offered (spec §6.7: full bottles only)."""
-    s = trip(db, sender, units={small.id: 6}, collected=4)
-    transfer_id = _sent(client, sender, receiver, empty=4, units={small.id: 6})
+def test_a_reject_of_empties_only_reoffers_nothing(client, db, enqueued, slack, sender, receiver):  # noqa: F811
+    """Aziz hands Bobur 4 empties, no water; Bobur rejects. They go back to Aziz's open trip, and both are told, but
+    no full water came back, so the pool is not re-offered (a 10 L reject does: `test_trip_lines_reoffer_api.py`)."""
+    s = trip(db, sender, collected=4)
+    transfer_id = _sent(client, sender, receiver, empty=4)
     enqueued.clear()
 
     r = _reject(client, receiver, transfer_id)
 
     assert r.status_code == 200, r.get_data(as_text=True)
     assert (r.get_json()["data"]["status"], r.get_json()["data"]["sender_trip_was_closed"]) == ("rejected", False)
-    assert _moved_out(db, s.id) == (0, 0, [0])
-    assert [(event, payload["lines"]) for _chat, event, payload in pushes(enqueued)] == [
-        ("transfer_rejected", _lines(small, full=0, empty=4, units=6))
+    assert _moved_out(db, s.id) == (0, 0, [])
+    transfer = db.session.get(DriverBottleTransfer, transfer_id)
+    assert pushes(enqueued) == [
+        (
+            900000004,
+            "transfer_rejected",
+            {
+                "id": transfer_id,
+                "transfer_ref": transfer.transfer_ref,
+                "receiver_name": "Bobur",
+                "lines": [
+                    {
+                        "kind": "full",
+                        "product_id": None,
+                        "product_name": "Water in returnable bottles",
+                        "returnable": True,
+                        "declared": 0,
+                        "confirmed": None,
+                        "resolved": None,
+                        "asked": False,
+                        "empties": {"declared": 4, "confirmed": None, "resolved": None, "asked": True},
+                    },
+                    {
+                        "kind": "empty",
+                        "product_id": None,
+                        "product_name": None,
+                        "returnable": True,
+                        "declared": 4,
+                        "confirmed": None,
+                        "resolved": None,
+                        "asked": True,
+                    },
+                ],
+                "sender_trip_was_closed": False,
+            },
+        )
     ]
     assert len(slack) == 1
     assert reoffers(enqueued) == 0
@@ -389,12 +417,12 @@ def test_a_reject_whose_read_after_the_commit_fails_still_posts_slack_and_tells_
             },
         )
     ]
-    text, stamp = _posted_alert(slack, before, after)
-    assert text == _reject_alert(
+    text, stamp = posted_alert(slack, before, after)
+    assert text == reject_alert(
         transfer.transfer_ref,
         sender="Aziz",
         receiver="Bobur",
-        lines="10 full + 4 empty + 6 × 10 Litr suv",
+        lines="10 × Water in returnable bottles + 4 empty + 6 × 10 Litr suv",
         trip_line="still open",
         stamp=stamp,
     )

@@ -196,9 +196,10 @@ _LEDGER: Dict[Tuple[str, str, str], str] = {
         "amount - total_outstanding",
     ): (
         "ONE-DECISION (object). The overpayment surplus, priced off "
-        "`_scoped_ceiling(statement, flow['delivery_address_id'])` -- the same "
-        "ceiling the collection is posted against (sweep #3, plan E4). Both "
-        "operands are the driver's typed amount and that one ceiling."
+        "`_collect_offer(statement)` -- the fresh statement's published "
+        "`collectible_now`, whose `collect_scope_address_id` is the scope the "
+        "collection is posted against (sweep #3, plan E4). Both operands are the "
+        "driver's typed amount and that one published ceiling."
     ),
     # Sweep #6 (`CreateOrderHandler._format_cart_summary`: `price * qty` and
     # `subtotal += item_total`) is GONE, not excused. The client-scoped quote the

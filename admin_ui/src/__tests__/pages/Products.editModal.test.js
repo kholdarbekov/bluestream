@@ -87,6 +87,9 @@ const productRow = (overrides = {}) => ({
   in_agent_stock_list: false,
   tracks_returnable_bottles: true,
   returnable_bottles_per_unit: 1,
+  // The backend's published answer: a returnable bottle is always on the trip, locked.
+  on_driver_trip: true,
+  on_driver_trip_locked: 'returnable',
   created_at: '2026-03-11T10:00:00+00:00',
   image_url: null,
   images: [],
@@ -259,10 +262,16 @@ describe('Products edit modal', () => {
   });
 
   describe('count on the driver bottle trip', () => {
-    const SETTING = "Count on the driver's bottle trip";
+    const SETTING = "Counted on the driver's trip";
 
     // The PUT body the edit modal sends for productRow(NON_RETURNABLE): every field the form holds, from the row.
-    const NON_RETURNABLE = { tracks_returnable_bottles: false, returnable_bottles_per_unit: 0 };
+    const NON_RETURNABLE = {
+      tracks_returnable_bottles: false,
+      returnable_bottles_per_unit: 0,
+      on_driver_trip: false,
+      on_driver_trip_locked: null,
+    };
+    const COUNTED = { ...NON_RETURNABLE, counted_on_bottle_trip: true, on_driver_trip: true };
     const editBody = (overrides) => ({
       name: 'Aqua Element 18.9L',
       sku: 'AQUA-19',
@@ -313,7 +322,7 @@ describe('Products edit modal', () => {
 
     it('sends the setting unticked when the admin unticks a counted product', async () => {
       const user = userEvent.setup();
-      mockProducts({ ...NON_RETURNABLE, counted_on_bottle_trip: true });
+      mockProducts(COUNTED);
 
       const dialog = await openEditModal(user);
       expect(within(dialog).getByLabelText(SETTING)).toBeChecked();
@@ -324,15 +333,15 @@ describe('Products edit modal', () => {
       expect(adminService.updateProduct).toHaveBeenCalledWith(44, editBody({ counted_on_bottle_trip: false }));
     });
 
-    // The page holds no copy of the returnability rule (M2): the setting is on screen for every product, and the
-    // backend's TRIP_UNIT_ON_RETURNABLE answers a tick on a returnable bottle (see 'explains a refused returnable change').
-    it('shows the setting on a returnable product too', async () => {
+    // The page holds no copy of the returnability rule: it draws the backend's on_driver_trip(_locked).
+    it('shows a returnable product on the trip, locked', async () => {
       const user = userEvent.setup();
 
       const dialog = await openEditModal(user);
 
       expect(settingShown(dialog)).toBe(true);
-      expect(within(dialog).getByLabelText(SETTING)).not.toBeChecked();
+      expect(within(dialog).getByLabelText(SETTING)).toBeChecked();
+      expect(within(dialog).getByLabelText(SETTING)).toBeDisabled();
     });
 
     it('keeps the setting shown while the admin switches Tracks Returnable Bottles on and off', async () => {
@@ -356,7 +365,7 @@ describe('Products edit modal', () => {
     // the untick, or the backend keeps the stored tick and refuses TRIP_UNIT_ON_RETURNABLE.
     it('sends the untick of a counted product the admin makes returnable', async () => {
       const user = userEvent.setup();
-      mockProducts({ ...NON_RETURNABLE, counted_on_bottle_trip: true });
+      mockProducts(COUNTED);
 
       const dialog = await openEditModal(user);
       await user.click(within(dialog).getByLabelText('Tracks Returnable Bottles'));
@@ -376,7 +385,7 @@ describe('Products edit modal', () => {
 
     it('lists the open trips when the save is refused', async () => {
       const user = userEvent.setup();
-      mockProducts({ tracks_returnable_bottles: false, returnable_bottles_per_unit: 0 });
+      mockProducts(NON_RETURNABLE);
       adminService.updateProduct.mockRejectedValue({
         response: {
           status: 409,
@@ -398,8 +407,8 @@ describe('Products edit modal', () => {
 
     it('explains a refused returnable change', async () => {
       const user = userEvent.setup();
-      // An 18.9 L returnable bottle the admin ticks: the page sends the tick and the backend refuses it.
-      mockProducts();
+      // A counted product the admin makes returnable: the page sends both and the backend refuses.
+      mockProducts(COUNTED);
       adminService.updateProduct.mockRejectedValue({
         response: {
           status: 400,
@@ -412,8 +421,8 @@ describe('Products edit modal', () => {
       });
 
       const dialog = await openEditModal(user);
+      await user.click(within(dialog).getByLabelText('Tracks Returnable Bottles'));
       expect(settingShown(dialog)).toBe(true);
-      await user.click(within(dialog).getByLabelText(SETTING));
       await user.click(within(dialog).getByRole('button', { name: 'Update Product' }));
 
       await waitFor(() => expect(adminService.updateProduct).toHaveBeenCalledTimes(1));
@@ -423,7 +432,7 @@ describe('Products edit modal', () => {
         counted_on_bottle_trip: true,
       }));
       expect(
-        await screen.findByText('A product counted on the bottle trip cannot be returnable. Untick the setting first.'),
+        await screen.findByText('Untick the trip setting before making a product returnable.'),
       ).toBeInTheDocument();
     });
 

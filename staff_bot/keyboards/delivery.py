@@ -8,7 +8,14 @@ from typing import List, Dict, NamedTuple, Optional, Tuple
 from staff_bot.i18n import i18n
 from shared.staff_constants import DELIVERY_STATUS_TRANSITIONS, DRIVER_EXPENSE_CATEGORIES, FAILED_DELIVERY_REASONS
 from staff_bot.keyboards.common import CommonKeyboards
-from staff_bot.utils.formatters import format_currency, format_quantity, format_transfer_lines
+from staff_bot.utils import trip_picker as trip_picker_rules
+from staff_bot.utils.formatters import (
+    ACCEPT_BLOCK_LINE_KEYS,
+    escape_html,
+    format_currency,
+    format_quantity,
+    format_transfer_lines,
+)
 
 
 class HandoffTap(NamedTuple):
@@ -24,32 +31,80 @@ class DeliveryKeyboards:
     """Keyboards for delivery person flows"""
 
     @staticmethod
-    def order_pool_item(language: str, delivery_id: int) -> InlineKeyboardMarkup:
-        """View/Accept buttons for an order in the pool"""
+    def _accept_button(language: str, delivery_id: int) -> InlineKeyboardButton:
+        """✅ Accept: the claim itself, one tap, wherever it is drawn (push, pool card, pool detail; B-19). Cards
+        drawn before B-19 carry `staff_accept_order_<id>`, which still opens the confirm (`accept_confirm`)."""
+        return InlineKeyboardButton(
+            f"✅ {i18n.get('staff.delivery.accept', language)}",
+            callback_data=f"staff_confirm_accept_{delivery_id}",
+        )
+
+    @staticmethod
+    def order_pool_item(
+        language: str, delivery_id: int, accept_block_code: Optional[str] = None
+    ) -> InlineKeyboardMarkup:
+        """View, and Accept unless the backend's `accept_block_code` for this driver takes it away (B-16)."""
+        row = [InlineKeyboardButton(
+            f"👀 {i18n.get('staff.delivery.view_details', language)}",
+            callback_data=f"staff_view_order_{delivery_id}"
+        )]
+        if accept_block_code not in ACCEPT_BLOCK_LINE_KEYS:
+            row.append(DeliveryKeyboards._accept_button(language, delivery_id))
+        return InlineKeyboardMarkup([row])
+
+    @staticmethod
+    def new_order_push(
+        language: str, delivery_id: int, accept_block_code: Optional[str] = None, *, joinable: bool = True
+    ) -> Optional[InlineKeyboardMarkup]:
+        """The new-order push's buttons for one recipient (B-14), from their `accept_block_codes` entry: Accept / Cancel
+        when nothing blocks; with no trip the remedy (`session_required_remedy`) and 📦 New orders, the way back to
+        Accept once the trip is open (the pool reads the block again); none when they are COD-blocked."""
+        if accept_block_code == 'BOTTLE_SESSION_REQUIRED':
+            rows = [list(row) for row in DeliveryKeyboards.session_required_remedy(
+                language, joinable=joinable
+            ).inline_keyboard]
+            rows.append([InlineKeyboardButton(
+                f"📦 {i18n.get('staff.menu.new_orders', language)}", callback_data="staff_new_orders_unified",
+            )])
+            return InlineKeyboardMarkup(rows)
+        if accept_block_code in ACCEPT_BLOCK_LINE_KEYS:
+            return None
         return InlineKeyboardMarkup([[
+            DeliveryKeyboards._accept_button(language, delivery_id),
             InlineKeyboardButton(
-                f"👀 {i18n.get('staff.delivery.view_details', language)}",
-                callback_data=f"staff_view_order_{delivery_id}"
+                f"❌ {i18n.get('staff.cancel', language)}",
+                callback_data=f"staff_decline_suggestion_{delivery_id}",
             ),
-            InlineKeyboardButton(
-                f"✅ {i18n.get('staff.delivery.accept', language)}",
-                callback_data=f"staff_accept_order_{delivery_id}"
-            )
         ]])
 
     # Start a bottle trip, or join a colleague's: (label key, callback_data). The fix for a
     # BOTTLE_SESSION_REQUIRED refusal, wherever the driver meets it.
+    SESSION_REQUIRED_JOIN_CALLBACK = 'bottles_join_session'
     SESSION_REQUIRED_REMEDY_BUTTONS: Tuple[Tuple[str, str], ...] = (
         ('staff.bottles.start_session', 'bottles_start_session'),
-        ('staff.bottles.join_session', 'bottles_join_session'),
+        ('staff.bottles.join_session', SESSION_REQUIRED_JOIN_CALLBACK),
     )
 
     @staticmethod
-    def session_required_remedy(language: str, back_callback: Optional[str] = None) -> InlineKeyboardMarkup:
-        """Start a trip / Join a colleague's, one per row, then Back to ``back_callback`` when given."""
+    def refusal_joinable(details) -> bool:
+        """A `BOTTLE_SESSION_REQUIRED` refusal's `details.joinable`, or a `/delivery/active` body's `joinable` (B-18);
+        one without it keeps Join."""
+        return details.get('joinable', True) if isinstance(details, dict) else True
+
+    @staticmethod
+    def session_required_remedy(
+        language: str, back_callback: Optional[str] = None, *, joinable: bool = True
+    ) -> InlineKeyboardMarkup:
+        """Start a trip / Join a colleague's, one per row, then Back to ``back_callback`` when given.
+
+        Join is drawn only when ``joinable``: the backend's word that a trip is open for this driver to join
+        (`details.joinable` on the refusal, the pool's or the push's `joinable`; B-18). Callers pass True when the
+        field is missing, so a backend that does not publish it keeps today's Join.
+        """
         rows = [
             [InlineKeyboardButton(i18n.get(label_key, language), callback_data=callback_data)]
             for label_key, callback_data in DeliveryKeyboards.SESSION_REQUIRED_REMEDY_BUTTONS
+            if joinable or callback_data != DeliveryKeyboards.SESSION_REQUIRED_JOIN_CALLBACK
         ]
         if back_callback:
             rows.append([InlineKeyboardButton(i18n.get('staff.back', language), callback_data=back_callback)])
@@ -79,19 +134,27 @@ class DeliveryKeyboards:
         can_mark_preparing: bool = False,
         back_callback: str = "staff_new_orders",
         can_accept: bool = True,
+        accept_block_code: Optional[str] = None,
+        joinable: bool = True,
     ) -> InlineKeyboardMarkup:
         """Actions for pool order details.
 
         ``can_accept`` is the backend's ``is_claimable`` for this delivery: a
         detail view opened after the order was taken or moved to another day
-        offers no Accept, because the claim could only be refused.
+        offers no Accept, because the claim could only be refused. A claimable
+        order whose ``accept_block_code`` takes Accept away (B-16) offers the
+        remedy instead when the driver needs a trip, and nothing when they are
+        COD-blocked. ``can_mark_preparing`` is the backend's flag (B-17).
         """
         keyboard = []
-        if can_accept:
-            keyboard.append([InlineKeyboardButton(
-                f"✅ {i18n.get('staff.delivery.accept', language)}",
-                callback_data=f"staff_accept_order_{delivery_id}"
-            )])
+        if can_accept and accept_block_code == 'BOTTLE_SESSION_REQUIRED':
+            keyboard.extend(
+                list(row) for row in DeliveryKeyboards.session_required_remedy(
+                    language, joinable=joinable
+                ).inline_keyboard
+            )
+        elif can_accept and accept_block_code not in ACCEPT_BLOCK_LINE_KEYS:
+            keyboard.append([DeliveryKeyboards._accept_button(language, delivery_id)])
 
         if can_mark_preparing and order_id:
             keyboard.append([InlineKeyboardButton(
@@ -108,7 +171,13 @@ class DeliveryKeyboards:
 
     @staticmethod
     def active_delivery_actions(
-        language: str, delivery_id: int, current_status: str, address_id: Optional[int] = None
+        language: str,
+        delivery_id: int,
+        current_status: str,
+        address_id: Optional[int] = None,
+        *,
+        forward_remedy: Optional[InlineKeyboardMarkup] = None,
+        navigable: bool = True,
     ) -> InlineKeyboardMarkup:
         """Action buttons for an active delivery based on current status.
 
@@ -116,13 +185,23 @@ class DeliveryKeyboards:
         status button carries it after a colon, so the step the driver taps answers
         for the address they were looking at (R10, read back by
         :meth:`parse_status_callback`). None draws no suffix.
+
+        ``forward_remedy`` is drawn instead of the forward steps when the backend says the trip guard would refuse
+        them (the row's `progress_block_code`, B-21); ❌ Failed stays, the trip guard does not apply to it.
+        ``navigable`` is False when the stop has no destination coordinates: 📍 Navigate would only say "no address"
+        (B-22).
         """
         keyboard = []
         drawn = f":{address_id}" if address_id is not None else ""
 
+        if forward_remedy is not None:
+            keyboard.extend(list(row) for row in forward_remedy.inline_keyboard)
+
         # Status transition buttons
         allowed_next = DELIVERY_STATUS_TRANSITIONS.get(current_status, [])
         for next_status in allowed_next:
+            if forward_remedy is not None and next_status != 'failed':
+                continue
             if next_status == 'failed':
                 emoji = "❌"
             else:
@@ -139,10 +218,11 @@ class DeliveryKeyboards:
             )])
 
         # Navigate button (opens Yandex Maps route)
-        keyboard.append([InlineKeyboardButton(
-            f"📍 {i18n.get('staff.delivery.navigate', language)}",
-            callback_data=f"staff_navigate_{delivery_id}"
-        )])
+        if navigable:
+            keyboard.append([InlineKeyboardButton(
+                f"📍 {i18n.get('staff.delivery.navigate', language)}",
+                callback_data=f"staff_navigate_{delivery_id}"
+            )])
 
         # Back button
         keyboard.append([InlineKeyboardButton(
@@ -417,15 +497,21 @@ class DeliveryKeyboards:
         customer_id: int,
         *,
         can_collect: bool = True,
+        collect_full: bool = True,
         back_callback: str = "staff_back_to_main",
     ) -> InlineKeyboardMarkup:
-        """Actions available from a customer's COD debt statement."""
+        """Actions available from a customer's COD debt statement.
+
+        ``collect_full`` is the backend's ``collectible_now > 0`` (B-28): a PENDING-only debt is listed but
+        collects nothing, so 💸 Collect full is not drawn for it. ✏️ Custom keeps ``can_collect``.
+        """
         keyboard = []
-        if can_collect:
+        if can_collect and collect_full:
             keyboard.append([InlineKeyboardButton(
                 f"💸 {i18n.get('staff.delivery.collect_full_cod', language)}",
                 callback_data=f"staff_cod_collect_full_{customer_id}"
             )])
+        if can_collect:
             keyboard.append([InlineKeyboardButton(
                 f"✏️ {i18n.get('staff.delivery.collect_custom_cod', language)}",
                 callback_data=f"staff_cod_collect_custom_{customer_id}"
@@ -439,6 +525,26 @@ class DeliveryKeyboards:
     # ------------------------------------------------------------------
     # Bottle return keyboards
     # ------------------------------------------------------------------
+
+    STATS_PERIOD_CHOICES = ('day', 'week', 'month')
+
+    @staticmethod
+    def stats_periods(language: str, current: str) -> InlineKeyboardMarkup:
+        """The period switch under the driver's stats card (B-32), then Back.
+
+        The current window wears a tick and stays tappable, so the row never changes shape under the thumb.
+        """
+        row = []
+        for choice in DeliveryKeyboards.STATS_PERIOD_CHOICES:
+            label = i18n.get(f'staff.stats.period.{choice}', language)
+            row.append(InlineKeyboardButton(
+                f"✅ {label}" if choice == current else label,
+                callback_data=f"staff_stats_period_{choice}",
+            ))
+        return InlineKeyboardMarkup([row, [InlineKeyboardButton(
+            f"⬅️ {i18n.get('staff.back', language)}",
+            callback_data="staff_back_to_main",
+        )]])
 
     @staticmethod
     def bottle_return_options(language: str, delivery_id: int, suggested_bottles: int) -> InlineKeyboardMarkup:
@@ -519,7 +625,7 @@ class DeliveryKeyboards:
             )])
         keyboard.append([InlineKeyboardButton(
             f"⬅️ {i18n.get('staff.back', language)}",
-            callback_data="staff_back_to_main"
+            callback_data="staff_cash_hub"
         )])
         return InlineKeyboardMarkup(keyboard)
 
@@ -540,7 +646,7 @@ class DeliveryKeyboards:
         )])
         keyboard.append([InlineKeyboardButton(
             f"⬅️ {i18n.get('staff.back', language)}",
-            callback_data="staff_back_to_main"
+            callback_data="staff_cash_hub"
         )])
         return InlineKeyboardMarkup(keyboard)
 
@@ -562,6 +668,9 @@ class DeliveryKeyboards:
             name = f"{first} {last}".strip() or c.get('phone') or '—'
             phone = c.get('phone') or ''
             label = f"👤 {name} — 📞 {phone}" if phone else f"👤 {name}"
+            balance = c.get('bottle_place_balance')
+            if balance is not None:
+                label = f"{label} ({format_quantity(balance)})"
             keyboard.append([InlineKeyboardButton(
                 label,
                 callback_data=f"staff_bottle_customer_{c['id']}"
@@ -644,45 +753,134 @@ class DeliveryKeyboards:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def bottle_session_menu(language: str) -> InlineKeyboardMarkup:
-        """Main bottle session action menu."""
-        return InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                f"📦 {i18n.get('staff.menu.log_bottles_loaded', language)}",
-                callback_data="staff_bottle_session_load"
-            )],
-            [InlineKeyboardButton(
-                f"🏢 {i18n.get('staff.menu.return_to_warehouse', language)}",
-                callback_data="staff_bottle_session_return"
-            )],
-            [InlineKeyboardButton(
-                f"🔄 {i18n.get('staff.menu.transfer_bottles_to_driver', language)}",
-                callback_data="staff_bottle_transfer_start"
-            )],
-            [InlineKeyboardButton(
-                f"📥 {i18n.get('staff.menu.incoming_transfers', language)}",
-                callback_data="staff_bottle_transfers_pending"
-            )],
-            [InlineKeyboardButton(
-                f"⬅️ {i18n.get('staff.back', language)}",
-                callback_data="staff_cash_hub"
-            )],
-        ])
+    def trip_menu(language: str, trip: Optional[Dict], *, own_trip_open: bool = False) -> InlineKeyboardMarkup:
+        """My trip's buttons and every trip answer's (spec 2026-11-25 §16.5, B-4…B-12), from the driver hub's `trip`.
+
+        Each row is drawn only when the hub publishes its action: 📦 Load (`load`), 🏢 Return (`close`), 🔄 Hand over
+        (`hand_over`), 👥 Invite (`invite`), 🤝 Join (`join`), 🚪 Leave (`leave`); 📥 Incoming only while transfers
+        wait for the driver (`incoming_pending`), counted. So the owner of an open trip sees Return, Hand over and
+        Invite, a driver without a trip Load (and Join when a trip is open to join), a co-driver Leave. `trip` None
+        (the hub could not be read) draws every row, with the way to the co-driver screens, as before the hub existed
+        (audit §0 rule 4): the handlers behind them still refuse what they must. The one exception is 🤝 Join when
+        `own_trip_open` (the caller's own `/session/current` read shows the driver's open trip): it could only be
+        refused."""
+        def row(text: str, callback_data: str) -> list:
+            return [InlineKeyboardButton(text, callback_data=callback_data)]
+
+        load = row(f"📦 {i18n.get('staff.menu.log_bottles_loaded', language)}", "staff_bottle_session_load")
+        close = row(f"🏢 {i18n.get('staff.menu.return_to_warehouse', language)}", "staff_bottle_session_return")
+        hand_over = row(
+            f"🔄 {i18n.get('staff.menu.transfer_bottles_to_driver', language)}", "staff_bottle_transfer_start",
+        )
+        # The co-driver copies carry their own icons.
+        invite = row(i18n.get('staff.bottles.invite_codriver', language), 'bottles_invite_driver')
+        join = row(i18n.get('staff.bottles.join_session', language), 'bottles_join_session')
+        leave = row(i18n.get('staff.bottles.leave_session', language), 'bottles_leave_session')
+        back = row(f"⬅️ {i18n.get('staff.back', language)}", "staff_cash_hub")
+
+        if trip is None:
+            return InlineKeyboardMarkup([
+                load, close, hand_over,
+                row(f"📥 {i18n.get('staff.menu.incoming_transfers', language)}", "staff_bottle_transfers_pending"),
+                *([] if own_trip_open else [join]),
+                row(f"🤝 {i18n.get('staff.bottles.current_membership_title', language)}", 'bottles_membership_status'),
+                invite, back,
+            ])
+
+        actions = trip.get('actions') or {}
+        rows = [
+            button for flag, button in (
+                ('load', load), ('close', close), ('hand_over', hand_over), ('invite', invite), ('join', join),
+                ('leave', leave),
+            )
+            if actions.get(flag)
+        ]
+        incoming = trip.get('incoming_pending') or 0
+        if incoming > 0:
+            rows.append(row(
+                f"📥 {i18n.get('staff.menu.incoming_transfers_count', language, n=incoming)}",
+                "staff_bottle_transfers_pending",
+            ))
+        return InlineKeyboardMarkup(rows + [back])
+
+    @staticmethod
+    def trip_line_name(language: str, line: Dict) -> str:
+        """A trip picker line's name, as its button and its typing prompt say it: the empties by the product they
+        belong to, "(bo'sh idish)" (spec 2026-11-25 §16.2 R2), the returnable line "(to'la + bo'sh)" where it is
+        counted full and empty together (Close), "(to'la)" where the screen asks for full bottles only (Send and the
+        count), else the product."""
+        if line['empties']:
+            return i18n.get('staff.trip.empties_label', language, product=line['empties_of'])
+        if line['full_and_empty']:
+            return i18n.get('staff.trip.line_full_and_empty', language, product=line['label'])
+        if line['full_suffix']:
+            return i18n.get('staff.trip.line_full', language, product=line['label'])
+        return line['label']
+
+    @classmethod
+    def trip_picker(cls, language: str, picker: Dict) -> InlineKeyboardMarkup:
+        """The trip picker (spec 2026-11-25 §7.1): one button per line with its number ("—" until typed), the cap
+        it may not pass and what was sent where the screen has them; then ✅ once the picker can be submitted
+        (`trip_picker.ready`), then ❌ back to the Cash hub."""
+        kind = picker['kind']
+        rows = []
+        for index, line in enumerate(picker['lines']):
+            value = "—" if line['value'] is None else str(line['value'])
+            text = f"{'♻️' if line['empties'] else '💧'} {cls.trip_line_name(language, line)}: {value}"
+            if line['cap'] is not None:
+                text += f" / {line['cap']}"
+            if line['sent'] is not None:
+                text += f" {i18n.get('staff.trip.sent_suffix', language, n=line['sent'])}"
+            rows.append([InlineKeyboardButton(text, callback_data=f"staff_pick_{kind}_{index}")])
+        if trip_picker_rules.ready(picker):
+            confirm = (
+                i18n.get('staff.trip.picker_send', language) if kind == 'send'
+                else i18n.get('staff.trip.picker_confirm', language)
+            )
+            rows.append([InlineKeyboardButton(f"✅ {confirm}", callback_data=f"staff_pick_{kind}_ok")])
+        rows.append([cls._trip_picker_cancel(language)])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def _trip_picker_cancel(language: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            f"❌ {i18n.get('staff.trip.picker_cancel', language)}", callback_data="staff_cash_hub",
+        )
+
+    @classmethod
+    def trip_picker_prompt(cls, language: str, picker: Dict) -> InlineKeyboardMarkup:
+        """Under a picker line's typing prompt: the way back to the picker, numbers kept, when there is a list worth
+        going back to (`trip_picker.has_list_to_return_to`); otherwise the picker's own Cancel."""
+        if trip_picker_rules.has_list_to_return_to(picker):
+            button = InlineKeyboardButton(
+                f"⬅️ {i18n.get('staff.trip.picker_back', language)}", callback_data=f"staff_pick_{picker['kind']}_back",
+            )
+        else:
+            button = cls._trip_picker_cancel(language)
+        return InlineKeyboardMarkup([[button]])
 
     # The backend publishes `bottle_status`; the picker only draws it.
     TRANSFER_RECIPIENT_ICONS = {"own_session": "🚚", "co_driver": "🤝", "none": "👤"}
 
     @staticmethod
-    def driver_select_for_transfer(language: str, drivers: List[Dict]) -> InlineKeyboardMarkup:
+    def transfer_recipient_id(driver: Dict):
+        """A transfer recipient's id, as its button carries it (`staff_transfer_driver_<id>`)."""
+        return driver.get('id') or driver.get('user_id')
+
+    @staticmethod
+    def transfer_recipient_name(language: str, driver: Dict) -> str:
+        """A transfer recipient's name, as its button and the send picker's title say it."""
+        return driver.get('name') or i18n.get('staff.common.unknown_driver', language)
+
+    @classmethod
+    def driver_select_for_transfer(cls, language: str, drivers: List[Dict]) -> InlineKeyboardMarkup:
         """Select a driver to transfer bottles to. Every recipient is listed."""
         keyboard = []
         for driver in drivers:
-            driver_id = driver.get('id') or driver.get('user_id')
-            name = driver.get('name') or i18n.get('staff.common.unknown_driver', language)
-            icon = DeliveryKeyboards.TRANSFER_RECIPIENT_ICONS.get(driver.get('bottle_status'), "👤")
+            icon = cls.TRANSFER_RECIPIENT_ICONS.get(driver.get('bottle_status'), "👤")
             keyboard.append([InlineKeyboardButton(
-                f"{icon} {name}",
-                callback_data=f"staff_transfer_driver_{driver_id}"
+                f"{icon} {cls.transfer_recipient_name(language, driver)}",
+                callback_data=f"staff_transfer_driver_{cls.transfer_recipient_id(driver)}"
             )])
         keyboard.append([InlineKeyboardButton(
             f"⬅️ {i18n.get('staff.back', language)}",
@@ -692,10 +890,12 @@ class DeliveryKeyboards:
 
     @staticmethod
     def transfer_send_choice(language: str, lines: List[Dict]) -> InlineKeyboardMarkup:
-        """The sender's two ways to send (spec 2026-11-09 T1): everything on the truck, or the numbers.
+        """The sender's two ways to send (spec 2026-11-09 T1): everything the trip can hand over, or the numbers on
+        the send picker.
 
-        `lines` are the send screen's lines (`kind`, `product_name`, and the backend's `transferable`), shown as
-        they are in the Send all label.
+        `lines` are the send screen's lines in `format_transfer_lines`' shape (`kind`, `product_name`, the backend's
+        `transferable` and the returnable line's nested `empties`); the Send all label names each one that is not 0
+        (spec 2026-11-25 §7.1, §16.2).
         """
         label = i18n.get(
             'staff.delivery.transfer_send_all_button', language,
@@ -726,32 +926,70 @@ class DeliveryKeyboards:
             {'kind': 'empty', 'declared': transfer.get('declared_empty_quantity') or 0},
         ]
 
+    # The inbox draws buttons for this many pending transfers, then says how many more wait (B-26).
+    INBOX_BUTTON_ROWS = 5
+
     @staticmethod
-    def pending_transfer_list(language: str, transfers: List[Dict]) -> InlineKeyboardMarkup:
+    def _transfer_sender(language: str, transfer: Dict) -> str:
+        """Who sent a pending transfer, as its inbox row and its buttons name them (plain text: escape for HTML)."""
+        return transfer.get('sender_name') or i18n.get('staff.common.unknown_driver', language)
+
+    @staticmethod
+    def _transfer_ref(transfer: Dict) -> str:
+        """A transfer's short ref: the first 8 characters of the backend's `transfer_ref` ('' before it had one)."""
+        return (transfer.get('transfer_ref') or '')[:8]
+
+    @classmethod
+    def transfer_inbox_row(cls, language: str, transfer: Dict) -> str:
+        """`📥 {sender} sizga yubordi: {lines} [#ref]`: one pending transfer as the inbox lists it and as its
+        received push reads (spec 2026-11-25 §7.1 "Receive"). The ref is the first 8 characters of the backend's
+        `transfer_ref`; every line through `transfer_declared_counts`."""
+        return i18n.get(
+            'staff.delivery.pending_transfer_lines_line', language,
+            sender=escape_html(cls._transfer_sender(language, transfer)),
+            lines=format_transfer_lines(language, cls.transfer_declared_counts(transfer), field='declared'),
+            ref=escape_html(cls._transfer_ref(transfer)),
+        )
+
+    @classmethod
+    def pending_transfer_list(cls, language: str, transfers: List[Dict]) -> InlineKeyboardMarkup:
         """Confirm as declared / enter a different count / reject, for each pending transfer.
 
         Confirm carries only the transfer id: the backend takes the declared numbers off the row, so a button
         drawn before a change can never confirm a count of its own. Older messages carry
         `staff_transfer_confirm_<id>_<qty>`; that pattern stays registered and does the same. Reject asks once
         before it posts anything (`transfer_reject_confirm`).
+
+        Every button names the transfer it answers, so with several waiting the receiver counts or rejects the right
+        one (B-26): Confirm by its lines, the count by sender and ref, Reject by sender. A push from before the
+        backend published `transfer_ref` has no ref to name, so its count names the sender alone. Past
+        `INBOX_BUTTON_ROWS` transfers one "+N" row (it does nothing when tapped) says how many more wait; the
+        inbox text lists them all.
         """
         keyboard = []
-        for t in transfers[:5]:
+        for t in transfers[:cls.INBOX_BUTTON_ROWS]:
             transfer_id = t.get('id')
-            lines = format_transfer_lines(
-                language, DeliveryKeyboards.transfer_declared_counts(t), field='declared', html=False,
+            sender, ref = cls._transfer_sender(language, t), cls._transfer_ref(t)
+            lines = format_transfer_lines(language, cls.transfer_declared_counts(t), field='declared', html=False)
+            custom = (
+                i18n.get('staff.delivery.transfer_row_custom', language, sender=sender, ref=ref) if ref
+                else i18n.get('staff.delivery.transfer_row_custom_no_ref', language, sender=sender)
             )
             keyboard.append([InlineKeyboardButton(
                 f"✅ {i18n.get('staff.delivery.transfer_confirm_lines_button', language, lines=lines)}",
                 callback_data=f"staff_transfer_confirm_{transfer_id}",
             )])
             keyboard.append([InlineKeyboardButton(
-                f"✏️ {i18n.get('staff.delivery.transfer_custom_count_button', language)}",
-                callback_data=f"staff_transfer_custom_{transfer_id}",
+                f"✏️ {custom}", callback_data=f"staff_transfer_custom_{transfer_id}",
             )])
             keyboard.append([InlineKeyboardButton(
-                i18n.get('staff.delivery.transfer_reject_button', language),
+                f"❌ {i18n.get('staff.delivery.transfer_row_reject', language, sender=sender)}",
                 callback_data=f"staff_transfer_reject_{transfer_id}",
+            )])
+        more = len(transfers) - cls.INBOX_BUTTON_ROWS
+        if more > 0:
+            keyboard.append([InlineKeyboardButton(
+                i18n.get('staff.delivery.transfers_more', language, n=more), callback_data="noop",
             )])
         keyboard.append([InlineKeyboardButton(
             f"⬅️ {i18n.get('staff.back', language)}",

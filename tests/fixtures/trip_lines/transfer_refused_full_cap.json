@@ -1,0 +1,36 @@
+{
+ "case": "transfer_refused_full_cap",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 11
+    }
+   ],
+   "receiver_driver_id": 2
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/transfers"
+ },
+ "response": {
+  "details": {
+   "available": 10,
+   "kind": "full",
+   "product_id": 2,
+   "product_name": "19 litrlik suv",
+   "requested": 11,
+   "validation_errors": []
+  },
+  "error": "VALIDATION_ERROR",
+  "error_code": "BOTTLE_TRANSFER_EXCEEDS_INVENTORY",
+  "message": "Cannot transfer 11 full bottle(s); the sender has 10 on the truck.",
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/transfers",
+  "request_id": "<request-id>",
+  "status_code": 400,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 400
+}

@@ -10,8 +10,10 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.common import CommonKeyboards
+from staff_bot.utils import new_order_pushes, pool_paging
 from staff_bot.utils.formatters import (
     escape_html,
+    format_accept_block_line,
     format_currency,
     format_delivery_window_line,
     format_money_block,
@@ -25,39 +27,6 @@ logger = logging.getLogger(__name__)
 
 class OrdersPoolHandler(BaseHandler):
     """Handle order pool browsing and acceptance"""
-
-    @staticmethod
-    def _effective_page(user_data: dict, *, reset: bool) -> int:
-        """Resolve which pool page to fetch.
-
-        Fresh entry into the "New Orders" menu (reset=True) always starts at
-        page 1 — otherwise a ``pool_page`` left over from an earlier pagination
-        tap pins the driver to a stale page and they never see page 1 again.
-        Pagination taps pass reset=False to honour the page the driver chose.
-        """
-        if reset:
-            user_data['pool_page'] = 1
-        page = user_data.get('pool_page', 1)
-        if not isinstance(page, int) or page < 1:
-            page = 1
-            user_data['pool_page'] = 1
-        return page
-
-    @staticmethod
-    def _clamp_page(user_data: dict, total_pages: int) -> int:
-        """Clamp the stored page into ``[1, total_pages]`` (min 1) and persist it.
-
-        A pagination button rendered while the pool was larger can request a
-        page that no longer exists after other drivers claimed orders; without
-        this the driver sees an empty list with no way back to page 1.
-        """
-        pages = total_pages if isinstance(total_pages, int) and total_pages >= 1 else 1
-        page = user_data.get('pool_page', 1)
-        if not isinstance(page, int) or page < 1:
-            page = 1
-        clamped = min(page, pages)
-        user_data['pool_page'] = clamped
-        return clamped
 
     async def _fetch_pool_page(self, token, page):
         """Fetch a single page of the unassigned-order pool."""
@@ -80,8 +49,10 @@ class OrdersPoolHandler(BaseHandler):
             return
 
         try:
-            page = self._effective_page(context.user_data, reset=reset_page)
-            response = await self._fetch_pool_page(token, page)
+            # A fresh entry starts at page 1; a page past the end (the pool shrank) is clamped and refetched (B-34).
+            page, response = await pool_paging.fetch_page(
+                context.user_data, 'pool_page', lambda p: self._fetch_pool_page(token, p), reset=reset_page,
+            )
 
             if not response.success:
                 if response.status_code == 401:
@@ -91,21 +62,6 @@ class OrdersPoolHandler(BaseHandler):
                 return
 
             pagination = response.data.get('pagination', {})
-            # A stale page beyond the current range (pool shrank since the
-            # button was rendered) is clamped back into range and re-fetched,
-            # so the driver never lands on a dead-end empty page.
-            clamped = self._clamp_page(context.user_data, pagination.get('pages', 1) or 1)
-            if clamped != page:
-                page = clamped
-                response = await self._fetch_pool_page(token, page)
-                if not response.success:
-                    if response.status_code == 401:
-                        await self._handle_auth_error(update, language)
-                    else:
-                        await self._handle_api_response_error(update, response, language)
-                    return
-                pagination = response.data.get('pagination', {})
-
             orders = response.data.get('items', [])
 
             if not orders:
@@ -125,17 +81,37 @@ class OrdersPoolHandler(BaseHandler):
             # Build pool message
             header = f"📦 <b>{i18n.get('staff.delivery.pool_title', language)}</b>"
             header += f"\n{i18n.get('staff.delivery.pool_count', language, count=pagination.get('total', len(orders)))}\n"
+            # B-16: rows this driver could only take with a trip carry no Accept; the header carries the one
+            # Open trip / Join row (Join per the page's `joinable`, B-18), with the line saying why.
+            header_keyboard = None
+            if any(order.get('accept_block_code') == 'BOTTLE_SESSION_REQUIRED' for order in orders):
+                joinable = response.data.get('joinable', True)
+                header += (
+                    f"\n{format_accept_block_line('BOTTLE_SESSION_REQUIRED', language, joinable=joinable, pool=True)}"
+                )
+                header_keyboard = DeliveryKeyboards.session_required_remedy(language, joinable=joinable)
 
             if update.callback_query:
-                await update.callback_query.edit_message_text(header, parse_mode='HTML')
+                await update.callback_query.edit_message_text(
+                    header, reply_markup=header_keyboard, parse_mode='HTML'
+                )
             else:
-                await update.message.reply_text(header, parse_mode='HTML')
+                await update.message.reply_text(header, reply_markup=header_keyboard, parse_mode='HTML')
 
-            # Send each order as a separate message with action buttons
-            for order in orders:
+            # Send each order as a separate message with action buttons; the last one carries the page row.
+            total_pages = pagination.get('pages', 1)
+            for index, order in enumerate(orders):
                 card = format_order_card(order, language)
+                accept_block_code = order.get('accept_block_code')
+                if accept_block_code != 'BOTTLE_SESSION_REQUIRED':
+                    # The trip line is said once, in the header; any other block is said on its own card.
+                    block_line = format_accept_block_line(accept_block_code, language)
+                    if block_line:
+                        card = f"{card}\n\n{block_line}"
                 delivery_id = order.get('delivery_id') or order.get('id')
-                keyboard = DeliveryKeyboards.order_pool_item(language, delivery_id)
+                keyboard = DeliveryKeyboards.order_pool_item(language, delivery_id, accept_block_code)
+                if index == len(orders) - 1:
+                    keyboard = pool_paging.with_page_row(keyboard, language, page, total_pages, 'staff_pool')
 
                 if update.callback_query:
                     await update.callback_query.message.reply_text(
@@ -145,20 +121,6 @@ class OrdersPoolHandler(BaseHandler):
                     await update.message.reply_text(
                         card, reply_markup=keyboard, parse_mode='HTML'
                     )
-
-            # Send pagination if needed
-            total_pages = pagination.get('pages', 1)
-            if total_pages > 1:
-                page_buttons = CommonKeyboards.pagination(
-                    language, page, total_pages, 'staff_pool'
-                )
-                from telegram import InlineKeyboardMarkup
-                page_keyboard = InlineKeyboardMarkup([page_buttons])
-                target = update.callback_query.message if update.callback_query else update.message
-                await target.reply_text(
-                    f"{i18n.get('staff.page', language)} {page}/{total_pages}",
-                    reply_markup=page_keyboard
-                )
 
         except Exception as e:
             logger.error(f"Error showing order pool: {e}", exc_info=True)
@@ -268,23 +230,36 @@ class OrdersPoolHandler(BaseHandler):
             if notes:
                 lines.append(f"💬 {escape_html(notes)}")
 
-            text = '\n'.join(lines)
-            order_id = order.get('order_id')
-            status = order.get('status')
-            # The backend's answer (StaffService.is_delivery_claimable), never
-            # re-derived from `delivery_status` here. A card opened after the
-            # order was taken or moved to another day offers neither Accept (the
-            # claim can only be refused) nor Mark-preparing (not this driver's
-            # order to prepare). A missing key keeps today's buttons: the accept
-            # endpoint still refuses what it cannot honour.
+            # The backend's answers, never re-derived here. `is_claimable`
+            # (StaffService.is_delivery_claimable): a card opened after the order
+            # was taken or moved to another day offers no Accept (the claim can
+            # only be refused); a missing key keeps today's Accept, which the
+            # accept endpoint still refuses when it cannot honour it.
+            # `accept_block_code` (B-16): this driver's own refusal, said here and
+            # answered with the remedy instead of Accept. `can_mark_preparing`
+            # (B-17, StaffService.can_mark_preparing): 🛠️ only when the backend
+            # would take it from this driver (a row they can still claim). A
+            # backend that does not publish it gets today's 🛠️ (audit §0 rule 4).
             is_claimable = order.get('is_claimable', True)
+            can_mark_preparing = order.get('can_mark_preparing')
+            if can_mark_preparing is None:
+                can_mark_preparing = is_claimable and order.get('status') == 'confirmed'
+            accept_block_code = order.get('accept_block_code') if is_claimable else None
+            joinable = response.data.get('joinable', True)
+            block_line = format_accept_block_line(accept_block_code, language, joinable=joinable)
+            if block_line:
+                lines.extend(["", block_line])
+
+            text = '\n'.join(lines)
             keyboard = DeliveryKeyboards.order_detail_actions(
                 language=language,
                 delivery_id=delivery_id,
-                order_id=order_id,
+                order_id=order.get('order_id'),
                 can_accept=is_claimable,
-                can_mark_preparing=is_claimable and status == 'confirmed',
+                can_mark_preparing=bool(can_mark_preparing),
                 back_callback="staff_new_orders",
+                accept_block_code=accept_block_code,
+                joinable=joinable,
             )
 
             await query.edit_message_text(
@@ -298,7 +273,8 @@ class OrdersPoolHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def accept_order(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show acceptance confirmation"""
+        """Show acceptance confirmation: `staff_accept_order_<id>`, on pool cards drawn before
+        the pool's Accept became one tap (B-19). Kept for those old messages."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -348,11 +324,18 @@ class OrdersPoolHandler(BaseHandler):
                     return
                 error_code = getattr(response, 'error_code', None)
                 if error_code == 'BOTTLE_SESSION_REQUIRED':
-                    # Driver has no bottle session — offer to start one or join a colleague's
+                    # Driver has no bottle session — offer to start one, or join a colleague's when
+                    # the refusal says one is open (`details.joinable`, B-18; missing = today's Join).
+                    # The sentence names only the remedies drawn.
+                    joinable = DeliveryKeyboards.refusal_joinable(getattr(response, 'details', None))
+                    refusal = (
+                        i18n.get('staff.bottles.session_required_to_accept', language) if joinable
+                        else i18n.get('staff.bottles.session_required_to_accept_open', language)
+                    )
                     await query.edit_message_text(
-                        f"⚠️ {i18n.get('staff.bottles.session_required_to_accept', language)}",
+                        f"⚠️ {refusal}",
                         reply_markup=DeliveryKeyboards.session_required_remedy(
-                            language, back_callback='staff_new_orders'
+                            language, back_callback='staff_new_orders', joinable=joinable,
                         ),
                         parse_mode='HTML',
                     )
@@ -375,6 +358,8 @@ class OrdersPoolHandler(BaseHandler):
                 reply_markup=CommonKeyboards.back_button(language, "staff_active_deliveries"),
                 parse_mode='HTML'
             )
+            # B-15: every other driver's copy of the new-order push now reads "already taken".
+            await new_order_pushes.retract_others(context.bot, delivery_id, update.effective_user.id)
 
             # No location prompt here. Accepting an order used to send a second
             # message whose reply keyboard replaced the driver's entire main

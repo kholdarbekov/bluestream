@@ -8,22 +8,40 @@ from typing import Mapping, Optional, Tuple
 
 from telegram import InlineKeyboardMarkup
 
+from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.utils.delivery_snapshot import active_row_id
 from staff_bot.utils.formatters import escape_html, format_active_delivery_summary
 
 
-def stop_detail_view(row: Mapping, language: str) -> Tuple[str, InlineKeyboardMarkup]:
+def stop_detail_view(row: Mapping, language: str, *, joinable: bool = True) -> Tuple[str, InlineKeyboardMarkup]:
     """The stop detail, drawn from the stop's `/delivery/active` row.
 
     Its status buttons carry the row's address id: a tap answers for the address this
     screen shows (R10), so a redraw after an address change is a fresh screen.
+
+    A row whose `progress_block_code` names a refusal the bot has copy for (the trip guard's
+    BOTTLE_SESSION_REQUIRED or BOTTLE_SESSION_CAPACITY_EXCEEDED) reads why under the card, and that
+    refusal's own way out replaces the forward step (B-21): ▶️ Open trip, with 🤝 Join only when
+    ``joinable`` (the payload's `joinable`, B-18; True when it is missing), or 📊 My trip. A stop with
+    no destination coordinates draws no 📍 Navigate (B-22).
     """
+    text = format_active_delivery_summary(row, language, include_money=True)
+    block_code = row.get('progress_block_code')
+    reason_key = BaseHandler.API_ERROR_CODE_KEY_MAP.get(block_code) if block_code else None
+    forward_remedy = None
+    if reason_key:
+        text += f"\n\n⚠️ {i18n.get(reason_key, language)}"
+        forward_remedy = (
+            BaseHandler.remedy_keyboard(language, block_code, {'joinable': joinable}) or InlineKeyboardMarkup([])
+        )
     return (
-        format_active_delivery_summary(row, language, include_money=True),
+        text,
         DeliveryKeyboards.active_delivery_actions(
             language, active_row_id(row), row.get('status', ''), address_id=row.get('delivery_address_id'),
+            forward_remedy=forward_remedy,
+            navigable=row.get('destination_latitude') is not None and row.get('destination_longitude') is not None,
         ),
     )
 

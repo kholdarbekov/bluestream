@@ -86,6 +86,8 @@ const PRODUCT = {
   tracks_returnable_bottles: false,
   returnable_bottles_per_unit: 0,
   counted_on_bottle_trip: false,
+  on_driver_trip: false,
+  on_driver_trip_locked: null,
   created_at: '2026-03-11T10:00:00+00:00',
   image_url: null,
   images: [],
@@ -132,7 +134,7 @@ const wire = (refusal) => {
   return saves;
 };
 
-const SETTING = "Count on the driver's bottle trip";
+const SETTING = "Counted on the driver's trip";
 
 const REFUSALS = [
   {
@@ -158,7 +160,7 @@ const REFUSALS = [
       message: 'A product counted on the bottle trip cannot be a returnable bottle.',
       error_code: 'TRIP_UNIT_ON_RETURNABLE',
     },
-    localized: 'A product counted on the bottle trip cannot be returnable. Untick the setting first.',
+    localized: 'Untick the trip setting before making a product returnable.',
   },
 ];
 

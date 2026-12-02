@@ -253,6 +253,13 @@ def push_expense_event(self, telegram_id: int, event: str, payload: dict):
     return _push_driver_event(self, "expense-event", telegram_id, event, payload)
 
 
+@shared_task(name="staff.push_stock_event", bind=True, max_retries=3, default_retry_delay=60)
+def push_stock_event(self, telegram_id: int, event: str, payload: dict):
+    """Push one van-stock event (`shared.staff_constants.STOCK_EVENTS`: a count or load to answer, a case to
+    explain, a decision, a transfer) to one driver."""
+    return _push_driver_event(self, "stock-event", telegram_id, event, payload)
+
+
 @shared_task(name="staff.notify_order_reassigned", bind=True)
 def notify_staff_order_reassigned(self, old_telegram_id: str, new_telegram_id: str, order_info: dict):
     """Notify both old and new delivery persons about a reassignment."""

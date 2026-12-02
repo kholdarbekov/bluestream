@@ -453,6 +453,12 @@ BACKEND_TRANSLATIONS = {
         'uz': '{product_id} mahsulot uchun shartnoma narxi noaniq. Bir nechta faol shartnoma mos keldi: {contract_numbers}',
         'ru': 'Неоднозначная контрактная цена для товара {product_id}. Подходят несколько активных договоров: {contract_numbers}'
     },
+    # The basket rule's refusal (spec 2026-11-18 §6.27 row 1, verbatim): perk-toned, never names a reason.
+    'api.orders.error.payment_method_not_offered_for_items': {
+        'en': 'Please choose another payment method for this order.',
+        'uz': 'Bu buyurtma uchun boshqa to\'lov usulini tanlang.',  # NATIVE-READ
+        'ru': 'Для этого заказа выберите другой способ оплаты.',  # NATIVE-READ
+    },
     'api.orders.error.repeat_legacy_order_unsupported': {
         'en': 'This order can\'t be repeated. Please place a new order.',
         'uz': 'Bu buyurtmani takrorlab bo\'lmaydi. Iltimos, yangi buyurtma bering.',
@@ -1321,6 +1327,12 @@ BACKEND_TRANSLATIONS = {
         'en': '{product}: at least {minimum} per delivery (you chose {quantity})',
         'uz': '{product}: har bir yetkazishda kamida {minimum} ta (siz {quantity} ta tanladingiz)',
         'ru': '{product}: не менее {minimum} шт. за доставку (вы выбрали {quantity})'
+    },
+    # W6, subscriptions are water only (spec 2026-11-18 §6.27 row 2, verbatim): perk-toned, never names a reason.
+    'api.subscriptions.error.product_not_subscribable': {
+        'en': 'Auto-delivery is for water. Add this item to a regular order.',
+        'uz': 'Avto-yetkazib berish suv uchun. Bu mahsulotni oddiy buyurtmaga qo\'shing.',  # NATIVE-READ
+        'ru': 'Автодоставка — для воды. Этот товар добавьте в обычный заказ.',  # NATIVE-READ
     },
     'api.subscriptions.error.get_failed': {
         'en': 'Failed to retrieve subscriptions',
@@ -2207,6 +2219,11 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Tavsif',
         'ru': 'Описание'
     },
+    'ui.loyalty.error.reward_product_not_eligible': {
+        'en': 'A free-product reward cannot give away an accessory. Choose a water product.',
+        'uz': 'Bepul mahsulot mukofoti aksessuar bera olmaydi. Suv mahsulotini tanlang.',  # NATIVE-READ
+        'ru': 'Награда «бесплатный товар» не может выдавать аксессуар. Выберите товар-воду.',  # NATIVE-READ
+    },
     'ui.loyalty.free_product': {
         'en': 'Free Product',
         'uz': 'Bepul mahsulot',
@@ -2716,6 +2733,11 @@ BACKEND_TRANSLATIONS = {
         'en': 'End Date',
         'uz': 'Tugash sanasi',
         'ru': 'Дата окончания'
+    },
+    'ui.corporate.error.bank_price_cash_only': {
+        'en': 'This product is sold for cash only, so it cannot have a bank-transfer price. Leave that price empty; a cash price can be set.',
+        'uz': 'Bu mahsulot faqat naqd pulga sotiladi, shuning uchun unga bank o\'tkazmasi narxini qo\'yib bo\'lmaydi. Bu narxni bo\'sh qoldiring; naqd narxni belgilash mumkin.',  # NATIVE-READ
+        'ru': 'Этот товар продаётся только за наличные, поэтому для него нельзя задать цену банковского перевода. Оставьте эту цену пустой; цену за наличные задать можно.',  # NATIVE-READ
     },
     'ui.corporate.event_date': {
         'en': 'Created',
@@ -4184,6 +4206,35 @@ BACKEND_TRANSLATIONS = {
         'uz': 'To\'lov usulini tanlang:',
         'ru': 'Выберите способ оплаты:'
     },
+    # The one-tap add-on row under Confirm (spec 2026-11-18 §6.10, §6.27, verbatim): `{name}` and `{price}` are the
+    # estimate's `add_on.name` and live `add_on.unit_price` (formatted with the currency word); the toasts after ➕ / ✕.
+    'telegram.orders.add_on_button': {
+        'en': '➕ Add {name} · {price}',
+        'uz': '➕ {name} qo\'shish · {price}',  # NATIVE-READ
+        'ru': '➕ Добавить {name} · {price}',  # NATIVE-READ
+    },
+    'telegram.orders.add_on_added': {
+        'en': '✓ Added',
+        'uz': '✓ Qo\'shildi',  # NATIVE-READ
+        'ru': '✓ Добавлено',  # NATIVE-READ
+    },
+    'telegram.orders.add_on_hidden': {
+        'en': 'Okay 👌',
+        'uz': 'Yaxshi 👌',  # NATIVE-READ
+        'ru': 'Хорошо 👌',  # NATIVE-READ
+    },
+    # The basket changed after the way to pay was chosen (spec 2026-11-18 §6.27, verbatim): the picker is drawn again.
+    'telegram.orders.choose_payment_again': {
+        'en': 'Please choose the payment method again.',
+        'uz': 'To\'lov usulini qayta tanlang.',  # NATIVE-READ
+        'ru': 'Выберите способ оплаты ещё раз.',  # NATIVE-READ
+    },
+    # No way to pay for this basket (spec 2026-11-18 §6.27, verbatim); `{edit_label}` is `telegram.order.edit`.
+    'telegram.orders.no_payment_method_for_order': {
+        'en': 'You can change the cart with {edit_label}.',
+        'uz': 'Savatni {edit_label} tugmasi bilan o\'zgartirishingiz mumkin.',  # NATIVE-READ
+        'ru': 'Корзину можно изменить кнопкой {edit_label}.',  # NATIVE-READ
+    },
     'telegram.orders.missing_info': {
         'en': 'Missing order information. Please try again.',
         'uz': 'Buyurtma ma\'lumotlari yetishmayapti. Iltimos, qayta urinib ko\'ring.',
@@ -4611,6 +4662,12 @@ BACKEND_TRANSLATIONS = {
         'en': 'No products found.',
         'uz': 'Mahsulotlar topilmadi.',
         'ru': 'Товары не найдены.'
+    },
+    # The row under every water list (spec 2026-11-18 §6.27, verbatim); `{icon}` is `shared.constants.ACCESSORIES_ICON`.
+    'telegram.products.accessories_button': {
+        'en': '{icon} Accessories',
+        'uz': '{icon} Aksessuarlar',  # NATIVE-READ
+        'ru': '{icon} Аксессуары',  # NATIVE-READ
     },
     'telegram.products.in_stock': {
         'en': 'In stock',
@@ -7318,6 +7375,46 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.edit_warnings_title': _ui_tr('Order updated with warnings', 'Buyurtma ogohlantirishlar bilan yangilandi', 'Заказ обновлён с предупреждениями'),
     'ui.orders.edit_warnings': _ui_tr('Warnings', 'Ogohlantirishlar', 'Предупреждения'),
     'ui.orders.edit_blocked': _ui_tr('This edit cannot proceed', 'Ushbu tahrir davom etolmaydi', 'Это редактирование невозможно'),
+    # The edit previews' accessory reasons (spec 2026-11-18 §6.5 W4/W5, §6.14, §6.20), keyed by the code before the
+    # colon of a published `<code>: <names>` reason or warning; `{{names}}` is what follows it. Read through
+    # admin_ui/src/utils/orderEditReasons.js; pinned by tests/unit/test_order_van_stock_ui_translations.py.
+    'ui.orders.edit_reason.cash_only_needs_cash_order': _ui_tr(
+        'These items are sold for cash only, and this order is not paid in cash: {{names}}',
+        "Bu mahsulotlar faqat naqd pulga sotiladi, bu buyurtma esa naqd pul bilan to'lanmaydi: {{names}}",  # NATIVE-READ
+        'Эти товары продаются только за наличные, а этот заказ оплачивается не наличными: {{names}}',  # NATIVE-READ
+    ),
+    'ui.orders.edit_reason.cash_only_needs_cash_order_remedy': _ui_tr(
+        'Sell them on a separate cash order.',
+        'Ularni alohida naqd buyurtma qilib soting.',  # NATIVE-READ
+        'Оформите их отдельным заказом за наличные.',  # NATIVE-READ
+    ),
+    'ui.orders.edit_reason.cash_only_items': _ui_tr(
+        'These items are sold for cash only, so this order stays on cash: {{names}}',
+        "Bu mahsulotlar faqat naqd pulga sotiladi, shuning uchun buyurtma naqd to'lovda qoladi: {{names}}",  # NATIVE-READ
+        'Эти товары продаются только за наличные, поэтому заказ остаётся с оплатой наличными: {{names}}',  # NATIVE-READ
+    ),
+    'ui.orders.edit_reason.accessory_after_delivery': _ui_tr(
+        'Accessories cannot be changed or added after delivery.',
+        "Yetkazib berilgandan keyin aksessuarlarni o'zgartirib yoki qo'shib bo'lmaydi.",  # NATIVE-READ
+        'После доставки аксессуары нельзя менять или добавлять.',  # NATIVE-READ
+    ),
+    'ui.orders.edit_reason.stock_unavailable': _ui_tr(
+        'Not enough available to sell: {{names}}',
+        'Sotish uchun yetarli emas: {{names}}',  # NATIVE-READ
+        'Недостаточно в наличии для продажи: {{names}}',  # NATIVE-READ
+    ),
+    'ui.orders.edit_reason.van_short': _ui_tr(
+        "The driver's van does not have enough free units: {{names}}",
+        "Haydovchi mashinasida bo'sh dona yetarli emas: {{names}}",  # NATIVE-READ
+        'В машине водителя не хватает свободных единиц: {{names}}',  # NATIVE-READ
+    ),
+    # Create Order: the payment menu for these lines is empty because of the lines (`basket_restricted`, spec
+    # 2026-11-18 §6.4, the bots' no_rails_basket).
+    'ui.orders.no_rails_basket': _ui_tr(
+        'No payment method fits all of these items together. Change the items to go on.',
+        "Bu mahsulotlarning hammasiga birga mos to'lov usuli yo'q. Davom etish uchun mahsulotlarni o'zgartiring.",  # NATIVE-READ
+        'Нет способа оплаты, подходящего для всех этих товаров вместе. Измените товары, чтобы продолжить.',  # NATIVE-READ
+    ),
     'ui.orders.edit_prepayment_created': _ui_tr(
         'Prepayment credit recorded for the customer.',
         'Mijoz uchun oldindan to\'lov krediti qayd etildi.',
@@ -7809,6 +7906,56 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.edit_marking_code': _ui_tr('Edit Marking Code', 'Markirovka kodini tahrirlash', 'Редактировать код маркировки'),
     'ui.products.edit_product': _ui_tr('Edit Product', 'Mahsulotni tahrirlash', 'Редактировать товар'),
     'ui.products.edit_product_title': _ui_tr('Edit Product'),
+    'ui.products.error.accessory_returnable': _ui_tr(
+        'An accessory cannot track returnable bottles.',
+        'Aksessuar qaytariladigan idishni hisobga olmaydi.',  # NATIVE-READ
+        'Аксессуар не учитывает возвратную тару.',  # NATIVE-READ
+    ),
+    'ui.products.error.counted_twice': _ui_tr(
+        'An accessory is counted on the van, so it cannot also be counted on the driver\'s trip.',
+        'Aksessuar mashinada hisoblanadi, shuning uchun uni haydovchi reysida ham hisoblab bo\'lmaydi.',  # NATIVE-READ
+        'Аксессуар учитывается в машине, поэтому его нельзя учитывать ещё и в рейсе водителя.',  # NATIVE-READ
+    ),
+    'ui.products.error.accessory_tryout': _ui_tr(
+        'An accessory cannot be a try-out product.',
+        'Aksessuar sinov mahsuloti bo\'la olmaydi.',  # NATIVE-READ
+        'Аксессуар не может быть пробным товаром.',  # NATIVE-READ
+    ),
+    'ui.products.error.stock_not_zero': _ui_tr(
+        'Set the stock to 0 and close its open orders before moving a product into Accessories. Record a receipt on the Van stock page afterwards.',
+        'Mahsulotni Aksessuarlarga o\'tkazishdan oldin qoldiqni 0 qiling va ochiq buyurtmalarini yoping. Keyin Mashina zaxirasi sahifasida kirim kiriting.',  # NATIVE-READ
+        'Перед переносом товара в Аксессуары обнулите остаток и закройте его открытые заказы. Затем оформите приход на странице «Запас в машинах».',  # NATIVE-READ
+    ),
+    'ui.products.error.named_by_reward': _ui_tr(
+        'An active free-product reward gives this product away, so it cannot be moved into Accessories. Switch the reward off or give it another product first.',
+        'Faol bepul mahsulot mukofoti shu mahsulotni beradi, shuning uchun uni Aksessuarlarga o\'tkazib bo\'lmaydi. Avval mukofotni o\'chiring yoki unga boshqa mahsulot tanlang.',  # NATIVE-READ
+        'Этот товар выдаётся по активной награде «бесплатный товар», поэтому его нельзя перенести в Аксессуары. Сначала отключите награду или выберите для неё другой товар.',  # NATIVE-READ
+    ),
+    'ui.products.error.stock_managed_by_van_stock': _ui_tr(
+        'An accessory\'s stock is managed on the Van stock page. Record a receipt, a load or a count there.',
+        'Aksessuar qoldig\'i Mashina zaxirasi sahifasida yuritiladi. Kirim, yuklash yoki sanoqni o\'sha yerda kiriting.',  # NATIVE-READ
+        'Остаток аксессуара ведётся на странице «Запас в машинах». Оформите приход, загрузку или пересчёт там.',  # NATIVE-READ
+    ),
+    'ui.products.error.fact_change_blocked.live_subscription': _ui_tr(
+        'This product is on an active, paused or trial subscription, so it cannot be made cash only or moved into Accessories.',
+        'Bu mahsulot faol, to\'xtatilgan yoki sinov obunasida, shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi.',  # NATIVE-READ
+        'Этот товар есть в активной, приостановленной или пробной подписке, поэтому его нельзя сделать «только наличные» или перенести в Аксессуары.',  # NATIVE-READ
+    ),
+    'ui.products.error.fact_change_blocked.open_non_cash_order': _ui_tr(
+        'This product is on an open order that is not paid in cash, so it cannot be made cash only or moved into Accessories.',
+        'Bu mahsulot naqd bo\'lmagan ochiq buyurtmada, shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi.',  # NATIVE-READ
+        'Этот товар есть в открытом заказе с безналичной оплатой, поэтому его нельзя сделать «только наличные» или перенести в Аксессуары.',  # NATIVE-READ
+    ),
+    'ui.products.error.fact_change_blocked.pending_price_change': _ui_tr(
+        'A scheduled price change holds this product, so it cannot be made cash only or moved into Accessories.',
+        'Rejalashtirilgan narx o\'zgarishi bu mahsulotni ushlab turibdi, shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi.',  # NATIVE-READ
+        'Этот товар входит в запланированное изменение цен, поэтому его нельзя сделать «только наличные» или перенести в Аксессуары.',  # NATIVE-READ
+    ),
+    'ui.products.error.fact_change_blocked.fiscalization_off': _ui_tr(
+        'Cash only can be switched off only once fiscalization is on for this product.',
+        '"Faqat naqd"ni faqat mahsulot uchun fiskalizatsiya yoqilgandan keyin o\'chirish mumkin.',  # NATIVE-READ
+        '«Только наличные» можно отключить, только когда для товара включена фискализация.',  # NATIVE-READ
+    ),
     'ui.products.export_csv': _ui_tr('Export CSV', 'CSV eksport', 'Экспорт CSV'),
     'ui.products.export_failed': _ui_tr('Export failed'),
     'ui.products.export_products': _ui_tr('Export Products', 'Mahsulotlarni eksport qilish', 'Экспорт товаров'),
@@ -7963,6 +8110,49 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.volume': _ui_tr('Volume', 'Hajm', 'Объем'),
     'ui.products.volume_label': _ui_tr('Volume'),
     'ui.products.volume_required': _ui_tr('Volume is required'),
+    # The accessory form (spec 2026-11-18 §6.23): admin-only copy, read by admin_ui/src/pages/Products.js with these
+    # English strings as its inline fallbacks. "Faqat naqd", "mijozlarga ko'rsatilmaydi" and "Van stock sahifasida
+    # boshqariladi" are the spec's words, verbatim.
+    'ui.products.accessory_settings': _ui_tr(
+        'Accessory settings',
+        'Aksessuar sozlamalari',  # NATIVE-READ
+        'Настройки аксессуара',  # NATIVE-READ
+    ),
+    'ui.products.cash_only': _ui_tr(
+        'Cash only',
+        'Faqat naqd',  # NATIVE-READ
+        'Только наличные',  # NATIVE-READ
+    ),
+    'ui.products.cash_only_help': _ui_tr(
+        'Not shown to customers',
+        "mijozlarga ko'rsatilmaydi",  # NATIVE-READ
+        'Клиентам не показывается',  # NATIVE-READ
+    ),
+    'ui.products.suggest_at_checkout': _ui_tr(
+        'Suggest at checkout',
+        "To'lovdan oldin taklif qilish",  # NATIVE-READ
+        'Предлагать при оформлении заказа',  # NATIVE-READ
+    ),
+    'ui.products.alert_at': _ui_tr(
+        'Alert at',
+        'Ogohlantirish chegarasi',  # NATIVE-READ
+        'Порог оповещения',  # NATIVE-READ
+    ),
+    'ui.products.alert_at_help': _ui_tr(
+        'Shown as low once the units left to sell fall to this number.',
+        "Sotish uchun qolgan dona shu songa tushganda kam qoldiq deb ko'rsatiladi.",  # NATIVE-READ
+        'Остаток считается низким, когда доступных к продаже единиц остаётся столько или меньше.',  # NATIVE-READ
+    ),
+    'ui.products.stock_managed_on_van_stock_page': _ui_tr(
+        'Managed on the Van stock page',
+        'Van stock sahifasida boshqariladi',  # NATIVE-READ
+        'Ведётся на странице «Запас в машинах»',  # NATIVE-READ
+    ),
+    'ui.products.tryout_never_for_accessory': _ui_tr(
+        'Accessories are never try-out products.',
+        "Aksessuarlar hech qachon sinov mahsuloti bo'lmaydi.",  # NATIVE-READ
+        'Аксессуары не бывают пробными товарами.',  # NATIVE-READ
+    ),
 }
 
 BACKEND_TRANSLATIONS.update(ADMIN_UI_ORDER_TRANSLATIONS)
@@ -8550,6 +8740,9 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.users.create_new_user': _ui_tr('Create New User', 'Yangi foydalanuvchi yaratish', 'Создать нового пользователя'),
     'ui.users.created': _ui_tr('Created', 'Yaratilgan', 'Создан'),
     'ui.users.default': _ui_tr('Default', 'Standart', 'По умолчанию'),
+    # The row menu's way to set a user `inactive` (PUT /admin/users/<id>/status accepts only UserStatus values; the old
+    # "Suspend" sent `suspended`, which it refuses).
+    'ui.users.deactivate': _ui_tr('Deactivate', 'Faolsizlantirish', 'Деактивировать'),  # NATIVE-READ
     'ui.users.date_of_birth': _ui_tr('Date of Birth', "Tug'ilgan kun", 'День рождения'),
     'ui.users.delete': _ui_tr('Delete', 'O\'chirish', 'Удалить'),
     'ui.users.delete_address_confirm': _ui_tr('Are you sure you want to delete this address?', 'Ushbu manzilni o\'chirishni xohlaysizmi?', 'Вы уверены, что хотите удалить этот адрес?'),
@@ -13743,6 +13936,11 @@ ADMIN_UI_PRICE_CHANGE_TRANSLATIONS = {
         'No price changes yet',
         "Hozircha narx o'zgarishlari yo'q",  # NATIVE-READ
         'Изменений цен пока нет',  # NATIVE-READ
+    ),
+    'ui.price_changes.error.product_not_eligible': _ui_tr(
+        'This product is not water, so its price cannot be scheduled here.',
+        "Bu mahsulot suv emas, shuning uchun uning narxini bu yerda rejalashtirib bo'lmaydi.",  # NATIVE-READ
+        'Этот товар не является водой, поэтому его цену нельзя запланировать здесь.',  # NATIVE-READ
     ),
     'ui.price_changes.list_failed': _ui_tr(
         'Could not load the price changes',

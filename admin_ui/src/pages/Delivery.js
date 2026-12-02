@@ -45,6 +45,8 @@ import adminService from '../services/adminService';
 import AssignDeliveryModal from '../components/AssignDeliveryModal';
 import { ADMIN_REASON_ERROR_MESSAGES, AdminReasonField } from '../components/orders/CloseOrderDialog';
 import RescheduleOrderModal from '../components/orders/RescheduleOrderModal';
+import DeliveredRefusal, { useDeliveredRefusal } from '../components/orders/DeliveredRefusal';
+import { DELIVERED_REFUSAL_CODES } from '../utils/vanStockRefusals';
 
 const { Option } = Select;
 const { RangePicker } = DatePicker;
@@ -102,6 +104,9 @@ const Delivery = () => {
   const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
   const [form] = Form.useForm();
   const selectedStatus = Form.useWatch('status', form);
+  // A Delivered the van stock refused (DeliveredRefusal, as on the Orders page): `{text, canOverride, request}`, where
+  // `request` is the PUT that was refused, re-sent by "Mark delivered anyway"; dropped when the status field changes.
+  const deliveredRefusal = useDeliveredRefusal(selectedStatus);
   // A failure reason belongs to a move to `failed`. Saving notes on a row that already
   // failed (the status is kept, so the backend ignores a reason) asks for none.
   const isRecordingFailure = selectedStatus === 'failed' && selectedStatus !== selectedDelivery?.status;
@@ -142,8 +147,12 @@ const Delivery = () => {
   // Update delivery mutation
   const updateDeliveryMutation = useMutation({
     mutationFn: ({ deliveryId, data }) => adminService.updateDelivery(deliveryId, data, {
-      handledErrorCodes: [...ADMIN_REASON_ERROR_MESSAGES.keys(), ...STATUS_MOVE_ERROR_MESSAGES.keys()],
+      handledErrorCodes: [
+        ...ADMIN_REASON_ERROR_MESSAGES.keys(), ...STATUS_MOVE_ERROR_MESSAGES.keys(), ...DELIVERED_REFUSAL_CODES,
+      ],
     }),
+
+    onMutate: () => deliveredRefusal.clear(),
 
     onSuccess: (response) => {
       message.success(response?.message || t('ui.delivery.updated_success'));
@@ -154,7 +163,10 @@ const Delivery = () => {
       form.resetFields();
     },
 
-    onError: (error) => {
+    onError: (error, request) => {
+      // A Delivered the van stock refused (spec 2026-11-18 §6.14): said once, in the dialog, with "Mark delivered
+      // anyway" when the refusal allows it. It re-sends this same request.
+      if (deliveredRefusal.take(error, request)) return;
       // A return's reason refusal (F6, in the words the Orders page uses) and a driver with no bottle
       // trip (A9) were named in handledErrorCodes, so api.js stayed silent: this is their one message.
       const code = apiErrorCode(error);
@@ -360,6 +372,7 @@ const Delivery = () => {
 
   const handleUpdateDelivery = (delivery) => {
     setSelectedDelivery(delivery);
+    deliveredRefusal.clear();
     form.setFieldsValue({
       status: delivery.status,
       notes: delivery.notes,
@@ -962,6 +975,15 @@ const Delivery = () => {
               placeholder={t('ui.delivery.notes_placeholder')}
             />
           </Form.Item>
+
+          <DeliveredRefusal
+            refusal={deliveredRefusal.refusal}
+            overriding={updateDeliveryMutation.isPending}
+            onOverride={() => updateDeliveryMutation.mutate({
+              ...deliveredRefusal.refusal.request,
+              data: { ...deliveredRefusal.refusal.request.data, override_missing_units: true },
+            })}
+          />
 
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>
             <Space>

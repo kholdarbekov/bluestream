@@ -67,6 +67,10 @@ SUBSCRIPTION_STATUS_ICONS = {
 
 DEFAULT_STATUS_ICON = "📋"
 
+# The accessories row and screens (spec 2026-11-18 §6.9): the one place this icon is written. The customer bot's
+# `telegram.products.accessories_button` takes it as `{icon}`; the staff bot imports it too.
+ACCESSORIES_ICON = "🚰"
+
 # ─── Geographic Constants ───────────────────────────────────────────────
 TASHKENT_COORDINATES = {"latitude": 41.2995, "longitude": 69.2401}
 
@@ -74,7 +78,7 @@ TASHKENT_COORDINATES = {"latitude": 41.2995, "longitude": 69.2401}
 # coverage zone. Every address entry point (backend, bots, admin UI, web
 # wizard) validates coordinates against this polygon via is_within_tashkent().
 # Define the precise delivery area polygon (lat, lng pairs)
-TASHKENT_POLYGON = TASHKENT_POLYGON = [
+TASHKENT_POLYGON = [
     [41.29572219157228, 69.06029803371433],
     [41.29431778348942, 69.04603475906137],
     [41.28466064139431, 69.02364803670824],
@@ -138,18 +142,38 @@ TASHKENT_POLYGON = TASHKENT_POLYGON = [
     [41.12014735556002, 69.24989736538691],
     [41.122918639181364, 69.27596745610782],
     [41.127717993739964, 69.31133875173813],
-    [41.13515358049355, 69.33046957841935],
-    [41.15104860010018, 69.36343694307868],
-    [41.16431251224486, 69.37862867101228],
-    [41.183080506893845, 69.39028794980032],
-    [41.20225389238081, 69.40165925655847],
-    [41.213685808947986, 69.42146333778246],
-    [41.23743174144093, 69.44668968824101],
-    [41.25897504052227, 69.45399416836793],
-    [41.28047553694444, 69.47146307336274],
-    [41.301050508201996, 69.4849666793327],
-    [41.3212419396354, 69.49388929398432],
-    [41.32913322706884, 69.49740851806467],
+    [41.1325629, 69.3228439],
+    [41.1411384, 69.3222181],
+    [41.1545941, 69.3269004],
+    [41.1654312, 69.343425],
+    [41.1742579, 69.3351567],
+    [41.1947538, 69.3387878],
+    [41.204484, 69.3456095],
+    [41.2168486, 69.369981],
+    [41.2239968, 69.3804746],
+    [41.2231837, 69.3928533],
+    [41.2270206, 69.3959409],
+    [41.2373764, 69.3949788],
+    [41.2372408, 69.404179],
+    [41.2393434, 69.4106388],
+    [41.2462612, 69.4170729],
+    [41.2468353, 69.4276733],
+    [41.2440261, 69.4421114],
+    [41.2518023, 69.4508906],
+    [41.2586207, 69.4548223],
+    [41.2630631, 69.4841133],
+    [41.2602827, 69.5053264],
+    [41.2632567, 69.520621],
+    [41.268857, 69.52444],
+    [41.2806629, 69.5286796],
+    [41.2874434, 69.5273317],
+    [41.298515, 69.5279518],
+    [41.3052343, 69.5428788],
+    [41.3339199, 69.5486047],
+    [41.3353078, 69.5399467],
+    [41.3491993, 69.5268616],
+    [41.3519013, 69.505168],
+    [41.3456938, 69.4980665],
     [41.33728823394267, 69.485016136241],
     [41.342692160816995, 69.46994439289256],
     [41.349836902503455, 69.46114737724457],
@@ -427,7 +451,11 @@ def get_delivery_coverage(language: str = "en") -> dict:
         # districts carry their center here (scoped to the coverage map's pins);
         # the shared get_all_districts() stays {key, name} for the public APIs.
         "districts": [
-            {"key": key, "name": data.get(lang, data.get("en", key)), "center": list(data["center"])}
+            {
+                "key": key,
+                "name": data.get(lang, data.get("en", key)),
+                "center": list(data["center"]),
+            }
             for key, data in TASHKENT_DISTRICTS.items()
         ],
         "center": TASHKENT_COORDINATES,

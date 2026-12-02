@@ -33,6 +33,8 @@ TRANSLATIONS = {
         "web.shop.page_prev": "Previous page",
         "web.shop.page_next": "Next page",
         "web.shop.products_title": "Products",
+        # The /shop section after the water (spec 2026-11-18 §6.27, verbatim).
+        "web.shop.accessories_heading": "Accessories",
         "web.shop.title": "Our products",
         "web.shop.categories": "Categories",
         "web.shop.all_products": "All products",
@@ -125,6 +127,7 @@ TRANSLATIONS = {
         "web.shop.page_prev": "Предыдущая страница",
         "web.shop.page_next": "Следующая страница",
         "web.shop.products_title": "Товары",
+        "web.shop.accessories_heading": "Аксессуары",  # NATIVE-READ
         "web.shop.title": "Наши продукты",
         "web.shop.categories": "Категории",
         "web.shop.all_products": "Все продукты",
@@ -215,6 +218,7 @@ TRANSLATIONS = {
         "web.shop.page_prev": "Oldingi sahifa",
         "web.shop.page_next": "Keyingi sahifa",
         "web.shop.products_title": "Mahsulotlar",
+        "web.shop.accessories_heading": "Aksessuarlar",  # NATIVE-READ
         "web.shop.title": "Bizning mahsulotlarimiz",
         "web.shop.categories": "Toifalar",
         "web.shop.all_products": "Barcha mahsulotlar",

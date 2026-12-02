@@ -13,8 +13,8 @@ rails could capture, the customer would pay twice and nothing would record a cre
 
 Driven through the real endpoints: the Payme JSON-RPC webhook, the Click webhook and `retry-payment`. Only external
 I/O is mocked: the Payme Basic-auth check (as in `test_payment_matrix.py`) and
-fiscalization. The last two tests run on PostgreSQL: the tap locks the payment row before the order, the order the
-webhooks lock them in, so a tap racing a webhook waits instead of deadlocking; and a duplicate Perform waiting on the
+fiscalization. The last two tests run on PostgreSQL: the tap locks the order row before the payment, the order every
+writer locks them in, so a tap racing a webhook waits instead of deadlocking; and a duplicate Perform waiting on the
 payment row answers what the first one committed.
 """
 
@@ -363,14 +363,15 @@ def _wait_until_a_backend_waits_on_a_lock(engine, timeout=10.0):
         if waiting:
             return
         time.sleep(0.05)
-    raise AssertionError("the Pay tap never waited for the payment row the webhook holds")
+    raise AssertionError("the Pay tap never waited for the row the webhook holds")
 
 
-def test_a_pay_tap_locks_the_payment_row_before_the_order(pg_app, pg_db, ephemeral_pg_database):
-    """Click PREPARE and COMPLETE lock the payment row, then touch the order. A tap that locked the order first and
-    then waited for the payment would deadlock with them, and PostgreSQL would abort one side (the webhook answered
-    5xx, or the customer a 500). While a webhook holds the payment row, the tap must wait holding nothing on the
-    order, so the webhook's next step goes through; once the webhook commits, the tap completes."""
+def test_a_pay_tap_locks_the_order_row_before_the_payment(pg_app, pg_db, ephemeral_pg_database):
+    """Every writer takes an order's row before its payment's (THE lock order: Click PREPARE and COMPLETE, Payme
+    Perform, the reconcile, the Delivered, the order edit, the cancel). A tap that locked the payment first and then
+    waited for the order would deadlock with them, and PostgreSQL would abort one side (the webhook answered 5xx, or
+    the customer a 500). While a webhook holds the order row, the tap must wait holding nothing on the payment, so the
+    webhook's next step goes through; once the webhook commits, the tap completes."""
     apply_test_provider_secrets(pg_app)
     user = _pg_customer(pg_db)
     order = seed(pg_db, user, ROW["click_pending"], now=get_utc_now())
@@ -392,12 +393,13 @@ def test_a_pay_tap_locks_the_payment_row_before_the_order(pg_app, pg_db, ephemer
     tapper = threading.Thread(target=tap, daemon=True)
     try:
         with engine.connect() as webhook:  # leaving the block rolls back, so a failure below still frees the tap
-            webhook.execute(text("SELECT id FROM payments WHERE id = :id FOR UPDATE"), {"id": payment_id})
+            # The webhook's first lock: the order row, as `CashCollectionService.lock_gateway_orders` takes it.
+            webhook.execute(text("SELECT id FROM orders WHERE id = :id FOR NO KEY UPDATE"), {"id": order_id})
             tapper.start()
             _wait_until_a_backend_waits_on_a_lock(engine)
 
-            # The webhook's next step: the order row. NOWAIT fails at once if the waiting tap holds it.
-            webhook.execute(text("SELECT id FROM orders WHERE id = :id FOR UPDATE NOWAIT"), {"id": order_id})
+            # The webhook's next step: the payment row. NOWAIT fails at once if the waiting tap holds it.
+            webhook.execute(text("SELECT id FROM payments WHERE id = :id FOR UPDATE NOWAIT"), {"id": payment_id})
             webhook.commit()
     finally:
         if tapper.is_alive():

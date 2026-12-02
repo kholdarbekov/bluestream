@@ -18,7 +18,7 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.permissions import require_auth, require_delivery_driver
-from staff_bot.utils.formatters import escape_html, format_trip_on_board
+from staff_bot.utils.formatters import escape_html, format_trip_on_board, format_vehicle
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +31,15 @@ def _owner_truck_lines(language: str, row: dict) -> list:
 
     Shared by the join screens (the joinable list, the join confirm screen) and the membership screen. `row` is
     `serialize_joinable_session` or `serialize_membership_session_info`; both publish the trip's `lines`, the
-    returnable line's empties nested in it. Each line's free number is what orders accepted on this trip can be
-    filled from. `current_inventory` counts empties too, so it is never shown here as bottles available.
+    returnable line's empties nested in it, and its van (`vehicle`, spec 2026-11-18 §6.18), drawn under the owner
+    when the trip is on one. Each line's free number is what orders accepted on this trip can be filled from.
+    `current_inventory` counts empties too, so it is never shown here as bottles available.
     """
     owner_name = row.get('owner_name') or i18n.get('staff.common.unknown_driver', language)
+    van = [f"🚐 {format_vehicle(row['vehicle'])}"] if row.get('vehicle') else []
     return [
         f"👤 {i18n.get('staff.bottles.session_owner', language)}: <b>{escape_html(owner_name)}</b>",
+        *van,
         *format_trip_on_board(language, row.get('lines')),
     ]
 

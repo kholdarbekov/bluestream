@@ -25,6 +25,7 @@ from urllib.parse import quote
 from flask import current_app
 
 from business_app.models.product import Product
+from business_app.serializers.product_serializers import is_product_in_stock
 from business_app.services.price_change.schedule import PriceChangeService
 from business_app.utils import display_labels
 from business_app.utils.local_windows import local_date
@@ -152,8 +153,9 @@ def product_offer_facts(product, languages=LANGUAGES) -> dict:
         "returnable": returnable,
         # The returnable bottle is lent with no deposit: the courier swaps the empty at the next delivery.
         "no_deposit": returnable,
-        # A marking-code product's stock is its code pool, which gates only code-consuming rails.
-        "available": not product.stock_caps_purchase() or (product.stock_quantity or 0) > 0,
+        # The customer surfaces' one answer (`is_product_in_stock`): an accessory is available while some is left to
+        # sell; a marking-code product's pool gates only code-consuming rails; untracked stock caps nothing.
+        "available": is_product_in_stock(product),
         "price_valid_until": upcoming.price_valid_until if upcoming else None,
         "upcoming_line": _upcoming_line(upcoming, languages) if upcoming else None,
     }
@@ -261,10 +263,18 @@ def _delivery_facts(languages) -> dict:
     }
 
 
+def _listed(*, accessories: bool):
+    """The active products of one kind, dearest first: the water (`accessories=False`) or the accessories."""
+    kind = Product.is_accessory if accessories else ~Product.is_accessory
+    return Product.query.filter(Product.is_active.is_(True), kind).order_by(Product.base_price.desc(), Product.id.asc())
+
+
 def get_public_offer_facts(languages=LANGUAGES) -> dict:
     """The offer facts every public surface prints: today's date in Tashkent, the order floor, the delivery fee and
-    its sentence, and the active products, dearest first."""
-    products = Product.query.filter_by(is_active=True).order_by(Product.base_price.desc(), Product.id.asc()).all()
+    its sentence, and the active drinking-water products, dearest first. Never an accessory (spec 2026-11-18 §6.11):
+    the hero, the ProductGroup, the FAQ, `llms.txt` and both feeds stay about the water; accessories are
+    `public_accessory_facts`."""
+    products = _listed(accessories=False).all()
     return {
         "as_of": local_date().isoformat(),
         "currency": CURRENCY,
@@ -296,11 +306,25 @@ def build_offer_jsonld(product_facts: dict, *, url: str) -> dict:
     return offer
 
 
+def public_accessory_facts(languages=LANGUAGES) -> list[dict]:
+    """The accessories on sale (pumps, handles), dearest first: the one accessory list a public surface prints (the
+    `/shop` section after the water, and an accessory's own page). Never part of the water facts above.
+
+    Each entry is the product's offer facts (`product_offer_facts`, the shape every card and product page prints),
+    plus `product_id` and `price` (the unit price an order is charged). `available` is the customer surfaces' one
+    answer (`is_product_in_stock`), which for an accessory is whether any is left to sell (`VanStockService.sellable`,
+    spec §6.20). No internal setting (cash only, the add-on flag, "Alert at", a van) is in it."""
+    return [
+        {**facts, "product_id": facts["id"], "price": facts["unit_price"]}
+        for facts in (product_offer_facts(product, languages) for product in _listed(accessories=True).all())
+    ]
+
+
 def public_price_range() -> str | None:
     """The price range, "UZS 12340-23450", or "UZS 23450" when every price is the same: the unit prices above zero
-    of the active products. One query and no copy, so every page can afford it. None when no active product has a
-    price."""
-    prices = [product.catalogue_unit_price for product in Product.query.filter_by(is_active=True).all()]
+    of the active drinking-water products (never an accessory). One query and no copy, so every page can afford it.
+    None when no active product has a price."""
+    prices = [product.catalogue_unit_price for product in _listed(accessories=False).all()]
     prices = [price for price in prices if price > 0]
     if not prices:
         return None

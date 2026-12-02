@@ -16,6 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from staff_bot.config import config
 from staff_bot.database import db_manager
+from staff_bot.handlers.delivery.van_stock import render_stock_event
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.operator import OperatorKeyboards
@@ -53,6 +54,7 @@ from shared.staff_constants import (
     SALES_EVENT_PAY_PENALTY_CONFIRMED,
     SALES_EVENT_PAY_STATEMENT_APPROVED,
     SALES_EVENTS,
+    STOCK_EVENTS,
 )
 from shared.redis_keyspace import RedisKeyspace
 
@@ -950,6 +952,7 @@ class StaffWebhookServer:
             '/internal/sales-event': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/bottle-event': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/expense-event': _TokenBucket(rate_per_sec=20, burst=60),
+            '/internal/stock-event': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/route-updated': _TokenBucket(rate_per_sec=50, burst=120),
             '/internal/pool-insertion-suggestion': _TokenBucket(rate_per_sec=50, burst=120),
             '/internal/reload-translations': _TokenBucket(rate_per_sec=1, burst=5),
@@ -992,6 +995,7 @@ class StaffWebhookServer:
         self.app.router.add_post('/internal/sales-event', self.sales_event_handler)
         self.app.router.add_post('/internal/bottle-event', self.bottle_event_handler)
         self.app.router.add_post('/internal/expense-event', self.expense_event_handler)
+        self.app.router.add_post('/internal/stock-event', self.stock_event_handler)
         self.app.router.add_post('/internal/reload-translations', reload_translations_handler)
         self.app.router.add_post('/internal/route-updated', self.route_updated_handler)
         self.app.router.add_post('/internal/pool-insertion-suggestion', self.pool_insertion_suggestion_handler)
@@ -1433,6 +1437,65 @@ class StaffWebhookServer:
         except Exception as e:
             logger.error(f"Error handling expense event: {e}", exc_info=True)
             return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
+
+    async def stock_event_handler(self, request):
+        """Push one van-stock event (`STOCK_EVENTS`: a load or count to answer, a case to explain, a decision, a
+        transfer) to one driver's chat (spec 2026-11-18 §6.24). The message and its buttons are
+        `handlers/delivery/van_stock.render_stock_event`'s.
+
+        POST /internal/stock-event
+          {telegram_id, event, event_id, payload}
+        """
+        try:
+            if not await verify_webhook_signature(request):
+                return web.json_response({"success": False, "message": "Invalid signature"}, status=401)
+            limited = await self._check_rate_limit(request)
+            if limited:
+                return limited
+            if not self.bot_app:
+                return web.json_response({"success": False, "message": "Bot not initialized"}, status=503)
+
+            data, parse_error = await _parse_json_body(request)
+            if parse_error:
+                return parse_error
+            telegram_id = data.get("telegram_id")
+            event = data.get("event")
+            payload = data.get("payload") or {}
+            if not telegram_id or event not in STOCK_EVENTS:
+                return web.json_response(
+                    {"success": False, "message": "Missing telegram_id or unknown event"}, status=400
+                )
+            event_id = data.get("event_id")
+            entity = ":".join(
+                str(payload[name])
+                for name in ("load_id", "count_id", "case_id", "transfer_id", "id", "role")
+                if payload.get(name) is not None
+            )
+            fallback_key = f"stock:{event_id}" if event_id else f"stock:{event}:{telegram_id}:{entity}"
+            if await self._is_duplicate_event(event_id, fallback_key):
+                return web.json_response({"success": True, "message": "Already processed"})
+
+            language = await i18n.get_user_language(int(telegram_id))
+            text, keyboard = render_stock_event(event, payload, language)
+            try:
+                await self.bot_app.bot.send_message(
+                    chat_id=telegram_id,
+                    text=text,
+                    parse_mode="HTML",
+                    reply_markup=keyboard,
+                )
+            except Exception as e:
+                # Same contract as `bottle_event_handler`: a blocked driver keeps the slot, anything
+                # else frees it and answers 502 so `push_stock_event` retries.
+                _log_notify_failure(f"Failed to send stock event {event} to {telegram_id}", e)
+                if _is_recipient_unreachable(e):
+                    return web.json_response({"success": False, "message": "Recipient unreachable"})
+                await self._release_event(event_id, fallback_key)
+                return web.json_response({"success": False, "message": "Send failed"}, status=502)
+            return web.json_response({"success": True, "message": "Notification sent"})
+        except Exception as e:
+            logger.error(f"Error handling stock event: {e}", exc_info=True)
+            return web.json_response({"success": False, "message": "Internal server error"}, status=500)
 
     async def order_reassigned_handler(self, request):
         """

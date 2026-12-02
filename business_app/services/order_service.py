@@ -9,7 +9,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, List, Dict, Any, NamedTuple, Optional, Tuple
 from flask import current_app
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, exists, func, or_, select
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
@@ -18,11 +19,13 @@ from business_app.utils.service_logging import log_service_call, log_business_ev
 
 logger = logging.getLogger(__name__)
 
-from business_app.models.order import Order, OrderItem, is_free_reward_item  # noqa: E402
+from business_app.models.order import Order, OrderItem  # noqa: E402
 from business_app.models.payment import Payment  # noqa: E402
 from business_app.models.price_change import PriceCourtesy  # noqa: E402
 from business_app.models.product import Product  # noqa: E402
+from business_app.services.basket_rules import paid_lines_with_products  # noqa: E402
 from business_app.utils.order_totals import compute_order_total  # noqa: E402
+from business_app.services.stock_ownership import stock_owner  # noqa: E402
 from business_app.utils.line_money import line_money  # noqa: E402
 from business_app.utils.order_timing import delivered_order_instants_select  # noqa: E402
 from business_app.models.subscription import Subscription  # noqa: E402
@@ -35,6 +38,7 @@ from business_app.utils.exceptions import (  # noqa: E402
     StateChangedError,
 )
 from shared.enums import (  # noqa: E402
+    CashCollectionSource,
     OrderStatus,
     PaymentStatus,
     DeliveryStatus,
@@ -288,6 +292,12 @@ class OrderService:
         """
         # Validate order data
         self._validate_order_data(order_data)
+        # The basket's accessory rows, before any row this create takes (spec 2026-11-18 §6.20, lock order step 2;
+        # the courtesy entries and the order sequence come after). The availability check `reserve_inventory` makes
+        # inside the transaction below, without this order's own lines, then runs under them just before the commit,
+        # so two people cannot both take the last unit. The unlocked check in `_process_order_items` stays the early
+        # answer. A water-only basket locks nothing.
+        self.inventory_service.lock_accessory_rows(order_data["items"])
         from business_app.services.price_change.honest_confirm import assert_expected_total, parse_expected_total
 
         expected_total = parse_expected_total(order_data.get("expected_total"))
@@ -441,6 +451,8 @@ class OrderService:
                 # Reserve inventory (Redis-backed). Surface a failure as
                 # ValidationError so the outer transaction rolls back DB state
                 # alongside the Redis self-rollback in release_reservations.
+                # For an accessory this is the decisive check: it runs under the row locks taken at the top and
+                # answers from `VanStockService.sellable` without this order's lines; no Redis key is written for it.
                 reservation_result = self.inventory_service.reserve_inventory(
                     order_id=order.id,
                     items=self._stock_gated_items(items_data, is_cash=is_cash_order),
@@ -689,8 +701,9 @@ class OrderService:
         # Loyalty tier discount — the customer's own bot or website order on the
         # COD rail, never a subscription order. LoyaltyService is the ONE
         # place that decides whether it applies and at what live rate; this
-        # method never holds a percentage. The basis is the full (net) subtotal
-        # (design §4.3), and the result is clamped LAST so no combination of
+        # method never holds a percentage. The basis is the paid lines that are
+        # not accessories (`tier_discount_basis`, spec 2026-11-18 §6.7), and the
+        # result is clamped LAST against the subtotal so no combination of
         # independently-configurable rates can drive the total negative or
         # violate ck_orders_tier_discount_nonneg. loyalty_discount is zero at
         # this point — a redeemed reward is applied inside `create_order`'s
@@ -699,7 +712,7 @@ class OrderService:
             LoyaltyService()
             .quote_tier_discount(
                 user,
-                subtotal,
+                LoyaltyService.tier_discount_basis(items),
                 payment_method,
                 order_source=order_source,
                 is_subscription_order=subscription is not None,
@@ -1108,10 +1121,44 @@ class OrderService:
         return query.first() is not None
 
     @staticmethod
+    def paid_lines(order: Order) -> List[OrderItem]:
+        """The lines the customer paid for, in line order (`basket_rules.paid_lines_with_products`): every line but a
+        free reward line. The PSP cash rescue re-creates exactly these, accessories included."""
+        return sorted((line for line, _product in paid_lines_with_products(order.order_items)), key=lambda i: i.id)
+
+    @staticmethod
     def reorderable_lines(order: Order) -> List[OrderItem]:
-        """The lines a reorder copies: the order's paid lines in line order. A free reward line is
-        never copied -- the points that bought it were spent (or refunded) on that order."""
-        return sorted((i for i in order.order_items if not is_free_reward_item(i)), key=lambda i: i.id)
+        """The lines a reorder copies (spec 2026-11-18 §6.8): the paid lines that are not accessories, in line order.
+        A free reward line is never copied (the points that bought it were spent, or refunded, on that order), and
+        neither is an accessory: "Order again", "Your usual", the repeat, the reorder label and the reminder's lines
+        are water only. SQL twin: `reorderable_line_clause`."""
+        return sorted(
+            (line for line, product in paid_lines_with_products(order.order_items) if not product.is_accessory),
+            key=lambda i: i.id,
+        )
+
+    @staticmethod
+    def reorderable_line_clause() -> ColumnElement:
+        """`reorderable_lines` as a criterion on `OrderItem`, for a query that aggregates lines ("Your usual")."""
+        return and_(OrderItem.is_reward_item.is_(False), ~OrderItem.product.has(Product.is_accessory))
+
+    @staticmethod
+    def order_holds_water(order: Order) -> bool:
+        """THE "holds water" rule (spec 2026-11-18 §6.3): False only for an order whose every line is an accessory.
+
+        A free reward water line is water on the truck, so it counts. An order with no line at all is not
+        accessory-only and keeps today's behaviour (none exist in the data; old test rows have none). The reminder
+        clock, the price-change courtesy and the referral bonus read it through its SQL twin,
+        `order_holds_water_clause`."""
+        lines = order.order_items
+        return not lines or any(not line.product.is_accessory for line in lines)
+
+    @staticmethod
+    def order_holds_water_clause() -> ColumnElement:
+        """`order_holds_water` as a criterion on `Order`: a water line, or no line at all."""
+        any_line = exists().where(OrderItem.order_id == Order.id)
+        water_line = exists().where(OrderItem.order_id == Order.id, ~OrderItem.product.has(Product.is_accessory))
+        return or_(water_line, ~any_line)
 
     @staticmethod
     def can_reorder(order: Order) -> bool:
@@ -1173,10 +1220,15 @@ class OrderService:
         return order
 
     def repeat_order_for_user(self, order_id: int, user_id: int) -> Order:
-        """Create a new order from an existing user-owned order."""
+        """Create a new order from an existing user-owned order: its `reorderable_lines` (spec 2026-11-18 §6.8), the
+        paid water and never a free reward line or an accessory. An order with none is refused with the reorder
+        refusal the order screens publish."""
+        from business_app.services.customer_order_actions import REORDER_REFUSAL
+
         original_order = self.get_order(order_id, user_id=user_id)
-        if not original_order.order_items:
-            raise ValidationError("Original order has no items")
+        lines = self.reorderable_lines(original_order)
+        if not lines:
+            raise ValidationError(get_translation(REORDER_REFUSAL))
         if not original_order.delivery_address:
             raise ValidationError("Original order has no delivery address")
 
@@ -1195,9 +1247,7 @@ class OrderService:
             ) from exc
 
         order_data = {
-            "items": [
-                {"product_id": item.product_id, "quantity": item.quantity} for item in original_order.order_items
-            ],
+            "items": [{"product_id": item.product_id, "quantity": item.quantity} for item in lines],
             "delivery_address": {
                 "delivery_address_id": original_order.delivery_address.id,
                 "street": original_order.delivery_address.street_address,
@@ -1374,6 +1424,9 @@ class OrderService:
         history_reason: Optional[str] = None,
         notify: bool = True,
         asked_driver_id: Optional[int] = None,
+        actor_role: Optional[str] = None,
+        override_missing_units: bool = False,
+        cash_collector_user_id: Optional[int] = None,
     ) -> Order:
         """Update order status.
 
@@ -1391,6 +1444,18 @@ class OrderService:
         ``asked_driver_id`` is the driver a DELIVERED transition's shared-place question goes to: the acting
         driver on the driver's door flow, None everywhere else (the admin Orders path sends the case straight to
         admin review). Never inferred from ``updated_by``: an admin may also hold the driver role.
+
+        ``actor_role`` is the office caller's role claim (the Orders page, the Delivery page). A DELIVERED refused for
+        accessories the van does not hold (`STOCK_NOT_ON_BOARD`) publishes ``can_override`` from it
+        (`VanStockBooking.override_block`); every other caller passes None and never qualifies.
+
+        ``override_missing_units`` is the admin's "Mark delivered anyway" (spec 2026-11-18 §6.14): sent only by the two
+        admin routes, never by bulk, the staff bot or the legacy route. It books the units the van lacks as found and
+        opens a `delivered_unrecorded` case, announced after the commit (or by the caller that commits).
+
+        ``cash_collector_user_id`` is who the caller records as the cash collector at the door once this DELIVERED
+        lands (``StaffService.update_delivery_status``: the acting user, on an order it settles in cash); a refusal for
+        accessories offers the override only when the collector rule accepts him (`VanStockBooking.override_block`).
         """
         order = Order.query.get(order_id)
         if not order:
@@ -1442,6 +1507,14 @@ class OrderService:
         # Update order
         old_status = current_status
 
+        # Every Delivered (the Orders page, bulk, the driver's tap) takes the Delivery row, the Order row and the
+        # product rows before anything else (`lock_for_delivered`, spec 2026-11-18 §6.20). The checks above take no
+        # lock, so this is the first one this method takes; they decide on the pre-image read unlocked, as they
+        # always did, and the claim below compares against it: a Delivered of this order that committed while this one
+        # waited makes this one an idempotent no-op, not a refused transition.
+        if new_status == OrderStatus.DELIVERED:
+            self.lock_for_delivered(order_id)
+
         # SERIALISE THE TRANSITION ITSELF. Everything below — the delivery
         # completion, the COD settlement, the loyalty award, the bottle write
         # and the driver-session tally — assumes it is running exactly once per
@@ -1480,10 +1553,17 @@ class OrderService:
             updated_by=updated_by,
             commit=commit,
             asked_driver_id=asked_driver_id,
+            actor_role=actor_role,
+            override_missing_units=override_missing_units,
+            cash_collector_user_id=cash_collector_user_id,
         )
 
         if commit:
             db.session.commit()
+            if new_status == OrderStatus.DELIVERED:
+                from business_app.services.van_stock.booking import VanStockBooking
+
+                VanStockBooking.announce_opened_cases()
             # Notification dispatch happens only after a successful commit so
             # rolled-back transitions do not fire stale notifications.
             if not notify:
@@ -1871,12 +1951,13 @@ class OrderService:
 
         The answer is decided on the order's rows locked and re-read from the database, and the cancel runs in that
         same transaction. They are locked Delivery, then Payment, then Order. The Delivery comes first because the
-        customer's own cancel and a driver's Picked up lock it first. The Payment comes before the Order because Pay
-        (`PaymentService.pay_order_as_customer`) and the Click and Payme webhooks lock them in that order. So a pickup,
-        a COMPLETE or a Pay that committed first is seen here, and the order, now with the driver or paid, is left. One
-        that arrives later waits for this cancel and meets a cancelled order and a cancelled payment: Pay refuses it,
-        and a Click COMPLETE is answered with an error and books nothing. An Order another writer holds is skipped
-        (SKIP LOCKED), and the next run asks again.
+        customer's own cancel and a driver's Picked up lock it first. Every other writer takes the Order before its
+        Payment (THE lock order: Pay, the Click and Payme webhooks, the reconcile, the Delivered, the edit), so this
+        sweep, which holds the Payment, takes the Order SKIP LOCKED and never waits for it: an Order another writer
+        holds is skipped, the sweep's locks are released, and the next run asks again. So a pickup, a COMPLETE or a Pay
+        that committed first is seen here, and the order, now with the driver or paid, is left. One that arrives later
+        waits for this cancel and meets a cancelled order and a cancelled payment: Pay refuses it, and a Click COMPLETE
+        is answered with an error and books nothing.
         """
         from business_app.services.order_schedule_service import OrderScheduleService
 
@@ -1973,7 +2054,8 @@ class OrderService:
         if CASH_RESCUE_MARK in (payment.provider_data or {}):
             raise ConflictError(get_translation("api.orders.cash_rescue.already_placed"))
 
-        lines = self.reorderable_lines(cancelled)
+        # The same order again on cash, so every paid line, accessories included (a pump is cash only anyway).
+        lines = self.paid_lines(cancelled)
         if not lines:
             raise ValidationError("Cancelled order has no items to retry")
         if not cancelled.delivery_address:
@@ -2031,12 +2113,10 @@ class OrderService:
         cancellation_reason = reason or "Order cancelled"
 
         for item in order.order_items:
-            # A marking-code product's stock is the code pool; this order never
-            # took units out of it, so there is nothing to give back. Restoring
-            # here would inflate the pool on every cancellation.
-            from business_app.services.product_fiscal_service import ProductFiscalService
-
-            if item.product is not None and ProductFiscalService.is_stock_derived(item.product):
+            # A marking-code product's stock is the code pool, and an accessory's is the van-stock ledger's
+            # projection; this order never took units out of either, so there is nothing to give back. Restoring
+            # here would inflate the number on every cancellation.
+            if item.product is not None and stock_owner(item.product) != "manual":
                 continue
             try:
                 result = inventory_service.adjust_inventory(
@@ -2115,9 +2195,15 @@ class OrderService:
         When the caller supplies no method, a workplace entity whose lines are
         all contract-covered defaults to business-account settlement. Everyone
         else must state a method explicitly.
+
+        Whatever the method, the basket's rule decides first whether it may carry it (spec 2026-11-18 §6.5 W1): a
+        basket whose paid lines hold a cash-only product takes only the cash rail. Every create and quote of an
+        order resolves its method here, so this is the one guard for all of them.
         """
+        from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
         from business_app.services.corporate_contract_service import CorporateContractService
 
+        products = paid_products(order_items)
         raw = order_data.get("payment_method")
 
         if raw:
@@ -2136,7 +2222,10 @@ class OrderService:
                 CorporateContractService().validate_business_account_order(user=user, order_items=order_items)
             except ValidationError as exc:
                 raise ValidationError("payment_method is required") from exc
+            assert_method_allowed_for_basket(PaymentMethod.BUSINESS_ACCOUNT, products)
             return PaymentMethod.BUSINESS_ACCOUNT
+
+        assert_method_allowed_for_basket(payment_method, products)
 
         if payment_method == PaymentMethod.CASH and not bypass_cod_check:
             from business_app.services.cash_collection_service import CashCollectionService
@@ -2227,6 +2316,17 @@ class OrderService:
             gated.append(item)
         return gated
 
+    def stock_availability(
+        self, items_data: List[Dict[str, Any]], *, is_cash: bool, exclude_order_id: Optional[int] = None
+    ) -> List[Any]:
+        """THE stock gate `create_order` applies to a basket: `check_multiple_products_availability` over the lines
+        whose stock gates an order on this rail (`_stock_gated_items`). One `InventoryCheckResult` per gated product;
+        a line nothing gates has none. The sales visit publishes each counted product's answer from here
+        (`serialize_stock_check.is_in_stock`), so its marks and this refusal are one rule."""
+        return self.inventory_service.check_multiple_products_availability(
+            self._stock_gated_items(items_data, is_cash=is_cash), exclude_order_id=exclude_order_id
+        )
+
     def _process_order_items(
         self,
         items_data: List[Dict[str, Any]],
@@ -2254,9 +2354,7 @@ class OrderService:
                 raise ValidationError(f"Maximum quantity per item is {max_quantity}")
 
         # Perform comprehensive inventory availability check
-        availability_results = self.inventory_service.check_multiple_products_availability(
-            self._stock_gated_items(items_data, is_cash=is_cash_order), exclude_order_id=order_id
-        )
+        availability_results = self.stock_availability(items_data, is_cash=is_cash_order, exclude_order_id=order_id)
 
         # Check for any unavailable items
         unavailable_items = []
@@ -2401,8 +2499,54 @@ class OrderService:
         """
         columns = [column.key for column in sa_inspect(Order).column_attrs if column.key != "status"]
         db.session.refresh(order, attribute_names=columns)
+        OrderService._reread_lines(order)
+
+    @staticmethod
+    def _reread_lines(order: Order) -> None:
+        """Read the order's lines as committed: expire the collection, so the next read loads which lines the order
+        holds now (an edit may have added or removed one), and `populate_existing`, so each line's quantity and price
+        are re-read, also of a line object this session already holds."""
         db.session.expire(order, ["order_items"])
         OrderItem.query.filter_by(order_id=order.id).populate_existing().all()
+
+    @staticmethod
+    def lock_for_delivered(order_id: int) -> Order:
+        """The one lock pass every Delivered takes first (spec 2026-11-18 §6.20, lock order steps 1-2): the order's
+        Delivery row, then its Order row (`OrderScheduleService.lock_delivery_then_order`, both re-read), its lines
+        re-read under that lock, then its product rows (`InventoryService.lock_rows_for_delivered`: its accessories, and
+        a cash order's water). Returns the locked order.
+
+        The Order row is taken FOR NO KEY UPDATE, the strength the claim's UPDATE takes: it queues behind an edit's,
+        a cancel's or another Delivered's lock on the row, but a row another transaction inserts that names the order
+        is not held up by its foreign-key check (FOR KEY SHARE).
+
+        With its own Order row, in ONE ascending statement, the Order rows its cash settlement may write (the batch's,
+        `CashCollectionService.settlement_order_ids`): the settlement marks an older debt of the customer's cluster
+        paid, writing that order's row, so those rows are this path's entry rows too, taken before the product rows and
+        before any Payment row (THE settlement lock order, `CashCollectionService.lock_order_rows`). Taken by every
+        Delivered, which need not know yet whether cash will be collected. The batch is read unlocked first; a debt
+        delivered between that read and the settlement's own read has its row taken at the settlement's payment lock.
+
+        Before any Payment row, credit event, DeliveryPerson write, bottle scope or trip row, so no Delivered takes a
+        product row after one of them, and an edit that holds the order (Order -> product -> payment -> trip) is waited
+        for before the Delivered locks anything it needs. The driver's tap takes it right after its Delivery lock
+        (`StaffService.update_delivery_status`); `update_order_status` takes it again at its top for every Delivered,
+        which on the driver's path re-requests rows this transaction already holds.
+        """
+        from business_app.services.cash_collection_service import CashCollectionService
+        from business_app.services.inventory_service import InventoryService
+        from business_app.services.order_schedule_service import OrderScheduleService
+
+        unlocked = db.session.get(Order, order_id)
+        batch = (
+            CashCollectionService().settlement_order_ids(unlocked, source=CashCollectionSource.DELIVERY_COMPLETION)
+            if unlocked is not None
+            else []
+        )
+        _delivery, order = OrderScheduleService.lock_delivery_then_order(order_id, key_share=True, also_order_ids=batch)
+        OrderService._reread_lines(order)
+        InventoryService.lock_rows_for_delivered(order)
+        return order
 
     def _claim_status_transition(self, order: Order, old_status, new_status: OrderStatus) -> bool:
         """Take the transition with a compare-and-set UPDATE, not a bare write.
@@ -2532,6 +2676,9 @@ class OrderService:
         commit: bool = True,
         *,
         asked_driver_id: Optional[int] = None,
+        actor_role: Optional[str] = None,
+        override_missing_units: bool = False,
+        cash_collector_user_id: Optional[int] = None,
     ):
         """Handle actions when order status changes.
 
@@ -2540,7 +2687,9 @@ class OrderService:
         invokes (delivery completion, cash-collection helpers).
 
         ``asked_driver_id``: see ``update_order_status``. Read only by the
-        shared-place hook in the delivered branch.
+        shared-place hook in the delivered branch. ``actor_role``: see
+        ``update_order_status``. Read only by the accessory booking there, as are ``override_missing_units`` and
+        ``cash_collector_user_id``.
         """
         from shared.enums import PaymentMethod
 
@@ -2567,13 +2716,11 @@ class OrderService:
             # completed payment — never accrues points prematurely.
 
         elif new_status == OrderStatus.DELIVERED:
-            # --- Product rows (spec 2026-11-18 §6.5) ---
-            # Product rows before the trip row: an order edit and a try-out hand-off take them first, while this branch
-            # tallies the trip (`_record_delivery_bottles`) and only later takes a cash order's stock. Taken here, under
-            # the Order-row claim, every path goes Order -> product -> trip. It does not commit. The lines and totals
-            # below are the committed ones (`_read_claimed_order`, right after the claim): an edit that committed after
-            # the driver's progress guard read the order is booked and settled at its edited quantities and total.
-            self.inventory_service.lock_rows_for_delivered(order)
+            # --- Product rows (spec 2026-11-18 §6.20) ---
+            # Already held: `update_order_status` took the Delivery, Order and product rows at its top
+            # (`lock_for_delivered`), before the claim, so this branch tallies the trip and takes a cash order's stock
+            # under them, and every Delivered goes Delivery -> Order -> product -> trip. The lines and totals below are
+            # the committed ones (`_read_claimed_order`, right after the claim).
 
             # --- The trip check, before the tally (call 20) ---
             # The Orders page marks Delivered without the driver's own tap, so the progress guard has not run for
@@ -2595,6 +2742,20 @@ class OrderService:
             # while there is still something to abort. See
             # `_record_delivery_bottles` for the full reasoning.
             self._record_delivery_bottles(order, bottles_returned, updated_by)
+
+            # --- Accessories leave the van (spec 2026-11-18 §6.14) ---
+            # Right after the trip tally, still before anything below commits, so a van that does not hold the
+            # units (or a driver on no van, or no driver) refuses the whole transition with STOCK_NOT_ON_BOARD. The
+            # product rows are already held (`lock_for_delivered`); the van is read under them.
+            from business_app.services.van_stock.booking import VanStockBooking
+
+            VanStockBooking.book_delivered(
+                order,
+                updated_by=updated_by,
+                actor_role=actor_role,
+                override=override_missing_units,
+                collector_user_id=cash_collector_user_id,
+            )
 
             # --- Shared-place detection (spec 2026-11-10 §4.1) ---
             # A first-order customer who handed back empties opens a case. HERE

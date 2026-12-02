@@ -19,6 +19,7 @@
    }
   ],
   "open_session": null,
+  "preselected_vehicle_id": null,
   "products": [
    {
     "product_id": 3,
@@ -85,7 +86,10 @@
      "transferred_out": 0
     }
    ]
-  }
+  },
+  "van_free_to_open": false,
+  "van_line": null,
+  "vehicles": []
  },
  "status": 200
 }

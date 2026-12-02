@@ -236,6 +236,20 @@ def _persist_calls(relative: str) -> Set[Tuple[str, str]]:
 DYNAMIC_CALLS[("cart.js", "path")] = _persist_calls("pages/cart.js")
 
 
+def _builder_path(relative: str, builder: str) -> str:
+    """The path a page script's URL builder (`function <builder>() { var url = '…' + …`) starts from, normalised
+    like a literal: the builder's first string literal, its query string dropped."""
+    source = (WEB_JS / relative).read_text("utf-8")
+    found = re.search(rf"function {builder}\(\)\s*\{{[^']*'([^']+)'", source)
+    assert found, f"{relative}: {builder}() moved; update DYNAMIC_CALLS"
+    return _path_of(f"'{found.group(1)}'")
+
+
+# checkout.js: the basket-aware menu, GET /payments/methods?context=order&items=…&delivery_address_id=…, built by
+# methodsUrl() (spec 2026-11-18 §6.4).
+DYNAMIC_CALLS[("checkout.js", "methodsUrl()")] = {("GET", _builder_path("pages/checkout.js", "methodsUrl"))}
+
+
 @pytest.mark.contract
 def test_every_website_api_call_resolves_to_a_backend_route(app):
     calls = _web_calls()

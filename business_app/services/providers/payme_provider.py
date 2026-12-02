@@ -257,10 +257,15 @@ class PaymeProvider:
 
         payment = None
         if transaction.status == "pending":
-            # Read under the row lock every other payment writer takes first (Click PREPARE/COMPLETE, the
-            # customer's Pay tap), so a rail move cannot land between this check and the capture. Then re-read the
-            # charge under it: a duplicate Perform for this id that held the lock first may have closed it, and
-            # writing from the unlocked read above would overwrite that answer.
+            # Read under the locks every other payment writer takes, in THE lock order (the order's row, which the
+            # capture writes, then its Payment row: Click PREPARE/COMPLETE, the customer's Pay tap, the reconcile, the
+            # Delivered), so a rail move cannot land between this check and the capture. Then re-read the charge
+            # under them: a duplicate Perform for this id that held the locks first may have closed it, and writing
+            # from the unlocked read above would overwrite that answer.
+            from business_app.services.cash_collection_service import CashCollectionService
+
+            order_id = db.session.query(Payment.order_id).filter(Payment.id == transaction.payment_id).scalar()
+            CashCollectionService().lock_gateway_orders(order_id)
             payment = Payment.query.filter_by(id=transaction.payment_id).with_for_update().populate_existing().one()
             transaction = (
                 PaymentTransaction.query.filter_by(id=transaction.id).with_for_update().populate_existing().one()

@@ -16,6 +16,7 @@ import {
   ANY_TIME, buildSubscriptionPayload, mapDetailToForm, usesDayOfMonth, usesWeekday,
 } from '../utils/subscriptionPayload';
 import { formatUpcomingDelivery } from '../utils/subscriptionDisplay';
+import { apiErrorCode } from '../utils/apiError';
 
 const DEFAULT_PAGE = { page: 1, per_page: 20 };
 const STATUS_COLORS = { active: 'green', paused: 'orange', cancelled: 'red', expired: 'default', trial: 'blue' };
@@ -84,9 +85,11 @@ const Subscriptions = () => {
     placeholderData: keepPreviousData,
   });
 
+  // Only what a subscription may take (`Product.is_subscribable`, spec 2026-11-18 §6.8 W6): the backend filters in
+  // SQL, the rule `_ensure_subscribable` checks on every item write.
   const productsQuery = useQuery({
     queryKey: ['admin-subscription-products'],
-    queryFn: () => adminService.getProducts({ page: 1, per_page: 100, is_active: true }),
+    queryFn: () => adminService.getProducts({ page: 1, per_page: 100, is_active: true, subscribable: true }),
     enabled: modal.open || Boolean(drawerId),
     placeholderData: keepPreviousData,
   });
@@ -171,6 +174,14 @@ const Subscriptions = () => {
     }
   }, [modal.open, slotsAskable, slotsUnchanged, timeSlotsQuery.isSuccess, timeSlotsQuery.data, form]);
 
+  // A save's failure in the admin's words: SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE (W6) by its seeded copy (adminService
+  // keeps api.js from toasting it too), anything else as before.
+  const saveErrorText = (e, key, fallback) => (apiErrorCode(e) === 'SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE'
+    ? t('sub_error_product_not_subscribable', {
+      defaultValue: 'Subscriptions are for water only: this product is an accessory or sold for cash only.',
+    })
+    : e.response?.data?.message || t(key, { defaultValue: fallback }));
+
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: ['admin-subscriptions'] });
   const invalidateDetail = () => queryClient.invalidateQueries({ queryKey: ['admin-subscription-detail'] });
 
@@ -182,7 +193,7 @@ const Subscriptions = () => {
       form.resetFields();
       invalidateList();
     },
-    onError: (e) => message.error(e.response?.data?.message || t('sub_create_failed', { defaultValue: 'Failed to create subscription' })),
+    onError: (e) => message.error(saveErrorText(e, 'sub_create_failed', 'Failed to create subscription')),
   });
 
   const updateMutation = useMutation({
@@ -194,7 +205,7 @@ const Subscriptions = () => {
       invalidateList();
       invalidateDetail();
     },
-    onError: (e) => message.error(e.response?.data?.message || t('sub_update_failed', { defaultValue: 'Failed to update subscription' })),
+    onError: (e) => message.error(saveErrorText(e, 'sub_update_failed', 'Failed to update subscription')),
   });
 
   const lifecycleMutation = useMutation({
@@ -226,13 +237,13 @@ const Subscriptions = () => {
       invalidateDetail();
       invalidateList();
     },
-    onError: (e) => message.error(e.response?.data?.message || t('item_failed', { defaultValue: 'Failed' })),
+    onError: (e) => message.error(saveErrorText(e, 'item_failed', 'Failed')),
   });
 
   const updateItemMutation = useMutation({
     mutationFn: ({ id, itemId, payload }) => adminService.updateSubscriptionItem(id, itemId, payload),
     onSuccess: () => { message.success(t('item_updated', { defaultValue: 'Item updated' })); setQtyDrafts({}); invalidateDetail(); invalidateList(); },
-    onError: (e) => message.error(e.response?.data?.message || t('item_failed', { defaultValue: 'Failed' })),
+    onError: (e) => message.error(saveErrorText(e, 'item_failed', 'Failed')),
   });
 
   const removeItemMutation = useMutation({

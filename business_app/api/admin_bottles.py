@@ -413,7 +413,8 @@ def force_close_bottle_session(session_id):
     400: TRIP_LINE_NOT_ASKED (`details.product_id`: a number above 0 for a line not asked), TRIP_UNIT_NOT_COUNTED
     (`details.product_id`), TRIP_LINE_DUPLICATE (two lines naming the trip's returnable line), a product listed
     twice, a number out of bounds, or no reason. 404: no such session. 409: the session is
-    not open.
+    not open. Never refused for a co-driver's stop holding an accessory On the way or Arrived: after the commit, one
+    Slack alert lists those stops (`VanStockAlerts.force_close_crew_stops`).
     """
     body = _validated_body(AdminForceCloseSessionRequest)
     if not isinstance(body, AdminForceCloseSessionRequest):

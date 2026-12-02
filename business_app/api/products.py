@@ -18,6 +18,7 @@ from business_app.utils.request_helpers import parse_bool_arg
 
 # Import proper serializers
 from business_app.serializers.product_serializers import (
+    serialize_customer_category_row,
     serialize_product,
     serialize_product_category,
 )
@@ -44,14 +45,15 @@ products_bp = Blueprint("products", __name__)
 @products_bp.route("/categories", methods=["GET"])
 @cache_response(300)  # Cache for 5 minutes
 def get_categories():
-    """Get all product categories"""
+    """The active product categories, each with its `kind` and `has_active_products` (spec 2026-11-18 §6.9). Cached;
+    a write that changes either clears it at commit (`utils/category_cache_dispatch.py`)."""
     try:
         language = get_current_language()
-        product_service = get_product_service()
+        rows = get_product_service().get_customer_categories()
 
-        categories = product_service.get_categories()
-
-        return success_response(data={"categories": [serialize_product_category(cat, language) for cat in categories]})
+        return success_response(
+            data={"categories": [serialize_customer_category_row(cat, has, language) for cat, has in rows]}
+        )
 
     except Exception as e:
         current_app.logger.error(f"Get categories error: {e}")

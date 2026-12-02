@@ -16,6 +16,7 @@ from business_app.models.subscription import Subscription
 from business_app.models.user import User
 from business_app.services.cash_collection_service import customer_credit_rebook_event_clause
 from business_app.services.prepayment_payout_service import PrepaymentPayoutService
+from business_app.services.stock_ownership import stock_status
 from business_app.utils.payment_projection import open_receivable_clause
 from business_app.utils.api_responses import success_response
 from shared.enums import (
@@ -710,9 +711,11 @@ class AdminReportService:
 
         inventory_data = []
         low_stock_items = []
+        out_of_stock_count = 0
 
         for product in products:
             stock_level = product.stock_quantity or 0
+            status = stock_status(product)
 
             item_data = {
                 "product_id": product.id,
@@ -723,14 +726,16 @@ class AdminReportService:
 
             inventory_data.append(item_data)
 
-            if stock_level < 10:
+            if status == "low_stock":
                 low_stock_items.append(item_data)
+            elif status == "out_of_stock":
+                out_of_stock_count += 1
 
         return {
             "summary": {
                 "total_products": len(products),
                 "low_stock_count": len(low_stock_items),
-                "out_of_stock_count": sum(1 for p in products if (p.stock_quantity or 0) == 0),
+                "out_of_stock_count": out_of_stock_count,
             },
             "inventory": inventory_data[:100],
             "low_stock_items": low_stock_items,

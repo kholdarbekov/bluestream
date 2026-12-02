@@ -13,9 +13,36 @@ from business_app.models.review import Review
 from business_app.models.user import User
 from business_app.services.delivery_service import DeliveryService
 from business_app.services.session_revocation_service import SessionRevocationService
-from business_app.utils.exceptions import NotFoundError, ValidationError
+from business_app.services.staff_service import StaffService
+from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
+from business_app.services.product_fiscal_service import ProductFiscalService
+from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from shared.enums import OrderStatus, UserRole, UserStatus
 from shared.status_transitions import is_valid_order_transition
+
+
+# A bulk item's conflicts that are expected refusals, logged as a warning: the van does not hold a Delivered's
+# accessories (spec 2026-11-18 §6.14). Any other conflict is logged as a failure, with its stack.
+_EXPECTED_CONFLICTS = frozenset({"STOCK_NOT_ON_BOARD"})
+
+
+def _log_conflict(kind: str, action: str, target_id, conflict: ConflictError) -> None:
+    if conflict.error_code in _EXPECTED_CONFLICTS:
+        current_app.logger.warning(
+            "Bulk %s action '%s' refused for %s_id=%s: %s", kind, action, kind, target_id, conflict
+        )
+    else:
+        current_app.logger.exception("Bulk %s action '%s' failed for %s_id=%s", kind, action, kind, target_id)
+
+
+# `assign_role` writes `users.role` and nothing else, so it is deliberately WITHOUT sales_agent: it would mint an
+# agent with no `SalesAgentProfile` behind it -- no districts, no cadence -- and every agent-scoped path would then
+# refuse the person it just promoted. Agents are created only through POST /admin/staff/sales-agents, which creates the
+# profile in the same call.
+ASSIGNABLE_ROLES = (UserRole.CUSTOMER.value, UserRole.ADMIN.value, UserRole.MANAGER.value, UserRole.OPERATOR.value)
+
+# The user actions that take an account out of service, so a driver holding van stock is refused before they run.
+DRIVER_LEAVING_ACTIONS = ("deactivate", "suspend", "delete")
 
 
 class AdminBulkActionService:
@@ -78,32 +105,27 @@ class AdminBulkActionService:
                     errors.append({"user_id": user_id, "error": "User not found"})
                     continue
 
+                # One guard for every action that takes a driver out of service, ahead of any write.
+                if action in DRIVER_LEAVING_ACTIONS:
+                    StaffService.assert_driver_can_be_deactivated(user.id)
+                elif action == "assign_role" and parameters.get("role") in ASSIGNABLE_ROLES:
+                    StaffService.assert_driver_may_leave(user, new_role=parameters["role"])
+
                 if action == "activate":
                     user.status = UserStatus.ACTIVE
-                    user.is_active = True
-                elif action == "deactivate":
+                elif action in ("deactivate", "suspend"):
+                    # `UserStatus` has no suspended state: suspend is the reversible INACTIVE (owner item O1,
+                    # pending confirmation).
                     user.status = UserStatus.INACTIVE
-                    user.is_active = False
-                elif action == "suspend":
-                    user.status = UserStatus.SUSPENDED
-                    user.is_active = False
                 elif action == "delete":
-                    user.status = UserStatus.DELETED
-                    user.is_active = False
+                    # No deleted state exists either, and removing an account is a schema decision for the owner
+                    # (owner item O1): refused, nothing written.
+                    raise ValidationError(
+                        "Deleting users in bulk is not supported", error_code="BULK_ACTION_UNSUPPORTED"
+                    )
                 elif action == "assign_role":
                     new_role = parameters.get("role")
-                    # Deliberately WITHOUT sales_agent: this writes `users.role` and nothing
-                    # else, so it would mint an agent with no `SalesAgentProfile` behind it -- no
-                    # districts, no cadence -- and every agent-scoped path would then refuse the
-                    # person it just promoted. Agents are created only through
-                    # POST /admin/staff/sales-agents, which creates the profile in the same call.
-                    valid_roles = [
-                        UserRole.CUSTOMER.value,
-                        UserRole.ADMIN.value,
-                        UserRole.MANAGER.value,
-                        UserRole.OPERATOR.value,
-                    ]
-                    if new_role in valid_roles:
+                    if new_role in ASSIGNABLE_ROLES:
                         old_role = user.role
                         roles_before = SessionRevocationService.roles_of(user)
                         user.role = UserRole(new_role)
@@ -121,6 +143,13 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
+            except (ConflictError, ValidationError) as e:
+                # An expected refusal (a driver who holds van stock, an unsupported action): this user is
+                # untouched, the rest go on, and the code reaches the page.
+                db.session.rollback()
+                failed_count += 1
+                errors.append({"user_id": user_id, "error": e.message, "error_code": e.error_code})
+                current_app.logger.warning("Bulk user action '%s' refused for user_id=%s: %s", action, user_id, e)
             except Exception as e:
                 db.session.rollback()
                 failed_count += 1
@@ -225,6 +254,12 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
+            except ConflictError as conflict:
+                # Listed like any failure, and the rest go through; only the expected refusal is logged as one.
+                db.session.rollback()
+                failed_count += 1
+                errors.append({"order_id": order_id, "error": str(conflict)})
+                _log_conflict("order", action, order_id, conflict)
             except Exception as e:
                 db.session.rollback()
                 failed_count += 1
@@ -244,6 +279,11 @@ class AdminBulkActionService:
         failed_count = 0
         errors = []
 
+        if action == "update_stock":
+            # An accessory's number is the ledger's: the whole batch is refused before any product is touched.
+            for accessory in Product.query.filter(Product.id.in_(product_ids)):
+                refuse_van_stock_write(accessory, "bulk_update_stock")
+
         for product_id in product_ids:
             try:
                 product = Product.query.get(product_id)
@@ -260,6 +300,9 @@ class AdminBulkActionService:
                     product.is_active = False
                     product.deleted_at = datetime.now(UTC)
                 elif action == "update_stock":
+                    if stock_owner(product) != "manual":
+                        # The stock PUT's answer for a marking-code product, as one failed item of the batch.
+                        raise ValidationError(ProductFiscalService.STOCK_DERIVED_MESSAGE)
                     stock_adjustment = parameters.get("stock_adjustment", 0)
                     new_stock = parameters.get("new_stock")
 
@@ -426,6 +469,12 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
+            except ConflictError as conflict:
+                # Listed like any failure; only the expected refusal is logged as one.
+                db.session.rollback()
+                failed_count += 1
+                errors.append({"delivery_id": delivery_id, "error": str(conflict)})
+                _log_conflict("delivery", action, delivery_id, conflict)
             except ValidationError as refusal:
                 # An expected refusal (e.g. a start on a stop that is no longer assigned, or whose
                 # order was cancelled): a failed item, not a crash.

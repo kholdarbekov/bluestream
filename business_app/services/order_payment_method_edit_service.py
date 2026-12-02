@@ -14,6 +14,7 @@ from business_app import db
 from business_app.models.corporate import CorporatePrepaymentLedger
 from business_app.models.order import Order
 from business_app.models.payment import CashCollectionAllocation, CashCollectionEvent
+from business_app.services.basket_rules import cash_only_products, method_allowed_for_basket, paid_products
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.exceptions import NotFoundError, ValidationError
@@ -147,6 +148,12 @@ class OrderPaymentMethodEditService:
             blocking.append("completed_online_payment_terminal")
 
         target = _NORMALIZE.get(new_norm, new_norm)
+        # The basket's rule (spec 2026-11-18 §6.5 W4): an order whose paid lines hold a cash-only product stays on the
+        # cash rail; the reason names those products for the admin.
+        products = paid_products(order.order_items or [])
+        if not method_allowed_for_basket(target, products):
+            blocking.append(f"cash_only_items: {', '.join(p.name for p in cash_only_products(products))}")
+
         if target == "business_account":
             if not self.corporate_service.order_qualifies_for_business_account(
                 order.user, self._order_items_as_dicts(order)

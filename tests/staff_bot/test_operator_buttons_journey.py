@@ -308,8 +308,13 @@ async def reach_the_product_list(harness, ops, labels):
 
 
 def quoted_baskets(harness) -> list:
-    """Every basket the bot sent to the order estimate after the catalogue quote (which asks each product at 1)."""
-    return [call.data["items"] for call in backend_calls(harness, "POST", ESTIMATE_ENDPOINT)][1:]
+    """Every CART the bot sent to the order estimate: the product list's own quotes (`price_list: true`, each
+    product at 1, asked again whenever the list is redrawn from Back or a refusal) are left out."""
+    return [
+        call.data["items"]
+        for call in backend_calls(harness, "POST", ESTIMATE_ENDPOINT)
+        if not call.data.get("price_list")
+    ]
 
 
 async def test_done_hides_on_an_empty_cart(monkeypatch):
@@ -355,7 +360,7 @@ async def test_the_grid_replaces_and_removes_a_line(monkeypatch):
     await harness.send(ops.tap(f"staff_op_product_{SMALL_BOTTLE_ID}"))
     await harness.send(ops.tap(f"staff_op_qty_{SMALL_BOTTLE_ID}_2"))
 
-    # ⬅️ Back leaves the cart as it was, with no quote.
+    # ⬅️ Back leaves the cart as it was, with no cart quote (only the list's price list is asked again).
     await harness.send(ops.tap(f"staff_op_product_{SMALL_BOTTLE_ID}"))
     await harness.send(ops.tap("staff_op_qty_back"))
     back = harness.telegram.last_shown()

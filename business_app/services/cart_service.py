@@ -8,19 +8,25 @@ from datetime import datetime, timedelta, UTC
 from typing import List, Dict, Any, Optional, Tuple
 from decimal import Decimal, ROUND_HALF_UP
 from flask import current_app
-from sqlalchemy import func
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 
-from business_app.models.product import Product
+from business_app.models.product import Product, ProductOfferDismissal
 from business_app.models.user import User
 from business_app.models.order import Order, OrderItem
 from business_app.models.cart import Cart, CartItem
 from business_app.models.analytics import PromotionalCampaign
 from business_app.models.price_change import PriceCourtesy
 from business_app.serializers.price_courtesy_serializers import serialize_price_courtesy
+from business_app.serializers.product_serializers import is_product_in_stock
+from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
+from business_app.services.stock_ownership import customer_stock_quantity, stock_owner
+from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
 from business_app.utils.line_money import line_money
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.order_totals import compute_order_total
+from shared.business_config import ADD_ON_HIDE_DAYS
 from shared.enums import OrderStatus, PaymentMethod
 from shared.payment_methods import is_cod_rail
 from business_app.utils.service_logging import log_service_call, log_database_query
@@ -86,6 +92,24 @@ class CartService:
         Raises:
             ValidationError: If cart validation fails
         """
+        validated_items, errors, _codes = self._validate_cart_lines(items, user, payment_method)
+        return validated_items, errors
+
+    # A cart line refused for stock: the code every create path refuses the same basket with.
+    STOCK_REFUSAL_CODE = "ORDER_STOCK_UNAVAILABLE"
+
+    def _refuse_invalid_cart(self, errors: List[str], codes: set) -> None:
+        """The cart's refusal: every line's sentence, coded `ORDER_STOCK_UNAVAILABLE` when a line was refused for stock
+        (the code `create_order` refuses that basket with), otherwise uncoded as before."""
+        raise ValidationError(
+            f"Cart validation failed: {'; '.join(errors)}",
+            error_code=self.STOCK_REFUSAL_CODE if self.STOCK_REFUSAL_CODE in codes else None,
+        )
+
+    def _validate_cart_lines(
+        self, items: List[Dict[str, Any]], user: Optional[User], payment_method: Optional[str]
+    ) -> Tuple[List[Dict[str, Any]], List[str], set]:
+        """`validate_cart_items`, plus the codes of the refusals among its errors."""
         if not items:
             raise ValidationError("Cart cannot be empty")
 
@@ -94,6 +118,7 @@ class CartService:
 
         validated_items = []
         errors = []
+        codes = set()
 
         # Track product IDs to detect duplicates
         seen_products = set()
@@ -124,12 +149,13 @@ class CartService:
                 errors.append(f"Product {product_id}: Not found or inactive")
                 continue
 
-            # Check inventory against reservation-aware availability.
-            if product.track_inventory:
-                is_available, error_message = self._check_product_quantity_availability(product, quantity)
-                if not is_available:
-                    errors.append(f"Product {product_id} ({product.name}): {error_message}")
-                    continue
+            # Check inventory against reservation-aware availability (`_product_availability_result` decides whether
+            # stock gates the line at all: an untracked or marking-code product's does not, an accessory's always does).
+            is_available, error_message = self._check_product_quantity_availability(product, quantity)
+            if not is_available:
+                errors.append(f"Product {product_id} ({product.name}): {error_message}")
+                codes.add(self.STOCK_REFUSAL_CODE)
+                continue
 
             # Per-product purchase minimum.
             min_order_quantity = int(product.min_order_quantity or 1)
@@ -143,7 +169,7 @@ class CartService:
             line = self._price_cart_line(product, quantity, user, payment_method)
             validated_items.append({**line, "product": product, "subtotal": line["total_price"]})
 
-        return validated_items, errors
+        return validated_items, errors, codes
 
     @log_service_call(operation_type="cart_estimate", track_performance=True)
     def calculate_cart_estimate(
@@ -156,6 +182,7 @@ class CartService:
         promo_code: Optional[str] = None,
         payment_method: Optional[str] = None,
         reward_id: Optional[int] = None,
+        add_on: bool = False,
     ) -> Dict[str, Any]:
         """
         Calculate comprehensive cart estimate with all costs and discounts
@@ -167,6 +194,8 @@ class CartService:
             delivery_date: Requested delivery date
             loyalty_points_used: Loyalty points to apply
             promo_code: Promotional code
+            add_on: Asked only by the bot's confirmation render: answer `add_on` through `add_on_offer`.
+                Every other caller leaves it False and is answered `add_on: None`.
 
         Returns:
             Dictionary with complete price breakdown
@@ -189,9 +218,13 @@ class CartService:
             raise NotFoundError(f"User with ID {user_id} not found")
 
         # Validate and price items
-        validated_items, errors = self.validate_cart_items(items, user, payment_method=payment_method)
+        validated_items, errors, codes = self._validate_cart_lines(items, user, payment_method)
         if errors:
-            raise ValidationError(f"Cart validation failed: {'; '.join(errors)}")
+            self._refuse_invalid_cart(errors, codes)
+        # The quote refuses the method the order would refuse (spec 2026-11-18 §6.5 W3); with no method chosen yet
+        # the basket is quoted as today.
+        if payment_method:
+            assert_method_allowed_for_basket(payment_method, paid_products(validated_items))
 
         # The courtesy lowers lines after they are priced and before anything is summed (a quote claims nothing).
         price_courtesy = self._apply_courtesy(validated_items, user)
@@ -219,7 +252,7 @@ class CartService:
         # `apply_reward_to_order`'s remaining gates makes `create_order` refuse
         # the order outright rather than charge a different number.
         from business_app.models.loyalty import LoyaltyReward
-        from business_app.services.loyalty_service import clamp_tier_discount
+        from business_app.services.loyalty_service import LoyaltyService, clamp_tier_discount
         from business_app.utils.service_factory import get_loyalty_service
 
         loyalty_service = get_loyalty_service()
@@ -245,16 +278,18 @@ class CartService:
         # customer's own checkout (web checkout.js and the bot are its only clients), whose source
         # is always in SELF_SERVICE_ORDER_SOURCES (enforced by the CreateOrderRequest.source
         # validator in order_serializers.py), and a checkout never creates a subscription
-        # order; `web` stands for both.
+        # order; `web` stands for both. The basis is the paid lines that are not accessories, the one
+        # `create_order` charges on, so an accessory-only basket quotes no discount and no rate.
+        tier_basis = LoyaltyService.tier_discount_basis(validated_items)
         quote = loyalty_service.quote_tier_discount(
-            user, subtotal_dec, payment_method, order_source="web", is_subscription_order=False
+            user, tier_basis, payment_method, order_source="web", is_subscription_order=False
         )
         on_cod = is_cod_rail(payment_method)
         cod_quote = (
             quote
             if on_cod
             else loyalty_service.quote_tier_discount(
-                user, subtotal_dec, PaymentMethod.CASH, order_source="web", is_subscription_order=False
+                user, tier_basis, PaymentMethod.CASH, order_source="web", is_subscription_order=False
             )
         )
 
@@ -336,7 +371,149 @@ class CartService:
                 "cart_item_count": len(validated_items),
             },
             "cod_prepayment": self._cod_prepayment_quote(user_id, final_total) if on_cod else None,
+            "add_on": self.add_on_offer(user, validated_items, payment_method) if add_on else None,
         }
+
+    # --- The one-tap add-on row (spec 2026-11-18 §6.10) ------------------------------------------------------------
+
+    def add_on_offer(
+        self, user: User, validated_items: List[Dict[str, Any]], payment_method: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        """THE add-on rule, the one place it lives: `{product_id, name, unit_price}` of the one accessory to offer
+        under the bot's Confirm, or None. The bot draws exactly this and decides nothing.
+
+        Offered when the method is the cash rail (`is_cod_rail`) and the basket's paid lines hold a returnable-bottle
+        product (`Product.is_returnable_bottle`, never the size). The candidates are the active accessories
+        (`Product.is_accessory`) with "Suggest at checkout" on, that may be ordered one at a time (`min_order_quantity`
+        at most 1: the row adds one unit), that are not among the basket's paid lines, that no
+        delivered order of this customer holds, that this customer has not dismissed within `ADD_ON_HIDE_DAYS`, and
+        that are available to sell (`VanStockService.sellable` > 0). Of those, the dearest by the unit price this
+        customer would pay on this method (`_add_on_prices`, the price `_price_cart_line` charges); a tie goes to the
+        lowest id. A candidate that cannot be priced is skipped: pricing never refuses the customer's own quote.
+        """
+        if not is_cod_rail(payment_method):
+            return None
+        basket = paid_products(validated_items)
+        if not any(product.is_returnable_bottle for product in basket):
+            return None
+
+        in_basket = {product.id for product in basket}
+        candidates = [
+            product
+            for product in Product.query.filter(
+                Product.is_active.is_(True),
+                Product.suggest_at_checkout.is_(True),
+                Product.is_accessory,
+                or_(Product.min_order_quantity.is_(None), Product.min_order_quantity <= 1),
+            ).order_by(Product.id)
+            if product.id not in in_basket
+        ]
+        if candidates:
+            ruled_out = self._add_on_held(user.id, [p.id for p in candidates]) | self._add_on_hidden(
+                user.id, [p.id for p in candidates]
+            )
+            candidates = [product for product in candidates if product.id not in ruled_out]
+        if candidates:
+            from business_app.services.van_stock_service import VanStockService
+
+            sellable = VanStockService.sellable_many([product.id for product in candidates])
+            candidates = [product for product in candidates if sellable[product.id] > 0]
+        if not candidates:
+            return None
+
+        prices = self._add_on_prices(user, candidates, payment_method)
+        priced = [(prices[product.id], product) for product in candidates if product.id in prices]
+        if not priced:
+            return None
+        unit_price, product = max(priced, key=lambda pair: (pair[0], -pair[1].id))
+        logger.info("add_on_shown", extra={"event": "add_on_shown", "customer_id": user.id, "product_id": product.id})
+        return {"product_id": product.id, "name": product.name, "unit_price": float(unit_price)}
+
+    @staticmethod
+    def _add_on_prices(user: User, candidates: List[Product], payment_method: Optional[str]) -> Dict[int, Decimal]:
+        """`{product id: unit price}` of one unit of each candidate on `payment_method`, the price `_price_cart_line`
+        charges (the catalogue price, then the contract resolver's rule), in ONE batched resolver call.
+
+        A refused price never refuses the quote: the customer did not ask for these products. When the batch is
+        refused with a `ValidationError` (two active contracts cover one candidate: `ambiguous_contract_pricing`), each
+        candidate is priced on its own and the ones still refused are left out and logged at warning level. Any other
+        error (a database error) is raised: it is no refusal, and the session could run no further statement."""
+        from business_app.utils.service_factory import get_corporate_contract_service
+
+        resolver = get_corporate_contract_service()
+        catalogue = {product.id: product.catalogue_unit_price for product in candidates}
+
+        def resolve(product_ids: List[int]) -> Dict[int, Decimal]:
+            resolved = resolver.resolve_pricing_for_user_products(
+                user_id=user.id,
+                product_ids=product_ids,
+                fallback_prices={product_id: catalogue[product_id] for product_id in product_ids},
+                payment_method=payment_method,
+            )
+            return {product_id: Decimal(str(resolved[product_id]["unit_price"])) for product_id in product_ids}
+
+        try:
+            return resolve(list(catalogue))
+        except ValidationError as exc:
+            logger.warning(
+                "add_on pricing: the batch for customer %s was refused (%s); pricing one by one", user.id, exc
+            )
+        prices: Dict[int, Decimal] = {}
+        for product_id in catalogue:
+            try:
+                prices.update(resolve([product_id]))
+            except ValidationError as exc:
+                logger.warning("add_on pricing: candidate %s skipped for customer %s: %s", product_id, user.id, exc)
+        return prices
+
+    @staticmethod
+    def _add_on_held(user_id: int, product_ids: List[int]) -> set:
+        """The products among `product_ids` that a delivered order of this customer has a line of."""
+        rows = (
+            db.session.query(OrderItem.product_id)
+            .join(Order, Order.id == OrderItem.order_id)
+            .filter(
+                Order.user_id == user_id,
+                Order.status == OrderStatus.DELIVERED,
+                OrderItem.product_id.in_(product_ids),
+            )
+            .distinct()
+        )
+        return {product_id for (product_id,) in rows}
+
+    @staticmethod
+    def _add_on_hidden(user_id: int, product_ids: List[int]) -> set:
+        """The products among `product_ids` this customer dismissed less than `ADD_ON_HIDE_DAYS` ago."""
+        since = timezone_utils.get_utc_now() - timedelta(days=ADD_ON_HIDE_DAYS)
+        rows = ProductOfferDismissal.query.filter(
+            ProductOfferDismissal.user_id == user_id, ProductOfferDismissal.product_id.in_(product_ids)
+        )
+        return {row.product_id for row in rows if timezone_utils.ensure_utc(row.dismissed_at) > since}
+
+    def dismiss_add_on(self, user_id: int, product_id: int) -> ProductOfferDismissal:
+        """✕ on the add-on row: this customer's "no thanks" to `product_id`, stamped now (one row per customer and
+        product, so a later ✕ restarts the `ADD_ON_HIDE_DAYS` window)."""
+        if db.session.get(Product, product_id) is None:
+            raise NotFoundError(f"Product {product_id} not found")
+        now = timezone_utils.get_utc_now()
+        row = ProductOfferDismissal.query.filter_by(user_id=user_id, product_id=product_id).first()
+        if row is None:
+            row = ProductOfferDismissal(user_id=user_id, product_id=product_id, dismissed_at=now)
+            db.session.add(row)
+        else:
+            row.dismissed_at = now
+        try:
+            db.session.commit()
+        except IntegrityError:
+            # A second ✕ committed first (the unique pair): stamp that row instead.
+            db.session.rollback()
+            row = ProductOfferDismissal.query.filter_by(user_id=user_id, product_id=product_id).one()
+            row.dismissed_at = now
+            db.session.commit()
+        logger.info(
+            "add_on_dismissed", extra={"event": "add_on_dismissed", "customer_id": user_id, "product_id": product_id}
+        )
+        return row
 
     @staticmethod
     def _prepaid_split(balance: float, payable: float) -> Tuple[float, float]:
@@ -442,8 +619,9 @@ class CartService:
         self, user_id: int, limit: int = 5, period_days: int = 90
     ) -> List[Dict[str, Any]]:
         """
-        Get quick reorder suggestions based on purchase history: the paid lines of DELIVERED
-        orders only (a free reward line is not something the customer buys).
+        Get quick reorder suggestions ("Your usual") based on purchase history: the reorderable lines of
+        DELIVERED orders only (`OrderService.reorderable_line_clause`: a free reward line is not something the
+        customer buys, and an accessory is never "your usual", spec 2026-11-18 §6.8).
 
         Args:
             user_id: User ID
@@ -453,6 +631,8 @@ class CartService:
         Returns:
             List of product suggestions with frequency data
         """
+        from business_app.services.order_service import OrderService
+
         cutoff_date = datetime.now(UTC) - timedelta(days=period_days)
 
         # Query frequently ordered products
@@ -469,7 +649,7 @@ class CartService:
                 Order.user_id == user_id,
                 Order.created_at >= cutoff_date,
                 Order.status == OrderStatus.DELIVERED,
-                OrderItem.is_reward_item.is_(False),
+                OrderService.reorderable_line_clause(),
             )
             .group_by(OrderItem.product_id)
             .order_by(func.count(OrderItem.id).desc(), func.sum(OrderItem.quantity).desc())
@@ -485,18 +665,9 @@ class CartService:
                 # Calculate suggested quantity (average per order)
                 suggested_quantity = max(1, min(int(item.total_quantity / item.order_count), 10))  # Cap at 10
 
-                # A marking-code product's stock is its code pool, which gates only
-                # orders that will consume a code -- same reasoning as the cart
-                # guard in _check_product_quantity_availability. Read fresh here
-                # rather than a fixed rail: "your usual" doesn't know the rail
-                # either, and a cash purchase must not be dropped from it.
-                from business_app.services.product_fiscal_service import ProductFiscalService
-
-                in_stock = (
-                    not product.track_inventory
-                    or ProductFiscalService.is_stock_derived(product)
-                    or product.stock_quantity > 0
-                )
+                # The one customer-surface rule (`is_product_in_stock`: an accessory's sellable, water's stock, a
+                # marking-code product's pool exemption), the same answer the products API publishes.
+                in_stock = is_product_in_stock(product)
 
                 suggestions.append(
                     {
@@ -508,7 +679,7 @@ class CartService:
                         "total_ordered": item.total_quantity,
                         "last_ordered": item.last_ordered.isoformat() if item.last_ordered else None,
                         "in_stock": in_stock,
-                        "stock_quantity": product.stock_quantity if product.track_inventory else None,
+                        "stock_quantity": customer_stock_quantity(product),
                     }
                 )
 
@@ -534,9 +705,9 @@ class CartService:
             raise NotFoundError(f"User with ID {user_id} not found")
 
         # Final validation
-        validated_items, errors = self.validate_cart_items(items, user)
+        validated_items, errors, codes = self._validate_cart_lines(items, user, None)
         if errors:
-            raise ValidationError(f"Cart validation failed: {'; '.join(errors)}")
+            self._refuse_invalid_cart(errors, codes)
 
         self._apply_courtesy(validated_items, user)
         for item in validated_items:
@@ -691,7 +862,8 @@ class CartService:
             db.session.commit()
 
     def fill_from_order(self, user_id: int, order_id: int) -> Dict[str, Any]:
-        """Replace the user's cart with an order's reorderable (non-reward) lines.
+        """Replace the user's cart with an order's reorderable lines (`OrderService.reorderable_lines`: paid, and no
+        accessory).
 
         The cart is always emptied first, so the result does not depend on what was in it (a
         double tap gives the same cart). Lines whose product is inactive or cannot be covered by
@@ -851,7 +1023,7 @@ class CartService:
                     "quantity": cart_item.quantity,
                     **self._published_line(line),
                     "in_stock": in_stock,
-                    "stock_quantity": product.stock_quantity if product.track_inventory else None,
+                    "stock_quantity": customer_stock_quantity(product),
                     "available_quantity": available_quantity,
                     "reserved_quantity": reserved_quantity,
                     "contract_price_at_checkout": line["contract_price_at_checkout"],
@@ -998,12 +1170,10 @@ class CartService:
         orders that will consume a code. The cart does not know the payment rail,
         so it does not gate; create_order does, once the rail is known.
         """
-        if not product.track_inventory:
-            return None
-
-        from business_app.services.product_fiscal_service import ProductFiscalService
-
-        if ProductFiscalService.is_stock_derived(product):
+        # Who owns the number decides (`stock_ownership.stock_owner`): an accessory's availability always gates (its
+        # `track_inventory` is never off); a marking-code pool does not gate here; manual stock gates when tracked.
+        owner = stock_owner(product)
+        if owner == "marking_codes" or (owner == "manual" and not product.track_inventory):
             return None
 
         return self.inventory_service.check_product_availability(product.id, requested_quantity)
@@ -1033,7 +1203,9 @@ class CartService:
         """Raise validation error when requested quantity exceeds reservation-aware availability."""
         is_available, error_message = self._check_product_quantity_availability(product, requested_quantity)
         if not is_available:
-            raise ValidationError(f"Product {product.id} ({product.name}): {error_message}")
+            raise ValidationError(
+                f"Product {product.id} ({product.name}): {error_message}", error_code=self.STOCK_REFUSAL_CODE
+            )
 
     def _calculate_delivery_fee(self, items_subtotal: float) -> float:
         """The fee the order will be charged: `DeliveryService.order_delivery_fee`, the call `OrderService.price_order`

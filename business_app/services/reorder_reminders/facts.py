@@ -33,7 +33,7 @@ from business_app.services.reorder_reminders.settings import EffectiveSetting, R
 from business_app.services.sales.outlet_service import OutletService
 from business_app.utils.delivery_cadence import delivery_instants_by_customer, place_supply_by_customer
 from business_app.utils.local_windows import local_date
-from business_app.utils.order_timing import delivered_order_instants_select
+from business_app.utils.order_timing import water_delivery_instants_select
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from business_app.utils.timezone_utils import ensure_utc
 from shared.enums import LIVE_SUBSCRIPTION_STATUSES
@@ -208,7 +208,9 @@ def customer_key_sql(user):
 
 
 def _seed_user_ids() -> Set[int]:
-    delivered = delivered_order_instants_select().subquery()
+    """Every account with a water delivery (an accessory-only order makes no reminder customer) or an active
+    episode's anchor."""
+    delivered = water_delivery_instants_select().subquery()
     seeds = {user_id for (user_id,) in db.session.execute(select(delivered.c.user_id).distinct())}
     anchor_owners = (
         db.session.query(Order.user_id)

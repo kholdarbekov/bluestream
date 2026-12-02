@@ -377,13 +377,29 @@ class OrderCashEditService:
             warnings=warnings,
         )
 
+    def _lock_settlement_orders(self, order_id: int) -> None:
+        """The edit's Order rows, before anything else it locks: this order's row and every Order row the correction
+        (`adjust_event_amount` of the order's one cash event: its reversal and its replay) writes, in one ascending
+        statement (`CashCollectionService.adjustment_order_ids` and `lock_order_rows`, THE settlement lock order:
+        Orders before credit events and Payments). Taking this order's row first and an older debt's only at the
+        replay deadlocked with a Delivered or a collection holding that debt's row. The order is then re-read under
+        its own lock. The rows are read unlocked; a no-op on SQLite."""
+        unlocked = Order.query.get(order_id)
+        if unlocked is None:
+            return
+        event = self._resolve_event(unlocked, [])
+        adjusted = self.cash_service.adjustment_order_ids(event.id) if event is not None else []
+        self.cash_service.lock_order_rows([order_id, *adjusted])
+
     # ---- apply (transactional) ----
     def apply_edit(self, *, order_id: int, new_amount: Any, reason: str, actor_user_id: int) -> CashEditResult:
         reason = (reason or "").strip()
         if len(reason) < 5:
             raise ValidationError("reason must be at least 5 characters")
 
-        order = Order.query.with_for_update().get(order_id)
+        self._lock_settlement_orders(order_id)
+        # Re-read: the row was loaded unlocked just above.
+        order = Order.query.with_for_update().populate_existing().get(order_id)
         if not order:
             raise NotFoundError("Order not found")
 

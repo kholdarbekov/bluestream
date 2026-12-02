@@ -53,15 +53,22 @@ class TestAvailablePaymentMethods:
             )
             assert "business_account" in _methods(result)
 
-    def test_order_context_with_items_uses_the_item_level_mirror(self, app, db, sample_user, sample_product):
+    def test_a_water_basket_leaves_the_business_account_to_the_user_level_predicate(
+        self, app, db, sample_user, sample_product
+    ):
+        """The item-level business-account branch is gone (spec 2026-11-18 §6.4): the basket is read only by the
+        basket rule, so a water basket offers exactly the no-basket menu, business account included."""
         items = [{"product_id": sample_product.id, "quantity": 1}]
         with app.app_context(), patch(
+            "business_app.services.corporate_contract_service.CorporateContractService.user_can_use_business_account",
+            return_value=True,
+        ), patch(
             "business_app.services.corporate_contract_service.CorporateContractService."
             "order_qualifies_for_business_account",
-            return_value=True,
-        ) as mirror:
+        ) as item_mirror:
             result = PaymentService().get_available_payment_methods(
                 sample_user, context=PaymentContext.ORDER, items=items
             )
-            mirror.assert_called_once()
+            item_mirror.assert_not_called()
+            assert result == PaymentService().get_available_payment_methods(sample_user)
             assert "business_account" in _methods(result)

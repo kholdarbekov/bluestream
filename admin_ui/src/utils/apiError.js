@@ -32,3 +32,8 @@ export const extractApiErrorMessage = (error, fallbackMessage = 'An error occurr
 // apart and leave a refusal both silenced and unexplained.
 export const apiErrorCode = (error) =>
   error?.response?.data?.data?.error_code ?? error?.response?.data?.error_code;
+
+// A refusal's `details` (its `block_code`, `reason`, ...), from the same two envelopes as its code and in the same
+// order, so a caller that words a coded refusal reads the code and its reason from one body.
+export const apiErrorDetails = (error) =>
+  error?.response?.data?.data?.details ?? error?.response?.data?.details;

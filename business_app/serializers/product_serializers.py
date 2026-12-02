@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator, ConfigDict
 from pydantic.alias_generators import to_camel
 from business_app.models.product import Product
 from business_app.serializers.types import MoneyFloat
+from business_app.services.stock_ownership import customer_stock_quantity, is_van_stock_owned, stock_status
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,6 @@ class ProductInventorySchema(BaseModel):
 
     stock_quantity: Optional[int] = None
     track_inventory: bool = Field(default=True)
-    min_stock_level: Optional[int] = None
     is_low_stock: bool = Field(default=False)
     is_in_stock: bool = Field(default=True)
     restock_date: Optional[datetime] = None
@@ -312,6 +312,9 @@ def serialize_product(product: Product, language: str = "uz", user=None, quantit
             "sku": product.sku,
             "barcode": product.barcode,
             "category": serialize_product_category(product.category, language) if product.category else None,
+            # `Product.is_accessory`, the one answer: the staff bot's operator list marks an accessory with
+            # `ACCESSORIES_ICON` from it (spec 2026-11-18 §6.24).
+            "is_accessory": bool(product.is_accessory),
             "pricing": {
                 "base_price": base_price,
                 "current_price": current_price,
@@ -346,15 +349,12 @@ def serialize_product(product: Product, language: str = "uz", user=None, quantit
                 # 'brand': product.brand
             },
             "inventory": {
-                # A marking-code product's stock is the code pool, and the pool
-                # constrains only orders that will draw a code. The customer
-                # surfaces do not know the rail, so they are told the stock does
-                # not cap the purchase; create_order applies the rail-aware gate.
-                "stock_quantity": (
-                    None if (not product.track_inventory or _stock_is_derived(product)) else product.stock_quantity
-                ),
+                # The number left that caps the purchase (`customer_stock_quantity`): an accessory's is what is left to
+                # sell; a marking-code or untracked product's caps nothing.
+                "stock_quantity": customer_stock_quantity(product),
                 "track_inventory": product.track_inventory,
-                "min_stock_level": product.min_stock_level,
+                # No "Alert at" (`min_stock_level`): an internal setting that never reaches a customer, for water too
+                # (spec 2026-11-18 §6.6); `is_low_stock` is the answer a client reads.
                 "is_low_stock": is_product_low_stock(product),
                 "is_in_stock": is_product_in_stock(product),
                 "is_tryout_eligible": bool(getattr(product, "is_tryout_eligible", True)),
@@ -456,7 +456,16 @@ def serialize_product_category(category, language: str = "uz") -> Dict[str, Any]
         "slug": getattr(category, "slug", None),
         "icon_url": category.icon_url,
         "parent_id": getattr(category, "parent_id", None),  # Categories don't have hierarchy yet
+        # What it sells (`ProductCategoryKind`): the customer bot draws accessories apart from water by it.
+        "kind": category.kind,
     }
+
+
+def serialize_customer_category_row(category, has_active_products: bool, language: str = "uz") -> Dict[str, Any]:
+    """One row of the customer's category list: the category, and whether it holds at least one active product
+    (`ProductService.get_customer_categories`, one statement for the whole list). The bot reads both and decides
+    nothing (spec 2026-11-18 §6.9)."""
+    return {**serialize_product_category(category, language), "has_active_products": bool(has_active_products)}
 
 
 # Helper functions
@@ -539,27 +548,27 @@ def resolve_product_pricing(product, user, quantity: int) -> Dict[str, Any]:
 def _stock_is_derived(product) -> bool:
     from business_app.services.product_fiscal_service import ProductFiscalService
 
-    return ProductFiscalService.is_stock_derived(product)
+    # An accessory's stock is its van-stock answer, whatever its fiscal profile says (`stock_ownership.stock_owner`).
+    return not product.is_accessory and ProductFiscalService.is_stock_derived(product)
 
 
 def is_product_low_stock(product) -> bool:
-    """Check if product is low in stock"""
-    if not product.track_inventory:
+    """The customer surfaces' "only a few left": the one rule (`stock_status`), with two customer exceptions.
+
+    A marking-code product's pool has its own signal (marking_codes_low_stock); stock_quantity is not a warehouse
+    figure for it. An accessory is never "low" to a customer: low means at or under its "Alert at", an internal
+    setting a customer must not be able to infer (spec §6.6). Admin screens read `stock_status` itself.
+    """
+    if _stock_is_derived(product) or is_van_stock_owned(product):
         return False
-    if _stock_is_derived(product):
-        # The pool has its own signal (marking_codes_low_stock); stock_quantity
-        # is not a warehouse figure for these products.
-        return False
-    return (product.stock_quantity or 0) <= (product.min_stock_level or 0)
+    return stock_status(product) == "low_stock"
 
 
 def is_product_in_stock(product) -> bool:
     """Check if product is in stock"""
-    if not product.track_inventory:
-        return True
     if _stock_is_derived(product):
         return True
-    return (product.stock_quantity or 0) > 0
+    return stock_status(product) != "out_of_stock"
 
 
 def is_new_product(product) -> bool:

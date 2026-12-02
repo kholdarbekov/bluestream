@@ -542,8 +542,9 @@ def test_a_rolled_back_completion_sends_nothing(
 @pytest.fixture
 def overlap(pg_world, pg_db, sent, monkeypatch, lock_point):
     """A Telegram-less customer's PENDING Click order, prepared on the real webhook and old enough for the
-    reconcile; Click's COMPLETE for it ready on its own thread, with the signal its payment row lock gives
-    (`payment_lock`); every `_handle_successful_payment` run counted by the thread that ran it."""
+    reconcile; Click's COMPLETE for it ready on its own thread, with the signal its first row lock gives (its order's,
+    `order_lock`: every gateway writer takes the order's row before its payment's); every
+    `_handle_successful_payment` run counted by the thread that ran it."""
     customer = _customer_pg(pg_db, "+998901251021")
     _reach(pg_db, customer, "email")
     order = _order(pg_db, customer, status=OrderStatus.PENDING, method=PaymentMethod.CLICK)
@@ -584,7 +585,7 @@ def overlap(pg_world, pg_db, sent, monkeypatch, lock_point):
         order_id=order.id,
         payment_id=payment_id,
         complete=complete,
-        payment_lock=lock_point("click-complete", "payments"),
+        order_lock=lock_point("click-complete", "orders"),
         answers=answers,
         errors=errors,
         seen=seen,
@@ -601,8 +602,9 @@ def _click_says_completed(self, payment):
 class TestAReconcileOverlappingAComplete:
     """`check_payment_status` read the payment unlocked, so a reconcile overlapping an in-flight COMPLETE ran
     `_handle_successful_payment` a second time and confirmed the payment twice. It now re-reads the payment FOR UPDATE
-    before deciding (Payment, then Order, the webhook's own lock order): it waits for a COMPLETE that holds the row and
-    then sees it COMPLETED, or completes it alone while the COMPLETE waits and then answers "already paid"."""
+    before deciding, under the order's row (Order, then Payment: THE lock order every gateway writer keeps): it waits
+    for a COMPLETE that holds the rows and then sees it COMPLETED, or completes it alone while the COMPLETE waits and
+    then answers "already paid"."""
 
     @staticmethod
     def _one_completion_one_confirmation(pg_db, sent, world, result):
@@ -625,7 +627,7 @@ class TestAReconcileOverlappingAComplete:
         def click_answers_while_the_complete_lands(self, payment):
             if not world.complete.ident:
                 world.complete.start()
-                world.seen["complete"] = _committed_or_queued(world.complete, world.payment_lock)
+                world.seen["complete"] = _committed_or_queued(world.complete, world.order_lock)
             return _click_says_completed(self, payment)
 
         monkeypatch.setattr(ClickPaymentProviderService, "check_payment_status", click_answers_while_the_complete_lands)
@@ -648,7 +650,7 @@ class TestAReconcileOverlappingAComplete:
         def the_complete_lands_now(self, payment, **kwargs):
             if not world.complete.ident:
                 world.complete.start()
-                world.seen["complete"] = _committed_or_queued(world.complete, world.payment_lock)
+                world.seen["complete"] = _committed_or_queued(world.complete, world.order_lock)
             return counted(self, payment, **kwargs)
 
         monkeypatch.setattr(ClickPaymentProviderService, "check_payment_status", _click_says_completed)
@@ -658,7 +660,7 @@ class TestAReconcileOverlappingAComplete:
         finally:
             _finish(*([world.complete] if world.complete.ident else []))
 
-        assert world.seen == {"complete": "queued"}, "the COMPLETE did not wait for the reconcile's lock on the payment"
+        assert world.seen == {"complete": "queued"}, "the COMPLETE did not wait for the reconcile's lock on the order"
         assert world.answers["click-complete"]["error"] == -4
         assert world.handled == ["MainThread"]
         self._one_completion_one_confirmation(pg_db, sent, world, result)
@@ -677,7 +679,7 @@ class TestAReconcileOverlappingAComplete:
         def click_reports_a_cancel_while_the_complete_lands(self, payment):
             if not world.complete.ident:
                 world.complete.start()
-                world.seen["complete"] = _committed_or_queued(world.complete, world.payment_lock)
+                world.seen["complete"] = _committed_or_queued(world.complete, world.order_lock)
             return {"status": "cancelled", "error_note": "Cancelled by the payer", "raw": {"payment_status": -99}}
 
         monkeypatch.setattr(
@@ -1126,7 +1128,7 @@ def test_a_verification_never_fails_a_payment_a_complete_committed_behind_its_re
     def click_still_says_pending_while_the_complete_lands(self, payment):
         if not world.complete.ident:
             world.complete.start()
-            world.seen["complete"] = _committed_or_queued(world.complete, world.payment_lock)
+            world.seen["complete"] = _committed_or_queued(world.complete, world.order_lock)
         return {"status": "pending", "raw": {"payment_status": 1}}
 
     monkeypatch.setattr(

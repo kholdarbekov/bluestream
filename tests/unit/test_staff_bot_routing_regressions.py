@@ -64,8 +64,9 @@ def _materialize_literal(value: str) -> List[str]:
 
 
 def test_the_picker_kind_families_are_read():
-    assert sorted(_picker_kinds_drawn()) == ["close", "count", "load", "send"]
-    assert sorted(_picker_kinds_registered()) == ["close", "count", "load", "send"]
+    kinds = ["close", "count", "load", "send", "stock_count", "stock_receive", "stock_send"]
+    assert sorted(_picker_kinds_drawn()) == kinds
+    assert sorted(_picker_kinds_registered()) == kinds
 
 
 def test_staff_callback_literals_have_registered_handlers():

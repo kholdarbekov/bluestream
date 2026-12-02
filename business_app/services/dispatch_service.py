@@ -44,6 +44,7 @@ from business_app.services.route_optimization_service import (
     RouteOptimizationService,
     _driver_day_start_utc,
 )
+from business_app.services.van_stock_service import VanState, VanStockService
 from business_app.utils.delivery_window import format_delivery_window
 from business_app.utils.helpers import get_warehouse_coordinates
 from business_app.utils.state_validators import DELIVERY_POOL_UNASSIGNED_STATES
@@ -129,6 +130,9 @@ class DispatchService:
 
         orders: List[Dict[str, Any]] = []
         unmapped: List[Dict[str, Any]] = []
+        # One `van_shortfall` per (order, driver) for the whole snapshot, each driver's van read once: `orders`,
+        # `pool` (a view over `orders`) and the route stops all publish the same list.
+        shortfalls = _VanShortfalls()
         for order in rows:
             address = order.delivery_address
             schedule = cls._resolved_schedule(order)
@@ -137,7 +141,7 @@ class DispatchService:
                 # regardless of whether its address happens to be geocoded.
                 unmapped.append(cls._unmapped_entry(order, address, "not_scheduled"))
                 continue
-            entry = cls._order_entry(order, today_start, schedule)
+            entry = cls._order_entry(order, today_start, schedule, shortfalls)
             if address is None or address.latitude is None or address.longitude is None:
                 unmapped.append(cls._unmapped_entry(order, address, "no_coordinates"))
                 continue
@@ -190,7 +194,7 @@ class DispatchService:
             "pool": pool,
             "scheduled": scheduled,
             "drivers": cls._drivers(),
-            "routes": cls._routes(target_date),
+            "routes": cls._routes(target_date, shortfalls),
         }
 
     @classmethod
@@ -380,7 +384,9 @@ class DispatchService:
         }
 
     @classmethod
-    def _order_entry(cls, order: Order, today_start: datetime, schedule: datetime) -> Dict[str, Any]:
+    def _order_entry(
+        cls, order: Order, today_start: datetime, schedule: datetime, shortfalls: "_VanShortfalls"
+    ) -> Dict[str, Any]:
         address = order.delivery_address
         delivery = order.delivery
         payment_method = cls._value(order.payment_method)
@@ -412,6 +418,7 @@ class DispatchService:
             "delivery_date": schedule.isoformat(),
             "is_overdue": bool(schedule < today_start),
             **cls._items_fields(order),
+            "van_shortfall": shortfalls(order, delivery),
         }
 
     @staticmethod
@@ -522,8 +529,11 @@ class DispatchService:
         return start, end
 
     @classmethod
-    def _routes(cls, target_date: Optional[date] = None) -> List[Dict[str, Any]]:
+    def _routes(
+        cls, target_date: Optional[date] = None, shortfalls: Optional["_VanShortfalls"] = None
+    ) -> List[Dict[str, Any]]:
         target_date = target_date or cls.today()
+        shortfalls = shortfalls if shortfalls is not None else _VanShortfalls()
         is_today = target_date == cls.today()
         window_start, window_end = cls._route_window(target_date)
         query = DeliveryRoute.query.options(joinedload(DeliveryRoute.overridden_by_user)).filter(
@@ -608,6 +618,7 @@ class DispatchService:
                         "customer_name": order.user.full_name if order and order.user else "",
                         "delivery_status": cls._value(delivery.status),
                         **cls._items_fields(order),
+                        "van_shortfall": shortfalls(order, delivery),
                     }
                 )
             if row is None:
@@ -655,3 +666,25 @@ class DispatchService:
             "start_lat": start_lat,
             "start_lng": start_lng,
         }
+
+
+class _VanShortfalls:
+    """`van_shortfall` for one snapshot (spec 2026-11-18 §6.14): computed once per (order, driver) and reused by every
+    panel that shows the order, each driver's van read once (`VanState`, which memoises `vehicle_for`). A stop with no
+    driver, or an order with no accessory, costs no query."""
+
+    def __init__(self):
+        self._vans: Dict[int, VanState] = {}
+        self._answers: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
+
+    def __call__(self, order: Optional[Order], delivery: Optional[Delivery]) -> List[Dict[str, Any]]:
+        driver_id = delivery.delivery_person_id if delivery is not None else None
+        if order is None or driver_id is None:
+            return []
+        key = (order.id, driver_id)
+        if key not in self._answers:
+            van = self._vans.get(driver_id)
+            if van is None:
+                van = self._vans[driver_id] = VanState(driver_id)
+            self._answers[key] = VanStockService.van_shortfall(driver_id, order, delivery_id=delivery.id, van=van)
+        return self._answers[key]

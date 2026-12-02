@@ -42,6 +42,7 @@ import adminService from '../../services/adminService';
 import salesPayService from '../../services/salesPayService';
 import salesService from '../../services/salesService';
 import driverExpenseService from '../../services/driverExpenseService';
+import vanStockService from '../../services/vanStockService';
 import useResponsive from '../../hooks/useResponsive';
 import LanguageSwitcher from '../common/LanguageSwitcher';
 import { useTranslation } from 'react-i18next';
@@ -94,6 +95,17 @@ const AdminLayout = ({ children }) => {
     refetchInterval: 60_000,
   });
   const pendingDriverExpenses = driverExpensesBadge?.pending_count || 0;
+  // Van stock (spec 2026-11-18 §6.23): the Delivery child counts the open stock cases (the Cases list's `total` for
+  // `status=open`), polled every minute. The page's writes invalidate the `['vanStock']` prefix this key sits under.
+  const canManageVanStock = hasPermission('can_manage_van_stock');
+  const { data: openVanStockCases } = useQuery({
+    queryKey: ['vanStock', 'openCases'],
+    queryFn: () => vanStockService.cases.list({ status: 'open', per_page: 1 }),
+    enabled: canManageVanStock,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const openCases = openVanStockCases?.total || 0;
   const canManageLapsedCustomers = hasPermission('can_manage_lapsed_customers');
   const canViewEtaAccuracy = hasPermission('can_view_eta_accuracy');
   const canViewPriceChanges = hasPermission('can_view_price_changes');
@@ -245,7 +257,11 @@ const AdminLayout = ({ children }) => {
         {
           key: '/delivery/bottles',
           label: t('ui.nav.bottle_tracking', 'Bottle Tracking')
-        }
+        },
+        ...(canManageVanStock ? [{
+          key: '/delivery/van-stock',
+          label: <>{t('staff:van_stock_nav', 'Van stock')} <Badge count={openCases} size="small" /></>
+        }] : [])
       ]
     },
     {

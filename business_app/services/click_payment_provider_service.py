@@ -14,6 +14,7 @@ from flask import current_app
 from business_app import db
 from business_app.models.order import Order
 from business_app.models.payment import Payment, PaymentTransaction
+from business_app.services.basket_rules import cash_only_products, paid_products
 from business_app.services.customer_links import pay_return_urls
 from shared.enums import PaymentMethod, PaymentStatus
 from business_app.utils.exceptions import PaymentError, ProviderUnavailableError, ValidationError
@@ -356,6 +357,12 @@ class ClickPaymentProviderService:
             click_trans_id=str(payload.get("click_trans_id") or ""),
         )
         order = Order.query.filter_by(order_number=merchant_trans_id).first()
+        if order:
+            # THE lock order: the Order PREPARE writes, then its Payment (`CashCollectionService.lock_gateway_orders`).
+            self._cash_service().lock_gateway_orders(order.id)
+            # Read again under the lock: the payability guard below judges the order as the lock left it, not as it
+            # was read before the wait (a cancel may have committed meanwhile).
+            order = db.session.get(Order, order.id, populate_existing=True)
         payment = Payment.query.filter_by(order_id=order.id).with_for_update().first() if order else None
         if not payment:
             self._log_flow_step(
@@ -509,12 +516,23 @@ class ClickPaymentProviderService:
             click_trans_id=str(payload.get("click_trans_id") or ""),
         )
         payment = None
+        payment_row = None  # (id, user_id, order_id), read unlocked
 
+        identity = db.session.query(Payment.id, Payment.user_id, Payment.order_id)
         if merchant_prepare_id:
-            payment = Payment.query.filter_by(id=merchant_prepare_id).with_for_update().first()
-        if not payment and merchant_trans_id:
+            payment_row = identity.filter_by(id=merchant_prepare_id).first()
+        if not payment_row and merchant_trans_id:
             order = Order.query.filter_by(order_number=merchant_trans_id).first()
-            payment = Payment.query.filter_by(order_id=order.id).with_for_update().first() if order else None
+            payment_row = identity.filter_by(order_id=order.id).first() if order else None
+        if payment_row:
+            # THE lock order: the Orders this COMPLETE may write (its own, and the customer's debts a late debit is
+            # credited onto, `CashCollectionService.lock_gateway_orders`) in one ascending statement, then its Payment.
+            self._cash_service().lock_gateway_orders(payment_row.order_id, debts_of_customer_id=payment_row.user_id)
+            payment = Payment.query.filter_by(id=payment_row.id).with_for_update().first()
+            if payment_row.order_id is not None:
+                # Read again under the lock (an order loaded before the wait is stale): the payability guards below
+                # judge the order as the lock left it.
+                db.session.get(Order, payment_row.order_id, populate_existing=True)
         if not payment:
             self._log_flow_step(
                 "complete_payment_not_found",
@@ -1013,6 +1031,7 @@ class ClickPaymentProviderService:
             # Click debited the Click figure (handle_complete checked it against this same quote);
             # re-price the payment to match the restored order total.
             payment.amount = order.total_amount
+            self._log_cash_only_lines_settled_on_click(order, incoming_trans_id)
 
         self._apply_click_callback_identifiers(payment, payload, merchant_prepare_id)
         payment.status = PaymentStatus.COMPLETED
@@ -1071,6 +1090,27 @@ class ClickPaymentProviderService:
         self._append_callback_audit(payment, stage="complete", request_payload=payload, response_payload=response)
         db.session.flush()
         return response
+
+    @staticmethod
+    def _cash_service():
+        """The cash collection service (imported here: it imports the payment modules)."""
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        return CashCollectionService()
+
+    @staticmethod
+    def _log_cash_only_lines_settled_on_click(order: Order, click_trans_id: str) -> None:
+        """A late Click debit is never refused [C9], even on an order whose paid lines hold a cash-only product (a pump
+        added at the door after the order was converted to cash). The money is real, so the order settles on Click as
+        always; the office is told by an error log (spec 2026-11-18 §6.5 W7)."""
+        names = [product.name for product in cash_only_products(paid_products(order.order_items or []))]
+        if names:
+            current_app.logger.error(
+                "Late Click debit %s settled order %s on Click, but it holds cash-only lines: %s",
+                click_trans_id,
+                order.order_number,
+                ", ".join(names),
+            )
 
     def _credit_late_debit(self, payment: Payment, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Case C: a genuine Click debit arrived after the order was settled by
@@ -1179,6 +1219,8 @@ class ClickPaymentProviderService:
         payment.failure_reason = None
         payment.paid_at = payment.paid_at or datetime.now(timezone.utc)
         self._record_transaction(payment, "click_complete_late_accepted", payload)
+        if payment.order is not None:
+            self._log_cash_only_lines_settled_on_click(payment.order, str(payload.get("click_trans_id") or "").strip())
 
         try:
             # Re-reserving is idempotent: `_codes_currently_held` skips any
@@ -1597,7 +1639,10 @@ class ClickPaymentProviderService:
         complete_payload, the callback audit and the confirmation mark. So the row is re-read under the lock every
         Click writer takes, and the id is added only if it is still absent. A value that is not a numeric id counts as
         absent: `_resolve_click_payment_id` cannot use it, and keeping it would send the next poll back here forever.
+        The order's row first, as every Click writer takes it (`CashCollectionService.lock_gateway_orders`): the
+        reconcile goes on to complete the payment under these locks.
         """
+        self._cash_service().lock_gateway_orders(payment.order_id)
         Payment.query.filter_by(id=payment.id).with_for_update().populate_existing().one()
         provider_data = dict(payment.provider_data or {})
         click_data = dict(provider_data.get("click") or {})

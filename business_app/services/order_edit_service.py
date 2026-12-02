@@ -28,14 +28,17 @@ from business_app.models.bottle import (
     DriverBottleSessionOrder,
     DriverBottleSessionUnit,
 )
-from business_app.models.order import Order, OrderEditHistory, OrderItem
+from business_app.models.order import Order, OrderEditHistory, OrderItem, is_free_reward_item
 from business_app.models.payment import Payment
 from business_app.models.product import Product
+from business_app.services.basket_rules import cash_only_products, method_allowed_for_basket, paid_products
+from business_app.services.stock_ownership import stock_owner
 from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.services.inventory_service import PRODUCT_ROW_LOCK, InventoryService
 from business_app.services.loyalty_service import LoyaltyService
+from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.line_money import LineMoney, line_money
 from business_app.utils.order_totals import compute_order_total
@@ -69,6 +72,23 @@ POST_DELIVERY_STATUSES = {OrderStatus.DELIVERED}
 
 # Default 72h window for editing delivered orders, overridable via env.
 DEFAULT_EDIT_WINDOW_HOURS = 72
+
+# W5 (spec 2026-11-18 §6.5): the remedy published beside `cash_only_needs_cash_order`. Moving an unpaid Click order
+# onto cash is out of scope (spec §8, [C23]), so the office sells the accessory on its own cash order.
+CASH_ONLY_NEEDS_CASH_ORDER_REMEDY = "cash_only_needs_cash_order_remedy: add the accessory as a separate cash order"
+
+
+def door_cash_addition_allowed(order: Order) -> bool:
+    """Whether a cash-only product may be added at the door to this non-cash order (spec 2026-11-18 §6.5 W5, [C15]):
+    its Click receipt is filed (`PaymentFiscalizationService.click_receipt_filed`, the one definition).
+
+    It reads that record only, never `payment.status`: an earlier door addition leaves the payment PARTIALLY_PAID
+    while the receipt stays filed, and a COMPLETED payment's receipt may still be in flight. Once the receipt is
+    filed it is never re-filed (W9: `queue_click_fiscalization` keeps a filed Click receipt), so the added line is
+    collected in cash on the order's open receivable and is never fiscalized. A business-account marking-code record
+    is not a Click receipt."""
+    payment = order.payment
+    return PaymentFiscalizationService.click_receipt_filed(payment.fiscalization if payment is not None else None)
 
 
 @dataclass
@@ -143,6 +163,10 @@ class OrderEditPlan:
     blocking_reasons: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     cascade_summary: Dict[str, Any] = field(default_factory=dict)
+    # What the van of the order's driver lacks for the edited lines (`VanStockService.van_shortfall`, spec 2026-11-18
+    # §6.14): `[{product_id, product_name, needed, free}]`, the dispatch row's shape; each line also warns
+    # `van_short: <product>`.
+    van_shortfall: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -151,6 +175,7 @@ class OrderEditResult:
     history_id: int
     cascade_summary: Dict[str, Any]
     warnings: List[str]
+    van_shortfall: List[Dict[str, Any]] = field(default_factory=list)
     # Telegram notifications are queued for dispatch by the edge. We surface
     # the queue here so the route can call .delay() *after* commit succeeds.
     post_commit_dispatch: List[Tuple[str, Tuple, Dict]] = field(default_factory=list)
@@ -276,6 +301,7 @@ class OrderEditService:
 
         with atomic_transaction():
             self._lock_bound_driver(order_id)
+            self._lock_settlement_orders(order_id)
             order = self._load_order(order_id, for_update=True)
             plan = self._build_plan(order, items)
             if plan.blocking_reasons:
@@ -284,6 +310,8 @@ class OrderEditService:
                     error_code="ORDER_EDIT_BLOCKED",
                 )
 
+            # Product rows before anything the edit writes (spec 2026-11-18 §6.20, lock order step 2).
+            self._lock_product_rows(order, plan)
             # Snapshot items_before BEFORE we mutate (already captured by plan).
             self._apply_items(order, plan, actor_user_id)
             self._cascade_inventory(order, plan)
@@ -320,6 +348,7 @@ class OrderEditService:
             result_holder["history_id"] = history.id
             result_holder["cascade_summary"] = plan.cascade_summary
             result_holder["warnings"] = plan.warnings
+            result_holder["van_shortfall"] = plan.van_shortfall
             result_holder["order_id"] = order.id
             result_holder["customer_id"] = order.user_id
             result_holder["driver_session_ids"] = plan.cascade_summary.get("session_reopened", {})
@@ -355,6 +384,7 @@ class OrderEditService:
             history_id=result_holder["history_id"],
             cascade_summary=result_holder["cascade_summary"],
             warnings=result_holder["warnings"],
+            van_shortfall=result_holder["van_shortfall"],
             post_commit_dispatch=post_commit_dispatch,
         )
 
@@ -365,7 +395,8 @@ class OrderEditService:
     @staticmethod
     def _lock_bound_driver(order_id: int) -> None:
         """The apply's first lock: the DeliveryPerson row of the driver whose trip a post-delivery edit of this order
-        may reopen, before the Order row (spec 2026-11-18 lock order: DeliveryPerson -> Order -> product -> trip).
+        may reopen, before the Order row. A DeliveryPerson row comes before Order rows only FOR KEY SHARE, as here
+        (the global lock order is stated at `CashCollectionService.lock_order_rows`).
 
         A reopen makes the trip his open trip again once `reopen_conflict` has found him on no other trip. His own open
         (Load) and his join of another driver's trip queue on that row, so neither can slip between that check and the
@@ -388,6 +419,21 @@ class OrderEditService:
         if driver_user_id is not None:
             BottleTrackingService._lock_delivery_persons([driver_user_id], key_share=True)
 
+    def _lock_settlement_orders(self, order_id: int) -> None:
+        """The apply's Order rows, right after the bound driver's row and before the order is loaded under its own
+        lock: this order's row and the rows of the batch its cash cascade may settle (a refund of a paid order posts
+        an ADMIN_ADJUSTMENT credit that pays the customer's oldest debts, writing their Order rows), in one ascending
+        statement (`CashCollectionService.settlement_order_ids` and `lock_order_rows`, THE settlement lock order:
+        Orders before products and Payments). Taking this order's row first and a debt's only at the cascade, after
+        the product rows, deadlocked with a Delivered or a collection holding that debt's row. `_load_order` then
+        re-requests this order's row FOR UPDATE. The batch is read unlocked. A no-op on SQLite."""
+        unlocked = db.session.get(Order, order_id)
+        if unlocked is None:
+            return
+        self.cash_service.lock_order_rows(
+            self.cash_service.settlement_order_ids(unlocked, source=CashCollectionSource.ADMIN_ADJUSTMENT)
+        )
+
     def _load_order(self, order_id: int, *, for_update: bool = False) -> Order:
         query = Order.query.options(
             joinedload(Order.order_items).joinedload(OrderItem.product),
@@ -396,7 +442,9 @@ class OrderEditService:
             joinedload(Order.delivery),
         )
         if for_update:
-            query = query.with_for_update(of=Order)
+            # Re-read under the lock, its lines too: an order already in the session (loaded before the lock) keeps
+            # its stale values otherwise, and a Delivered or an edit that committed while this one waited is missed.
+            query = query.with_for_update(of=Order).populate_existing()
         order = query.get(order_id)
         if not order:
             raise NotFoundError(f"Order {order_id} not found")
@@ -438,6 +486,19 @@ class OrderEditService:
 
         # ---- Build the item-change list ----
         plan.item_changes = self._compute_item_changes(order, items, plan)
+        # ---- Accessories (spec 2026-11-18 §6.14): raised here, before any product lock, so preview and apply agree --
+        if plan.is_post_delivery:
+            if self._changed_accessories(plan):
+                plan.blocking_reasons.append("accessory_after_delivery")
+        else:
+            plan.blocking_reasons.extend(self._stock_unavailable_reasons(order, plan))
+            plan.van_shortfall = self._van_shortfall(order, plan)
+            plan.warnings.extend(f"van_short: {line['product_name']}" for line in plan.van_shortfall)
+        # ---- W5 (spec 2026-11-18 §6.5): a cash-only addition to a non-cash order, also before any lock ----
+        cash_only_reason = self._cash_only_addition_reason(order, plan)
+        if cash_only_reason is not None:
+            plan.blocking_reasons.append(cash_only_reason)
+            plan.warnings.append(CASH_ONLY_NEEDS_CASH_ORDER_REMEDY)
         plan.items_after = self._project_items_after(order, plan.item_changes)
         plan.totals_after = self._project_totals_after(order, plan.item_changes)
 
@@ -468,10 +529,14 @@ class OrderEditService:
         # cash are deliberately NOT fiscalized and get no marking code — that is
         # intended behaviour, not a gap to close. It is also why the cash for
         # those items is settled IN PLACE against the electronic payment rather
-        # than by converting the order to CASH: conversion routes through
-        # `queue_click_fiscalization`, which has no completed-guard and would
-        # rewrite an issued receipt's status — erasing the fiscal record of the
-        # card-paid portion, the one part that must be kept.
+        # than by converting the order to CASH: conversion would move the whole
+        # payment off the card rail, when only the added items were paid in cash.
+        # The filed receipt of the card-paid portion is kept either way:
+        # `queue_click_fiscalization` never re-queues a filed Click receipt nor
+        # rewrites a COMPLETED record to NOT_REQUIRED, and a forced re-file
+        # refuses an order with a cash-only line
+        # (spec 2026-11-18 §6.5 W9). A cash-only addition is allowed only once
+        # that receipt is filed (W5, `door_cash_addition_allowed`).
         card_settlement_pending = is_card and (bool(order.is_paid) or has_open_receivable(order.payment))
         if card_settlement_pending:
             if total_delta_preview < 0:
@@ -1038,6 +1103,95 @@ class OrderEditService:
             change.existing_item.courtesy_unit_price = change.courtesy_unit_price
         db.session.flush()
 
+    @staticmethod
+    def _stock_taken(order: Order) -> bool:
+        """Whether the order's water stock is already off the shelf: a non-cash order's from CONFIRMED on, a cash
+        order's at DELIVERED. Only then does an edit move it (`_cascade_inventory`)."""
+        if order.payment_method == PaymentMethod.CASH:
+            return order.status == OrderStatus.DELIVERED
+        return order.status != OrderStatus.PENDING
+
+    def _lock_product_rows(self, order: Order, plan: OrderEditPlan) -> None:
+        """The edit's one product-lock pass (spec 2026-11-18 §6.20, lock order step 2), right after the Order row and
+        the plan's blocking reasons, before `_apply_items` and every cascade: one id-ordered `lock_product_rows`
+        statement over the rows the plan changes (delta != 0), then the availability of the accessories raised is asked
+        again (`_stock_unavailable_reasons`, the plan's own rule) and a shortfall refuses the edit.
+
+        * Every accessory row the plan changes, so the availability an accessory's stock gives is re-decided under its
+          lock, serialized with a Delivered or a stock action on it. An accessory line the edit leaves as it is takes
+          no lock: a trip open on a van locks the accessory rows before the driver's DeliveryPerson row, which this
+          edit may already hold FOR KEY SHARE (`_lock_bound_driver`), so locking an unchanged pump would deadlock
+          against it (preflight F1).
+        * The water rows whose stock `_cascade_inventory` moves, only when it moves any (`_stock_taken`): water takes
+          no lock it did not take before, only earlier.
+
+        Taken before any Payment row, credit event, bottle scope or trip row, as every Delivered takes its own.
+        """
+        changed = {change.product_id for change in plan.item_changes if change.delta != 0}
+        accessories = self._changed_accessories(plan)
+        water = changed - accessories if self._stock_taken(order) else set()
+        InventoryService.lock_product_rows(accessories | water)
+        # The decisive check: the plan's was made before the lock, so it is made again now the rows are held.
+        reasons = self._stock_unavailable_reasons(order, plan)
+        if reasons:
+            raise ValidationError("; ".join(reasons), error_code="ORDER_EDIT_BLOCKED")
+
+    def _stock_unavailable_reasons(self, order: Order, plan: OrderEditPlan) -> List[str]:
+        """`stock_unavailable: <product>` for every accessory the edit raises beyond what is sellable to this order
+        (`check_product_availability`, the order's own units left out of the count): THE rule the plan (preview and
+        apply) and the apply's re-check under the product lock all read. A line the edit lowers or keeps asks for
+        nothing."""
+        raised = [c for c in plan.item_changes if c.delta > 0]
+        accessory_ids = set(InventoryService.accessory_ids(c.product_id for c in raised))
+        wanted: Dict[int, int] = {}
+        names: Dict[int, str] = {}
+        for change in raised:
+            if change.product_id in accessory_ids:
+                wanted[change.product_id] = wanted.get(change.product_id, 0) + change.new_quantity
+                names[change.product_id] = change.product.name
+        return [
+            f"stock_unavailable: {names[product_id]}"
+            for product_id, quantity in wanted.items()
+            if not self.inventory_service.check_product_availability(product_id, quantity, order.id).is_available
+        ]
+
+    @staticmethod
+    def _van_shortfall(order: Order, plan: OrderEditPlan) -> List[Dict[str, Any]]:
+        """Every accessory line, after the edit, that the free units of the van of the order's driver do not cover:
+        `VanStockService.van_shortfall` over the edited lines (spec 2026-11-18 §6.14), `[{product_id, product_name,
+        needed, free}]`. A warning, never a block: the office loads the van or moves the stop. [] for an order with no
+        driver."""
+        from business_app.services.van_stock_service import VanStockService
+
+        delivery = order.delivery
+        driver_id = delivery.delivery_person_id if delivery is not None else None
+        lines = [(change.product, change.new_quantity) for change in plan.item_changes if change.direction != "remove"]
+        return VanStockService.van_shortfall(driver_id, order, lines=lines)
+
+    @staticmethod
+    def _cash_only_addition_reason(order: Order, plan: OrderEditPlan) -> Optional[str]:
+        """`cash_only_needs_cash_order: <products>` when the edit adds a cash-only product to a non-cash order, or
+        raises one, and `door_cash_addition_allowed(order)` is False (spec 2026-11-18 §6.5 W5). The basket rule
+        (`basket_rules`) decides which raised lines need the cash rail and whether the order's method is one; a
+        line the edit lowers, removes or keeps asks for nothing."""
+        raised = [
+            {
+                "product": change.product,
+                "is_reward_item": change.existing_item is not None and is_free_reward_item(change.existing_item),
+            }
+            for change in plan.item_changes
+            if change.delta > 0
+        ]
+        products = paid_products(raised)
+        if method_allowed_for_basket(order.payment_method, products) or door_cash_addition_allowed(order):
+            return None
+        return f"cash_only_needs_cash_order: {', '.join(p.name for p in cash_only_products(products))}"
+
+    @staticmethod
+    def _changed_accessories(plan: OrderEditPlan) -> Set[int]:
+        """The accessories among the products the plan changes (delta != 0)."""
+        return set(InventoryService.accessory_ids(change.product_id for change in plan.item_changes if change.delta))
+
     def _cascade_inventory(self, order: Order, plan: OrderEditPlan) -> None:
         """Adjust Product.stock_quantity for confirmed/delivered orders.
 
@@ -1046,15 +1200,8 @@ class OrderEditService:
         already past CONFIRMED (non-cash) or DELIVERED (cash), DB stock was
         deducted; we apply the delta now.
         """
-        is_cash = order.payment_method == PaymentMethod.CASH
-        # DB-stock has been deducted if:
-        #   - non-cash AND order >= CONFIRMED, OR
-        #   - cash AND order DELIVERED.
-        past_deduction = (not is_cash and order.status != OrderStatus.PENDING) or (
-            is_cash and order.status == OrderStatus.DELIVERED
-        )
         adjustments: List[Dict[str, Any]] = []
-        if not past_deduction:
+        if not self._stock_taken(order):
             plan.cascade_summary["inventory"] = {"adjustments": [], "deferred": True}
             return
 
@@ -1063,13 +1210,14 @@ class OrderEditService:
         # delta is applied directly with row-level lock; the audit row is the
         # OrderEditHistory we write at the end of the transaction.
         #
-        # Product rows before the trip row (spec 2026-11-18 §6.2): every changed product's row is locked here, in one
-        # statement by id, and re-read, so the stock below is what the last writer committed (a Delivered that took
-        # this product's stock while the edit waited included). The loop keeps the same mode, so nothing upgrades a
-        # product lock between these and the trip's.
-        InventoryService.lock_product_rows(change.product_id for change in plan.item_changes if change.delta != 0)
+        # Every water row below is already held, locked and re-read by `_lock_product_rows` before the edit wrote
+        # anything, so the stock below is what the last writer committed (a Delivered that took this product's stock
+        # while the edit waited included). The loop re-requests those rows in the same mode, so nothing upgrades a
+        # product lock between these and the trip's. An accessory's number is the van-stock ledger's (spec 2026-11-18
+        # §6.22): no order delta moves it, so its row is not asked for here.
+        accessories = self._changed_accessories(plan)
         for change in plan.item_changes:
-            if change.delta == 0:
+            if change.delta == 0 or change.product_id in accessories:
                 continue
             product = (
                 Product.query.with_for_update(**PRODUCT_ROW_LOCK).get(change.product_id)
@@ -1083,9 +1231,7 @@ class OrderEditService:
             # deliberate: testing first would refuse a legitimate edit at zero
             # pool, and preview() never runs this method, so the refusal would
             # only surface on apply.
-            from business_app.services.product_fiscal_service import ProductFiscalService
-
-            if ProductFiscalService.is_stock_derived(product):
+            if stock_owner(product) != "manual":
                 continue
             stock_delta = -change.delta  # qty up → stock down, and vice versa
             new_stock = (product.stock_quantity or 0) + stock_delta

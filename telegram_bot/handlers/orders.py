@@ -17,7 +17,7 @@ from keyboards import (
     OrderKeyboards, ProfileKeyboards, ORDERS_PAGE_PATTERN,
     parse_order_remove_callback, published_cancel, published_pay, published_reorder,
 )
-from api_client import api_client
+from api_client import api_client, order_refusal_code
 from database import db_manager, BotUserRepository
 from price_change_lines import courtesy_thanks, price_changed_quote, price_line_sub_lines
 from menu_keyboard import send_menu_keyboard
@@ -1288,9 +1288,18 @@ class OrderHandlers(BaseHandler):
                 return
 
             selected_address_id = context.user_data.get('selected_address_id')
+            # The menu is asked for THIS basket (spec 2026-11-18 §6.4): the same lines the quote and the order
+            # post, so a basket with a pump is offered only the ways it may be paid. The bot decides none of it.
+            cart_resp = await client.get_cart(user_token)
+            if not cart_resp.success:
+                await self._show_picker_failure(update, cart_resp, language, operation="payment_picker_cart")
+                return
+            cart_payload = (cart_resp.data or {}).get("data", {}).get("cart") or {}
+            basket_items = self._order_items_from_cart(cart_payload)
             response = await client.get_payment_methods(
                 user_token,
                 delivery_address_id=selected_address_id,
+                items=basket_items,
             )
             if not response.success and selected_address_id is not None:
                 # Plan E: /payments/methods 400s for an address that is foreign
@@ -1305,9 +1314,9 @@ class OrderHandlers(BaseHandler):
                 # pre-Plan-E behaviour, and the customer still gets a keyboard.
                 # This task is UNGATED (E11), so there is no flag to fall back
                 # to — the fallback has to be here.
-                response = await client.get_payment_methods(user_token)
+                response = await client.get_payment_methods(user_token, items=basket_items)
             if not response.success:
-                await self._handle_api_error(update, response.error, language)
+                await self._show_picker_failure(update, response, language, operation="payment_picker_methods")
                 return
 
             payment_payload = response.data.get('data', {})
@@ -1321,16 +1330,16 @@ class OrderHandlers(BaseHandler):
             # contract price. The same quote's `cod_savings` decorates the cash button below. Quoted
             # only when cash is on offer, as before, since only the cash button reads it.
             picker_estimate = None
-            if any(button['type'] == 'cash' for button in payment_methods):
-                cart_resp = await client.get_cart(user_token)
-                cart_payload = (cart_resp.data or {}).get('data', {}).get('cart') if cart_resp.success else None
-                if cart_payload and cart_payload.get('cart_items'):
-                    estimate_resp = await client.estimate_cart(user_token, {
-                        'items': self._order_items_from_cart(cart_payload),
-                        'delivery_address_id': selected_address_id,
-                    })
-                    if estimate_resp.success:
-                        picker_estimate = (estimate_resp.data or {}).get('data')
+            if basket_items and any(button["type"] == "cash" for button in payment_methods):
+                estimate_resp = await client.estimate_cart(
+                    user_token,
+                    {
+                        "items": basket_items,
+                        "delivery_address_id": selected_address_id,
+                    },
+                )
+                if estimate_resp.success:
+                    picker_estimate = (estimate_resp.data or {}).get("data")
 
         # Pre-select the business-account default (Plan 3): if the API flags a
         # default method for this cart, seed it so the customer sees it chosen.
@@ -1346,12 +1355,12 @@ class OrderHandlers(BaseHandler):
         if default_method:
             context.user_data['selected_payment_method'] = default_method
 
+        restrictions = payment_payload.get("payment_restrictions") or {}
         if not payment_methods:
-            await self._handle_api_error(
-                update,
-                "No payment methods are available right now. Please try again later.",
-                language,
-            )
+            # Nothing this basket may be paid with (spec 2026-11-18 §6.9 [A14] [C29]): the way on, ✏️ Edit, and
+            # nothing else. No method is on offer, so none stays chosen.
+            context.user_data.pop("selected_payment_method", None)
+            await self._show_no_payment_method(update, language)
             return
 
         payment_text = i18n.get('telegram.orders.select_payment', language)
@@ -1362,7 +1371,6 @@ class OrderHandlers(BaseHandler):
         cash_block = self._build_estimate_block(picker_estimate, 'cash', language, neutral=True)
         if cash_block:
             payment_text += "\n\n" + cash_block
-        restrictions = payment_payload.get('payment_restrictions') or {}
         if restrictions.get('cod_restricted'):
             payment_text += "\n\n" + self._cod_restriction_notice(restrictions, language)
 
@@ -1373,6 +1381,8 @@ class OrderHandlers(BaseHandler):
         # separator.
         picker_pricing = (picker_estimate or {}).get('pricing') or {}
         # `cod_savings` is what moving to cash would take off THIS quote; the rate is the cash tier's.
+        # The backend takes the tier off the basket's paid lines that are not accessories, so a
+        # basket of accessories only is quoted a `cod_savings` of 0 (and no rate): no suffix.
         cod_savings = float(picker_pricing.get('cod_savings') or 0)
         if cod_savings > 0:
             percentage = _format_rate(picker_pricing.get('tier_discount_percentage'))
@@ -1391,6 +1401,36 @@ class OrderHandlers(BaseHandler):
             await self._ack(query)
         else:
             await update.message.reply_text(payment_text, reply_markup=keyboard)
+
+    async def _show_no_payment_method(self, update: Update, language: str) -> None:
+        """The picker when the backend offers this basket no way to pay: `telegram.orders.no_payment_method_for_order`
+        with ✏️ Edit, and nothing else. Never the cash-debt notice, whatever `payment_restrictions` says (controller
+        ruling, Task 31 fix round 1): that copy names cash, card and the debt in so'm, and offers a card button this
+        screen does not have. Customer copy names no way to pay, no reason and no figure."""
+        edit_label = i18n.get("telegram.order.edit", language)
+        text = i18n.get("telegram.orders.no_payment_method_for_order", language, edit_label=edit_label)
+        keyboard = OrderKeyboards.no_payment_method(language)
+        query = update.callback_query
+        if query:
+            await self._edit_or_replace_callback_message(query, text, reply_markup=keyboard)
+            await self._ack(query)
+        else:
+            await update.message.reply_text(text, reply_markup=keyboard)
+
+    async def _show_picker_failure(self, update: Update, response: Any, language: str, *, operation: str) -> None:
+        """A failed cart or menu read at the payment step: the seeded `telegram.error.generic`, never the client's
+        transport text ('HTTP 502', 'Connection failed …'), which goes to the log (`_ack_failed_call`)."""
+        query = update.callback_query
+        if query is not None:
+            await self._ack_failed_call(query, response, language, operation=operation)
+            return
+        logger.warning(
+            "%s: the backend call failed (status %s): %s",
+            operation,
+            getattr(response, "status_code", None),
+            getattr(response, "error", None),
+        )
+        await update.message.reply_text(i18n.get("telegram.error.generic", language))
 
     async def payment_handler(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle payment method selection"""
@@ -1527,6 +1567,28 @@ class OrderHandlers(BaseHandler):
                             query, error_text, reply_markup=keyboard,
                         )
                         await self._ack(query)
+                        return
+                    # The basket the order would carry refused (spec 2026-11-18 §6.9). Nothing was placed; the
+                    # reward the customer chose stays chosen. The backend's sentence is not shown: it is English
+                    # for a sold-out line, and the copy below says the same in the customer's language.
+                    refusal_code = order_refusal_code(response)
+                    if refusal_code == "PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS":
+                        # The basket changed after the method was chosen: choose again, from the menu for the
+                        # basket as it is now.
+                        if selected_reward_id:
+                            context.user_data["selected_reward_id"] = selected_reward_id
+                        context.user_data.pop("selected_payment_method", None)
+                        context.user_data.pop("confirm_expected_total", None)
+                        await self._ack(query, i18n.get("telegram.orders.choose_payment_again", language))
+                        await self._show_payment_picker(update, context, address_id)
+                        return
+                    if refusal_code == "ORDER_STOCK_UNAVAILABLE":
+                        # A line sold out: say so, and open the cart to change; Done comes back here.
+                        if selected_reward_id:
+                            context.user_data["selected_reward_id"] = selected_reward_id
+                        await self._ack(query, i18n.get("telegram.products.out_of_stock", language), show_alert=True)
+                        context.user_data["cart_edit_return"] = "order_confirm"
+                        await product_handlers.show_cart(update, context, edit_mode=True)
                         return
                     # The price moved between the confirm screen and this tap: nothing was placed. Redraw the
                     # screen from the quote the refusal carried, with the reward the customer chose.
@@ -1748,12 +1810,13 @@ class OrderHandlers(BaseHandler):
 
     async def _show_order_confirmation(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, quote: dict | None = None,
-        notice: str | None = None,
+        notice: str | None = None, ack_text: str | None = None,
     ):
         """Show order confirmation screen.
 
         `quote` is a new estimate the server already handed back (a refused `price_changed` order): it is drawn
-        as the estimate and `estimate_cart` is not called again. `notice` is printed under the title.
+        as the estimate and `estimate_cart` is not called again. `notice` is printed under the title. `ack_text` is
+        the toast the tap is answered with once the screen is drawn (the add-on row's ➕ / ✕).
         """
         user_id = update.effective_user.id
         language = await i18n.get_user_language(user_id)
@@ -1880,11 +1943,14 @@ class OrderHandlers(BaseHandler):
             if quote is not None:
                 estimate, estimate_resp = quote, None
             else:
+                # `add_on`: only this render asks for the one-tap add-on (spec 2026-11-18 §6.10); the backend
+                # answers whether there is one and which (`CartService.add_on_offer`).
                 estimate_resp = await client.estimate_cart(user_token, {
                     'items': self._order_items_from_cart(cart),
                     'delivery_address_id': context.user_data.get('selected_address_id'),
                     'payment_method': context.user_data.get('selected_payment_method'),
                     'reward_id': selected_reward_id,
+                    'add_on': True,
                 })
                 estimate = (estimate_resp.data or {}).get('data') if estimate_resp.success else None
 
@@ -1980,12 +2046,82 @@ class OrderHandlers(BaseHandler):
             has_reward=bool(context.user_data.get('selected_reward_id')),
             show_reward=show_reward,
             address_id=address_id,
+            add_on=(estimate or {}).get("add_on"),
         )
 
         await self._edit_or_replace_callback_message(
             update.callback_query, confirmation_text, reply_markup=keyboard, parse_mode='HTML',
         )
-        await self._ack(update.callback_query)
+        await self._ack(update.callback_query, ack_text)
+
+    @staticmethod
+    def _add_on_product_id(query_data: str) -> int:
+        """The product of an add-on row button (`addon_add_<pid>` / `addon_no_<pid>`)."""
+        return int(query_data.rsplit("_", 1)[1])
+
+    async def _answer_add_on(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        operation: str,
+        call,
+        done_key: str,
+    ) -> bool:
+        """One add-on row tap: `call(client, user_token, product_id)` against the backend, then the confirmation
+        drawn again (re-quoted) and the tap answered with `done_key`. A checkout that is gone writes nothing and
+        leaves the way `back_to_order_confirm` leaves; a failed call is answered with the seeded generic copy and
+        the screen is kept. Returns True when the call succeeded."""
+        query = update.callback_query
+        if not _checkout_is_live(context.user_data):
+            await self._leave_expired_checkout(update, context)
+            return False
+        language = await i18n.get_user_language(update.effective_user.id)
+        product_id = self._add_on_product_id(query.data)
+        async with api_client as client:
+            user_token = await get_auth_token(update, context, client)
+            if not user_token:
+                await self._handle_auth_error(update, language)
+                return False
+            response = await call(client, user_token, product_id)
+        if not response.success:
+            await self._ack_failed_call(query, response, language, operation=operation)
+            return False
+        await self._show_order_confirmation(update, context, ack_text=i18n.get(done_key, language))
+        return True
+
+    async def add_on_add(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """➕ on the add-on row: one unit into the cart (`POST /cart/items`), then the confirmation re-quoted."""
+        try:
+            added = await self._answer_add_on(
+                update,
+                context,
+                operation="add_on_add",
+                done_key="telegram.orders.add_on_added",
+                call=lambda client, token, product_id: client.add_to_cart(token, product_id, 1),
+            )
+            if added:
+                logger.info(
+                    "add_on_added product_id=%s",
+                    self._add_on_product_id(update.callback_query.data),
+                    extra={"event": "add_on_added", "telegram_id": update.effective_user.id},
+                )
+        except Exception as e:
+            await self._handle_error(update, exc=e, operation="add_on_add")
+
+    async def add_on_dismiss(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """✕ on the add-on row: the backend hides the offer (and logs `add_on_dismissed`), then the confirmation is
+        drawn again without it."""
+        try:
+            await self._answer_add_on(
+                update,
+                context,
+                operation="add_on_dismiss",
+                done_key="telegram.orders.add_on_hidden",
+                call=lambda client, token, product_id: client.dismiss_add_on(token, product_id),
+            )
+        except Exception as e:
+            await self._handle_error(update, exc=e, operation="add_on_dismiss")
 
     async def back_to_order_confirm(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Return to the confirmation screen from cart-edit Done and the reward picker.

@@ -1039,7 +1039,8 @@ async def test_an_operator_takes_an_order_end_to_end_and_the_backend_gets_the_ch
     assert operator.conversation_state("staff_create_order") == SELECT_PAYMENT
     method_calls = backend_calls(operator, "GET", PAYMENT_METHODS_ENDPOINT)
     assert len(method_calls) == 1
-    assert method_calls[0].params == {"delivery_address_id": EXISTING_ADDRESS_ID}, (
+    # The basket rides along as `items` (spec 2026-11-18 §6.4): the backend narrows the menu by it.
+    assert method_calls[0].params == {"delivery_address_id": EXISTING_ADDRESS_ID, "items": f"{BIG_BOTTLE_ID}:3"}, (
         "without the destination the backend cannot evaluate the COD cap's PLACE arm, "
         "and a coworker's debt gets relayed to the caller as their own"
     )
@@ -1572,6 +1573,8 @@ async def test_the_first_address_added_for_a_client_lands_on_a_live_address_pick
     assert backend_calls(operator, "GET", PRODUCTS_ENDPOINT) != [], (
         "tapping the new address did not advance the order to product selection"
     )
+    # The whole catalogue, not the route's default page of 20 (`per_page` is its cap).
+    assert backend_calls(operator, "GET", PRODUCTS_ENDPOINT)[-1].params == {"page": 1, "per_page": 100}
     assert operator.conversation_state("staff_create_order") == SELECT_PRODUCTS
     assert _curated("staff.operator.select_products", "en") in last_screen(operator).text, (
         f"the operator was not shown the product list; saw {texts(operator)}"

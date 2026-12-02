@@ -112,9 +112,22 @@ EXPENSE_FLOW_KEY = 'pending_expense_draft'
 # the lines, the line being typed, the picker's message; Return's also keeps the trip screen it draws above the
 # picker, Send's the colleague's name). Same rule: a menu tap must drop them.
 LOAD_FLOW_KEY = 'pending_load_draft'
+# The ✍️ explanation of a van-stock case (`handlers/delivery/van_stock.py`): the case the next text explains. Same
+# rule: a menu tap must drop it, or the driver's next message would be posted as his explanation.
+STOCK_EXPLANATION_FLOW_KEY = 'pending_stock_explanation'
 RETURN_FLOW_KEY = 'pending_return_draft'
 SEND_PICKER_KEY = 'pending_transfer_picker'
 COUNT_PICKER_KEY = 'pending_confirm_transfer_picker'
+# The van-stock count picker (`trip_picker` kind "stock_count"): the handover count of the van's accessories after the
+# Load ✅, before the trip opens on it (spec 2026-11-18 §6.18), holding the load picker it opens with. Same rule.
+STOCK_COUNT_PICKER_KEY = "pending_stock_count_picker"
+# The 🚚 Give's van-stock branch (spec 2026-11-18 §6.17, `handlers/delivery/van_stock.py`): the drivers on another van
+# it may go to, as the recipient list drew them, and the van's lines with their published `free`; then the
+# `stock_send` picker over those lines. The receiver's blind count of a van-stock transfer is the `stock_receive`
+# picker, a conversation and draft of its own (never Load's `stock_count` draft). Same rule: a menu tap must drop them.
+STOCK_GIVE_FLOW_KEY = "pending_stock_give_flow"
+STOCK_SEND_PICKER_KEY = "pending_stock_send_picker"
+STOCK_RECEIVE_PICKER_KEY = "pending_stock_receive_picker"
 
 PENDING_FLOW_USER_DATA_KEYS = (
     # -- Text-router flows: while present, the catch-all router feeds the next
@@ -176,6 +189,17 @@ PENDING_FLOW_USER_DATA_KEYS = (
     # scrollback are then refused out loud.
     LOAD_FLOW_KEY,
     RETURN_FLOW_KEY,
+    # The handover count after the Load ✅ (the `stock_count` picker, states 133-134 of the Load conversation), with
+    # the load it opens. Same WRITE-side rule.
+    STOCK_COUNT_PICKER_KEY,
+    # The 🚚 Give's van-stock branch (the recipient list and the `stock_send` picker, states of the hand-over
+    # conversation) and the receiver's blind count (the `stock_receive` picker, states 133-134 of its own
+    # conversation). Same WRITE-side rule.
+    STOCK_GIVE_FLOW_KEY,
+    STOCK_SEND_PICKER_KEY,
+    STOCK_RECEIVE_PICKER_KEY,
+    # The ✍️ case explanation (state 140). WRITE-side rule: `handlers/delivery/van_stock.py` stamps it.
+    STOCK_EXPLANATION_FLOW_KEY,
     'new_address',
     'new_tryout',
     'new_tryout_products',

@@ -25,6 +25,7 @@ import {
   Tabs,
   Alert,
   Descriptions,
+  Collapse,
 } from 'antd';
 import {
   ShoppingOutlined,
@@ -49,6 +50,7 @@ import { useTranslation } from 'react-i18next';
 import { formatLocalDate, formatCalendarDate } from '../utils/dateUtils';
 import { formatMoneyUZS } from '../utils/formatMoney';
 import { apiErrorCode, extractApiErrorMessages } from '../utils/apiError';
+import { productRefusalText } from '../utils/productRefusals';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -73,6 +75,17 @@ const MARKING_CODE_STATUS_LABELS = {
   used: 'Used',
   archived: 'Archived',
 };
+
+// The colour of the backend's one answer to "is it low, or out?" (`stock_ownership.stock_status`, spec 2026-11-18
+// §6.22). The page holds no stock rule of its own.
+const STOCK_STATUS_COLORS = {
+  in_stock: 'green',
+  low_stock: 'orange',
+  out_of_stock: 'red',
+  not_tracked: 'default',
+};
+// The "Low Stock Items" tile counts the products the backend calls low or out.
+const NEEDS_STOCK = new Set(['low_stock', 'out_of_stock']);
 
 const getProductStatusColor = (status) => {
   switch (status) {
@@ -154,8 +167,10 @@ const Products = () => {
   // available marking-code pool and refuses a hand-typed change, so the edit
   // form locks the field. Watching the form's own switch rather than the loaded
   // product keeps the lock in step with the value the submit would establish —
-  // the same value the backend guard reads.
+  // the same value the backend guard reads (`_stock_is_derived` reads the payload).
   const editRequiresMarkingCodes = Form.useWatch('requires_marking_codes', editForm);
+  const createCategoryId = Form.useWatch('category_id', createForm);
+  const editCategoryId = Form.useWatch('category_id', editForm);
 
   const { data: categoriesData } = useQuery({
     queryKey: ['categories'],
@@ -164,6 +179,19 @@ const Products = () => {
   });
 
   const categories = categoriesData?.data?.items || [];
+  const categoryKind = (categoryId) => categories.find((category) => category.id === categoryId)?.kind;
+
+  // Is the open form an accessory's (spec 2026-11-18 §6.23)? A saved product answers with its published
+  // `is_accessory`; a new product, or one the admin is moving to another category, with the chosen category's
+  // published `kind`. The page holds no rule of its own.
+  const formIsAccessory = (form) => {
+    const isEdit = form === editForm;
+    const categoryId = isEdit ? editCategoryId : createCategoryId;
+    if (isEdit && selectedProduct && (categoryId === undefined || categoryId === selectedProduct.category_id)) {
+      return Boolean(selectedProduct.is_accessory);
+    }
+    return categoryKind(categoryId) === 'accessory';
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['products', pagination, searchText, categoryFilter, statusFilter],
@@ -229,8 +257,11 @@ const Products = () => {
     }
   };
 
-  // The two refusals of the bottle-trip setting, in the admin's language; any other failure keeps its own message.
+  // The coded refusals of a save, in the admin's language (the bottle-trip setting's two here, the accessory and
+  // van-stock ones from productRefusals.js); any other failure keeps its own message.
   const productSaveErrorMessage = (error, fallback) => {
+    const coded = productRefusalText(t, error);
+    if (coded) return coded;
     const code = apiErrorCode(error);
     if (code === 'TRIP_UNIT_ON_RETURNABLE') {
       return t(
@@ -394,7 +425,7 @@ const Products = () => {
 
   const products = data?.data?.items || [];
   const totalProducts = data?.meta?.total || 0;
-  const lowStockProducts = products.filter((product) => (product.stock_quantity || 0) <= 10).length;
+  const lowStockProducts = products.filter((product) => NEEDS_STOCK.has(product.stock_status)).length;
   const totalValue = products.reduce(
     (sum, product) => sum + Number((product.price ?? product.base_price ?? 0) * (product.stock_quantity || 0)),
     0,
@@ -449,8 +480,12 @@ const Products = () => {
       volume: product.volume,
       status: product.status,
       is_featured: product.is_featured,
-      is_tryout_eligible: product.is_tryout_eligible !== false,
+      // An accessory is never a try-out (the backend refuses one); the locked switch says so and sends off.
+      is_tryout_eligible: product.is_accessory ? false : product.is_tryout_eligible !== false,
       in_sales_stock_check: Boolean(product.in_sales_stock_check),
+      cash_only: Boolean(product.cash_only),
+      suggest_at_checkout: Boolean(product.suggest_at_checkout),
+      min_stock_level: product.min_stock_level ?? 0,
       tracks_returnable_bottles: Boolean(product.tracks_returnable_bottles),
       returnable_bottles_per_unit: product.returnable_bottles_per_unit || 0,
       // The switch draws the backend's published answer (returnable or one-way); the page holds no rule of its own.
@@ -497,6 +532,23 @@ const Products = () => {
     });
   };
 
+  // Who owns the stock number the open form shows, when the admin may not type it: `van_stock` for a saved product
+  // the backend publishes as van stock (`stock_owner`) or a new product in an accessory category, `marking_codes`
+  // while the edit form's marking-code switch is on (the payload `_stock_is_derived` reads), else null.
+  const stockLockFor = (form) => {
+    if (form !== editForm) return formIsAccessory(form) ? 'van_stock' : null;
+    if (selectedProduct?.stock_owner === 'van_stock') return 'van_stock';
+    return editRequiresMarkingCodes ? 'marking_codes' : null;
+  };
+
+  // A locked stock number is never sent: the backend owns it, and an echo of the value the modal opened with is
+  // refused once a delivery or a receipt has moved it (PRODUCT_STOCK_MANAGED_BY_VAN_STOCK on a mere rename).
+  const withoutLockedStock = (form, data) => {
+    if (!stockLockFor(form)) return data;
+    const { stock_quantity: _locked, ...rest } = data;
+    return rest;
+  };
+
   // A product the backend publishes as locked on the trip (a returnable bottle) never sends the setting.
   const withoutLockedTripSetting = (data) => {
     if (!selectedProduct?.on_driver_trip_locked) return data;
@@ -522,7 +574,7 @@ const Products = () => {
       }
 
       createProductMutation.mutate({
-        ...prepareProductData(values),
+        ...withoutLockedStock(createForm, prepareProductData(values)),
         images: imageUrl ? [imageUrl] : [],
       });
     } catch (error) {
@@ -554,7 +606,7 @@ const Products = () => {
       updateProductMutation.mutate({
         productId: selectedProduct.id,
         productData: {
-          ...withoutLockedTripSetting(prepareProductData(values)),
+          ...withoutLockedTripSetting(withoutLockedStock(editForm, prepareProductData(values))),
           images,
         },
       });
@@ -721,14 +773,12 @@ const Products = () => {
     },
     {
       title: t('ui.products.stock', 'Stock'),
-      dataIndex: 'stock_quantity',
+      // The number `stock_status` judges (`available_quantity`: an accessory's units left to sell, tracked water's
+      // stock), so the colour always belongs to the number beside it.
+      dataIndex: 'available_quantity',
       key: 'stock_quantity',
       width: 90,
-      render: (stock) => (
-        <span style={{ color: stock <= 10 ? '#ff4d4f' : stock <= 50 ? '#faad14' : '#52c41a', fontWeight: 600 }}>
-          {stock ?? '—'}
-        </span>
-      ),
+      render: (stock, record) => <Tag color={STOCK_STATUS_COLORS[record.stock_status] || 'default'}>{stock ?? '—'}</Tag>,
     },
     {
       title: t('ui.products.fiscal_profile', 'Fiscal'),
@@ -1077,6 +1127,60 @@ const Products = () => {
     const priceLocked = form === editForm && Boolean(selectedProduct?.price_change_pending);
     // The saved product's published answer; toggling returnability in the open form never re-derives it (B27).
     const tripLocked = form === editForm && Boolean(selectedProduct?.on_driver_trip_locked);
+    const isEdit = form === editForm;
+    const accessory = formIsAccessory(form);
+    const stockLock = stockLockFor(form);
+    let stockHelp = null;
+    if (stockLock === 'van_stock') {
+      stockHelp = t('ui.products.stock_managed_on_van_stock_page', 'Managed on the Van stock page');
+    } else if (stockLock === 'marking_codes') {
+      stockHelp = t('ui.products.stock_derived_from_marking_codes', 'Derived from available marking codes — add or manage codes to change it.');
+    }
+    const fiscalFields = (
+      <>
+        <Row gutter={16}>
+          <Col span={12}>
+            <Form.Item name="barcode" label={t('ui.products.barcode', 'Barcode')}>
+              <Input prefix={<BarcodeOutlined />} placeholder={t('ui.products.barcode', 'Barcode')} />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="spic" label={t('ui.products.spic', 'SPIC')}>
+              <Input placeholder={t('ui.products.spic', 'SPIC')} />
+            </Form.Item>
+          </Col>
+        </Row>
+        <Row gutter={16}>
+          <Col span={12}>
+            <Form.Item name="package_code" label={t('ui.products.package_code', 'Package Code')}>
+              <Input placeholder={t('ui.products.package_code', 'Package Code')} />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item name="units" label={t('ui.products.units', 'Units')}>
+              <Input placeholder={t('ui.products.units', 'Units')} />
+            </Form.Item>
+          </Col>
+        </Row>
+        <Row gutter={16}>
+          <Col span={12}>
+            <Form.Item name="vat_percent" label={t('ui.products.vat_percent', 'VAT %')}>
+              <InputNumber style={{ width: '100%' }} min={0} max={100} precision={2} />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Space direction="vertical" style={{ width: '100%', paddingTop: 8 }}>
+              <Form.Item name="fiscalization_enabled" label={t('ui.products.fiscalization_enabled', 'Fiscalization Enabled')} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+              <Form.Item name="requires_marking_codes" label={t('ui.products.requires_marking_codes', 'Requires Marking Codes')} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Space>
+          </Col>
+        </Row>
+      </>
+    );
     return (
     <Form form={form} layout="vertical" onFinish={onFinish} scrollToFirstError initialValues={{ is_tryout_eligible: true, min_order_quantity: 1, tracks_returnable_bottles: false, returnable_bottles_per_unit: 0, counted_on_bottle_trip: false, in_sales_stock_check: false }}>
       <Tabs
@@ -1138,17 +1242,32 @@ const Products = () => {
             <Input placeholder={t('ui.products.sku_placeholder', 'SKU')} />
           </Form.Item>
         </Col>
-        <Col span={12}>
-          <Form.Item name="volume" label={t('ui.products.volume_label', 'Volume')} rules={[{ required: true, message: t('ui.products.volume_required', 'Volume is required') }]}>
-            <InputNumber style={{ width: '100%' }} min={0} precision={1} />
-          </Form.Item>
-        </Col>
+        {accessory ? null : (
+          <Col span={12}>
+            <Form.Item name="volume" label={t('ui.products.volume_label', 'Volume')} rules={[{ required: true, message: t('ui.products.volume_required', 'Volume is required') }]}>
+              <InputNumber style={{ width: '100%' }} min={0} precision={1} />
+            </Form.Item>
+          </Col>
+        )}
       </Row>
 
       <Row gutter={16}>
         <Col span={12}>
           <Form.Item name="category_id" label={t('ui.products.category_label', 'Category')} rules={[{ required: true, message: t('ui.products.category_required', 'Category is required') }]}>
-            <Select placeholder={t('ui.products.category_placeholder', 'Select category')} loading={!categoriesData}>
+            <Select
+              placeholder={t('ui.products.category_placeholder', 'Select category')}
+              loading={!categoriesData}
+              onChange={(categoryId) => {
+                // An accessory is sold for cash, is never a try-out, and a new one starts with no stock (§6.8,
+                // §6.19): choosing an accessory category pre-sets what the backend would otherwise refuse.
+                if (categoryKind(categoryId) === 'accessory') {
+                  form.setFieldsValue({ cash_only: true, is_tryout_eligible: false, ...(isEdit ? {} : { stock_quantity: 0 }) });
+                } else if (accessory && !isEdit) {
+                  // Back from an accessory category to water on create: the try-out switch returns to its default.
+                  form.resetFields(['is_tryout_eligible']);
+                }
+              }}
+            >
               {categories.filter((category) => category.is_active).map((category) => (
                 <Option key={category.id} value={category.id}>
                   {category.name}
@@ -1191,14 +1310,12 @@ const Products = () => {
             name="stock_quantity"
             label={t('ui.products.stock_quantity_label', 'Stock Quantity')}
             rules={[{ required: true, message: t('ui.products.stock_quantity_required', 'Stock quantity is required') }]}
-            extra={form === editForm && editRequiresMarkingCodes
-              ? t('ui.products.stock_derived_from_marking_codes', 'Derived from available marking codes — add or manage codes to change it.')
-              : null}
+            extra={stockHelp}
           >
             <InputNumber
               style={{ width: '100%' }}
               min={0}
-              disabled={form === editForm && Boolean(editRequiresMarkingCodes)}
+              disabled={Boolean(stockLock)}
             />
           </Form.Item>
         </Col>
@@ -1220,8 +1337,13 @@ const Products = () => {
       <Divider orientation="left">{t('ui.products.product_operations', 'Operational Settings')}</Divider>
       <Row gutter={16}>
         <Col span={8}>
-          <Form.Item name="is_tryout_eligible" label={t('ui.products.is_tryout_eligible', 'Try-out Eligible')} valuePropName="checked">
-            <Switch />
+          <Form.Item
+            name="is_tryout_eligible"
+            label={t('ui.products.is_tryout_eligible', 'Try-out Eligible')}
+            valuePropName="checked"
+            extra={accessory ? t('ui.products.tryout_never_for_accessory', 'Accessories are never try-out products.') : undefined}
+          >
+            <Switch disabled={accessory} />
           </Form.Item>
         </Col>
         <Col span={8}>
@@ -1322,48 +1444,49 @@ const Products = () => {
         <Switch />
       </Form.Item>
 
-      <Divider orientation="left">{t('ui.products.fiscal_profile', 'Fiscal Profile')}</Divider>
-      <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item name="barcode" label={t('ui.products.barcode', 'Barcode')}>
-            <Input prefix={<BarcodeOutlined />} placeholder={t('ui.products.barcode', 'Barcode')} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Form.Item name="spic" label={t('ui.products.spic', 'SPIC')}>
-            <Input placeholder={t('ui.products.spic', 'SPIC')} />
-          </Form.Item>
-        </Col>
-      </Row>
-      <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item name="package_code" label={t('ui.products.package_code', 'Package Code')}>
-            <Input placeholder={t('ui.products.package_code', 'Package Code')} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Form.Item name="units" label={t('ui.products.units', 'Units')}>
-            <Input placeholder={t('ui.products.units', 'Units')} />
-          </Form.Item>
-        </Col>
-      </Row>
-      <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item name="vat_percent" label={t('ui.products.vat_percent', 'VAT %')}>
-            <InputNumber style={{ width: '100%' }} min={0} max={100} precision={2} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Space direction="vertical" style={{ width: '100%', paddingTop: 8 }}>
-            <Form.Item name="fiscalization_enabled" label={t('ui.products.fiscalization_enabled', 'Fiscalization Enabled')} valuePropName="checked">
-              <Switch />
-            </Form.Item>
-            <Form.Item name="requires_marking_codes" label={t('ui.products.requires_marking_codes', 'Requires Marking Codes')} valuePropName="checked">
-              <Switch />
-            </Form.Item>
-          </Space>
-        </Col>
-      </Row>
+      {/* An accessory's own settings (§6.23): admin-only facts the customer never sees (§6.6). "Cash only" can go off
+          only once fiscalization is on; the backend decides that (PRODUCT_FACT_CHANGE_BLOCKED, fiscalization_off). */}
+      {accessory ? (
+        <>
+          <Divider orientation="left">{t('ui.products.accessory_settings', 'Accessory settings')}</Divider>
+          <Row gutter={16}>
+            <Col span={8}>
+              <Form.Item
+                name="cash_only"
+                label={t('ui.products.cash_only', 'Cash only')}
+                valuePropName="checked"
+                extra={t('ui.products.cash_only_help', 'Not shown to customers')}
+              >
+                <Switch />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="suggest_at_checkout" label={t('ui.products.suggest_at_checkout', 'Suggest at checkout')} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item
+                name="min_stock_level"
+                label={t('ui.products.alert_at', 'Alert at')}
+                extra={t('ui.products.alert_at_help', 'Shown as low once the units left to sell fall to this number.')}
+              >
+                <InputNumber style={{ width: '100%' }} min={0} step={1} />
+              </Form.Item>
+            </Col>
+          </Row>
+          {/* The fiscal block stays reachable but collapsed: an accessory is sold for cash (§6.23). */}
+          <Collapse
+            style={{ marginBottom: 24 }}
+            items={[{ key: 'fiscal', label: t('ui.products.fiscal_profile', 'Fiscal Profile'), forceRender: true, children: fiscalFields }]}
+          />
+        </>
+      ) : (
+        <>
+          <Divider orientation="left">{t('ui.products.fiscal_profile', 'Fiscal Profile')}</Divider>
+          {fiscalFields}
+        </>
+      )}
 
       <Form.Item label={t('ui.products.product_image_label', 'Product Image')}>
         <Upload {...uploadImageProps(fileList, setFileList)}>

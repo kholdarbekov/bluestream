@@ -311,6 +311,14 @@ class RedisKeyspace:
     def indexnow_submit_scheduled() -> str:
         return "bs:indexnow:scheduled"
 
+    # Tier: RELIABILITY. Van stock's "sold out" Slack alert of one accessory on one Tashkent day (`SET NX EX`
+    # STOCK_ZERO_ALERT_KEY_TTL_HOURS, `VanStockAlerts.announce_sellable_zero`): the first run that sets it posts, every
+    # other run that day posts nothing; a post Slack refused deletes it again. `day` is a local (Tashkent) date, never a
+    # UTC one: the alert turns over at local midnight.
+    @staticmethod
+    def van_stock_zero_alert(product_id: int, day: date) -> str:
+        return f"van_stock:zero:{product_id}:{day.isoformat()}"
+
     # ---- Scan patterns ---------------------------------------------------
     # SCAN patterns use `*` wildcards. Callers should prefer these helpers
     # over inlining `f"{prefix}:*"` so the wildcard shape stays in sync
@@ -372,6 +380,7 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'eta_recompute_scheduled':           RedisUsageTier.TIER_CACHE,
     'eta_recompute_lock':                RedisUsageTier.TIER_RELIABILITY,
     'indexnow_submit_scheduled':         RedisUsageTier.TIER_CACHE,
+    'van_stock_zero_alert':              RedisUsageTier.TIER_RELIABILITY,
 }
 
 

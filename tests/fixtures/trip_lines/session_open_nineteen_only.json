@@ -79,7 +79,8 @@
     "transferred_out": 0
    }
   ],
-  "updated_at": "<wall-clock>"
+  "updated_at": "<wall-clock>",
+  "vehicle": null
  },
  "status": 200
 }

@@ -1,0 +1,31 @@
+{
+ "case": "open_refused_handover_count_changed",
+ "request": {
+  "body": {
+   "lines": [
+    {
+     "product_id": 2,
+     "quantity": 40
+    }
+   ],
+   "vehicle_id": 1
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open"
+ },
+ "response": {
+  "details": {
+   "block_code": "handover_count_changed"
+  },
+  "error": "CONFLICT",
+  "error_code": "BOTTLE_SESSION_VEHICLE_BLOCKED",
+  "message": "A trip cannot be opened on this van now",
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open",
+  "request_id": "<request-id>",
+  "status_code": 409,
+  "timestamp": "<wall-clock>",
+  "trace_id": "<request-id>"
+ },
+ "status": 409
+}

@@ -74,6 +74,10 @@ import CloseOrderDialog, {
   AdminReasonField,
   AwaitingNewDateNotice,
 } from '../components/orders/CloseOrderDialog';
+import DeliveredRefusal, { useDeliveredRefusal } from '../components/orders/DeliveredRefusal';
+import VanShortfallLines from '../components/vanStock/VanShortfallLines';
+import { DELIVERED_REFUSAL_CODES } from '../utils/vanStockRefusals';
+import { editReasonText, pairEditReasons } from '../utils/orderEditReasons';
 
 // The ONE builder of the pricing body: the quote asks it and the create's `expected_total` is drawn from the quote of
 // the same body, so the total the operator saw is the total of the basket that is sent. Null until a customer and
@@ -88,6 +92,12 @@ export const orderPricingPayload = ({ user_id, delivery_address_id, payment_meth
     items: items.map((row) => ({ product_id: row.product_id, quantity: row.quantity })),
   };
 };
+
+// The basket the payment menu is asked for (spec 2026-11-18 §6.4): the create form's complete lines, as the create will
+// post them. Every line here is a paid line; reward lines are the server's own and never enter the form.
+const menuBasket = (items) => (Array.isArray(items) ? items : [])
+  .filter((row) => row?.product_id && row?.quantity)
+  .map((row) => ({ product_id: row.product_id, quantity: row.quantity }));
 
 const { Option } = Select;
 const { RangePicker } = DatePicker;
@@ -203,9 +213,6 @@ const Orders = () => {
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState(null);
   const [userAddresses, setUserAddresses] = useState([]);
-  const [userPaymentMethods, setUserPaymentMethods] = useState([]);
-  const [paymentRestrictions, setPaymentRestrictions] = useState(null);
-  const [paymentMethodsLoading, setPaymentMethodsLoading] = useState(false);
   const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
   const [orderDetailsLoading, setOrderDetailsLoading] = useState(false);
   const [createOrderErrors, setCreateOrderErrors] = useState([]);
@@ -282,6 +289,9 @@ const Orders = () => {
   const watchedItems = Form.useWatch('items', createOrderForm);
   const watchedAddressId = Form.useWatch('delivery_address_id', createOrderForm);
   const watchedStatusValue = Form.useWatch('status', statusForm);
+  // A Delivered the van stock refused (DeliveredRefusal): `{text, canOverride, request}`, where `request` is the status
+  // PUT that was refused, re-sent by "Mark delivered anyway"; dropped when the status field changes.
+  const deliveredRefusal = useDeliveredRefusal(watchedStatusValue);
   const watchedBypassCodCheck = Form.useWatch('bypass_cod_check', paymentMethodForm);
 
   // allowed_target_methods comes from OrderPaymentMethodEditService.get_edit_metadata,
@@ -400,6 +410,42 @@ const Orders = () => {
     retry: false,
   });
 
+  // The customer's payment menu for the basket being built (spec 2026-11-18 §6.4), asked again on every line change:
+  // the menu the create accepts for these lines. The page shows it as published and filters nothing. While the next
+  // basket's menu loads, the last one of the same customer stays on screen.
+  const basket = menuBasket(watchedItems);
+  const paymentMenuQuery = useQuery({
+    queryKey: ['admin-order-payment-menu', selectedUserId, basket],
+    queryFn: () => adminService.getUserPaymentMethods(selectedUserId, { items: basket }),
+    enabled: isCreateModalVisible && Boolean(selectedUserId),
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey?.[1] === selectedUserId ? previous : undefined),
+    retry: false,
+  });
+  const paymentMenu = selectedUserId ? paymentMenuQuery.data?.data || null : null;
+  const userPaymentMethods = paymentMenu?.available_methods || [];
+  const paymentRestrictions = paymentMenu?.payment_restrictions || null;
+  const paymentMethodsLoading = paymentMenuQuery.isFetching;
+  // No method takes these lines together: the backend's `basket_restricted` on an empty menu (the bots' no_rails_basket).
+  const basketLeavesNoMethod = Boolean(paymentMenu?.basket_restricted) && userPaymentMethods.length === 0;
+
+  // A new menu keeps the chosen method while it is offered; otherwise the menu's default (else its business account,
+  // else its first) is chosen, as when the customer is picked.
+  useEffect(() => {
+    if (!paymentMenu) return;
+    const methods = paymentMenu.available_methods || [];
+    if (methods.some((method) => method.method === createOrderForm.getFieldValue('payment_method'))) return;
+    const choice = methods.find((method) => method.is_default)
+      || methods.find((method) => method.method === 'business_account')
+      || methods[0];
+    createOrderForm.setFieldsValue({ payment_method: choice?.method });
+  }, [paymentMenu, createOrderForm]);
+
+  useEffect(() => {
+    if (paymentMenuQuery.isError) {
+      message.error(t('ui.orders.load_customer_context_failed', 'Failed to load customer payment context'));
+    }
+  }, [paymentMenuQuery.isError, t]);
+
   const { data: statusesData } = useQuery({
     queryKey: ['order-statuses'],
 
@@ -432,11 +478,14 @@ const Orders = () => {
   const createScheduleBounds = useScheduleBounds(isCreateModalVisible);
 
   const updateOrderMutation = useMutation({
-    mutationFn: ({ orderId, status, notes, bottles_returned, reason }) => adminService.updateOrderStatus(orderId, status, notes, {
+    mutationFn: ({ orderId, status, notes, bottles_returned, reason, override_missing_units }) => adminService.updateOrderStatus(orderId, status, notes, {
       bottles_returned,
       reason,
-      handledErrorCodes: [...STATUS_ERROR_MESSAGES.keys()],
+      override_missing_units,
+      handledErrorCodes: [...STATUS_ERROR_MESSAGES.keys(), ...DELIVERED_REFUSAL_CODES],
     }),
+
+    onMutate: () => deliveredRefusal.clear(),
 
     onSuccess: () => {
       message.success(t('ui.orders.status_updated_success', 'Order status updated successfully'));
@@ -448,7 +497,10 @@ const Orders = () => {
       statusForm.resetFields();
     },
 
-    onError: (error) => {
+    onError: (error, request) => {
+      // A Delivered the van stock refused (spec 2026-11-18 §6.14): said once, in the dialog, with "Mark delivered
+      // anyway" when the refusal allows it. It re-sends this same request.
+      if (deliveredRefusal.take(error, request)) return;
       // A code this page explains was named in handledErrorCodes, so api.js stayed silent. This is
       // its one message, and the dialog stays open for the admin to act on it.
       const known = STATUS_ERROR_MESSAGES.get(apiErrorCode(error));
@@ -475,8 +527,6 @@ const Orders = () => {
       setPriceChangedNote(false);
       setSelectedUserId(null);
       setUserAddresses([]);
-      setUserPaymentMethods([]);
-      setPaymentRestrictions(null);
       if (userSearchDebounceRef.current) clearTimeout(userSearchDebounceRef.current);
       setUserSearchTerm('');
 
@@ -588,6 +638,24 @@ const Orders = () => {
     },
   });
 
+  // Every order-edit reason and warning the page prints (the previews, the apply's warnings, the edit history) goes
+  // through utils/orderEditReasons.js: in the admin's language when its code has copy, else as published.
+  const renderEditReasons = (reasons) => (
+    <ul style={{ margin: 0, paddingLeft: 18 }}>
+      {reasons.map(({ reason, remedy }) => (
+        <li key={reason}>
+          {editReasonText(t, reason)}
+          {remedy !== undefined ? ` — ${editReasonText(t, remedy)}` : null}
+        </li>
+      ))}
+    </ul>
+  );
+  const renderEditWarnings = (warnings) => (
+    <ul style={{ margin: 0, paddingLeft: 18 }}>
+      {warnings.map((warning) => <li key={warning}>{editReasonText(t, warning)}</li>)}
+    </ul>
+  );
+
   const submitOrderEditMutation = useMutation({
     mutationFn: ({ orderId, payload }) => adminService.submitOrderEdit(orderId, payload),
     onSuccess: async (response) => {
@@ -598,11 +666,10 @@ const Orders = () => {
         Modal.warning({
           title: t('ui.orders.edit_warnings_title', 'Order updated with warnings'),
           content: (
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
+            <>
+              {renderEditWarnings(warnings)}
+              <VanShortfallLines lines={response?.data?.van_shortfall} />
+            </>
           ),
         });
       }
@@ -823,13 +890,7 @@ const Orders = () => {
       if (warnings.length) {
         Modal.warning({
           title: t('ui.orders.payment_method_warnings_title', 'Payment method updated with warnings'),
-          content: (
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          ),
+          content: renderEditWarnings(warnings),
         });
       }
       if (paymentLink?.payment_url) {
@@ -903,48 +964,26 @@ const Orders = () => {
     },
   });
 
+  // The customer's addresses; his payment menu is `paymentMenuQuery`, which asks again whenever the basket changes.
   const handleUserSelect = async (userId) => {
     setSelectedUserId(userId);
     createOrderForm.setFieldsValue({
       delivery_address_id: undefined,
+      payment_method: undefined,
       consume_marking_codes: false,
     });
 
     if (!userId) {
       setUserAddresses([]);
-      setUserPaymentMethods([]);
-      setPaymentRestrictions(null);
       return;
     }
 
-    setPaymentMethodsLoading(true);
     try {
-      const [addressResponse, paymentResponse] = await Promise.all([
-        adminService.getUserAddresses(userId),
-        adminService.getUserPaymentMethods(userId),
-      ]);
-      const addresses = addressResponse.data?.addresses || [];
-      const paymentPayload = paymentResponse.data || {};
-      const availableMethods = paymentPayload.available_methods || [];
-
-      setUserAddresses(addresses);
-      setUserPaymentMethods(availableMethods);
-      setPaymentRestrictions(paymentPayload.payment_restrictions || null);
-      createOrderForm.setFieldsValue({
-        payment_method: (
-          availableMethods.find((m) => m.is_default)
-          || availableMethods.find((m) => m.method === 'business_account')
-          || availableMethods[0]
-        )?.method,
-        consume_marking_codes: false,
-      });
+      const addressResponse = await adminService.getUserAddresses(userId);
+      setUserAddresses(addressResponse.data?.addresses || []);
     } catch (error) {
       message.error(t('ui.orders.load_customer_context_failed', 'Failed to load customer payment context'));
       setUserAddresses([]);
-      setUserPaymentMethods([]);
-      setPaymentRestrictions(null);
-    } finally {
-      setPaymentMethodsLoading(false);
     }
   };
 
@@ -1098,6 +1137,7 @@ const Orders = () => {
 
   const handleUpdateStatus = (order) => {
     setSelectedOrder(order);
+    deliveredRefusal.clear();
     statusForm.setFieldsValue({
       status: order.status,
       notes: '',
@@ -1374,6 +1414,14 @@ const Orders = () => {
     },
   ];
 
+  // The edit previews' reasons (utils/orderEditReasons.js): each blocking reason in the admin's language with its remedy
+  // beside it, then the warnings no reason took.
+  const editPreviewReasons = pairEditReasons(editPreviewData?.blocking_reasons, editPreviewData?.warnings);
+  const paymentMethodPreviewReasons = pairEditReasons(
+    paymentMethodPreviewData?.blocking_reasons,
+    paymentMethodPreviewData?.warnings,
+  );
+
   const createOrderReset = () => {
     setIsCreateModalVisible(false);
     createOrderForm.resetFields();
@@ -1381,8 +1429,6 @@ const Orders = () => {
     setPriceChangedNote(false);
     setSelectedUserId(null);
     setUserAddresses([]);
-    setUserPaymentMethods([]);
-    setPaymentRestrictions(null);
     if (userSearchDebounceRef.current) clearTimeout(userSearchDebounceRef.current);
     setUserSearchTerm('');
   };
@@ -2173,13 +2219,7 @@ const Orders = () => {
                             type="warning"
                             showIcon
                             message={t('ui.orders.edit_warnings', 'Warnings')}
-                            description={
-                              <ul style={{ margin: 0, paddingLeft: 18 }}>
-                                {(record.diff.warnings || []).map((warning) => (
-                                  <li key={warning}>{warning}</li>
-                                ))}
-                              </ul>
-                            }
+                            description={renderEditWarnings(record.diff.warnings || [])}
                           />
                         ) : null}
                       </div>
@@ -2432,6 +2472,11 @@ const Orders = () => {
           <Form.Item name="notes" label={t('ui.orders.notes_customer_visible', 'Note to the customer (optional)')}>
             <Input.TextArea rows={3} placeholder={t('ui.orders.notes_placeholder', 'Notes')} />
           </Form.Item>
+          <DeliveredRefusal
+            refusal={deliveredRefusal.refusal}
+            overriding={updateOrderMutation.isPending}
+            onOverride={() => updateOrderMutation.mutate({ ...deliveredRefusal.refusal.request, override_missing_units: true })}
+          />
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>
             <Space>
               <Button onClick={() => setIsStatusModalVisible(false)}>{t('ui.orders.close', 'Close')}</Button>
@@ -2640,6 +2685,15 @@ const Orders = () => {
               ))}
             </Select>
           </Form.Item>
+
+          {basketLeavesNoMethod ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={t('ui.orders.no_rails_basket', 'No payment method fits all of these items together. Change the items to go on.')}
+            />
+          ) : null}
 
           {watchedPaymentMethod === 'business_account' ? (
             <Form.Item
@@ -2908,29 +2962,22 @@ const Orders = () => {
                 showIcon
                 style={{ marginBottom: 16 }}
                 message={t('ui.orders.edit_blocked', 'This edit cannot proceed')}
-                description={
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {editPreviewData.blocking_reasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                }
+                description={renderEditReasons(editPreviewReasons.reasons)}
               />
             ) : null}
 
-            {(editPreviewData?.warnings || []).length ? (
+            {editPreviewReasons.warnings.length ? (
               <Alert
                 type="warning"
                 showIcon
                 style={{ marginBottom: 16 }}
                 message={t('ui.orders.edit_warnings', 'Warnings')}
-                description={
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {editPreviewData.warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
-                    ))}
-                  </ul>
-                }
+                description={(
+                  <>
+                    {renderEditWarnings(editPreviewReasons.warnings)}
+                    <VanShortfallLines lines={editPreviewData?.van_shortfall} />
+                  </>
+                )}
               />
             ) : null}
 
@@ -3263,13 +3310,7 @@ const Orders = () => {
                 showIcon
                 style={{ marginBottom: 16 }}
                 message={t('ui.orders.edit_blocked', 'This edit cannot proceed')}
-                description={
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {paymentMethodPreviewData.blocking_reasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                }
+                description={renderEditReasons(paymentMethodPreviewReasons.reasons)}
               />
             ) : null}
 
@@ -3287,19 +3328,13 @@ const Orders = () => {
               />
             ) : null}
 
-            {(paymentMethodPreviewData?.warnings || []).length ? (
+            {paymentMethodPreviewReasons.warnings.length ? (
               <Alert
                 type="warning"
                 showIcon
                 style={{ marginBottom: 16 }}
                 message={t('ui.orders.edit_warnings', 'Warnings')}
-                description={
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {paymentMethodPreviewData.warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
-                    ))}
-                  </ul>
-                }
+                description={renderEditWarnings(paymentMethodPreviewReasons.warnings)}
               />
             ) : null}
 

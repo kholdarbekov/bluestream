@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, or_
 from business_app import db
 from business_app.models.product import Product, ProductFiscalProfile, ProductMarkingCode
 from business_app.models.audit import AuditEventType, AuditSeverity
+from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
 from business_app.utils.audit_logger import audit_logger
 from shared.enums import MarkingCodeStatus, PaymentMethod
 from business_app.utils.exceptions import NotFoundError, ValidationError
@@ -42,7 +43,7 @@ class ProductFiscalService:
         (the default) to ask about the product as it stands.
         """
         if requires_marking_codes is None:
-            return bool(product.requires_marking_codes)
+            return stock_owner(product) == "marking_codes"
         return bool(requires_marking_codes)
 
     @classmethod
@@ -183,7 +184,7 @@ class ProductFiscalService:
         Only applies when the product requires marking codes. Returns the
         updated stock_quantity value.
         """
-        if not product.requires_marking_codes:
+        if stock_owner(product) != "marking_codes":
             return product.stock_quantity or 0
         count = ProductMarkingCode.query.filter_by(
             product_id=product.id,
@@ -335,6 +336,7 @@ class ProductFiscalService:
         notes: Optional[str] = None,
     ) -> Dict[str, Any]:
         product = self.get_product_or_raise(product_id)
+        refuse_van_stock_write(product, "marking_codes")
         normalized_codes = self._normalize_codes(codes)
         if not normalized_codes:
             raise ValidationError("At least one marking code is required")
@@ -474,6 +476,7 @@ class ProductFiscalService:
         *,
         actor_user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
+        refuse_van_stock_write(self.get_product_or_raise(product_id), "marking_codes")
         rows = self._parse_csv_codes(csv_content)
         valid_entries: List[Dict[str, Any]] = []
         invalid_rows: List[Dict[str, Any]] = []

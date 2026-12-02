@@ -658,6 +658,9 @@ class WaterBusinessBot:
             CallbackQueryHandler(order_handlers.address_handler, pattern="^address_"),
             CallbackQueryHandler(order_handlers.payment_handler, pattern="^payment_(cash|card|payme|click|uzcard|humo|business_account)$"),
             CallbackQueryHandler(order_handlers.confirm_order, pattern="^confirm_order"),
+            # The one-tap add-on row under Confirm (spec 2026-11-18 §6.10).
+            CallbackQueryHandler(order_handlers.add_on_add, pattern=r"^addon_add_\d+$"),
+            CallbackQueryHandler(order_handlers.add_on_dismiss, pattern=r"^addon_no_\d+$"),
             CallbackQueryHandler(order_handlers.select_payment_cash, pattern="^select_payment_cash$"),
             CallbackQueryHandler(order_handlers.cancel_checkout, pattern="^cancel_order$"),
             CallbackQueryHandler(order_handlers.edit_cart, pattern="^edit_order$"),

@@ -388,6 +388,7 @@ class TestProductHandlerWave2:
         products_payload = {
             "products": [
                 {
+                    "id": 1,
                     "name": "Bottle",
                     "pricing": {"base_price": 10000},
                     "inventory": {"stock_quantity": 10},

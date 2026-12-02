@@ -6,6 +6,7 @@
   leaves `actual_delivery_time` NULL. Sales-agent pay and the outlet stage job read it.
   `delivered_order_instants_select` is its composable SQL twin (spec 2026-10-09 §4, §9.3) for
   queries that join on it; both start from the one block `_latest_delivered_rows`.
+  `water_delivery_instants_select` is that select narrowed to orders that hold water, for the reorder reminders.
 * `delivered_at_utc` anchors the post-delivery EDIT windows (order-item edits and collected-cash
   edits). It answers differently for an admin-marked delivery, and it stays that way: moving the
   edit window onto the history row would change those orders' 72 h window.
@@ -85,6 +86,20 @@ def delivered_order_instants_select() -> Select:
         .join(latest, latest.c.order_id == Order.id)
         .where(Order.status == OrderStatus.DELIVERED)
     )
+
+
+def water_delivery_instants_select() -> Select:
+    """`delivered_order_instants_select` without the orders that hold no water (spec 2026-11-18 §6.3): an
+    accessory-only order is no water delivery, so it never moves the reorder-reminder clock. The filter is
+    `OrderService.order_holds_water_clause`, the one SQL spelling of "holds water".
+
+    Read by exactly the three reminder readers (`delivery_cadence._delivered_rows`, `facts._seed_user_ids`,
+    `worklist._last_place_deliveries`). `OrderService.reorder_candidate` and the inactive-customers report keep the
+    unfiltered select: a pump's delivery is still a delivery there.
+    """
+    from business_app.services.order_service import OrderService
+
+    return delivered_order_instants_select().where(OrderService.order_holds_water_clause())
 
 
 def delivered_at_utc(order) -> Optional[datetime]:

@@ -3335,7 +3335,41 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 682 -> 683: the trip-products revision 2 (2026-11-25, Task 4) added GET /api/v1/staff/driver/hub
     # (staff.get_driver_hub), the staff bot's state-aware 💰 hub and My trip. Unrelated to place-merge; only the
     # estate-wide count moved.
-    assert len(routes) == 683
+    # 683 -> 691: the accessories / van-stock build (2026-11-19, Tasks 3-4) added the admin vans list, create, edit
+    # and deactivate (admin_van_stock.*vehicle*) and the Van stock page read, movements, receipts and write-offs
+    # (admin_van_stock.*stock*). Unrelated to place-merge; only the estate-wide count moved.
+    # 691 -> 692: the same build's Task 5 added GET /api/v1/staff/stock/mine (staff.get_my_van_stock), the driver's
+    # 🚚 screen. Unrelated to place-merge; only the estate-wide count moved.
+    # 692 -> 695: the same build's Task 9 added the blind office counts: GET /api/v1/admin/van-stock/counts/new
+    # (admin_van_stock.new_stock_count), POST /api/v1/admin/van-stock/counts (admin_van_stock.submit_stock_count) and
+    # GET /api/v1/admin/van-stock/counts (admin_van_stock.list_stock_counts). Unrelated to place-merge; only the
+    # estate-wide count moved.
+    # 695 -> 696: the same build's Task 10 added POST /api/v1/staff/stock/counts/<int:count_id>/answer
+    # (staff.answer_stock_count), the driver's Agree / Disagree to an office count. Unrelated to place-merge; only
+    # the estate-wide count moved.
+    # 696 -> 700: the same build's Task 11 added the loads: GET
+    # /api/v1/admin/van-stock/vehicles/<int:vehicle_id>/load-form (admin_van_stock.stock_load_form), POST .../loads
+    # (admin_van_stock.load_stock), POST .../returns (admin_van_stock.return_stock) and POST
+    # /api/v1/staff/stock/loads/<int:load_id>/answer (staff.answer_stock_load), the driver's Correct / Not correct.
+    # Unrelated to place-merge; only the estate-wide count moved.
+    # 700 -> 703: the same build's Task 12 added the cases: GET /api/v1/admin/van-stock/cases
+    # (admin_van_stock.list_stock_cases), POST /api/v1/admin/van-stock/cases/<int:case_id>/decide
+    # (admin_van_stock.decide_stock_case) and POST /api/v1/staff/stock/cases/<int:case_id>/explanation
+    # (staff.explain_stock_case), the driver's written explanation. Unrelated to place-merge; only the estate-wide
+    # count moved.
+    # 703 -> 704: the same build's Task 20 added GET /api/v1/admin/van-stock/handovers
+    # (admin_van_stock.list_stock_handovers), the Handovers tab: the van trips where the driver changed, with the
+    # handover count the open took or "nothing on record". Unrelated to place-merge; only the estate-wide count moved.
+    # 704 -> 710: the same build's Task 22 added the van-to-van transfers: GET /api/v1/staff/stock/transfers/recipients
+    # (staff.list_stock_transfer_recipients), POST /api/v1/staff/stock/transfers (staff.send_stock_transfer), GET
+    # /api/v1/staff/stock/transfers/pending (staff.list_pending_stock_transfers), POST
+    # /api/v1/staff/stock/transfers/<int:transfer_id>/answer (staff.answer_stock_transfer), POST .../cancel
+    # (staff.cancel_stock_transfer) and GET /api/v1/admin/van-stock/transfers (admin_van_stock.list_stock_transfers),
+    # the admin's Transfers list. Unrelated to place-merge; only the estate-wide count moved.
+    # 710 -> 711: the same build's Task 32 added POST /api/v1/cart/add-on/<int:product_id>/dismiss
+    # (cart.dismiss_add_on), the ✕ on the customer bot's one-tap add-on row. Unrelated to place-merge; only the
+    # estate-wide count moved.
+    assert len(routes) == 711
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

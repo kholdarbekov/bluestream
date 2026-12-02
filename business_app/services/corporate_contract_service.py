@@ -1055,6 +1055,10 @@ class CorporateContractService:
         A missing or null price means "catalogue price for that method" and is stored as NULL. An
         entry still carrying the retired single `unit_price` key is REFUSED: reading it as "both
         absent" would silently move the customer onto the catalogue.
+
+        A cash-only product is sold on the cash rail alone (spec 2026-11-18 §6.8): its bank-transfer
+        price is refused (CONTRACT_BANK_PRICE_CASH_ONLY), its cash price is kept, and its line is
+        never prepayment eligible, whatever the entry says.
         """
         contract = self.get_contract_by_id(contract_id)
         updated: List[CorporateContractProductPrice] = []
@@ -1068,8 +1072,18 @@ class CorporateContractService:
                     "unit_price is no longer accepted: send business_account_unit_price and "
                     "cash_unit_price (either may be null for the catalogue price)"
                 )
-            if not Product.query.get(product_id):
+            product = Product.query.get(product_id)
+            if not product:
                 raise NotFoundError(f"Product {product_id} not found")
+            business_account_unit_price = self._optional_contract_price(
+                entry.get("business_account_unit_price"), "business_account_unit_price"
+            )
+            if product.cash_only and business_account_unit_price is not None:
+                raise ValidationError(
+                    f"{product.name} is sold for cash only, so it cannot have a bank-transfer price",
+                    error_code="CONTRACT_BANK_PRICE_CASH_ONLY",
+                    details={"product_id": product.id},
+                )
 
             row = CorporateContractProductPrice.query.filter_by(
                 contract_id=contract.id,
@@ -1082,11 +1096,9 @@ class CorporateContractService:
                 )
                 db.session.add(row)
 
-            row.business_account_unit_price = self._optional_contract_price(
-                entry.get("business_account_unit_price"), "business_account_unit_price"
-            )
+            row.business_account_unit_price = business_account_unit_price
             row.cash_unit_price = self._optional_contract_price(entry.get("cash_unit_price"), "cash_unit_price")
-            row.is_prepayment_eligible = bool(entry.get("is_prepayment_eligible", True))
+            row.is_prepayment_eligible = bool(entry.get("is_prepayment_eligible", True)) and not product.cash_only
             row.is_active = bool(entry.get("is_active", True))
             row.notes = entry.get("notes")
             updated.append(row)

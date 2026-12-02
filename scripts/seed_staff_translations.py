@@ -32,6 +32,8 @@ from shared.staff_constants import (  # noqa: E402
     SALES_PAY_PIPELINE_WAITING,
     SALES_PAY_REVERSAL_CAUSES,
     STAFF_BOT_ROLES,
+    STOCK_COPY_FAMILIES,
+    STOCK_EVENTS,
 )
 from shared.enums import (  # noqa: E402
     DeliveryStatus,
@@ -43,6 +45,7 @@ from shared.enums import (  # noqa: E402
 
 
 LANGUAGES = ("en", "uz", "ru")
+
 RU_ALLOWED_LATIN_TOKENS = ("BlueStream", "Payme", "Click", "UZS", "API", "COD")
 
 
@@ -1232,6 +1235,11 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Qancha yuklaganingizni kiriting: kamida bitta son 0 dan katta bo'lishi kerak.",  # NATIVE-READ
         "ru": "Введите, сколько вы загрузили: хотя бы одно число должно быть больше 0.",  # NATIVE-READ
     },
+    "staff.error.api.bottle_session_vehicle_blocked": {
+        "en": "The trip can't be opened on this van right now. Open it without the van, or try again later.",
+        "uz": "Hozir bu mashinada reys ochib bo'lmaydi. Reysni mashinasiz oching yoki keyinroq qayta urinib ko'ring.",  # NATIVE-READ
+        "ru": "Сейчас нельзя открыть рейс на этой машине. Откройте рейс без машины или попробуйте позже.",  # NATIVE-READ
+    },
     "staff.error.api.trip_unit_not_counted": {
         "en": "This product is not counted on the trip. Open the load screen again.",
         "uz": "Bu mahsulot reysda hisobga olinmaydi. Yuklash ekranini qayta oching.",  # NATIVE-READ
@@ -1255,6 +1263,24 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "You have {count} order(s) on the way. Deliver them before leaving this trip.",
         "uz": "Sizda yo'lda {count} ta buyurtma bor. Reysdan chiqishdan oldin ularni yetkazib bering.",  # NATIVE-READ
         "ru": "У вас в пути заказов: {count}. Доставьте их, прежде чем выйти из рейса.",  # NATIVE-READ
+    },
+    # The owner's close (spec 2026-11-18 §6.18): a co-driver is still on his way to, or at, a customer with an
+    # accessory from the van, so the van cannot leave the trip yet.
+    "staff.error.api.bottle_session_crew_stock_under_way": {
+        "en": "Your co-driver is delivering an order with an item from the van. Close the trip after it is delivered.",
+        "uz": "Sherigingiz mashinadagi tovar bilan buyurtma yetkazmoqda. U yetkazilgach, reysni yoping.",  # NATIVE-READ
+        "ru": "Ваш напарник доставляет заказ с товаром из машины. Закройте рейс после доставки.",  # NATIVE-READ
+    },
+    # The same refusal with the stops it waits for (`details.stops`), one `crew_stock_stop_line` each.
+    "staff.error.api.bottle_session_crew_stock_under_way_detail": {
+        "en": "Your co-driver is delivering an order with an item from the van. Close the trip after it is delivered.\n{lines}",
+        "uz": "Sherigingiz mashinadagi tovar bilan buyurtma yetkazmoqda. U yetkazilgach, reysni yoping.\n{lines}",  # NATIVE-READ
+        "ru": "Ваш напарник доставляет заказ с товаром из машины. Закройте рейс после доставки.\n{lines}",  # NATIVE-READ
+    },
+    "staff.error.api.crew_stock_stop_line": {
+        "en": "• Order #{order} — {driver}",
+        "uz": "• Buyurtma #{order} — {driver}",  # NATIVE-READ
+        "ru": "• Заказ #{order} — {driver}",  # NATIVE-READ
     },
     "staff.error.api.customer_left_address": {
         "en": "This customer is no longer linked to that address. Search for the customer again.",
@@ -1893,6 +1919,584 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "↩️ Tasdiq bekor qilindi · {category} {amount} yangi qarorni kutmoqda",  # NATIVE-READ
         "ru": "↩️ Утверждение отменено · {category} {amount} ожидает нового решения",  # NATIVE-READ
     },
+    # Van-stock pushes to the driver (`/internal/stock-event`, spec 2026-11-18 §6.13-§6.17, §6.24). uz is the spec's
+    # own wording where it gives one ("Ofis (", "To'g'rimi?", "Roziman", "Izoh yozish", "Nechta oldingiz?",
+    # "Qayd qilindi. Mashinada: …"). One message per `STOCK_EVENTS` event; its first line, where the event has kinds,
+    # from the families below.
+    "staff.stock.notify.load_recorded": {
+        "en": "{title}\n{lines}\nIs this right?",
+        "uz": "{title}\n{lines}\nTo'g'rimi?",  # NATIVE-READ
+        "ru": "{title}\n{lines}\nВсё верно?",  # NATIVE-READ
+    },
+    "staff.stock.notify.count_recorded": {
+        "en": "{title}\n{lines}",
+        "uz": "{title}\n{lines}",  # NATIVE-READ
+        "ru": "{title}\n{lines}",  # NATIVE-READ
+    },
+    "staff.stock.notify.handover_count": {
+        "en": "{title}\n{lines}",
+        "uz": "{title}\n{lines}",  # NATIVE-READ
+        "ru": "{title}\n{lines}",  # NATIVE-READ
+    },
+    "staff.stock.notify.handover_result": {
+        "en": "🔎 You counted {vehicle}, taking it over from {outgoing}:\n{lines}\nSent to {outgoing} to confirm.",
+        "uz": "🔎 Siz {vehicle} ni {outgoing} dan qabul qilib sanadingiz:\n{lines}\n{outgoing} ga tasdiqlash uchun yuborildi.",  # NATIVE-READ
+        "ru": "🔎 Вы пересчитали {vehicle}, принимая её от {outgoing}:\n{lines}\nОтправлено {outgoing} на подтверждение.",  # NATIVE-READ
+    },
+    "staff.stock.notify.case_opened": {
+        "en": "⚠️ {kind} · {place}\n{product}: {quantity} · {date}\nPlease write what happened.",
+        "uz": "⚠️ {kind} · {place}\n{product}: {quantity} ta · {date}\nNima bo'lganini izoh bilan yozing.",  # NATIVE-READ
+        "ru": "⚠️ {kind} · {place}\n{product}: {quantity} шт. · {date}\nНапишите, что произошло.",  # NATIVE-READ
+    },
+    "staff.stock.notify.case_decided": {
+        "en": "📋 Decision: {decision}\n{kind} · {place}\n{product}: {quantity}",
+        "uz": "📋 Qaror: {decision}\n{kind} · {place}\n{product}: {quantity} ta",  # NATIVE-READ
+        "ru": "📋 Решение: {decision}\n{kind} · {place}\n{product}: {quantity} шт.",  # NATIVE-READ
+    },
+    "staff.stock.notify.transfer_incoming": {
+        "en": "{sender} is giving you 🚚 van stock: {products}. How many did you get?",
+        "uz": "{sender} sizga 🚚 tovar bermoqda: {products}. Nechta oldingiz?",  # NATIVE-READ
+        "ru": "{sender} передаёт вам 🚚 товар: {products}. Сколько вы получили?",  # NATIVE-READ
+    },
+    "staff.stock.notify.transfer_outcome": {
+        "en": "{title}\n{lines}",
+        "uz": "{title}\n{lines}",  # NATIVE-READ
+        "ru": "{title}\n{lines}",  # NATIVE-READ
+    },
+    # The receiver's reminder; the sender's is `staff.stock.reminder_to_sender`.
+    "staff.stock.notify.transfer_reminder": {
+        "en": "⏰ {sender} gave you 🚚 van stock at {time} and it still waits for your count: {products}. How many did you get?",
+        "uz": "⏰ {sender} {time} da bergan 🚚 tovarga hali javob bermadingiz: {products}. Nechta oldingiz?",  # NATIVE-READ
+        "ru": "⏰ {sender} передал вам 🚚 товар в {time}, а вы ещё не ответили: {products}. Сколько вы получили?",  # NATIVE-READ
+    },
+    "staff.stock.reminder_to_sender": {
+        "en": "⏰ {receiver} has not answered the 🚚 van stock you gave at {time}: {products}. The units stay in transit until then.",
+        "uz": "⏰ {receiver} siz {time} da bergan 🚚 tovarga hali javob bermadi: {products}. Javob bergunicha tovar yo'lda turadi.",  # NATIVE-READ
+        "ru": "⏰ {receiver} ещё не ответил на 🚚 товар, который вы передали в {time}: {products}. До ответа товар считается в пути.",  # NATIVE-READ
+    },
+    # 🔄 Hand over's van-stock branch and the receiver's blind count (spec 2026-11-18 §6.17, Task 38). uz is the
+    # spec's own wording where it gives one ("Suv", "Olmadim", "Nechta oldingiz?"). Button labels carry no icon (the
+    # keyboard adds it). The receiver's texts never name a number sent.
+    "staff.stock.give.choice_title": {
+        "en": "🔄 What are you handing over?",
+        "uz": "🔄 Nimani berasiz?",  # NATIVE-READ
+        "ru": "🔄 Что вы передаёте?",  # NATIVE-READ
+    },
+    "staff.stock.give.water": {
+        "en": "Water",
+        "uz": "Suv",  # NATIVE-READ
+        "ru": "Вода",  # NATIVE-READ
+    },
+    "staff.stock.give.choose_receiver": {
+        "en": "🚚 Who are you giving van stock to? Drivers on another van:",
+        "uz": "🚚 Tovarni kimga berasiz? Boshqa mashinadagi haydovchilar:",  # NATIVE-READ
+        "ru": "🚚 Кому передаёте товар? Водители на другой машине:",  # NATIVE-READ
+    },
+    "staff.stock.give.join_hint": {
+        "en": "There is only one van now. To hand van stock to another driver, he joins the trip on your van.",
+        "uz": "Hozir faqat bitta mashina bor. Tovarni boshqa haydovchiga berish uchun u mashinangizdagi reysga qo'shilsin.",  # NATIVE-READ
+        "ru": "Сейчас машина только одна. Чтобы передать товар другому водителю, пусть он присоединится к рейсу на вашей машине.",  # NATIVE-READ
+    },
+    "staff.stock.give.no_recipients": {
+        "en": "No driver is on another van right now.",
+        "uz": "Hozir boshqa mashinada haydovchi yo'q.",  # NATIVE-READ
+        "ru": "Сейчас на другой машине нет водителей.",  # NATIVE-READ
+    },
+    "staff.stock.give.nothing_free": {
+        "en": "Nothing on your van is free to hand over: every unit is promised to your stops.",
+        "uz": "Mashinangizda beradigan bo'sh tovar yo'q: hammasi buyurtmalaringizga ajratilgan.",  # NATIVE-READ
+        "ru": "В вашей машине нет свободного товара: всё отложено под ваши заказы.",  # NATIVE-READ
+    },
+    "staff.stock.give.send_title": {
+        "en": "🚚 What are you handing over? ({receiver})",
+        "uz": "🚚 Nimani berasiz? ({receiver})",  # NATIVE-READ
+        "ru": "🚚 Что вы передаёте? ({receiver})",  # NATIVE-READ
+    },
+    "staff.stock.give.sent": {
+        "en": "🚚 Handed to {receiver}:\n{lines}\nThe units stay in transit until {receiver} counts them.",
+        "uz": "🚚 {receiver} ga berildi:\n{lines}\n{receiver} sanab javob berguncha tovar yo'lda turadi.",  # NATIVE-READ
+        "ru": "🚚 Передано {receiver}:\n{lines}\nТовар в пути, пока {receiver} не пересчитает его.",  # NATIVE-READ
+    },
+    "staff.stock.give.cancel_button": {
+        "en": "Cancel the handover",
+        "uz": "Berishni bekor qilish",  # NATIVE-READ
+        "ru": "Отменить передачу",  # NATIVE-READ
+    },
+    "staff.stock.receive.count_button": {
+        "en": "Type what I got",
+        "uz": "Nechta olganimni yozaman",  # NATIVE-READ
+        "ru": "Ввести, сколько получил",  # NATIVE-READ
+    },
+    "staff.stock.receive.reject_button": {
+        "en": "I didn't get it",
+        "uz": "Olmadim",  # NATIVE-READ
+        "ru": "Не получил",  # NATIVE-READ
+    },
+    "staff.stock.receive.prompt": {
+        "en": "{product}: how many did you get? Type a number (0 is fine).",
+        "uz": "{product}: nechta oldingiz? Son yozing (0 ham bo'ladi).",  # NATIVE-READ
+        "ru": "{product}: сколько вы получили? Введите число (можно 0).",  # NATIVE-READ
+    },
+    "staff.stock.receive.reject_confirm": {
+        "en": "Didn't get it? The units go back to {sender}'s van and the office is told.",
+        "uz": "Olmadingizmi? Tovar {sender} mashinasiga qaytadi va ofisga xabar beriladi.",  # NATIVE-READ
+        "ru": "Не получили? Товар вернётся в машину {sender}, офис получит уведомление.",  # NATIVE-READ
+    },
+    "staff.stock.receive.reject_yes": {
+        "en": "Yes, I didn't get it",
+        "uz": "Ha, olmadim",  # NATIVE-READ
+        "ru": "Да, не получил",  # NATIVE-READ
+    },
+    # The inbox (📥): a van-stock transfer's row and its two buttons, named by its sender (B-26), never by a number.
+    "staff.stock.inbox_row": {
+        "en": "📥 {sender} is giving you 🚚 van stock: {products}",
+        "uz": "📥 {sender} sizga 🚚 tovar bermoqda: {products}",  # NATIVE-READ
+        "ru": "📥 {sender} передаёт вам 🚚 товар: {products}",  # NATIVE-READ
+    },
+    "staff.stock.inbox.count_button": {
+        "en": "{sender}: type what I got",
+        "uz": "{sender}: nechta olganimni yozaman",  # NATIVE-READ
+        "ru": "{sender}: ввести, сколько получил",  # NATIVE-READ
+    },
+    "staff.stock.inbox.reject_button": {
+        "en": "{sender}: I didn't get it",
+        "uz": "{sender}: olmadim",  # NATIVE-READ
+        "ru": "{sender}: не получил",  # NATIVE-READ
+    },
+    # Why a van-stock transfer is refused (`StockTransferBlock`, the family `staff.stock.transfer_block`): the Give's
+    # Send and the receiver's count, each saying what the driver can do (STOCK_TRANSFER_BLOCKED `details.block_code`).
+    "staff.stock.transfer_block.not_accountable": {
+        "en": "Only the driver who answers for the van can hand its stock over. Open the 🚚 screen to see who answers for it.",
+        "uz": "Mashinadagi tovarni faqat unga javobgar haydovchi bera oladi. Kim javobgarligini 🚚 oynasida ko'ring.",  # NATIVE-READ
+        "ru": "Передать товар из машины может только ответственный за неё водитель. Кто отвечает — смотрите на экране 🚚.",  # NATIVE-READ
+    },
+    "staff.stock.transfer_block.receiver_no_vehicle": {
+        "en": 'The receiving driver is not on a van right now, so the stock has nowhere to land. He opens a trip on his van first, or answers "I didn\'t get it".',
+        "uz": 'Qabul qiluvchi haydovchi hozir mashinada emas, tovar tushadigan joy yo\'q. U avval mashinasida reys ochsin yoki "Olmadim" deb javob bersin.',  # NATIVE-READ
+        "ru": "Принимающий водитель сейчас не на машине, товару некуда попасть. Пусть сначала откроет рейс на своей машине или ответит «Не получил».",  # NATIVE-READ
+    },
+    "staff.stock.transfer_block.same_vehicle": {
+        "en": "You are both on the same van, so there is nothing to hand over: the stock is already on it.",
+        "uz": "Ikkalangiz bitta mashinadasiz, berishning hojati yo'q: tovar allaqachon shu mashinada.",  # NATIVE-READ
+        "ru": "Вы оба на одной машине, передавать нечего: товар уже в ней.",  # NATIVE-READ
+    },
+    "staff.stock.transfer_block.open_case": {
+        "en": "A van has an open stock case. Write your explanation on the 🚚 screen; transfers wait until the office decides it.",
+        "uz": "Mashinada ochiq holat bor. 🚚 oynasida izohingizni yozing; ofis qaror qilgunicha o'tkazmalar kutadi.",  # NATIVE-READ
+        "ru": "По машине открыто расхождение. Напишите объяснение на экране 🚚; передачи ждут решения офиса.",  # NATIVE-READ
+    },
+    "staff.stock.transfer_block.recount_pending": {
+        "en": "A van's disputed count waits for the office's recount. Try again after the office recounts it.",
+        "uz": "Mashinaning e'tirozli sanog'i ofis qayta sanashini kutmoqda. Ofis qayta sanagach, yana urinib ko'ring.",  # NATIVE-READ
+        "ru": "Оспоренный пересчёт машины ждёт повторного пересчёта офисом. Попробуйте снова после него.",  # NATIVE-READ
+    },
+    "staff.stock.transfer_block.promised_to_stops": {
+        "en": "That is more than is free on your van: some units are promised to your stops on the way. Check the free figures on the 🚚 screen.",
+        "uz": "Bu mashinangizdagi bo'sh tovardan ko'p: bir qismi yo'ldagi buyurtmalaringizga ajratilgan. Bo'sh sonini 🚚 oynasida ko'ring.",  # NATIVE-READ
+        "ru": "Это больше, чем свободно в машине: часть отложена под ваши заказы в пути. Свободное количество — на экране 🚚.",  # NATIVE-READ
+    },
+    # The van-stock Give's slip above a line's cap (the published `free`): the prompt under it names the cap again.
+    "staff.stock.give.over_free": {
+        "en": "At most {max} can be handed over.",
+        "uz": "Ko'pi bilan {max} ta berish mumkin.",  # NATIVE-READ
+        "ru": "Можно передать не больше {max}.",  # NATIVE-READ
+    },
+    # A load's first line, per `StockLoadKind`.
+    "staff.stock.load_kind.load": {
+        "en": "📦 The office ({actor}) loaded onto {vehicle}:",
+        "uz": "📦 Ofis ({actor}) {vehicle} ga yukladi:",  # NATIVE-READ
+        "ru": "📦 Офис ({actor}) загрузил в {vehicle}:",  # NATIVE-READ
+    },
+    "staff.stock.load_kind.return": {
+        "en": "📤 The office ({actor}) took off {vehicle}:",
+        "uz": "📤 Ofis ({actor}) {vehicle} dan oldi:",  # NATIVE-READ
+        "ru": "📤 Офис ({actor}) снял с {vehicle}:",  # NATIVE-READ
+    },
+    "staff.stock.load_kind.correction": {
+        "en": "🛠 The office ({actor}) corrected the record and added to {vehicle}:",
+        "uz": "🛠 Ofis ({actor}) tuzatish bilan {vehicle} ga qo'shdi:",  # NATIVE-READ
+        "ru": "🛠 Офис ({actor}) исправил запись и добавил в {vehicle}:",  # NATIVE-READ
+    },
+    # A count's first line, per `StockCountKind` (the handover count is the incoming driver's, never the office's).
+    "staff.stock.count_kind.office": {
+        "en": "🔎 The office ({counter}) counted {vehicle} at {time}:",
+        "uz": "🔎 Ofis ({counter}) {time} da {vehicle} ni sanadi:",  # NATIVE-READ
+        "ru": "🔎 Офис ({counter}) пересчитал {vehicle} в {time}:",  # NATIVE-READ
+    },
+    "staff.stock.count_kind.recount": {
+        "en": "🔎 The office ({counter}) recounted {vehicle} at {time}:",
+        "uz": "🔎 Ofis ({counter}) {time} da {vehicle} ni qayta sanadi:",  # NATIVE-READ
+        "ru": "🔎 Офис ({counter}) повторно пересчитал {vehicle} в {time}:",  # NATIVE-READ
+    },
+    "staff.stock.count_kind.handover": {
+        "en": "🔎 {incoming} counted {vehicle} when taking it over:",
+        "uz": "🔎 {incoming} {vehicle} ni qabul qilishda sanadi:",  # NATIVE-READ
+        "ru": "🔎 {incoming} пересчитал {vehicle} при приёме:",  # NATIVE-READ
+    },
+    # A count line whose record differs ("(qaydda 3)", spec §6.15); a matching line prints the counted figure only.
+    "staff.stock.line.counted_expected": {
+        "en": "• {product}: {counted} (on record {expected})",
+        "uz": "• {product}: {counted} (qaydda {expected})",  # NATIVE-READ
+        "ru": "• {product}: {counted} (по записи {expected})",  # NATIVE-READ
+    },
+    "staff.stock.line.sent_counted": {
+        "en": "• {product}: sent {sent}, counted {counted}",
+        "uz": "• {product}: berildi {sent}, sanaldi {counted}",  # NATIVE-READ
+        "ru": "• {product}: передано {sent}, пересчитано {counted}",  # NATIVE-READ
+    },
+    "staff.stock.line.sent": {
+        "en": "• {product}: sent {sent}",
+        "uz": "• {product}: berildi {sent}",  # NATIVE-READ
+        "ru": "• {product}: передано {sent}",  # NATIVE-READ
+    },
+    "staff.stock.warehouse": {
+        "en": "Warehouse",
+        "uz": "Ombor",  # NATIVE-READ
+        "ru": "Склад",  # NATIVE-READ
+    },
+    # A case's kind, per `StockCaseKind`.
+    "staff.stock.case_kind.van_short": {
+        "en": "Van count short",
+        "uz": "Mashinada kam chiqdi",  # NATIVE-READ
+        "ru": "Недостача в машине",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.van_over": {
+        "en": "Van count over",
+        "uz": "Mashinada ortiqcha chiqdi",  # NATIVE-READ
+        "ru": "Излишек в машине",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.load_disputed": {
+        "en": "Load disputed",
+        "uz": "Yuklama bo'yicha e'tiroz",  # NATIVE-READ
+        "ru": "Спор по загрузке",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.delivered_unrecorded": {
+        "en": "Delivered without a recorded unit",
+        "uz": "Qayd qilinmagan tovar yetkazildi",  # NATIVE-READ
+        "ru": "Доставлено без записи в машине",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.transfer_short": {
+        "en": "Transfer short",
+        "uz": "O'tkazmada kam chiqdi",  # NATIVE-READ
+        "ru": "Недостача при передаче",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.transfer_over": {
+        "en": "Transfer over",
+        "uz": "O'tkazmada ortiqcha chiqdi",  # NATIVE-READ
+        "ru": "Излишек при передаче",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.warehouse_short": {
+        "en": "Warehouse count short",
+        "uz": "Omborda kam chiqdi",  # NATIVE-READ
+        "ru": "Недостача на складе",  # NATIVE-READ
+    },
+    "staff.stock.case_kind.warehouse_over": {
+        "en": "Warehouse count over",
+        "uz": "Omborda ortiqcha chiqdi",  # NATIVE-READ
+        "ru": "Излишек на складе",  # NATIVE-READ
+    },
+    # A case's decision, per `StockCaseDecision`.
+    "staff.stock.case_decision.found": {
+        "en": "Found",
+        "uz": "Topildi",  # NATIVE-READ
+        "ru": "Найдено",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.counting_error": {
+        "en": "Counting error",
+        "uz": "Sanashda xato",  # NATIVE-READ
+        "ru": "Ошибка пересчёта",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.charge": {
+        "en": "Charged to the driver",
+        "uz": "Haydovchiga hisoblandi",  # NATIVE-READ
+        "ru": "Начислено водителю",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.write_off": {
+        "en": "Written off",
+        "uz": "Hisobdan chiqarildi",  # NATIVE-READ
+        "ru": "Списано",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.load_not_recorded": {
+        "en": "The load was not recorded",
+        "uz": "Yuklama qayd qilinmagan edi",  # NATIVE-READ
+        "ru": "Загрузка не была записана",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.not_company_stock": {
+        "en": "Not company stock",
+        "uz": "Kompaniya tovari emas",  # NATIVE-READ
+        "ru": "Не товар компании",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.recorded_right": {
+        "en": "Recorded right",
+        "uz": "To'g'ri qayd qilingan",  # NATIVE-READ
+        "ru": "Записано верно",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.corrected": {
+        "en": "Corrected",
+        "uz": "Tuzatildi",  # NATIVE-READ
+        "ru": "Исправлено",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.back_to_sender": {
+        "en": "Back to the sending van",
+        "uz": "Bergan mashinaga qaytarildi",  # NATIVE-READ
+        "ru": "Возвращено в машину отправителя",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.receiver_has_them": {
+        "en": "The receiving van has them",
+        "uz": "Olgan mashinada bor",  # NATIVE-READ
+        "ru": "Они в машине получателя",  # NATIVE-READ
+    },
+    "staff.stock.case_decision.superseded": {
+        "en": "Closed by the recount",
+        "uz": "Qayta sanash bilan yopildi",  # NATIVE-READ
+        "ru": "Закрыто пересчётом",  # NATIVE-READ
+    },
+    # A write-off's reason, per `StockWriteOffReason` ("charged" is seeded for the family; a Charge's message
+    # already names it).
+    "staff.stock.write_off_reason.damaged": {
+        "en": "damaged",
+        "uz": "shikastlangan",  # NATIVE-READ
+        "ru": "повреждено",  # NATIVE-READ
+    },
+    "staff.stock.write_off_reason.lost": {
+        "en": "lost",
+        "uz": "yo'qolgan",  # NATIVE-READ
+        "ru": "утеряно",  # NATIVE-READ
+    },
+    "staff.stock.write_off_reason.theft_reported": {
+        "en": "theft reported",
+        "uz": "o'g'irlik haqida xabar berilgan",  # NATIVE-READ
+        "ru": "заявлено о краже",  # NATIVE-READ
+    },
+    "staff.stock.write_off_reason.entry_error": {
+        "en": "entry error",
+        "uz": "kiritishda xato",  # NATIVE-READ
+        "ru": "ошибка ввода",  # NATIVE-READ
+    },
+    "staff.stock.write_off_reason.charged": {
+        "en": "charged to the driver",
+        "uz": "haydovchiga hisoblangan",  # NATIVE-READ
+        "ru": "начислено водителю",  # NATIVE-READ
+    },
+    "staff.stock.case.reason_line": {
+        "en": "Reason: {reason}",
+        "uz": "Sabab: {reason}",  # NATIVE-READ
+        "ru": "Причина: {reason}",  # NATIVE-READ
+    },
+    # A record for the accountant, never a deduction (spec §6.16).
+    "staff.stock.case.charge_line": {
+        "en": "Recorded charge: {amount}",
+        "uz": "Hisoblangan summa: {amount}",  # NATIVE-READ
+        "ru": "Начисленная сумма: {amount}",  # NATIVE-READ
+    },
+    # A transfer's ending, per `StockTransferStatus` (`pending` is the fallback first line of an unknown status).
+    "staff.stock.transfer_status.pending": {
+        "en": "🚚 {sender} → {receiver}: the transfer is waiting for an answer:",
+        "uz": "🚚 {sender} → {receiver}: o'tkazma javob kutmoqda:",  # NATIVE-READ
+        "ru": "🚚 {sender} → {receiver}: передача ждёт ответа:",  # NATIVE-READ
+    },
+    "staff.stock.transfer_status.received": {
+        "en": "✅ {receiver} received the 🚚 van stock from {sender} ({from_van} → {to_van}):",
+        "uz": "✅ {receiver} {sender} bergan 🚚 tovarni qabul qildi ({from_van} → {to_van}):",  # NATIVE-READ
+        "ru": "✅ {receiver} принял 🚚 товар от {sender} ({from_van} → {to_van}):",  # NATIVE-READ
+    },
+    "staff.stock.transfer_status.different": {
+        "en": "⚠️ {receiver} counted a different number of the 🚚 van stock from {sender} ({from_van} → {to_van}). The office will check the difference:",
+        "uz": "⚠️ {receiver} {sender} bergan 🚚 tovarni boshqa son bilan qabul qildi ({from_van} → {to_van}). Farqni ofis tekshiradi:",  # NATIVE-READ
+        "ru": "⚠️ {receiver} насчитал другое количество 🚚 товара от {sender} ({from_van} → {to_van}). Разницу проверит офис:",  # NATIVE-READ
+    },
+    "staff.stock.transfer_status.rejected": {
+        "en": "❌ {receiver} did not receive the 🚚 van stock from {sender}. It is back on {from_van}:",
+        "uz": "❌ {receiver} {sender} bergan 🚚 tovarni olmadi. Tovar {from_van} ga qaytdi:",  # NATIVE-READ
+        "ru": "❌ {receiver} не получил 🚚 товар от {sender}. Он вернулся в {from_van}:",  # NATIVE-READ
+    },
+    "staff.stock.transfer_status.cancelled": {
+        "en": "↩️ {sender} cancelled the 🚚 van stock transfer to {receiver}. It is back on {from_van}:",
+        "uz": "↩️ {sender} {receiver} ga 🚚 tovar berishni bekor qildi. Tovar {from_van} ga qaytdi:",  # NATIVE-READ
+        "ru": "↩️ {sender} отменил передачу 🚚 товара для {receiver}. Он вернулся в {from_van}:",  # NATIVE-READ
+    },
+    # The answer buttons and what each answer replies.
+    "staff.stock.answer.correct": {
+        "en": "✅ Correct",
+        "uz": "✅ To'g'ri",  # NATIVE-READ
+        "ru": "✅ Верно",  # NATIVE-READ
+    },
+    "staff.stock.answer.not_correct": {
+        "en": "❌ Not correct",
+        "uz": "❌ Noto'g'ri",  # NATIVE-READ
+        "ru": "❌ Неверно",  # NATIVE-READ
+    },
+    "staff.stock.answer.agree": {
+        "en": "✅ I agree",
+        "uz": "✅ Roziman",  # NATIVE-READ
+        "ru": "✅ Согласен",  # NATIVE-READ
+    },
+    "staff.stock.answer.disagree": {
+        "en": "❌ I disagree",
+        "uz": "❌ Rozi emasman",  # NATIVE-READ
+        "ru": "❌ Не согласен",  # NATIVE-READ
+    },
+    "staff.stock.answer.load_correct": {
+        "en": "Recorded. On the van: {on_board}",
+        "uz": "Qayd qilindi. Mashinada: {on_board}",  # NATIVE-READ
+        "ru": "Записано. В машине: {on_board}",  # NATIVE-READ
+    },
+    "staff.stock.answer.load_correct_empty": {
+        "en": "Recorded. Nothing is on the van now.",
+        "uz": "Qayd qilindi. Mashinada hozir tovar yo'q.",  # NATIVE-READ
+        "ru": "Записано. В машине сейчас нет товара.",  # NATIVE-READ
+    },
+    "staff.stock.answer.load_not_correct": {
+        "en": "Recorded: not correct. The office will check it.",
+        "uz": "Qayd qilindi: noto'g'ri. Ofis tekshiradi.",  # NATIVE-READ
+        "ru": "Записано: неверно. Офис проверит.",  # NATIVE-READ
+    },
+    "staff.stock.answer.count_agreed": {
+        "en": "Recorded: you agree.",
+        "uz": "Qayd qilindi: rozisiz.",  # NATIVE-READ
+        "ru": "Записано: вы согласны.",  # NATIVE-READ
+    },
+    "staff.stock.answer.count_disagreed": {
+        "en": "Recorded: you disagree.",
+        "uz": "Qayd qilindi: rozi emassiz.",  # NATIVE-READ
+        "ru": "Записано: вы не согласны.",  # NATIVE-READ
+    },
+    # The ✍️ explanation of a case that names the driver.
+    "staff.stock.case.explain_button": {
+        "en": "✍️ Write an explanation",
+        "uz": "✍️ Izoh yozish",  # NATIVE-READ
+        "ru": "✍️ Написать объяснение",  # NATIVE-READ
+    },
+    "staff.stock.case.explain_prompt": {
+        "en": "✍️ Write what happened, in one message.",
+        "uz": "✍️ Nima bo'lganini bitta xabarda yozing.",  # NATIVE-READ
+        "ru": "✍️ Напишите одним сообщением, что произошло.",  # NATIVE-READ
+    },
+    "staff.stock.case.explained": {
+        "en": "Your explanation is recorded.",
+        "uz": "Izohingiz qayd qilindi.",  # NATIVE-READ
+        "ru": "Ваше объяснение записано.",  # NATIVE-READ
+    },
+    # The driver's 🚚 van-stock screen (spec 2026-11-18 §6.24): the Cash hub's row and the STOCK_NOT_ON_BOARD remedy.
+    # uz is the spec's own wording where it gives one (the title, the line, "Oxirgi sanash", the case line,
+    # "Kutilayotganlar", the three no-van reasons and the short sentence of §6.14).
+    "staff.menu.van_stock": {
+        "en": "Van stock",
+        "uz": "Mashinadagi tovar",
+        "ru": "Товар в машине",  # NATIVE-READ
+    },
+    "staff.stock.screen.title_mine": {
+        "en": "🚚 {vehicle} — you answer for it",
+        "uz": "🚚 {vehicle} — javobgar: siz",
+        "ru": "🚚 {vehicle} — отвечаете вы",  # NATIVE-READ
+    },
+    "staff.stock.screen.title_other": {
+        "en": "🚚 {vehicle} — {owner} answers for it",
+        "uz": "🚚 {vehicle} — {owner} javobgar",
+        "ru": "🚚 {vehicle} — отвечает {owner}",  # NATIVE-READ
+    },
+    # One accessory on the van; the `_promised` form while stops under way are promised some of it.
+    "staff.stock.screen.line": {
+        "en": "{product}: {on_board} · free {free}",
+        "uz": "{product}: {on_board} · bo'sh {free}",
+        "ru": "{product}: {on_board} · свободно {free}",  # NATIVE-READ
+    },
+    "staff.stock.screen.line_promised": {
+        "en": "{product}: {on_board} · for orders {promised} · free {free}",
+        "uz": "{product}: {on_board} · buyurtmalarga {promised} · bo'sh {free}",
+        "ru": "{product}: {on_board} · на заказы {promised} · свободно {free}",  # NATIVE-READ
+    },
+    "staff.stock.screen.empty": {
+        "en": "No items are on the van.",
+        "uz": "Mashinada tovar yo'q.",  # NATIVE-READ
+        "ru": "В машине нет товара.",  # NATIVE-READ
+    },
+    # The van's last office or handover count, and whether every product matched the record.
+    "staff.stock.screen.last_count_matched": {
+        "en": "Last count: {time} ✅",
+        "uz": "Oxirgi sanash: {time} ✅",
+        "ru": "Последний пересчёт: {time} ✅",  # NATIVE-READ
+    },
+    "staff.stock.screen.last_count_differs": {
+        "en": "Last count: {time} ⚠️ it differed from the record",
+        "uz": "Oxirgi sanash: {time} ⚠️ qayddan farq qildi",  # NATIVE-READ
+        "ru": "Последний пересчёт: {time} ⚠️ не совпал с записью",  # NATIVE-READ
+    },
+    # The van-stock transfers waiting for the driver's count; opens the transfers inbox.
+    "staff.stock.screen.incoming": {
+        "en": "Waiting ({n})",
+        "uz": "Kutilayotganlar ({n})",
+        "ru": "Ожидают ({n})",  # NATIVE-READ
+    },
+    # A case waiting for the driver's explanation, per `StockCaseKind` (`STOCK_SCREEN_CASE_KEYS`).
+    "staff.stock.screen.case.van_short": {
+        "en": "⚠️ {date} count: {product} −{quantity} — explanation needed",
+        "uz": "⚠️ {date} sanash: {product} −{quantity} — izoh kerak",
+        "ru": "⚠️ Пересчёт {date}: {product} −{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.van_over": {
+        "en": "⚠️ {date} count: {product} +{quantity} — explanation needed",
+        "uz": "⚠️ {date} sanash: {product} +{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Пересчёт {date}: {product} +{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.load_disputed": {
+        "en": "⚠️ {date} load: {product} {quantity} — explanation needed",
+        "uz": "⚠️ {date} yuklama: {product} {quantity} ta — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Загрузка {date}: {product} {quantity} шт. — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.delivered_unrecorded": {
+        "en": "⚠️ {date} delivered without a record: {product} {quantity} — explanation needed",
+        "uz": "⚠️ {date} qaydsiz yetkazildi: {product} {quantity} ta — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Доставка без записи {date}: {product} {quantity} шт. — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.transfer_short": {
+        "en": "⚠️ {date} transfer: {product} −{quantity} — explanation needed",
+        "uz": "⚠️ {date} o'tkazma: {product} −{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Передача {date}: {product} −{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.transfer_over": {
+        "en": "⚠️ {date} transfer: {product} +{quantity} — explanation needed",
+        "uz": "⚠️ {date} o'tkazma: {product} +{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Передача {date}: {product} +{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.warehouse_short": {
+        "en": "⚠️ {date} warehouse count: {product} −{quantity} — explanation needed",
+        "uz": "⚠️ {date} ombor sanashi: {product} −{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Пересчёт склада {date}: {product} −{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    "staff.stock.screen.case.warehouse_over": {
+        "en": "⚠️ {date} warehouse count: {product} +{quantity} — explanation needed",
+        "uz": "⚠️ {date} ombor sanashi: {product} +{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ Пересчёт склада {date}: {product} +{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    # Why the driver delivers from no van, per `StockNoVanReason` (`STOCK_NO_VAN_REASON_KEYS`): the 🚚 screen's
+    # text and the STOCK_NOT_ON_BOARD refusal's alike.
+    "staff.stock.no_van.no_trip": {
+        "en": "You are not on an open trip. Open a trip on a van, or join the trip on one.",
+        "uz": "Siz ochiq reysda emassiz. Reysni mashinada oching yoki undagi reysga qo'shiling.",
+        "ru": "Вы не в открытом рейсе. Откройте рейс на машине или присоединитесь к рейсу на ней.",  # NATIVE-READ
+    },
+    "staff.stock.no_van.trip_no_vehicle": {
+        "en": "This trip was opened without a van, so no items can be delivered from it.",
+        "uz": "Bu reys mashinasiz ochilgan, undan tovar yetkazilmaydi.",
+        "ru": "Этот рейс открыт без машины, с него товар не доставить.",  # NATIVE-READ
+    },
+    "staff.stock.no_van.trip_reopened": {
+        "en": "You are on an old trip that was reopened. Close it, then open a trip on a van.",
+        "uz": "Siz qayta ochilgan eski reysdasiz. Uni yoping, keyin reysni mashinada oching.",
+        "ru": "Вы в старом рейсе, который открыли заново. Закройте его, затем откройте рейс на машине.",  # NATIVE-READ
+    },
+    # STOCK_NOT_ON_BOARD when the van is short: one `.line` per product it lacks (`details.lines`).
+    "staff.stock.not_on_board.short": {
+        "en": "{lines} Ask the office to record the load.",
+        "uz": "{lines} Ofisdan yuklamani qayd qilishni so'rang.",
+        "ru": "{lines} Попросите офис записать загрузку.",  # NATIVE-READ
+    },
+    "staff.stock.not_on_board.line": {
+        "en": "This order needs {needed} × {product}; {on_board} recorded on the van.",
+        "uz": "Bu buyurtmaga {needed} ta {product} kerak, mashinada qayd qilingani {on_board} ta.",
+        "ru": "Для этого заказа нужно {product}: {needed} шт., в машине записано {on_board} шт.",  # NATIVE-READ
+    },
     "staff.expense.sent": {
         "en": "Sent for approval: {category} · {amount}",
         "uz": "Tasdiqlashga yuborildi: {category} · {amount}",  # NATIVE-READ
@@ -2009,6 +2613,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Agentlar faqat naqd yoki biznes hisob orqali buyurtma qabul qila oladi.",
         "ru": "Агент может принимать только заказы за наличные или через бизнес-счёт.",
     },
+    # The basket rule (spec 2026-11-18 §6.1): staff may read the reason the customer never sees.
+    "staff.error.api.payment_method_not_offered_for_items": {
+        "en": "This basket has an item that is paid in cash only. Choose cash, or change the basket.",
+        "uz": "Savatda faqat naqd pulga sotiladigan tovar bor. Naqdni tanlang yoki savatni o'zgartiring.",  # NATIVE-READ
+        "ru": "В корзине есть товар, который оплачивается только наличными. Выберите наличные или измените корзину.",  # NATIVE-READ
+    },
     "staff.error.api.stats_period_invalid": {
         "en": "That period isn't available. Pick today, this week or this month.",
         "uz": "Bu davr mavjud emas. Bugun, shu hafta yoki shu oyni tanlang.",
@@ -2028,6 +2638,27 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Some products are out of stock right now. Change the basket and try again.",
         "uz": "Ba'zi mahsulotlar hozir omborda yo'q. Savatni o'zgartirib, qayta urinib ko'ring.",
         "ru": "Некоторых товаров сейчас нет в наличии. Измените корзину и повторите.",
+    },
+    "staff.error.api.stock_answer_stale": {
+        "en": "This is already recorded, so nothing was changed.",
+        "uz": "Bu allaqachon qayd qilingan, shuning uchun hech narsa o'zgarmadi.",  # NATIVE-READ
+        "ru": "Это уже записано, поэтому ничего не изменилось.",  # NATIVE-READ
+    },
+    # Van-to-van transfers (spec 2026-11-18 §6.17).
+    "staff.error.api.stock_transfer_blocked": {
+        "en": "This transfer can't be made right now. Open the 🚚 screen and check your van.",
+        "uz": "Bu o'tkazmani hozir qilib bo'lmaydi. 🚚 oynasini ochib, mashinangizni tekshiring.",  # NATIVE-READ
+        "ru": "Эту передачу сейчас сделать нельзя. Откройте экран 🚚 и проверьте свою машину.",  # NATIVE-READ
+    },
+    "staff.error.api.stock_transfer_not_found": {
+        "en": "This transfer is not yours or no longer exists.",
+        "uz": "Bu o'tkazma sizniki emas yoki endi mavjud emas.",  # NATIVE-READ
+        "ru": "Эта передача не ваша или больше не существует.",  # NATIVE-READ
+    },
+    "staff.error.api.stock_not_on_board": {
+        "en": "This order can't be marked delivered: its items are not recorded on the van you deliver from.",
+        "uz": "Bu buyurtmani yetkazildi deb belgilab bo'lmaydi: uning tovarlari siz yetkazayotgan mashinada qayd qilinmagan.",  # NATIVE-READ
+        "ru": "Этот заказ нельзя отметить доставленным: его товары не записаны на машину, с которой вы доставляете.",  # NATIVE-READ
     },
     "staff.error.api.tryout_task_not_found": {
         "en": "This try-out task no longer exists. Refresh the list.",
@@ -2563,6 +3194,100 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "You have no open trip to hand over from.",
         "uz": "Sizda berish uchun ochiq reys yo'q.",  # NATIVE-READ
         "ru": "У вас нет открытого рейса для передачи.",  # NATIVE-READ
+    },
+    # The van at Load (spec 2026-11-18 §6.18, accessories Task 37): the van line in the load picker's title (a chosen
+    # van is drawn as "🚐 {vehicle}" with no words), its buttons, the van list, and the handover count of the van's
+    # accessories asked after ✅ before the trip opens. The bot draws what the load screen publishes (`van_line`).
+    "staff.trip.van_line_busy": {
+        "en": "🚐 {vehicle} — on {owner}'s trip",
+        "uz": "🚐 {vehicle} — {owner} reysida",  # NATIVE-READ
+        "ru": "🚐 {vehicle} — в рейсе {owner}",  # NATIVE-READ
+    },
+    "staff.trip.van_line_without": {
+        "en": "🚐 Without a van",
+        "uz": "🚐 Mashinasiz",  # NATIVE-READ
+        "ru": "🚐 Без машины",  # NATIVE-READ
+    },
+    "staff.trip.van_choose_title": {
+        "en": "🚐 Which van are you working in today?",
+        "uz": "🚐 Bugun qaysi mashinada ishlaysiz?",  # NATIVE-READ
+        "ru": "🚐 На какой машине вы сегодня работаете?",  # NATIVE-READ
+    },
+    "staff.trip.van_change": {
+        "en": "Another / without a van",
+        "uz": "Boshqa / mashinasiz",  # NATIVE-READ
+        "ru": "Другая / без машины",  # NATIVE-READ
+    },
+    "staff.trip.van_join": {
+        "en": "Join {owner}'s trip",
+        "uz": "{owner} reysiga qo'shilish",  # NATIVE-READ
+        "ru": "Присоединиться к рейсу {owner}",  # NATIVE-READ
+    },
+    # Worded so that a rider does not pick it by mistake (spec §6.18): it opens his own trip without a van.
+    "staff.trip.van_not_in": {
+        "en": "I'm not in this van",
+        "uz": "Men bu mashinada emasman",  # NATIVE-READ
+        "ru": "Я не в этой машине",  # NATIVE-READ
+    },
+    "staff.trip.van_without": {
+        "en": "Without a van",
+        "uz": "Mashinasiz",  # NATIVE-READ
+        "ru": "Без машины",  # NATIVE-READ
+    },
+    "staff.trip.handover_count_title": {
+        "en": "🚐 {vehicle} — last accountable: {driver}\nCount the goods in the van:",
+        "uz": "🚐 {vehicle} — oxirgi javobgar: {driver}\nMashinadagi tovarni sanang:",  # NATIVE-READ
+        "ru": "🚐 {vehicle} — последний ответственный: {driver}\nПосчитайте товар в машине:",  # NATIVE-READ
+    },
+    # Blind: no expected figure is ever shown.
+    "staff.trip.stock_count_prompt": {
+        "en": "{product}: how many are in the van? Type a number (0 is fine).",
+        "uz": "{product}: mashinada nechta? Son yozing (0 ham bo'ladi).",  # NATIVE-READ
+        "ru": "{product}: сколько в машине? Введите число (можно 0).",  # NATIVE-READ
+    },
+    # The water-receive screen, while the load screen says he may open a trip and a van has none (`van_free_to_open`).
+    "staff.trip.receive_open_on_van_first": {
+        "en": "If you work in a van today, open your trip on the van first (0 is fine).",
+        "uz": "Bugun mashinada ishlasangiz, avval reysni mashinada oching (0 ham bo'ladi).",  # NATIVE-READ
+        "ru": "Если сегодня работаете на машине, сначала откройте рейс на машине (можно и с 0).",  # NATIVE-READ
+    },
+    # Why the trip cannot open on the van (`VehicleOpenBlock`, the family `staff.trip.van_block`): a van row's
+    # `block_code` tapped in the van list, and the open's BOTTLE_SESSION_VEHICLE_BLOCKED `details.block_code`.
+    "staff.trip.van_block.vehicle_busy": {
+        "en": "Another driver's trip is open on this van. Join it, or open your trip without the van.",
+        "uz": "Bu mashinada boshqa haydovchining reysi ochiq. Unga qo'shiling yoki reysni mashinasiz oching.",  # NATIVE-READ
+        "ru": "На этой машине открыт рейс другого водителя. Присоединитесь к нему или откройте рейс без машины.",  # NATIVE-READ
+    },
+    "staff.trip.van_block.vehicle_inactive": {
+        "en": "This van is not in use. Choose another, or open your trip without a van.",
+        "uz": "Bu mashina ishlatilmayapti. Boshqasini tanlang yoki reysni mashinasiz oching.",  # NATIVE-READ
+        "ru": "Эта машина не используется. Выберите другую или откройте рейс без машины.",  # NATIVE-READ
+    },
+    "staff.trip.van_block.stop_under_way": {
+        "en": "An order with goods from this van is still on the way. Try again once it is delivered, or open your "
+        "trip without the van.",
+        "uz": "Bu mashinadagi tovar bilan buyurtma hali yo'lda. U yetkazilgach qayta urinib ko'ring yoki reysni "
+        "mashinasiz oching.",  # NATIVE-READ
+        "ru": "Заказ с товаром из этой машины ещё в пути. Попробуйте снова после доставки или откройте рейс без "
+        "машины.",  # NATIVE-READ
+    },
+    "staff.trip.van_block.transfer_pending": {
+        "en": "A transfer of this van's goods is still waiting for an answer. Try again later, or open your trip "
+        "without the van.",
+        "uz": "Bu mashina tovarining o'tkazmasi hali javob kutmoqda. Keyinroq urinib ko'ring yoki reysni mashinasiz "
+        "oching.",  # NATIVE-READ
+        "ru": "Передача товара этой машины ещё ждёт ответа. Попробуйте позже или откройте рейс без машины.",  # NATIVE-READ
+    },
+    "staff.trip.van_block.recount_pending": {
+        "en": "The office has not recounted this van's goods yet. Try again later, or open your trip without the van.",
+        "uz": "Ofis bu mashinadagi tovarni hali qayta sanamagan. Keyinroq urinib ko'ring yoki reysni mashinasiz "
+        "oching.",  # NATIVE-READ
+        "ru": "Офис ещё не пересчитал товар этой машины. Попробуйте позже или откройте рейс без машины.",  # NATIVE-READ
+    },
+    "staff.trip.van_block.handover_count_changed": {
+        "en": "What is on record in this van has changed. Check the list and confirm again.",
+        "uz": "Mashinadagi tovar o'zgardi. Ro'yxatni tekshirib, qayta tasdiqlang.",  # NATIVE-READ
+        "ru": "Товар в машине изменился. Проверьте список и подтвердите снова.",  # NATIVE-READ
     },
     "staff.delivery.bottle_session_already_open_close_first": {
         "en": "Return to the warehouse and close your trip first.",
@@ -3327,6 +4052,24 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Unknown order",
         "uz": "Noma'lum buyurtma",
         "ru": "Неизвестный заказ",
+    },
+    # The operator's and the sales agent's order screens (spec 2026-11-18 §6.24): the payment menu came back empty
+    # and the backend says the basket took methods off (`basket_restricted`). It cannot say whether cash was also
+    # removed by another rule, so the copy never says "choose cash"; it says the basket is what to change.
+    "staff.order.no_rails_basket": {
+        "en": "None of this customer's payment methods can be used for the items in this basket. "
+        "Remove them or change the basket, and the order can go on.",
+        "uz": "Bu savatdagi tovarlar uchun mijozning hech bir to'lov usulidan foydalanib bo'lmaydi. "  # NATIVE-READ
+        "Ularni olib tashlang yoki savatni o'zgartiring, shunda buyurtmani davom ettirish mumkin.",
+        "ru": "Для товаров в этой корзине не подходит ни один способ оплаты этого клиента. "  # NATIVE-READ
+        "Уберите их или измените корзину, и заказ можно будет продолжить.",
+    },
+    # An accessory the catalogue publishes as not in stock (spec 2026-11-18 §6.20), on the operator's product list
+    # and the agent's basket line; the call site prefixes ❌. The customer bot's own word for it.
+    "staff.order.out_of_stock": {
+        "en": "Out of stock",
+        "uz": "Tugagan",  # NATIVE-READ
+        "ru": "Нет в наличии",  # NATIVE-READ
     },
     "staff.account_deactivated": {
         "en": "Your delivery account has been deactivated. Please contact your administrator.",
@@ -4437,6 +5180,14 @@ def _add_dynamic_keys(keys: Set[str]) -> None:
     # from the shared tuple (twin of staff_bot/i18n.py::_add_dynamic_family_keys).
     for event in DRIVER_EXPENSE_EVENTS:
         keys.add(f"staff.expense.notify.{event}")
+
+    # Van-stock pushes — the families `staff_bot/handlers/delivery/van_stock.py` builds by f-string, from the shared
+    # tuple and the one family mapping (twin of staff_bot/i18n.py::_add_dynamic_family_keys).
+    for event in STOCK_EVENTS:
+        keys.add(f"staff.stock.notify.{event}")
+    for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
+        for member in enum_cls:
+            keys.add(f"{prefix}.{member.value}")
 
     # The outlet card families — the twin of
     # `staff_bot/i18n.py::_add_dynamic_family_keys`. The stage/type tuples

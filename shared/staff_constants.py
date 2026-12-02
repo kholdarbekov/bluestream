@@ -3,6 +3,16 @@ Staff-specific constants for the Water Business Platform.
 Used by staff bot, backend, and admin UI.
 """
 
+from enum import Enum
+
+from shared.enums import (
+    StockCaseDecision,
+    StockCaseKind,
+    StockCountKind,
+    StockLoadKind,
+    StockTransferStatus,
+    StockWriteOffReason,
+)
 from shared.status_transitions import driver_delivery_transitions_as_strings
 
 # Staff notification types (used in Notification model's notification_type field)
@@ -185,6 +195,104 @@ BOTTLE_EVENTS = (
     BOTTLE_EVENT_JOIN_APPROVED,
     BOTTLE_EVENT_JOIN_DECLINED,
 )
+
+# Van-stock pushes (spec 2026-11-18 §6.24): what the staff bot's stock webhook accepts.
+STOCK_EVENTS = (
+    "load_recorded",
+    "count_recorded",
+    "handover_count",
+    "handover_result",
+    "case_opened",
+    "case_decided",
+    "transfer_incoming",
+    "transfer_outcome",
+    "transfer_reminder",
+)
+
+# The van-stock words a push, the 🚚 screen or a `STOCK_NOT_ON_BOARD` refusal prints through a key of its own,
+# `<prefix>.<value>`: one key family per enum of a value the backend publishes. THE one place the families are named:
+# the staff bot (`staff_bot/handlers/delivery/van_stock.py`, `staff_bot/handlers/base.py`) looks a value's enum up
+# here, and `/health`'s required keys
+# (`staff_bot/i18n.py`) and the seed (`scripts/seed_staff_translations.py`) enumerate the same mapping.
+STOCK_LOAD_KIND_KEYS = "staff.stock.load_kind"
+STOCK_COUNT_KIND_KEYS = "staff.stock.count_kind"
+STOCK_CASE_KIND_KEYS = "staff.stock.case_kind"
+STOCK_CASE_DECISION_KEYS = "staff.stock.case_decision"
+STOCK_WRITE_OFF_REASON_KEYS = "staff.stock.write_off_reason"
+STOCK_TRANSFER_STATUS_KEYS = "staff.stock.transfer_status"
+
+
+class StockNoVanReason(Enum):
+    """Why a driver delivers from no van (`VanStockService.vehicle_for`'s reason, spec 2026-11-18 §6.14): published as
+    `reason` by `GET /staff/stock/mine` and by the `STOCK_NOT_ON_BOARD` refusal (`details.reason`). The 🚚 screen and
+    the refusal say the same seeded sentence for each (`STOCK_NO_VAN_REASON_KEYS`)."""
+
+    NO_TRIP = "no_trip"
+    TRIP_NO_VEHICLE = "trip_no_vehicle"
+    TRIP_REOPENED = "trip_reopened"
+
+
+class VehicleOpenBlock(Enum):
+    """Why a trip cannot open on a van now (`VanStockService.open_block`, spec 2026-11-18 §6.18): published as a van
+    row's `block_code` on the Load screen and as `details.block_code` of BOTTLE_SESSION_VEHICLE_BLOCKED. The backend
+    writes these values and the staff bot says each through its own seeded sentence (`VEHICLE_OPEN_BLOCK_KEYS`). On
+    `HANDOVER_COUNT_CHANGED` the bot reads the Load screen again and asks again."""
+
+    VEHICLE_BUSY = "vehicle_busy"
+    VEHICLE_INACTIVE = "vehicle_inactive"
+    STOP_UNDER_WAY = "stop_under_way"
+    TRANSFER_PENDING = "transfer_pending"
+    RECOUNT_PENDING = "recount_pending"
+    HANDOVER_COUNT_CHANGED = "handover_count_changed"
+
+
+class StockTransferBlock(Enum):
+    """Why a van-stock transfer cannot be made or counted now (`VanStockService.transfer_block` and the receiver's
+    answer in `services/van_stock/transfers.py`, spec 2026-11-18 §6.17): published as `details.block_code` of
+    STOCK_TRANSFER_BLOCKED. The backend writes these values and the staff bot says each through its own seeded sentence
+    (`STOCK_TRANSFER_BLOCK_KEYS`). `RECEIVER_NO_VEHICLE` and `SAME_VEHICLE` refuse the receiver's count but never his
+    reject (`RECEIVER_MAY_STILL_REJECT`)."""
+
+    NOT_ACCOUNTABLE = "not_accountable"
+    RECEIVER_NO_VEHICLE = "receiver_no_vehicle"
+    SAME_VEHICLE = "same_vehicle"
+    OPEN_CASE = "open_case"
+    RECOUNT_PENDING = "recount_pending"
+    PROMISED_TO_STOPS = "promised_to_stops"
+
+
+# The count refusals after which the receiver may still answer ❌ Olmadim (spec §6.17: on no other van he cannot
+# accept, but he can reject). The backend's answer refuses only an accept with these; a reject is never blocked.
+RECEIVER_MAY_STILL_REJECT = frozenset(
+    {
+        StockTransferBlock.RECEIVER_NO_VEHICLE.value,
+        StockTransferBlock.SAME_VEHICLE.value,
+    }
+)
+
+
+# `STOCK_NOT_ON_BOARD`'s other driver-facing reason: he is on a van, and it does not hold the units the order needs
+# (`details.lines`, one per product short).
+STOCK_NOT_ON_BOARD_SHORT = "short"
+STOCK_NO_VAN_REASON_KEYS = "staff.stock.no_van"
+# The 🚚 screen's line for a case waiting for the driver's explanation, one wording per case kind.
+STOCK_SCREEN_CASE_KEYS = "staff.stock.screen.case"
+# Why the trip cannot open on the van: the Load's van list and the open's refusal (`VehicleOpenBlock`).
+VEHICLE_OPEN_BLOCK_KEYS = "staff.trip.van_block"
+# Why a van-stock transfer is refused (`StockTransferBlock`): the Give's Send and the receiver's count.
+STOCK_TRANSFER_BLOCK_KEYS = "staff.stock.transfer_block"
+STOCK_COPY_FAMILIES = {
+    STOCK_LOAD_KIND_KEYS: StockLoadKind,
+    STOCK_COUNT_KIND_KEYS: StockCountKind,
+    STOCK_CASE_KIND_KEYS: StockCaseKind,
+    STOCK_CASE_DECISION_KEYS: StockCaseDecision,
+    STOCK_WRITE_OFF_REASON_KEYS: StockWriteOffReason,
+    STOCK_TRANSFER_STATUS_KEYS: StockTransferStatus,
+    STOCK_NO_VAN_REASON_KEYS: StockNoVanReason,
+    STOCK_SCREEN_CASE_KEYS: StockCaseKind,
+    VEHICLE_OPEN_BLOCK_KEYS: VehicleOpenBlock,
+    STOCK_TRANSFER_BLOCK_KEYS: StockTransferBlock,
+}
 
 # Driver cash expenses (spec 2026-11-17). SSOT for the vocabulary: read by the model CHECKs
 # (business_app/models/driver_expense.py), the migration's FROZEN copy (pinned equal by

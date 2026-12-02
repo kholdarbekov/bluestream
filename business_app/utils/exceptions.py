@@ -101,6 +101,14 @@ class ConflictError(WaterBusinessException):
         self.conflict_type = conflict_type
 
 
+class UnprocessableError(WaterBusinessException):
+    """A well-formed request the current record cannot carry out until something else is supplied (422): for
+    example a charge to a driver with neither his written explanation nor a witness note."""
+
+    def __init__(self, message: str, details: Optional[Dict[str, Any]] = None, error_code: Optional[str] = None):
+        super().__init__(message, details, error_code)
+
+
 # The sentence a stale customer write answers with (`api_responses.state_changed_response`).
 STATE_CHANGED_MESSAGE_KEY = "api.common.state_changed"
 

@@ -41,7 +41,7 @@ const ORDER_ENTRY_KEYS = new Set([
   'order_id', 'order_number', 'status', 'delivery_id', 'delivery_status', 'driver_id', 'lat', 'lng',
   'address_label', 'customer_name', 'customer_phone', 'user_id', 'total_amount', 'payment_method', 'is_cod',
   'delivery_window', 'delivery_date', 'is_overdue', 'items', 'items_total_count', 'items_hidden_count',
-  'awaiting_new_date',
+  'awaiting_new_date', 'van_shortfall',
 ]);
 const orderEntry = (overrides) => {
   const invented = Object.keys(overrides).filter((key) => !ORDER_ENTRY_KEYS.has(key));

@@ -22,6 +22,7 @@ from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import staff_backend_failure
 from tests.staff_bot.staff_copy import curated
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
+    tap_hand_over,
     HUB,
     RECEIVER_DRIVER_ID,
     SESSION_CLOSE,
@@ -675,7 +676,7 @@ async def test_entering_the_send_drops_the_close_picker_and_the_number_reaches_o
     await harness.send(driver_updates.tap("staff_pick_close_back", message_id=message_id))
     assert harness.conversation_state(CONVERSATION) == TRIP_PICKER_TAP
 
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     await harness.send(driver_updates.tap(f"staff_transfer_driver_{RECEIVER_DRIVER_ID}"))
     await harness.send(driver_updates.tap("staff_transfer_choose"))
     assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP

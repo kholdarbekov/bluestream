@@ -29,9 +29,10 @@ the trip row. Each race below breaks that order in one place, or loses a write:
 * Two office confirmations of paid card orders holding the same two products in opposite line order: each took the
   stock line by line, locking each product row as it reached it, and they deadlocked (40P01). A confirmation now
   locks all its rows in one id-ordered statement first.
-* An office edit can commit between the driver's screen being read and his Delivered claiming the order. The Delivered
-  now re-reads the order after the claim, its lines and its total, so it books the edited quantity, a line the edit
-  added and none it removed, and settles the cash against the edited total.
+* An office edit can commit between the driver's screen being read and his Delivered taking the order. The Delivered
+  takes the order's row right after its Delivery row, before its progress guard (spec 2026-11-18 §6.20), so it waits
+  for an edit that holds the order, then re-reads the order under that lock, its lines and its total: it books the
+  edited quantity, a line the edit added and none it removed, and settles the cash against the edited total.
 * An office edit of a delivered order changes the trip it was delivered on while its driver closes that trip. The edit
   locks the trip row before it reads whether the trip is closed, so it reopens a trip the close sealed while it
   waited (and a close behind the edit seals the edited tally); a second edit behind one that reopened the trip sees it
@@ -77,7 +78,7 @@ the trip row. Each race below breaks that order in one place, or loses a write:
 `with_for_update` compiles to nothing on SQLite, so this runs on a real, fully-migrated Postgres database (`pg_app`).
 The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`_double_tap`): the first
 request is held right after the locks it takes, before it commits, and the second starts only then. It must wait on
-the first, except the assignment behind a send and the edit before a Delivered's claim, which must not. Each request
+the first, except the assignment behind a send, which must not. Each request
 runs on its own thread, app context, session and connection, as two gunicorn workers would. Every wait is bounded, so a
 broken lock order fails instead of hanging. Celery publishing is the only thing faked (`enqueued`).
 
@@ -113,10 +114,10 @@ from business_app.models.user import UserAddress
 from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.driver_reconciliation_service import DriverReconciliationService
+from business_app.services import inventory_service as inventory_service_module
 from business_app.services.inventory_service import InventoryService
 from business_app.services.order_edit_service import OrderEditService
 from business_app.services.order_service import OrderService
-from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.tryout_service import TryoutService
 from shared.enums import (
     BottleLedgerEventType,
@@ -946,12 +947,12 @@ def _paid_card_order(pg_db, customer, lines):
 
 def _held_in_the_stock_step(pg_app, pg_db, monkeypatch, *, first_tap, second_tap):
     """Run `first_tap`, hold it inside `InventoryService.confirm_reservations` right after it has locked the first
-    product row it takes stock from (its first `ProductFiscalService.is_stock_derived`, asked of each row once it is
+    product row it takes stock from (its first `stock_owner` call, asked of each row once it is
     locked), start `second_tap`, and prove the second waits on a lock the first holds. Returns each tap's
     `(status, body)`."""
     first_holds, release_the_first = threading.Event(), threading.Event()
     inside = threading.local()
-    confirm, derived = InventoryService.confirm_reservations, ProductFiscalService.is_stock_derived
+    confirm, owner_of = InventoryService.confirm_reservations, inventory_service_module.stock_owner
 
     def confirm_reservations(self, order_id):
         inside.confirming = True
@@ -960,8 +961,8 @@ def _held_in_the_stock_step(pg_app, pg_db, monkeypatch, *, first_tap, second_tap
         finally:
             inside.confirming = False
 
-    def is_stock_derived(product, **kwargs):
-        result = derived(product, **kwargs)
+    def stock_owner(product):
+        result = owner_of(product)
         if threading.current_thread().name == "first" and getattr(inside, "confirming", False):
             if not first_holds.is_set():
                 first_holds.set()
@@ -969,7 +970,7 @@ def _held_in_the_stock_step(pg_app, pg_db, monkeypatch, *, first_tap, second_tap
         return result
 
     monkeypatch.setattr(InventoryService, "confirm_reservations", confirm_reservations)
-    monkeypatch.setattr(ProductFiscalService, "is_stock_derived", staticmethod(is_stock_derived))
+    monkeypatch.setattr(inventory_service_module, "stock_owner", stock_owner)
     answers, errors = {}, []
     first = _thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
     second = _thread("second", pg_app, second_tap, answers, errors)
@@ -1034,52 +1035,31 @@ def test_two_confirmations_taking_stock_of_the_same_two_products_never_deadlock(
     )
 
 
-def _an_edit_commits_between_the_guard_and_the_claim(pg_app, monkeypatch, *, delivered_tap, edit_tap):
-    """Start the driver's Delivered and hold it right after the staff path's progress guard (which read the order and
-    its lines), before it claims the order; run the office's edit to its end meanwhile, then release the Delivered.
-    The edit must not queue behind the held Delivered, and the Delivered must still be waiting when the edit commits.
-    Returns `{"delivered": (status, body), "edit": (status, body)}`."""
-    delivered_has_read = threading.Event()
-    release_the_delivered = threading.Event()
-    guard = BottleTrackingService.assert_driver_can_progress_delivery
-
-    def held_after_the_guard(self, *args, **kwargs):
-        result = guard(self, *args, **kwargs)
-        if threading.current_thread().name == "delivered" and not delivered_has_read.is_set():
-            delivered_has_read.set()
-            assert release_the_delivered.wait(timeout=30), "the test never released the Delivered"
-        return result
-
-    monkeypatch.setattr(BottleTrackingService, "assert_driver_can_progress_delivery", held_after_the_guard)
-    answers, errors = {}, []
-    delivered = _thread("delivered", pg_app, delivered_tap, answers, errors, finally_set=delivered_has_read)
-    edit = _thread("edit", pg_app, edit_tap, answers, errors)
-
-    delivered.start()
-    try:
-        assert delivered_has_read.wait(timeout=30), "the Delivered never reached its progress guard"
-        assert errors == [], errors
-        edit.start()
-        edit.join(timeout=15)
-        assert not edit.is_alive(), "the edit queued behind the Delivered"
-        assert delivered.is_alive(), "the Delivered finished before the edit committed"
-    finally:
-        release_the_delivered.set()
-        _finish(delivered, *([edit] if edit.ident else []))
-
-    assert errors == []
-    return answers
+def _an_edit_commits_while_the_delivered_waits(pg_app, pg_db, monkeypatch, *, delivered_tap, edit_tap):
+    """Start the office's edit and hold it right after its stock step, holding the order's row and not yet committed;
+    start the driver's Delivered, which must wait on that row (it takes it right after its Delivery row, before its
+    progress guard), then release the edit. Returns `{"delivered": (status, body), "edit": (status, body)}`."""
+    edit, delivered = _double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=OrderEditService,
+        held_method="_cascade_inventory",
+        first_tap=edit_tap,
+        second_tap=delivered_tap,
+    )
+    return {"delivered": delivered, "edit": edit}
 
 
 def test_a_pre_delivery_edit_committed_before_the_claim_is_counted_at_its_new_quantity(
     pg_app, pg_db, monkeypatch, enqueued  # noqa: F811 -- `enqueued` is the fixture
 ):
     """Dilshod is at a cash door with 3 bottles and taps Delivered. The customer had phoned for 5, and the office's edit
-    to 5 commits after the Delivered has read the order (its progress guard counted 3) but before it claims it. The
+    to 5 holds the order when he taps, and commits while his Delivered waits on the order's row. The
     Delivered must book 5: on the trip, on the customer's bottle balance and off the warehouse stock. He collects the
     edited total, 75 000, and the cash must settle the order at that total: the payment is 75 000, all of it collected,
     nothing outstanding and nothing left over as the customer's credit (settled against the 45 000 read before the
-    claim, 30 000 of his cash became credit)."""
+    edit committed, 30 000 of his cash became credit)."""
     admin = _user(pg_db, "+998901261069", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261061", delivered=0)
     trip_id = trip.id
@@ -1099,8 +1079,9 @@ def test_a_pre_delivery_edit_committed_before_the_claim_is_counted_at_its_new_qu
     cash_line_id = cash_stop.order.order_items[0].id
     customer_id = cash_stop.order.user_id
 
-    answers = _an_edit_commits_between_the_guard_and_the_claim(
+    answers = _an_edit_commits_while_the_delivered_waits(
         pg_app,
+        pg_db,
         monkeypatch,
         delivered_tap=_cash_delivered(driver, cash_stop_id, 75000),
         edit_tap=_admin_edits(admin, cash_order_id, [(cash_line_id, water_id, 5)], "Customer phoned for 5"),
@@ -1141,16 +1122,16 @@ def test_a_pre_delivery_edit_of_the_orders_lines_committed_before_the_claim_is_b
     pg_app, pg_db, monkeypatch, enqueued, edit, total, bottles, small_units  # noqa: F811 -- `enqueued` is the fixture
 ):
     """Dilshod is at a cash door and taps Delivered. The customer had phoned, and the office's edit of the order's lines
-    commits after the Delivered has read them (its progress guard) but before it claims the order:
+    holds the order when he taps, and commits while his Delivered waits on the order's row:
 
     * adds_a_line: the order was 3 bottles of water; the customer wants 2 of the 10 L water as well (63 000).
     * removes_a_line: the order was 3 bottles of water and 2 of the 10 L; the customer drops the 10 L (45 000).
     * swaps_its_line: the order was 3 bottles of water; the customer wants 4 of the 10 L water instead (36 000).
 
-    The Delivered must book the lines the order holds once it is claimed, not the ones its guard read: its bottles on
-    the trip and on the customer's bottle balance, its 10 L on the trip's 10 L line, and the stock of exactly those
-    lines. Booked from the lines read before the claim, an added line was missing from the trip and the stock, and a
-    removed one was tallied on the trip and the balance, its stock taken (its product row locked after the trip row).
+    The Delivered must book the lines the order holds once it has the order's row, not the ones read before: its
+    bottles on the trip and on the customer's bottle balance, its 10 L on the trip's 10 L line, and the stock of
+    exactly those lines. Booked from the lines read before, an added line was missing from the trip and the stock, and
+    a removed one was tallied on the trip and the balance, its stock taken (its product row locked after the trip row).
     He collects the edited total, and the cash settles the order at it."""
     admin = _user(pg_db, "+998901261068", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261066", delivered=0)
@@ -1189,8 +1170,9 @@ def test_a_pre_delivery_edit_of_the_orders_lines_committed_before_the_claim_is_b
         pg_db.session.commit()
         edited = [(water_line_id, water_id, 3), (small_line.id, small_id, 0)]
 
-    answers = _an_edit_commits_between_the_guard_and_the_claim(
+    answers = _an_edit_commits_while_the_delivered_waits(
         pg_app,
+        pg_db,
         monkeypatch,
         delivered_tap=_cash_delivered(driver, cash_stop_id, int(total)),
         edit_tap=_admin_edits(admin, cash_order_id, edited, "Customer phoned"),

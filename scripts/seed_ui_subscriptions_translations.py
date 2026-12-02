@@ -102,6 +102,8 @@ UI_SUBSCRIPTIONS_TRANSLATIONS = {
         "item_updated": "Item updated",
         "item_removed": "Item removed",
         "item_failed": "Failed",
+        # W6 (spec 2026-11-18 §6.8): SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE on the admin item and create routes.
+        "sub_error_product_not_subscribable": "Subscriptions are for water only: this product is an accessory or sold for cash only.",
         "frequency": "Frequency",
         "next_delivery": "Next delivery",
         "next_delivery_date": "Next delivery date",
@@ -182,6 +184,7 @@ UI_SUBSCRIPTIONS_TRANSLATIONS = {
         "item_updated": "Mahsulot yangilandi",
         "item_removed": "Mahsulot o'chirildi",
         "item_failed": "Xatolik",
+        "sub_error_product_not_subscribable": "Obunalar faqat suv uchun: bu mahsulot aksessuar yoki faqat naqd pulga sotiladi.",  # NATIVE-READ
         "frequency": "Chastota",
         "next_delivery": "Keyingi yetkazib berish",
         "next_delivery_date": "Keyingi yetkazib berish sanasi",
@@ -263,6 +266,7 @@ UI_SUBSCRIPTIONS_TRANSLATIONS = {
         "item_updated": "Позиция обновлена",
         "item_removed": "Позиция удалена",
         "item_failed": "Ошибка",
+        "sub_error_product_not_subscribable": "Подписки только для воды: этот товар — аксессуар или продаётся только за наличные.",  # NATIVE-READ
         "frequency": "Частота",
         "next_delivery": "Следующая доставка",
         "next_delivery_date": "Дата следующей доставки",

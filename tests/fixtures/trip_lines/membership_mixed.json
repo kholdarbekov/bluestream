@@ -77,7 +77,8 @@
     "transferred_in": 0,
     "transferred_out": 0
    }
-  ]
+  ],
+  "vehicle": null
  },
  "status": 200
 }

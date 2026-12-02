@@ -230,6 +230,8 @@ def validation_error_response(*args, **kwargs):
             ASL_BELGISI_UNAVAILABLE and api/auth.py's ACCOUNT_MATCH_FOUND) — so UI
             clients can branch on the code instead of matching on prose. Omitted
             entirely when None, keeping legacy responses byte-identical.
+        details: Optional refusal details (e.g. the ``product_id`` a page points at), surfaced as
+            ``data.details`` beside the code. Omitted when empty.
 
     Returns:
         Flask response tuple (json, 400)
@@ -247,6 +249,7 @@ def validation_error_response(*args, **kwargs):
     """
     errors = kwargs.pop("errors", None)
     error_code = kwargs.pop("error_code", None)
+    details = kwargs.pop("details", None)
     if args:
         if errors is None:
             errors = args[0]
@@ -273,11 +276,14 @@ def validation_error_response(*args, **kwargs):
     else:
         error_list = [str(errors)]
 
+    data = {"error_code": error_code} if error_code else {}
+    if details:
+        data["details"] = details
     return error_response(
         message="Validation failed",
         errors=error_list,
         status_code=400,
-        data={"error_code": error_code} if error_code else None,
+        data=data or None,
     )
 
 

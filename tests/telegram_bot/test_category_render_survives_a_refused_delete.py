@@ -33,6 +33,7 @@ from telegram.error import BadRequest
 
 from handlers.products import ProductHandlers
 
+from tests.integration.category_row_builders import customer_category_row
 from tests.telegram_bot.helpers import DummyCallbackQuery, DummyUpdate, make_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
@@ -64,7 +65,7 @@ class _Response:
 
 
 class _CatalogueAPI:
-    """Only the two reads `_render_products_in_category` performs."""
+    """Only the three reads `_render_products_in_category` performs."""
 
     def __init__(self, *, products=PRODUCTS, category=None):
         self._products = products
@@ -79,6 +80,10 @@ class _CatalogueAPI:
 
     async def get_category(self, *_args, **_kwargs):
         return _Response(data={"data": {"category": self._category}})
+
+    async def get_product_categories(self, *_args, **_kwargs):
+        # `GET /api/v1/products/categories` as it answers (one water category, no accessories row).
+        return _Response(data={"data": {"categories": [customer_category_row(CATEGORY_ID, "Suv")]}})
 
 
 @pytest.fixture

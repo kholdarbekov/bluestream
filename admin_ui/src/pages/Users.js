@@ -59,6 +59,7 @@ import useResponsive from '../hooks/useResponsive';
 import AddressMapPicker from '../components/AddressMapPicker';
 import { formatLocalDate, formatLocaleDateTime } from '../utils/dateUtils';
 import { apiErrorCode } from '../utils/apiError';
+import { holdsStockRefusalText } from '../components/vanStock/refusalText';
 import { describeReminderSetting, REMINDER_SETTING_STATE } from '../utils/reorderReminderSetting';
 import exportUtils from '../utils/exportUtils';
 
@@ -191,8 +192,10 @@ const Users = () => {
       });
     },
 
-    onError: () => {
-      message.error(t('ui.users.status_update_failed'));
+    onError: (error) => {
+      // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
+      // adminService named the code in the request, so api.js stayed silent and this is its one message.
+      message.error(holdsStockRefusalText(t, error) || t('ui.users.status_update_failed'));
     },
   });
 
@@ -746,7 +749,6 @@ const Users = () => {
         const colors = {
           active: 'green',
           inactive: 'red',
-          suspended: 'orange',
           banned: 'red'
         };
         const isLocked = record.account_locked_until && new Date(record.account_locked_until) > new Date();
@@ -818,12 +820,13 @@ const Users = () => {
                 // eslint-disable-next-line no-use-before-define
                 onClick: () => handleStatusChange(record.id, 'active')
               },
+              // Only statuses PUT /admin/users/<id>/status accepts (`UserStatus`): it refuses "suspended".
               {
-                key: 'suspend',
-                label: t('ui.users.suspend'),
-                disabled: record.status === 'suspended',
+                key: 'deactivate',
+                label: t('ui.users.deactivate', 'Deactivate'),
+                disabled: record.status === 'inactive',
                 // eslint-disable-next-line no-use-before-define
-                onClick: () => handleStatusChange(record.id, 'suspended')
+                onClick: () => handleStatusChange(record.id, 'inactive')
               },
               {
                 key: 'ban',
@@ -1082,7 +1085,6 @@ const Users = () => {
               >
                 <Option value="active">{t('ui.users.status_active')}</Option>
                 <Option value="inactive">{t('ui.users.status_inactive')}</Option>
-                <Option value="suspended">{t('ui.users.status_suspended')}</Option>
                 <Option value="banned">{t('ui.users.status_banned')}</Option>
               </Select>
               <Select

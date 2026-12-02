@@ -377,6 +377,12 @@ ROWS = {
     ),
     "web.checkout.co.place": ("Place order", "Подтвердить заказ", "Buyurtmani tasdiqlash"),
     "web.checkout.co.back_to_cart": ("Back to cart", "Вернуться в корзину", "Savatga qaytish"),
+    # The basket leaves no way to pay (spec 2026-11-18 §6.27, verbatim; perk tone: no method or reason named).
+    "web.checkout.no_payment_method": (
+        "Change your cart to carry on with this order.",
+        "Измените корзину — и заказ можно продолжить.",  # NATIVE-READ
+        "Savatni o'zgartirib, buyurtmani davom ettirishingiz mumkin.",  # NATIVE-READ
+    ),
     "web.checkout.co.placing_title": ("Placing your order…", "Оформляем заказ…", "Buyurtma rasmiylashtirilmoqda…"),
     "web.checkout.co.placing_text": (
         "This takes a few seconds.",

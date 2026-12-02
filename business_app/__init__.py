@@ -83,6 +83,7 @@ def register_blueprints(app: Flask):
     from business_app.api.admin_shared_place import admin_shared_place_bp
     from business_app.api.admin_price_changes import admin_price_changes_bp
     from business_app.api.admin_driver_expenses import admin_driver_expenses_bp
+    from business_app.api.admin_van_stock import admin_van_stock_bp
     from business_app.frontend import frontend_bp
 
     # API blueprints
@@ -118,6 +119,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(admin_shared_place_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_price_changes_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_driver_expenses_bp, url_prefix=f"{api_prefix}/admin")
+    app.register_blueprint(admin_van_stock_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(frontend_bp)
 
 
@@ -661,6 +663,7 @@ def create_app(config_class=None):
 
     # Initialize extensions with app
     db.init_app(app)
+    from business_app.utils.category_cache_dispatch import register_category_cache_dispatch
     from business_app.utils.eta_recompute_dispatch import register_eta_recompute_dispatch
     from business_app.utils.indexnow_dispatch import register_indexnow_dispatch
     from business_app.utils.loyalty_award_dispatch import register_loyalty_award_dispatch
@@ -670,6 +673,7 @@ def create_app(config_class=None):
     from business_app.utils.reorder_reminder_dispatch import register_reorder_reminder_dispatch
     from business_app.utils.route_card_refresh_dispatch import register_route_card_refresh_dispatch
     from business_app.utils.shared_place_case_dispatch import register_shared_place_case_dispatch
+    from business_app.utils.van_stock_zero_dispatch import register_van_stock_zero_dispatch
 
     register_loyalty_award_dispatch(db)
     register_payment_confirmation_dispatch(db)
@@ -678,6 +682,8 @@ def create_app(config_class=None):
     register_eta_recompute_dispatch(db)
     register_shared_place_case_dispatch(db)
     register_indexnow_dispatch(db)
+    register_category_cache_dispatch(db)
+    register_van_stock_zero_dispatch(db)
     migrate.init_app(app, db, directory="business_app/migrations")
     jwt.init_app(app)
     cors.init_app(app, origins=app.config["CORS_ORIGINS"], supports_credentials=True)

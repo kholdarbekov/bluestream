@@ -7,7 +7,12 @@
 // `POST /products/bulk` (in the visitor's language); its prices are never used.
 //
 // The address list is the server's; "Add address" opens the shared address wizard (address-wizard.js) and the saved
-// address joins the list, selected. Ways to pay are GET /payments/methods' answer, named in the page's words.
+// address joins the list, selected. Ways to pay are GET /payments/methods' answer for this basket and this address
+// (`items` = the cart's lines, the paid lines the order is created from; `delivery_address_id`), named in the page's
+// words and asked again whenever the address changes (spec 2026-11-18 §6.4, §6.11). The page never decides a way to
+// pay itself: an empty menu says the cart can change (web.checkout.no_payment_method) and holds the order back, never
+// assuming cash. A refusal because the basket no longer allows the chosen way (`PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS`)
+// asks the menu again; one because a line is sold out (`ORDER_STOCK_UNAVAILABLE`) says so with the way back to the cart.
 //
 // The day and the window are the server's too: the date field's min/max and the windows (with whether each is still
 // open today) are page data `schedule` (delivery_window.schedule_date_bounds / checkout_windows). The quote carries
@@ -29,11 +34,13 @@
     var quoteRefusal = null;          // the refused quote's answer ({error_code, details}) when there is one
     var scheduleProblem = null;       // {field: 'date'|'window', text}: why the day or window cannot be ordered
     var estimateSeq = 0;              // only the latest quote is drawn
+    var methodsSeq = 0;               // only the latest payment menu is drawn
     var selectedAddress = null;
     var selectedWindow = 'anytime';
     var deliveryWindowStart = null;   // "HH:MM" or null (open)
     var deliveryWindowEnd = null;     // "HH:MM" or null (open)
-    var selectedPaymentMethod = 'cash';
+    var selectedPaymentMethod = null; // the backend's menu picks it (loadPaymentMethods); null while it offers none
+    var menuAskedAgain = false;       // a quote refused for the method has asked the menu once; reset by a quote
     var deliveryDate = null;
     var orderAllowed = false;
 
@@ -102,6 +109,13 @@
             refusal = {};
         }
         if (seq !== estimateSeq) return;   // a newer quote is on its way
+        if (refusalCode(refusal) === METHOD_REFUSED && !menuAskedAgain) {
+            // The menu on screen is older than the basket rule: ask it again, once, and quote on its answer.
+            menuAskedAgain = true;
+            await loadPaymentMethods();
+            return refreshEstimate();
+        }
+        if (estimate) menuAskedAgain = false;
         currentEstimate = estimate;
         quoteRefusal = refusal;
         showScheduleProblem(scheduleRefusal(refusal));
@@ -109,6 +123,9 @@
     }
 
     // ------------------------------------------------------------------ schedule refusals
+
+    var METHOD_REFUSED = 'PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS';
+    var STOCK_REFUSED = 'ORDER_STOCK_UNAVAILABLE';
 
     // A refusal's code: the quote answers at the top level (handle_api_exception), the order under `data`.
     function refusalCode(body) {
@@ -280,6 +297,8 @@
         }
         if (pricing) return null;
         var refusal = quoteRefusal || {};
+        // A line sold out since it was added: the sold-out label, with the way back to the cart.
+        if (refusalCode(refusal) === STOCK_REFUSED) return { title: I18N.stock_out, text: '', cart: true };
         if (refusal.error_code === 'ORDER_MIN_AMOUNT') {
             // The server's own figures: the floor it applies and the basket it priced.
             var details = refusal.details || {};
@@ -296,7 +315,10 @@
     function renderOrderGate(pricing) {
         var warningEl = $('min-order-warning');
         var message = gateMessage(pricing);
-        orderAllowed = !message;
+        // No way to pay offered: the payment step says so (loadPaymentMethods); the order waits for a cart change.
+        orderAllowed = !message && !!selectedPaymentMethod;
+        var cartLink = $('min-order-cart-link');
+        if (cartLink) cartLink.hidden = !(message && message.cart);
         if (message) {
             warningEl.style.display = 'flex';
             $('min-order-title').textContent = message.title || '';
@@ -351,9 +373,13 @@
         if (!selectedCard) return;
         selectedAddress = addressId;
         clearError('address-error');
-        // The estimate computes the fee through CartService._calculate_delivery_fee.
+        // The address can change the ways to pay (the COD cap's place arm): ask the menu again, then quote. The
+        // estimate computes the fee through CartService._calculate_delivery_fee.
         // `/delivery/calculate-fee` was a second surface that could disagree.
-        if (!options || options.quote !== false) await refreshEstimate();
+        if (!options || options.quote !== false) {
+            await loadPaymentMethods();
+            await refreshEstimate();
+        }
     }
 
     // A saved address from the wizard: a card like the server's (the page's own <template>), selected.
@@ -498,27 +524,58 @@
         refreshEstimate();
     }
 
+    // The basket the menu is asked for: the cart's lines, `product_id:quantity`, the lines the order is created from.
+    // The cart holds the customer's paid lines only (a free reward line is added by the server to the order, never to
+    // the cart), so the menu is never narrowed by a gift; the quote's priced lines are never read for it.
+    function basketQuery() {
+        return cartItems.map(function (item) { return item.product_id + ':' + item.quantity; }).join(',');
+    }
+
+    function methodsUrl() {
+        var url = '/payments/methods?context=order&items=' + encodeURIComponent(basketQuery());
+        if (selectedAddress) url += '&delivery_address_id=' + encodeURIComponent(selectedAddress);
+        return url;
+    }
+
+    // The payment step when the backend offers no way to pay: the perk-toned line and the way back to the cart; when
+    // the menu could not be read, the page's "could not work it out" line. Nothing is assumed in either case.
+    function renderNoMethod(text) {
+        $('payment-methods-container').innerHTML = '<p class="ae-co__methods-empty">' + escapeHtml(text || '') +
+            ' <a class="ae-link" href="' + escapeHtml(PAGE_DATA.cart_url) + '">' + escapeHtml(I18N.back_to_cart || '') + '</a></p>';
+    }
+
     async function loadPaymentMethods() {
+        var seq = ++methodsSeq;
         var container = $('payment-methods-container');
         var labels = PAGE_DATA.method_labels || {};
         var notes = PAGE_DATA.method_notes || {};
-        var methods = [];
+        var methods = null;
         try {
-            var response = await apiRequest('/payments/methods?context=order');
+            var response = await apiRequest(methodsUrl());
             var payload = await response.json();
-            methods = (payload.data && payload.data.available_methods) || [];
+            if (response.ok && payload && payload.data) methods = payload.data.available_methods || [];
         } catch (error) {
-            methods = [];
+            methods = null;
         }
-        if (!methods.length) methods = [{ method: 'cash' }];
+        if (seq !== methodsSeq) return;   // a newer menu is on its way: this answer is for an older basket or address
+        container.removeAttribute('aria-busy');
+        // The customer's choice stands while the menu still offers it; otherwise the backend's first.
+        var offered = (methods || []).map(function (m) { return m.method; });
+        selectedPaymentMethod = offered.indexOf(selectedPaymentMethod) >= 0 ? selectedPaymentMethod : (offered[0] || null);
+        $('selected-payment-method').value = selectedPaymentMethod || '';
+        if (!offered.length) {
+            renderNoMethod(methods ? I18N.no_payment_method : I18N.quote_failed_text);
+            return;
+        }
 
-        container.innerHTML = methods.map(function (m, index) {
+        container.innerHTML = methods.map(function (m) {
+            var chosen = m.method === selectedPaymentMethod;
             var name = labels[m.method] || m.display_name || m.method;
             var note = notes[m.method] || '';
-            return '<label class="ae-radio-card payment-method' + (index === 0 ? ' selected' : '') + '"' +
+            return '<label class="ae-radio-card payment-method' + (chosen ? ' selected' : '') + '"' +
                 ' data-action="select-payment-method" data-method="' + escapeHtml(m.method) + '">' +
                 '<input class="ae-co-radio" type="radio" name="payment_method_choice" value="' + escapeHtml(m.method) + '"' +
-                (index === 0 ? ' checked' : '') + '>' +
+                (chosen ? ' checked' : '') + '>' +
                 '<span class="ae-icon-tile ae-icon-tile--sm" aria-hidden="true"><i class="' + (METHOD_ICONS[m.method] || 'far fa-wallet') + '"></i></span>' +
                 '<span class="ae-co-method__body">' +
                 '<span class="ae-radio-card__title payment-method-name">' + escapeHtml(name) + '</span>' +
@@ -526,10 +583,6 @@
                 '</span>' +
                 '</label>';
         }).join('');
-        container.removeAttribute('aria-busy');
-
-        selectedPaymentMethod = methods[0].method;
-        $('selected-payment-method').value = selectedPaymentMethod;
     }
 
     // ------------------------------------------------------------------ place the order
@@ -570,7 +623,7 @@
             if (data.success) {
                 await clearCartAfterOrder();
                 window.location.href = '/order-confirmation?order_id=' + data.data.order.id;
-            } else if (!refusedSchedule(data) && !refusedPriceChange(data)) {
+            } else if (!(await refusedOrder(data))) {
                 throw new Error(refusalMessage(data));
             }
         } catch (error) {
@@ -609,6 +662,35 @@
         return true;
     }
 
+    // The basket no longer allows the way to pay it was quoted on (an accessory joined it elsewhere, or the rule moved):
+    // the server's sentence, then the menu for this basket is asked again and quoted; the customer places it anew.
+    async function refusedMethod(data) {
+        if (refusalCode(data) !== METHOD_REFUSED) return false;
+        showOverlay(false);
+        showNotification(refusalMessage(data), 'warning');
+        await loadPaymentMethods();
+        await refreshEstimate();
+        setPlaceDisabled(!orderAllowed);
+        return true;
+    }
+
+    // A line sold out since the quote: drawn as a refused quote (the sold-out label and the way back to the cart), the
+    // order held back. The server's own sentence (English, with the stock figures) is not shown.
+    function refusedStock(data) {
+        if (refusalCode(data) !== STOCK_REFUSED) return false;
+        estimateSeq += 1;   // a quote still on its way predates this answer
+        currentEstimate = null;
+        quoteRefusal = data;
+        showOverlay(false);
+        renderEstimate();
+        return true;
+    }
+
+    // An order refusal the page answers in place; false for any other, which the caller says as a toast.
+    async function refusedOrder(data) {
+        return refusedSchedule(data) || refusedPriceChange(data) || refusedStock(data) || await refusedMethod(data);
+    }
+
     // A refusal's own sentence when the server words one; the generic "Validation failed" envelope (it lists
     // `errors`, in English) gets the page's words instead.
     function refusalMessage(data) {
@@ -644,7 +726,7 @@
                     words: PAGE_DATA.order_actions,
                     onRetry: placeOrderWithClick
                 });
-            } else if (!refusedSchedule(data) && !refusedPriceChange(data)) {
+            } else if (!(await refusedOrder(data))) {
                 throw new Error(refusalMessage(data));
             }
         } catch (error) {

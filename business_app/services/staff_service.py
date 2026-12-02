@@ -7,7 +7,7 @@ operator actions, and staff analytics.
 import json
 import math
 from datetime import date, datetime, timezone, timedelta
-from typing import TYPE_CHECKING, Dict, Any, Optional, List, Tuple
+from typing import TYPE_CHECKING, Dict, Any, NamedTuple, Optional, List, Tuple
 from flask import current_app
 import redis
 from sqlalchemy import and_, or_, func
@@ -24,8 +24,10 @@ from business_app.services.cod_collect_ceiling import (
     resolve_collect_scope,
 )
 from business_app.services.address_guard_service import assert_not_duplicate
+from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.session_revocation_service import SessionRevocationService
 from business_app.utils.address_helpers import get_address_line
+from business_app.utils.constants import ORDER_SOURCE_SALES_AGENT
 from business_app.utils.delivery_window import window_slot_label
 from business_app.utils.exceptions import ValidationError, NotFoundError, ForbiddenError, ConflictError
 from business_app.utils.line_money import line_money
@@ -66,6 +68,15 @@ from business_app import db
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from business_app.services.bottle_tracking_service import DriverTripState
     from business_app.services.order_schedule_service import RescheduleResult
+    from business_app.services.van_stock_service import VanState
+
+
+class ProgressBlock(NamedTuple):
+    """The refusal a stop's next forward step would get (`StaffService.progress_block`): its code and, for
+    `STOCK_NOT_ON_BOARD`, the refusal's `{reason, lines}`; `(None, None)` when nothing would refuse it."""
+
+    code: Optional[str] = None
+    details: Optional[Dict[str, Any]] = None
 
 
 class StaffService:
@@ -125,16 +136,32 @@ class StaffService:
         )
 
     @staticmethod
-    def progress_block_code(delivery: Delivery, *, state: Optional["DriverTripState"] = None) -> Optional[str]:
-        """The refusal the stop's next forward step (`next_forward_status`) would get from the progress guard
-        (`BottleTrackingService.progress_block`), or None: the active row's `progress_block_code` (B-21). `state`
-        is the driver's `DriverTripState`, shared by every row of one request so the trip is read once."""
+    def progress_block(
+        delivery: Delivery, *, state: Optional["DriverTripState"] = None, van: Optional["VanState"] = None
+    ) -> ProgressBlock:
+        """The refusal the stop's next forward step (`next_forward_status`) would get, or `(None, None)`: the active
+        row's `progress_block_code` and `progress_block_details` (B-21). `state` is the driver's `DriverTripState` and
+        `van` his `VanState`, shared by every row of one request so the trip and the van are each read once.
+
+        * The trip guard first (`BottleTrackingService.progress_block`): BOTTLE_SESSION_REQUIRED or
+          BOTTLE_SESSION_CAPACITY_EXCEEDED, no details.
+        * When the next step is Delivered, the van-stock booking (spec 2026-11-18 §6.14): STOCK_NOT_ON_BOARD with
+          `VanStockBooking.book_block`'s `{reason, lines}`, the same rule `book_delivered` refuses from, read unlocked.
+        """
         from business_app.services.bottle_tracking_service import BottleTrackingService
+        from business_app.services.van_stock.booking import VanStockBooking
 
         next_status = StaffService.next_forward_status(delivery.status)
         if next_status is None:
-            return None
-        return BottleTrackingService().progress_block(delivery, next_status, state=state)
+            return ProgressBlock()
+        code = BottleTrackingService().progress_block(delivery, next_status, state=state)
+        if code is not None:
+            return ProgressBlock(code)
+        if next_status == DeliveryStatus.DELIVERED and delivery.order is not None:
+            block = VanStockBooking.book_block(delivery.order, delivery.delivery_person_id, van=van)
+            if block is not None:
+                return ProgressBlock("STOCK_NOT_ON_BOARD", block)
+        return ProgressBlock()
 
     @staticmethod
     def _normalize_role_value(value: Any) -> Optional[str]:
@@ -566,6 +593,9 @@ class StaffService:
                 "Delivery person is missing linked user", error_code="STAFF_DELIVERY_PERSON_LINK_MISSING"
             )
 
+        if "is_active" in updates and not bool(updates.get("is_active")):
+            StaffService.assert_driver_can_be_deactivated(user.id)  # before any write
+
         if "full_name" in updates and isinstance(updates.get("full_name"), str):
             full_name = updates.get("full_name", "").strip()
             if not full_name:
@@ -655,6 +685,17 @@ class StaffService:
         return delivery_person
 
     @staticmethod
+    def _requested_status(staff_data: Dict[str, Any]) -> Optional[str]:
+        """The status an admin edit asks for, validated once (400 `STAFF_INVALID_STATUS`), or None when it sends
+        none."""
+        if not staff_data.get("status"):
+            return None
+        status_value = str(staff_data.get("status")).lower()
+        if status_value not in [UserStatus.ACTIVE.value, UserStatus.INACTIVE.value, UserStatus.BANNED.value]:
+            raise ValidationError("Invalid status value", error_code="STAFF_INVALID_STATUS")
+        return status_value
+
+    @staticmethod
     def _create_or_attach_staff_user(staff_data: Dict[str, Any], role: UserRole) -> Tuple[User, bool]:
         """Find (by user_id or phone) or create the User behind a non-driver staff member,
         then apply the profile fields every staff kind shares. Returns (user, created).
@@ -697,6 +738,10 @@ class StaffService:
                 db.session.add(user)
                 db.session.flush()
 
+        new_status = StaffService._requested_status(staff_data)
+        if new_status is not None and not creating_new_user:
+            StaffService.assert_driver_may_leave(user, new_status=new_status)  # before the first write to `user`
+
         if "phone" in staff_data and staff_data.get("phone") and not creating_new_user:
             formatted_phone = format_phone_number(staff_data.get("phone"))
             if not formatted_phone:
@@ -724,11 +769,8 @@ class StaffService:
                 if email_value and User.query.filter(User.email == email_value, User.id != user.id).first():
                     raise ConflictError("Email is already used by another user", error_code="STAFF_EMAIL_EXISTS")
                 user.email = email_value
-        if staff_data.get("status"):
-            status_value = str(staff_data.get("status")).lower()
-            if status_value not in [UserStatus.ACTIVE.value, UserStatus.INACTIVE.value, UserStatus.BANNED.value]:
-                raise ValidationError("Invalid status value", error_code="STAFF_INVALID_STATUS")
-            user.status = UserStatus(status_value)
+        if new_status is not None:
+            user.status = UserStatus(new_status)
         return user, creating_new_user
 
     @staticmethod
@@ -769,6 +811,44 @@ class StaffService:
         return user
 
     @staticmethod
+    def assert_driver_can_be_deactivated(user_id: int) -> None:
+        """THE driver-deactivation guard (spec 2026-11-18 §6.22): every path that takes a driver out of service (the
+        profile's `is_active`, the account's status, his driver role) calls it BEFORE writing, and no path checks
+        van stock beside it. A person who is not an active driver now (`BottleTrackingService.active_drivers_query`)
+        is not being deactivated, so nothing is refused. Raises 409 `STAFF_DRIVER_HOLDS_STOCK` while he still answers
+        for a van that holds units or has a pending transfer, has a pending transfer of his own, or an open case
+        names him (`VanStockService.holds_stock`). Not staff facing: only admin routes reach it."""
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+        from business_app.services.van_stock_service import VanStockService
+
+        with db.session.no_autoflush:  # the caller's pending edits must not make him look already deactivated
+            active = BottleTrackingService.active_drivers_query().filter(User.id == user_id).first()
+            if active is None or not VanStockService.holds_stock(user_id):
+                return
+        raise ConflictError(
+            "This driver still has van stock business (units on his van, a pending transfer or an open case)",
+            error_code="STAFF_DRIVER_HOLDS_STOCK",
+        )
+
+    @staticmethod
+    def assert_driver_may_leave(
+        user: User,
+        *,
+        new_status: Optional[str] = None,
+        staff_roles: Optional[List[str]] = None,
+        new_role: Optional[str] = None,
+    ) -> None:
+        """The guard for an edit that may set the account's status (`new_status`, None = untouched), its staff roles
+        (`staff_roles`, None = untouched) and its `users.role` (`new_role`, None = untouched): called when the account
+        stops being ACTIVE or no longer holds the driver role, through either place `staff_role_member_filter` reads."""
+        roles = StaffService._normalize_staff_roles_input(user.staff_roles) if staff_roles is None else staff_roles
+        role = StaffService._normalize_role_value(user.role if new_role is None else new_role)
+        keeps_driver_role = role == UserRole.DELIVERY_DRIVER.value or UserRole.DELIVERY_DRIVER.value in roles
+        stops_being_active = new_status is not None and new_status != UserStatus.ACTIVE.value
+        if stops_being_active or not keeps_driver_role:
+            StaffService.assert_driver_can_be_deactivated(user.id)
+
+    @staticmethod
     def _keep_profile_backed_roles(user: User, roles: List[str]) -> List[str]:
         """Append every staff role whose backing profile row still exists.
 
@@ -791,6 +871,18 @@ class StaffService:
         return kept
 
     @staticmethod
+    def _operator_roles_after(user: User, roles: List[str], updates: Dict[str, Any]) -> List[str]:
+        """The staff roles an operator edit leaves: the ones sent (or his current `roles`), plus operator, plus every
+        role a live profile backs (`_keep_profile_backed_roles`)."""
+        provided_roles = updates.get("staff_roles")
+        if provided_roles is not None:
+            roles = StaffService._normalize_staff_roles_input(provided_roles)
+        roles = list(roles)
+        if UserRole.OPERATOR.value not in roles:
+            roles.append(UserRole.OPERATOR.value)
+        return StaffService._keep_profile_backed_roles(user, roles)
+
+    @staticmethod
     def update_operator(user_id: int, updates: Dict[str, Any], updated_by: Optional[int] = None) -> User:
         """
         Update operator profile and roles.
@@ -805,6 +897,10 @@ class StaffService:
         roles = StaffService._extract_staff_roles(user)
         if UserRole.OPERATOR.value not in roles:
             raise ValidationError("User does not have operator role", error_code="STAFF_OPERATOR_ROLE_REQUIRED")
+
+        final_roles = StaffService._operator_roles_after(user, roles, updates)
+        new_status = StaffService._requested_status(updates)
+        StaffService.assert_driver_may_leave(user, new_status=new_status, staff_roles=final_roles)  # before any write
 
         if "first_name" in updates and updates.get("first_name") is not None:
             user.first_name = (updates.get("first_name") or "").strip() or None
@@ -833,23 +929,11 @@ class StaffService:
                 if duplicate_email:
                     raise ConflictError("Email is already used by another user", error_code="STAFF_EMAIL_EXISTS")
             user.email = email_value
-        if "status" in updates and updates.get("status"):
-            status_value = str(updates.get("status")).lower()
-            if status_value not in [UserStatus.ACTIVE.value, UserStatus.INACTIVE.value, UserStatus.BANNED.value]:
-                raise ValidationError("Invalid status value", error_code="STAFF_INVALID_STATUS")
-            user.status = UserStatus(status_value)
+        if new_status is not None:
+            user.status = UserStatus(new_status)
 
         roles_before = SessionRevocationService.roles_of(user)
-        provided_roles = updates.get("staff_roles")
-        if provided_roles is not None:
-            normalized_roles = StaffService._normalize_staff_roles_input(provided_roles)
-            if UserRole.OPERATOR.value not in normalized_roles:
-                normalized_roles.append(UserRole.OPERATOR.value)
-            user.staff_roles = StaffService._keep_profile_backed_roles(user, normalized_roles)
-        else:
-            if UserRole.OPERATOR.value not in roles:
-                roles.append(UserRole.OPERATOR.value)
-            user.staff_roles = StaffService._keep_profile_backed_roles(user, roles)
+        user.staff_roles = final_roles
         user.user_type = UserType.STAFF
         SessionRevocationService.revoke_on_role_change(user, roles_before)
 
@@ -999,6 +1083,7 @@ class StaffService:
             raise ValidationError("At least one staff role is required", error_code="STAFF_ROLE_REQUIRED")
 
         normalized_roles = StaffService._keep_profile_backed_roles(user, normalized_roles)
+        StaffService.assert_driver_may_leave(user, staff_roles=normalized_roles)  # before any write
 
         roles_before = SessionRevocationService.roles_of(user)
         user.staff_roles = normalized_roles
@@ -1795,6 +1880,8 @@ class StaffService:
         acting_driver_id: Optional[int] = None,
         expected_address_id: Optional[int] = None,
         enforce_bottle_capacity: bool = True,
+        actor_role: Optional[str] = None,
+        override_missing_units: bool = False,
     ) -> Delivery:
         """
         Update delivery status with transition validation and order status sync.
@@ -1817,6 +1904,12 @@ class StaffService:
             enforce_bottle_capacity: False on the admin Delivery page (spec A9):
                 the move skips the free-full-bottle count, but the driver must
                 still be on a bottle trip. The driver's own taps keep the count.
+            actor_role: The admin Delivery page's role claim, passed on to
+                ``OrderService.update_order_status`` (a Delivered refused for
+                accessories publishes ``can_override`` from it). The driver's own
+                route passes None.
+            override_missing_units: The admin Delivery page's "Mark delivered anyway" (see
+                ``OrderService.update_order_status``). The driver's own route and the bot never set it.
 
         Returns:
             Updated Delivery object
@@ -1872,6 +1965,17 @@ class StaffService:
                     "The address of this order changed",
                     error_code="STAFF_DELIVERY_ADDRESS_CHANGED",
                 )
+
+        # A Delivered's entry and product rows, right after the Delivery lock (spec 2026-11-18 §6.20): the Order row,
+        # its lines re-read, then the product rows (`OrderService.lock_for_delivered`). Before the progress guard, the
+        # DeliveryPerson write, `_capture_arrival_position` and the settlement batch below, so this path never takes a
+        # product row after a DeliveryPerson or Payment row: an edit of this customer's order holds the Order and the
+        # product rows and then writes a payment of her settlement batch, and a trip open on a van locks the accessory
+        # rows and then the DeliveryPerson rows. Every check below reads the order as committed under these locks.
+        if new_status == "delivered" and delivery.order_id is not None:
+            from business_app.services.order_service import OrderService
+
+            OrderService.lock_for_delivered(delivery.order_id)
 
         cash_collection_service = None
         pre_cod_restricted = None
@@ -2112,6 +2216,14 @@ class StaffService:
                             # The shared-place question goes to the driver at the door. The admin Delivery
                             # page passes no acting driver, so its moves never ask one (spec 2026-11-10 §4.1).
                             asked_driver_id=acting_driver_id,
+                            actor_role=actor_role,
+                            override_missing_units=override_missing_units,
+                            # The cash collection below names the acting user as the collector.
+                            cash_collector_user_id=(
+                                staff_user_id
+                                if is_cash_order or settle_electronic_as_cash or settle_receivable_in_place
+                                else None
+                            ),
                         )
                 else:
                     from business_app.services.order_service import OrderService
@@ -2202,6 +2314,11 @@ class StaffService:
         except Exception:
             db.session.rollback()
             raise
+
+        if new_status == "delivered":
+            from business_app.services.van_stock.booking import VanStockBooking
+
+            VanStockBooking.announce_opened_cases()
 
         if new_status == "delivered" and is_cash_order and cod_debt_limit_breached:
             StaffService._notify_customer_cod_debt_limit(delivery.order.user_id)
@@ -2840,6 +2957,7 @@ class StaffService:
         order_source: str,
         claim: bool = False,
         delivery_address: Optional[Dict[str, Any]] = None,
+        refuse_unavailable: bool = True,
     ) -> Dict[str, Any]:
         """🔴 THE ONE PLACE A PHONE ORDER IS PRICED. Do not grow a second one.
 
@@ -2945,6 +3063,18 @@ class StaffService:
                 }
             )
 
+        # What the order this prices cannot take now. The quote refuses what the order would: the sales agent's
+        # order on `create_order`'s own stock gate (`create_order_refusals`), the operator's phone order on
+        # `phone_order_refusals` (in `create_phone_order` the claim call runs under the accessory row locks, so there
+        # this is the decisive check). `refuse_unavailable=False` is the operator's price list
+        # (`estimate_phone_order`), which publishes the answer per line instead.
+        if order_source == ORDER_SOURCE_SALES_AGENT:
+            refused = StaffService.create_order_refusals(order_data.get("items") or [], payment_method=payment_method)
+        else:
+            refused = StaffService.phone_order_refusals(order_data.get("items") or [])
+        if refused and refuse_unavailable:
+            StaffService._raise_phone_order_refusal(refused)
+
         courtesy_entry = apply_courtesy(
             order_items, user_id=client_id, at=get_utc_now(), is_subscription_order=False, claim=claim
         )
@@ -2978,7 +3108,11 @@ class StaffService:
             tier_discount = clamp_tier_discount(
                 LoyaltyService()
                 .quote_tier_discount(
-                    client, subtotal, payment_method, order_source=order_source, is_subscription_order=False
+                    client,
+                    LoyaltyService.tier_discount_basis(order_items),
+                    payment_method,
+                    order_source=order_source,
+                    is_subscription_order=False,
                 )
                 .amount,
                 subtotal=subtotal,
@@ -2988,6 +3122,7 @@ class StaffService:
 
         return {
             "items": order_items,
+            "refused_product_ids": [result.product_id for result in refused],
             "courtesy_entry": courtesy_entry,
             "subtotal": subtotal,
             "delivery_fee": delivery_fee,
@@ -3002,6 +3137,87 @@ class StaffService:
                 tier_discount=tier_discount,
             ),
         }
+
+    @staticmethod
+    def phone_order_refusals(items: List[Dict[str, Any]]) -> List[Any]:
+        """🔴 THE rule a phone order refuses a product on (spec 2026-11-18 §6.20, [C20]): the products of ``items``
+        that cannot go on a phone order now, every line of one product summed, in first-seen order, as the
+        ``InventoryCheckResult`` that refused each.
+
+        A product not for sale is refused whatever it is; an accessory when less is left to sell than asked (the
+        ``check_product_availability`` answer ``create_order`` gets too). Water's stock is never checked on the
+        phone [C20]. :meth:`price_phone_order` refuses the operator's phone order on this (the sales agent's order is
+        placed through ``create_order``, so its quote refuses on :meth:`create_order_refusals`); the operator's price
+        list publishes it per line (``phone_orderable``), so the screen and the refusal cannot disagree.
+        """
+        from business_app.models.product import Product
+        from business_app.services.inventory_service import get_inventory_service
+        from business_app.services.stock_ownership import is_van_stock_owned
+
+        needs: Dict[int, int] = {}
+        for item in items or []:
+            product_id = int(item["product_id"])
+            needs[product_id] = needs.get(product_id, 0) + int(item.get("quantity", 1))
+        products = {product.id: product for product in Product.query.filter(Product.id.in_(needs)).all()}
+        inventory = get_inventory_service()
+        refused = []
+        for product_id, quantity in needs.items():
+            product = products.get(product_id)
+            if product is None or (product.is_active and not is_van_stock_owned(product)):
+                continue
+            result = inventory.check_product_availability(product_id, quantity)
+            if not result.is_available:
+                refused.append(result)
+        return refused
+
+    @staticmethod
+    def create_order_refusals(items: List[Dict[str, Any]], *, payment_method: Optional[str]) -> List[Any]:
+        """🔴 What ``OrderService.create_order`` refuses this basket on, for the quote of an order it will place (the
+        sales agent's, spec 2026-11-18 §6.20): its stock gate, ``OrderService.stock_availability`` on the rail's
+        ``is_cash`` (tracked water at 0; a marking-code product's empty pool on a non-cash rail), and a product not
+        for sale whatever the rail (``phone_order_refusals``' answer for it, which ``create_order`` refuses too). One
+        ``InventoryCheckResult`` per refused product.
+
+        ``payment_method`` None (a quote before the rail step) is judged on cash, the rail that gates the fewest lines:
+        the answer the visit's ``is_in_stock`` marks publish (``VisitService.stock_availability``).
+        """
+        from business_app.services.order_service import OrderService
+
+        lines = [{"product_id": int(item["product_id"]), "quantity": int(item.get("quantity", 1))} for item in items]
+        is_cash = payment_method is None or payment_method == PaymentMethod.CASH.value
+        refused = {
+            result.product_id: result
+            for result in OrderService().stock_availability(lines, is_cash=is_cash)
+            if not result.is_available
+        }
+        for result in StaffService.phone_order_refusals(lines):
+            refused.setdefault(result.product_id, result)
+        return list(refused.values())
+
+    @staticmethod
+    def _raise_phone_order_refusal(refused: List[Any]) -> None:
+        """Raise the refusal for ``phone_order_refusals``' answer: not for sale first (``ORDER_PRODUCT_UNAVAILABLE``,
+        the code ``create_order`` uses), else every short product (``ORDER_STOCK_UNAVAILABLE``)."""
+        from business_app.models.product import Product
+
+        products = {p.id: p for p in Product.query.filter(Product.id.in_([r.product_id for r in refused])).all()}
+        inactive = next((products[r.product_id] for r in refused if not products[r.product_id].is_active), None)
+        if inactive is not None:
+            raise ValidationError(
+                f"Product {inactive.name} is not available",
+                details={"product_id": inactive.id, "product_name": inactive.name},
+                error_code="ORDER_PRODUCT_UNAVAILABLE",
+            )
+        raise ValidationError(
+            f"Inventory check failed: {'; '.join(f'{products[r.product_id].name}: {r.reason}' for r in refused)}",
+            error_code="ORDER_STOCK_UNAVAILABLE",
+            details={
+                "products": [
+                    {"product_id": r.product_id, "requested": r.requested_quantity, "available": r.available_quantity}
+                    for r in refused
+                ]
+            },
+        )
 
     @staticmethod
     def parse_phone_order_method(raw: Any) -> Optional[PaymentMethod]:
@@ -3027,8 +3243,13 @@ class StaffService:
         payment_method: Optional[str] = None,
         order_source: str,
         delivery_address: Optional[Dict[str, Any]] = None,
+        price_list: bool = False,
     ) -> Dict[str, Any]:
         """READ-ONLY client-scoped quote for a phone-order basket.
+
+        ``price_list=True`` is the operator's product list: one line per product, and a product that cannot go on
+        a phone order now (:meth:`phone_order_refusals`) is published on its line as ``phone_orderable: false``
+        instead of refusing the whole list. Every other quote refuses it, as the order would.
 
         The operator screen's money surface. It writes NOTHING — no order, no
         item, no reservation, no activity log — it only replays
@@ -3078,7 +3299,13 @@ class StaffService:
             payment_method=payment_method,
             order_source=order_source,
             delivery_address=delivery_address,
+            refuse_unavailable=not price_list,
         )
+        refused = set(pricing["refused_product_ids"])
+        # A quote on a chosen method refuses what the order would (spec 2026-11-18 §6.5 W2); before the method is
+        # picked the basket is quoted as today.
+        if payment_method is not None:
+            assert_method_allowed_for_basket(payment_method, paid_products(pricing["items"]))
 
         return {
             "client_id": client_id,
@@ -3096,6 +3323,7 @@ class StaffService:
                     "total_price": float(row["total_price"]),
                     "is_contract_price": row["pricing_source"] != PRICING_SOURCE_FALLBACK,
                     "upcoming_price": _upcoming(row),
+                    **({"phone_orderable": row["product_id"] not in refused} if price_list else {}),
                 }
                 for row in pricing["items"]
             ],
@@ -3201,6 +3429,12 @@ class StaffService:
         # read each line's contract_id / contract_product_price_id, which do not depend on the method.
         coverage_lines = StaffService.price_phone_order(client_id, order_data, order_source="phone")["items"]
 
+        # The basket's accessory rows, before the courtesy claim and the order rows (spec §6.20, lock order step 2):
+        # the claim pricing below re-checks availability under them, and the commit releases them.
+        from business_app.services.inventory_service import InventoryService
+
+        InventoryService.lock_accessory_rows(items_data)
+
         # Map payment method: the SAME parse the operator's order-estimate route makes.
         payment_method_str = order_data.get("payment_method")
         payment_method = StaffService.parse_phone_order_method(payment_method_str)
@@ -3219,6 +3453,8 @@ class StaffService:
 
         # The method the order is charged on: the explicit choice, else the qualifying workplace's default.
         payment_method = StaffService.resolve_phone_order_method(client, order_data, coverage_lines)
+        # The basket's rule (spec 2026-11-18 §6.5 W2): a basket holding a cash-only product takes only the cash rail.
+        assert_method_allowed_for_basket(payment_method, paid_products(coverage_lines))
 
         # Then the price, on the method the order will carry. The pricing lives in
         # `price_phone_order`, the SAME call the operator's order-estimate endpoint makes (with the
@@ -3422,14 +3658,25 @@ class StaffService:
         return None
 
     @staticmethod
-    def get_client_payment_methods(user_id: int, delivery_address_id: Optional[int] = None) -> Dict[str, Any]:
+    def get_client_payment_methods(
+        user_id: int,
+        delivery_address_id: Optional[int] = None,
+        items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
         """Return debt-aware payment methods for an operator-created customer order.
 
         ``delivery_address_id`` is optional: supply the destination address and
         the COD cap's PLACE arm is evaluated too (spec 5.5), so the operator's
         menu matches what ``create_phone_order`` will actually accept. Omitted
         (or ungrouped) ⇒ person arm only, exactly as before.
+
+        ``items`` is the basket being built (``parse_basket_items_query``): the
+        basket rule narrows the menu last (spec 2026-11-18 §6.4), and
+        ``basket_restricted`` says it took a method off, so the bot can blame
+        an empty menu on the basket (``no_rails_basket``).
         """
+        from business_app.services.basket_rules import filter_menu_for_items
+
         user = User.query.get(user_id)
         if not user:
             raise NotFoundError("User not found", error_code="STAFF_USER_NOT_FOUND")
@@ -3458,6 +3705,7 @@ class StaffService:
                     "available_prepayment_balance": 0.0,
                 },
                 "has_business_account": False,
+                "basket_restricted": False,  # the menu is empty before any basket
             }
 
         methods = [
@@ -3497,6 +3745,7 @@ class StaffService:
         # enforced in get_cod_restriction_context).
         if cod_context["cod_restricted"]:
             methods = [method for method in methods if method["method"] != PaymentMethod.CASH.value]
+        methods, basket_restricted = filter_menu_for_items(methods, items)
 
         return {
             "customer_id": user_id,
@@ -3504,6 +3753,7 @@ class StaffService:
             "available_methods": methods,
             "payment_restrictions": cod_context,
             "has_business_account": bool(corporate_balances),
+            "basket_restricted": basket_restricted,
         }
 
     @staticmethod

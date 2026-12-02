@@ -5,6 +5,7 @@ Canonical source of truth for enums used across backend, bot, and admin services
 Import directly from this module — never via business_app.utils.constants.
 """
 from enum import Enum
+from typing import Mapping, Tuple
 
 
 class OrderStatus(Enum):
@@ -312,3 +313,154 @@ class SupportMessageType(Enum):
     # payload, so the admin sees "the customer sent something" instead of an
     # unexplained silence they will misread.
     UNSUPPORTED = 'unsupported'
+
+
+class ProductCategoryKind(Enum):
+    """What a product category sells. Accessories (pumps, handles) are cash-only van stock, never trip water."""
+
+    WATER = "water"
+    ACCESSORY = "accessory"
+
+
+class StockPlace(Enum):
+    """Where a unit of accessory stock can be. `warehouse` and `vehicle` hold a balance; the rest are the other
+    end of a movement (units on the way, held by a case, sold, gone)."""
+
+    WAREHOUSE = "warehouse"
+    VEHICLE = "vehicle"
+    TRANSIT = "transit"
+    CASE = "case"
+    ORDER = "order"
+    OUTSIDE = "outside"
+    WRITTEN_OFF = "written_off"
+    UNPLACED = "unplaced"
+
+
+class StockMovementType(Enum):
+    RECEIPT = "receipt"
+    FOUND = "found"
+    LOAD = "load"
+    RETURN = "return"
+    DELIVERY = "delivery"
+    TO_CASE = "to_case"
+    FROM_CASE = "from_case"
+    WRITE_OFF = "write_off"
+    CORRECTION = "correction"
+    TRANSFER_SEND = "transfer_send"
+    TRANSFER_RECEIVE = "transfer_receive"
+    TRANSFER_RETURN = "transfer_return"
+
+
+class StockWriteOffReason(Enum):
+    DAMAGED = "damaged"
+    LOST = "lost"
+    THEFT_REPORTED = "theft_reported"
+    ENTRY_ERROR = "entry_error"
+    CHARGED = "charged"
+
+
+class StockCountKind(Enum):
+    OFFICE = "office"
+    HANDOVER = "handover"
+    RECOUNT = "recount"
+
+
+class StockCountAnswer(Enum):
+    AGREED = "agreed"
+    DISAGREED = "disagreed"
+
+
+class StockLoadKind(Enum):
+    LOAD = "load"
+    RETURN = "return"
+    CORRECTION = "correction"
+
+
+class StockLoadAnswer(Enum):
+    CORRECT = "correct"
+    NOT_CORRECT = "not_correct"
+
+
+class StockCaseKind(Enum):
+    VAN_SHORT = "van_short"
+    VAN_OVER = "van_over"
+    LOAD_DISPUTED = "load_disputed"
+    DELIVERED_UNRECORDED = "delivered_unrecorded"
+    TRANSFER_SHORT = "transfer_short"
+    TRANSFER_OVER = "transfer_over"
+    WAREHOUSE_SHORT = "warehouse_short"
+    WAREHOUSE_OVER = "warehouse_over"
+
+
+class StockCaseStatus(Enum):
+    OPEN = "open"
+    DECIDED = "decided"
+    SUPERSEDED = "superseded"
+
+
+class StockCaseDecision(Enum):
+    FOUND = "found"
+    COUNTING_ERROR = "counting_error"
+    CHARGE = "charge"
+    WRITE_OFF = "write_off"
+    LOAD_NOT_RECORDED = "load_not_recorded"
+    NOT_COMPANY_STOCK = "not_company_stock"
+    RECORDED_RIGHT = "recorded_right"
+    CORRECTED = "corrected"
+    BACK_TO_SENDER = "back_to_sender"
+    RECEIVER_HAS_THEM = "receiver_has_them"
+    SUPERSEDED = "superseded"
+
+
+class StockTransferStatus(Enum):
+    PENDING = "pending"
+    RECEIVED = "received"
+    DIFFERENT = "different"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+
+# Spec 2026-11-18 §6.16: the decisions each case kind allows. THE one table: the model CHECK, the migration's
+# frozen copy and VanStockService.case_rules read it, and nothing else lists decisions. `superseded` is the
+# system's own closing of a van count's cases when the driver disagrees, so only the van kinds carry it.
+STOCK_CASE_DECISIONS: Mapping[str, Tuple[str, ...]] = {
+    StockCaseKind.VAN_SHORT.value: (
+        StockCaseDecision.FOUND.value,
+        StockCaseDecision.COUNTING_ERROR.value,
+        StockCaseDecision.CHARGE.value,
+        StockCaseDecision.WRITE_OFF.value,
+        StockCaseDecision.SUPERSEDED.value,
+    ),
+    StockCaseKind.VAN_OVER.value: (
+        StockCaseDecision.FOUND.value,
+        StockCaseDecision.LOAD_NOT_RECORDED.value,
+        StockCaseDecision.COUNTING_ERROR.value,
+        StockCaseDecision.SUPERSEDED.value,
+    ),
+    StockCaseKind.LOAD_DISPUTED.value: (
+        StockCaseDecision.RECORDED_RIGHT.value,
+        StockCaseDecision.CORRECTED.value,
+    ),
+    StockCaseKind.DELIVERED_UNRECORDED.value: (
+        StockCaseDecision.LOAD_NOT_RECORDED.value,
+        StockCaseDecision.NOT_COMPANY_STOCK.value,
+    ),
+    StockCaseKind.TRANSFER_SHORT.value: (
+        StockCaseDecision.BACK_TO_SENDER.value,
+        StockCaseDecision.RECEIVER_HAS_THEM.value,
+        StockCaseDecision.WRITE_OFF.value,
+    ),
+    StockCaseKind.TRANSFER_OVER.value: (
+        StockCaseDecision.CORRECTED.value,
+        StockCaseDecision.COUNTING_ERROR.value,
+    ),
+    StockCaseKind.WAREHOUSE_SHORT.value: (
+        StockCaseDecision.FOUND.value,
+        StockCaseDecision.COUNTING_ERROR.value,
+        StockCaseDecision.WRITE_OFF.value,
+    ),
+    StockCaseKind.WAREHOUSE_OVER.value: (
+        StockCaseDecision.FOUND.value,
+        StockCaseDecision.COUNTING_ERROR.value,
+    ),
+}

@@ -2660,6 +2660,132 @@
     "rule": "/api/v1/admin/users/<int:user_id>/unlock"
   },
   {
+    "endpoint": "admin_van_stock.van_stock_overview",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock"
+  },
+  {
+    "endpoint": "admin_van_stock.list_stock_cases",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/cases"
+  },
+  {
+    "endpoint": "admin_van_stock.decide_stock_case",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/cases/<int:case_id>/decide"
+  },
+  {
+    "endpoint": "admin_van_stock.list_stock_counts",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/counts"
+  },
+  {
+    "endpoint": "admin_van_stock.submit_stock_count",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/counts"
+  },
+  {
+    "endpoint": "admin_van_stock.new_stock_count",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/counts/new"
+  },
+  {
+    "endpoint": "admin_van_stock.list_stock_handovers",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/handovers"
+  },
+  {
+    "endpoint": "admin_van_stock.list_stock_movements",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/movements"
+  },
+  {
+    "endpoint": "admin_van_stock.receive_stock",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/receipts"
+  },
+  {
+    "endpoint": "admin_van_stock.list_stock_transfers",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/transfers"
+  },
+  {
+    "endpoint": "admin_van_stock.stock_load_form",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/van-stock/vehicles/<int:vehicle_id>/load-form"
+  },
+  {
+    "endpoint": "admin_van_stock.load_stock",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/vehicles/<int:vehicle_id>/loads"
+  },
+  {
+    "endpoint": "admin_van_stock.return_stock",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/vehicles/<int:vehicle_id>/returns"
+  },
+  {
+    "endpoint": "admin_van_stock.write_off_stock",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/write-offs"
+  },
+  {
+    "endpoint": "admin_van_stock.create_vehicle",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/vehicles"
+  },
+  {
+    "endpoint": "admin_van_stock.list_vehicles",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/vehicles"
+  },
+  {
+    "endpoint": "admin_van_stock.update_vehicle",
+    "methods": [
+      "PUT"
+    ],
+    "rule": "/api/v1/admin/vehicles/<int:vehicle_id>"
+  },
+  {
+    "endpoint": "admin_van_stock.deactivate_vehicle",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/vehicles/<int:vehicle_id>/deactivate"
+  },
+  {
     "endpoint": "analytics.get_analytics_alerts",
     "methods": [
       "GET"
@@ -3163,6 +3289,13 @@
       "GET"
     ],
     "rule": "/api/v1/cart/"
+  },
+  {
+    "endpoint": "cart.dismiss_add_on",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/cart/add-on/<int:product_id>/dismiss"
   },
   {
     "endpoint": "cart.clear_cart",
@@ -4577,6 +4710,69 @@
       "PUT"
     ],
     "rule": "/api/v1/staff/shared-place-cases/<int:case_id>/note"
+  },
+  {
+    "endpoint": "staff.explain_stock_case",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/cases/<int:case_id>/explanation"
+  },
+  {
+    "endpoint": "staff.answer_stock_count",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/counts/<int:count_id>/answer"
+  },
+  {
+    "endpoint": "staff.answer_stock_load",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/loads/<int:load_id>/answer"
+  },
+  {
+    "endpoint": "staff.get_my_van_stock",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/staff/stock/mine"
+  },
+  {
+    "endpoint": "staff.send_stock_transfer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/transfers"
+  },
+  {
+    "endpoint": "staff.answer_stock_transfer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/transfers/<int:transfer_id>/answer"
+  },
+  {
+    "endpoint": "staff.cancel_stock_transfer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/staff/stock/transfers/<int:transfer_id>/cancel"
+  },
+  {
+    "endpoint": "staff.list_pending_stock_transfers",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/staff/stock/transfers/pending"
+  },
+  {
+    "endpoint": "staff.list_stock_transfer_recipients",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/staff/stock/transfers/recipients"
   },
   {
     "endpoint": "staff_tryouts.accept_tryout_task",

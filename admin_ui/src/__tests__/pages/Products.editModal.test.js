@@ -182,20 +182,25 @@ describe('Products edit modal', () => {
 
   it('shows the derived code count as stock for a marking-code product', async () => {
     const user = userEvent.setup();
-    // What serialize_product_admin now sends: stock_quantity IS the pool.
-    mockProducts({ requires_marking_codes: true, stock_quantity: 2,
+    // What serialize_product_admin sends for a marking-code product whose stored column is stale (486, as on prod)
+    // while its pool holds 2: `stock_quantity` IS the pool, and the Stock tag's `available_quantity` is that same
+    // published number, never the column (pinned at the route by
+    // tests/integration/test_admin_water_only_pickers_api.py::test_a_marking_code_product_shows_its_pool_not_the_stale_column).
+    // The payload carries no column figure at all, so the stale 486 can only be absent here.
+    mockProducts({ requires_marking_codes: true, stock_quantity: 2, available_quantity: 2,
+                   stock_owner: 'marking_codes', stock_editable: false, stock_status: 'in_stock',
                    marking_code_counts: { available: 2, reserved: 0, used: 0, archived: 0 } });
 
     render(<Products />, { wrapper: createWrapper() });
     await waitFor(() => expect(adminService.getProducts).toHaveBeenCalled());
 
     const row = (await screen.findByText('Aqua Element 18.9L')).closest('tr');
-    // The Stock column and the Fiscal column's "Available codes" figure both
-    // read from the same derived number now -- that's the point of the
-    // change, since those two columns previously showed contradictory
-    // numbers. Scope to the row and accept either match rather than
-    // asserting a unique occurrence.
-    expect(within(row).getAllByText('2').length).toBeGreaterThan(0);
+    // The Stock column and the Fiscal column's "Available codes" figure read the same derived number: the tag shows
+    // the pool (2), and nothing in the row shows the stale column.
+    const stockTag = [...row.querySelectorAll('.ant-tag')].find((tag) => /^\d+$/.test(tag.textContent));
+    expect(stockTag?.textContent).toBe('2');
+    expect(within(row).getByText(/Available codes/).textContent).toContain('2');
+    expect(within(row).queryByText('486')).toBeNull();
 
     const [editButton] = await screen.findAllByText('Edit Product');
     await user.click(editButton);

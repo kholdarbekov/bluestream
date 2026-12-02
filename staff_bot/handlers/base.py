@@ -23,7 +23,16 @@ from staff_bot.utils import auth_refusals, flow_state
 # swaps a handler module's client has to be able to swap this one too.
 from staff_bot.api_client import api_client
 from staff_bot.utils.answered_callbacks import callback_already_answered
-from staff_bot.utils.api_errors import ErrorDetailCopy, displayable_backend_reason, render_detail_copy
+from shared.staff_constants import (
+    STOCK_NO_VAN_REASON_KEYS,
+    STOCK_NOT_ON_BOARD_SHORT,
+    STOCK_TRANSFER_BLOCK_KEYS,
+    VEHICLE_OPEN_BLOCK_KEYS,
+    StockNoVanReason,
+    StockTransferBlock,
+    VehicleOpenBlock,
+)
+from staff_bot.utils.api_errors import DetailLines, ErrorDetailCopy, displayable_backend_reason, render_detail_copy
 from staff_bot.utils.delivery_snapshot import find_active_row, snapshot_from_active_row
 
 logger = logging.getLogger(__name__)
@@ -195,12 +204,19 @@ class BaseHandler:
         # (the setting changed after the Load screen was drawn).
         'BOTTLE_SESSION_EMPTY_LOAD': 'staff.error.api.bottle_session_empty_load',
         'TRIP_UNIT_NOT_COUNTED': 'staff.error.api.trip_unit_not_counted',
+        # An open on a van refused (spec 2026-11-18 §6.18, `details.block_code`); opening without the van stays open.
+        # API_ERROR_DETAIL_COPY says it per block code (`VehicleOpenBlock`); this is the copy for an unknown one.
+        "BOTTLE_SESSION_VEHICLE_BLOCKED": "staff.error.api.bottle_session_vehicle_blocked",
         # The close (spec 2026-11-18 §6.8): a return left out for a line on the trip.
         'BOTTLE_SESSION_RETURN_INCOMPLETE': 'staff.error.api.bottle_session_return_incomplete',
         # Leave refused while the co-driver's stops on the way hold bottles promised
         # from the owner's truck (spec 2026-11-09 A8). With `count`,
         # API_ERROR_DETAIL_COPY says how many.
         'BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS': 'staff.error.api.leave_has_promised_stops',
+        # The owner's close refused while a co-driver has a stop holding an accessory On the way or Arrived
+        # (spec 2026-11-18 §6.18). The hub publishes it as `trip.close_block_code` first, and 🏢 Return shows it before
+        # the close picker; API_ERROR_DETAIL_COPY lists the stops (`details.stops`).
+        "BOTTLE_SESSION_CREW_STOCK_UNDER_WAY": "staff.error.api.bottle_session_crew_stock_under_way",
         # A collection/fine at a place the customer is no longer a member of.
         'BOTTLE_SCOPE_MEMBERSHIP_REQUIRED': 'staff.error.api.customer_left_address',
         # The same retry token arrived with a different body: the entry that
@@ -219,6 +235,17 @@ class BaseHandler:
         # different answer than the one already stored. Polite, never the generic conflict sentence.
         'SHARED_PLACE_ANSWER_REFUSED': 'staff.error.api.shared_place_answer_refused',
         'SHARED_PLACE_CASE_NOT_FOUND': 'staff.error.api.not_found',
+        # A van-stock count answered by a driver it was not pushed to (a stale or forged id).
+        "STOCK_COUNT_NOT_FOUND": "staff.error.api.not_found",
+        # A van-stock load or return answered by a driver it was not pushed to (a stale or forged id).
+        "STOCK_LOAD_NOT_FOUND": "staff.error.api.not_found",
+        # A van-stock case explained by a driver it does not name (a stale or forged id).
+        "STOCK_CASE_NOT_FOUND": "staff.error.api.not_found",
+        # A van-stock transfer answered or cancelled by a driver it was not sent to or by (spec 2026-11-18 §6.17).
+        "STOCK_TRANSFER_NOT_FOUND": "staff.error.api.stock_transfer_not_found",
+        # The 🚚 Give's Send, or the receiver's count from no van (`details.block_code`, `transfer_block`); Task 38
+        # renders the code-specific copy.
+        'STOCK_TRANSFER_BLOCKED': 'staff.error.api.stock_transfer_blocked',
         'SHARED_PLACE_ANSWER_INVALID': 'staff.error.api.invalid_input',
         # Sales-agent outlet flows (business_app/api/staff_sales.py).
         'SALES_OUTLET_NOT_FOUND': 'staff.error.api.outlet_not_found',
@@ -354,6 +381,16 @@ class BaseHandler:
         # the backend publishes `min_amount`.
         'ORDER_MIN_AMOUNT': 'staff.error.api.order_min_amount',
         'ORDER_STOCK_UNAVAILABLE': 'staff.error.api.stock_unavailable',
+        # The basket holds a cash-only product (a pump, a handle) and the order was sent on another rail
+        # (spec 2026-11-18 §6.1, §6.5): staff copy names the rule; only customer copy hides it.
+        "PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS": "staff.error.api.payment_method_not_offered_for_items",
+        # The driver answered a van-stock count, load or return that was already answered (a double tap, or the
+        # answer sent twice).
+        "STOCK_ANSWER_STALE": "staff.error.api.stock_answer_stale",
+        # A Delivered whose accessories the driver's van does not hold, or a driver on no van
+        # (`details.reason`, spec 2026-11-18 §6.14). API_ERROR_DETAIL_COPY says it per reason; this is the copy for a
+        # reason it has none for (`no_driver`, never a driver's own stop).
+        "STOCK_NOT_ON_BOARD": "staff.error.api.stock_not_on_board",
         # A product deactivated or deleted mid-visit: the same "change the basket" copy.
         'ORDER_PRODUCT_UNAVAILABLE': 'staff.error.api.stock_unavailable',
         # Try-out task and pickup flows (TryoutService), reached both by a
@@ -496,6 +533,51 @@ class BaseHandler:
                 'staff.sales.error.stock_qty_detail', {'maximum': 'max'},
             ),
         ),
+        # Spec 2026-11-18 §6.14, by `details.reason`: the van is short (one sentence per product it lacks,
+        # `details.lines`), or the driver is on no van (the 🚚 screen's sentence for that reason). The same copy on the
+        # stop card (`progress_block_details`) and on a refused Delivered tap.
+        "STOCK_NOT_ON_BOARD": (
+            ErrorDetailCopy(
+                "staff.stock.not_on_board.short",
+                {},
+                when={"reason": STOCK_NOT_ON_BOARD_SHORT},
+                lines=DetailLines(
+                    "lines",
+                    "staff.stock.not_on_board.line",
+                    {"needed": "needed", "product": "product_name", "on_board": "on_board"},
+                ),
+            ),
+            *(
+                ErrorDetailCopy(f"{STOCK_NO_VAN_REASON_KEYS}.{reason.value}", {}, when={"reason": reason.value})
+                for reason in StockNoVanReason
+            ),
+        ),
+        # Why the trip cannot open on the van (spec 2026-11-18 §6.18), by `details.block_code`: the same sentence the
+        # Load's van list says for a van row's `block_code`. On `handover_count_changed` the Load reads its screen again
+        # and asks again under it.
+        "BOTTLE_SESSION_VEHICLE_BLOCKED": tuple(
+            ErrorDetailCopy(f"{VEHICLE_OPEN_BLOCK_KEYS}.{block.value}", {}, when={"block_code": block.value})
+            for block in VehicleOpenBlock
+        ),
+        # Why a van-stock transfer is refused (spec 2026-11-18 §6.17), by `details.block_code`: the Give's Send and the
+        # receiver's count say what the driver can do about it. An unknown code reads the code's own sentence.
+        "STOCK_TRANSFER_BLOCKED": tuple(
+            ErrorDetailCopy(f"{STOCK_TRANSFER_BLOCK_KEYS}.{block.value}", {}, when={"block_code": block.value})
+            for block in StockTransferBlock
+        ),
+        # The stops the owner's close waits for (`details.stops`), on the hub's close block and on the close's own
+        # refusal alike (spec 2026-11-18 §6.18).
+        "BOTTLE_SESSION_CREW_STOCK_UNDER_WAY": (
+            ErrorDetailCopy(
+                "staff.error.api.bottle_session_crew_stock_under_way_detail",
+                {},
+                lines=DetailLines(
+                    "stops",
+                    "staff.error.api.crew_stock_stop_line",
+                    {"order": "order_id", "driver": "driver_name"},
+                ),
+            ),
+        ),
     }
 
     # A delivery in one of these can take no further step: a refusal naming
@@ -525,6 +607,9 @@ class BaseHandler:
         'BOTTLE_TRANSFER_NOTHING_TO_SEND': (
             '🔄', 'staff.menu.transfer_bottles_to_driver', 'staff_bottle_transfer_start',
         ),
+        # The van does not hold what the order needs, or the driver is on no van (spec 2026-11-18 §6.14): the 🚚
+        # screen, the Cash hub's own row, shows what is on it and why. There is never an override from the bot.
+        "STOCK_NOT_ON_BOARD": MenuKeyboards.VAN_STOCK_BUTTON,
     }
 
     # Codes whose remedy is more than one button: code -> (keyboard builder taking the
@@ -547,6 +632,7 @@ class BaseHandler:
         keys = set(cls.API_ERROR_CODE_KEY_MAP.values())
         for specs in cls.API_ERROR_DETAIL_COPY.values():
             keys.update(spec.key for spec in specs)
+            keys.update(spec.lines.key for spec in specs if spec.lines is not None)
         keys.update(label for _emoji, label, _callback in cls.API_ERROR_REMEDY_BUTTONS.values())
         for _builder, label_keys in cls.API_ERROR_REMEDY_KEYBOARDS.values():
             keys.update(label_keys)
@@ -981,14 +1067,9 @@ class BaseHandler:
         values are escaped for a ``parse_mode='HTML'`` screen.
         """
         if error_code:
-            code = str(error_code)
-            for spec in self.API_ERROR_DETAIL_COPY.get(code, ()):
-                rendered = render_detail_copy(spec, details, language, html=html)
-                if rendered is not None:
-                    return rendered
-            key = self.API_ERROR_CODE_KEY_MAP.get(code)
-            if key:
-                return i18n.get(key, language)
+            refusal = self.refusal_copy(language, error_code, details, html=html)
+            if refusal is not None:
+                return refusal
 
         normalized_error = (error or '').strip().lower() if isinstance(error, str) else ''
         if normalized_error:
@@ -1023,6 +1104,19 @@ class BaseHandler:
             return i18n.get('staff.error.api.service_unavailable', language)
 
         return i18n.get('staff.error.api.unexpected', language)
+
+    @classmethod
+    def refusal_copy(cls, language: str, error_code, details=None, *, html: bool = False) -> Optional[str]:
+        """The copy for a refusal code: with the backend's numbers (`API_ERROR_DETAIL_COPY`), else the code's own
+        (`API_ERROR_CODE_KEY_MAP`), else None. The one reading of a code, whether the backend refused a tap or
+        published the refusal ahead of it (a stop's `progress_block_code`, the hub's `close_block_code`)."""
+        code = str(error_code)
+        for spec in cls.API_ERROR_DETAIL_COPY.get(code, ()):
+            rendered = render_detail_copy(spec, details, language, html=html)
+            if rendered is not None:
+                return rendered
+        key = cls.API_ERROR_CODE_KEY_MAP.get(code)
+        return i18n.get(key, language) if key else None
 
     def _resolve_response_error(self, language: str, response, *, html: bool = False) -> str:
         """`_resolve_api_error_message` for an APIResponse — every field it has."""

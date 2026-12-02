@@ -692,10 +692,17 @@ def test_a_reopened_trip_closes_again_with_the_asked_lines(
 
 
 def test_the_migration_head_is_the_ten_litre_one(app):
-    """The split migration (`715c39fea621`) is gone: the head is the 10 L trip units again, which the accessories
-    migration builds on."""
+    """The uniform-trip build added no migration of its own: the ten-litre revision (`9c4e2a7d1b58`) is still in the
+    chain, and the only revision built on it is the accessories one (`4e7a1c9b2d63`), which is the head. The split
+    migration (`715c39fea621`) stays gone."""
     from alembic.script import ScriptDirectory
 
     with app.app_context():
         alembic_cfg = app.extensions["migrate"].migrate.get_config()
-        assert ScriptDirectory.from_config(alembic_cfg).get_heads() == ["9c4e2a7d1b58"]
+        script = ScriptDirectory.from_config(alembic_cfg)
+        ten_litre = script.get_revision("9c4e2a7d1b58")
+        assert ten_litre is not None
+        children = [r.revision for r in script.walk_revisions() if r.down_revision == "9c4e2a7d1b58"]
+        assert children == ["4e7a1c9b2d63"]
+        assert script.get_heads() == ["4e7a1c9b2d63"]
+        assert "715c39fea621" not in {r.revision for r in script.walk_revisions()}

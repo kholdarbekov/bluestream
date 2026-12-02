@@ -1,12 +1,27 @@
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Enum, JSON, Index, Numeric
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Integer,
+    String,
+    Float,
+    Boolean,
+    DateTime,
+    Text,
+    ForeignKey,
+    Enum,
+    JSON,
+    Index,
+    Numeric,
+)
 from sqlalchemy import event
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import relationship
 from business_app import db
 from business_app.utils.constants import PriceRuleType
-from shared.enums import MarkingCodeStatus
+from shared.enums import MarkingCodeStatus, ProductCategoryKind
 from business_app.models import TimestampMixin
 from business_app.models.translatable import TranslatableMixin, translatable
 import enum
@@ -31,6 +46,12 @@ class ProductSizeEnum(enum.Enum):
 @translatable("name", "description")
 class ProductCategory(db.Model, TimestampMixin, TranslatableMixin):
     __tablename__ = "product_categories"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('" + "', '".join(k.value for k in ProductCategoryKind) + "')",
+            name="ck_product_categories_kind",
+        ),
+    )
 
     id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)  # Default/fallback name (Uzbek)
@@ -38,6 +59,13 @@ class ProductCategory(db.Model, TimestampMixin, TranslatableMixin):
     is_active = Column(Boolean, default=True)
     sort_order = Column(Integer, default=0)
     icon_url = Column(String(255), nullable=True)
+    # What this category sells (ProductCategoryKind); the CHECK on its values is `ck_product_categories_kind`.
+    kind = Column(
+        String(20),
+        nullable=False,
+        default=ProductCategoryKind.WATER.value,
+        server_default=ProductCategoryKind.WATER.value,
+    )
 
     def to_dict(self, language=None, include_all_translations=False):
         """Convert to dictionary with multilingual support"""
@@ -66,8 +94,9 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
 
     # Product details
     category_id = Column(Integer, ForeignKey("product_categories.id"), nullable=False)
+    # Nullable: an accessory (pump, handle) has no bottle size.
     size = Column(
-        Enum(ProductSizeEnum, name="product_size_enum", values_callable=lambda x: [e.value for e in x]), nullable=False
+        Enum(ProductSizeEnum, name="product_size_enum", values_callable=lambda x: [e.value for e in x]), nullable=True
     )
     volume = Column(Float, nullable=True)
     volume_unit = Column(String(10), default="L")
@@ -93,6 +122,10 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
     # Admin Products page toggle; refused for a returnable bottle (TRIP_UNIT_ON_RETURNABLE).
     counted_on_bottle_trip = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     expire_days = Column(Integer, nullable=True, default=180)
+    # Sold for cash only (no card rail, no subscription). Never published on customer payloads.
+    cash_only = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    # Offered as an add-on at checkout. Never published on customer payloads.
+    suggest_at_checkout = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     # Per-product purchase minimum (cart/order rule). Distinct from PriceRule.min_quantity,
     # which is for bulk-discount tiers, and from min_stock_level, which is a restock threshold.
     min_order_quantity = Column(Integer, nullable=False, default=1, server_default="1")
@@ -127,6 +160,46 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
     @property
     def fiscalization_enabled(self) -> bool:
         return bool(self.fiscal_profile and self.fiscal_profile.fiscalization_enabled)
+
+    @hybrid_property
+    def is_accessory(self) -> bool:
+        """SSOT: does this product sit in an accessory-kind category (pump, handle)? SQL twin: the same name."""
+        return self.category is not None and self.category.kind == ProductCategoryKind.ACCESSORY.value
+
+    @is_accessory.expression
+    def is_accessory(cls):
+        return sa.exists().where(
+            ProductCategory.id == cls.category_id, ProductCategory.kind == ProductCategoryKind.ACCESSORY.value
+        )
+
+    @hybrid_property
+    def price_change_eligible(self) -> bool:
+        """SSOT: a scheduled price increase applies to water only, never to an accessory."""
+        return not self.is_accessory
+
+    @price_change_eligible.expression
+    def price_change_eligible(cls):
+        return sa.not_(cls.is_accessory)
+
+    @hybrid_property
+    def is_subscribable(self) -> bool:
+        """A subscription delivers water on a card or cash rail: not an accessory, not a cash-only product. SQL twin:
+        the same name (the admin Subscriptions picker's `subscribable=true` filter)."""
+        return not self.is_accessory and not self.cash_only
+
+    @is_subscribable.expression
+    def is_subscribable(cls):
+        return sa.and_(sa.not_(cls.is_accessory), cls.cash_only.is_(False))
+
+    @property
+    def tryout_eligible(self) -> bool:
+        """The try-out flag, but never for an accessory."""
+        return bool(self.is_tryout_eligible) and not self.is_accessory
+
+    @property
+    def click_receipt_risk(self) -> bool:
+        """A product that can be paid by Click yet has no fiscal receipt: neither cash-only nor fiscalized."""
+        return not self.cash_only and not self.fiscalization_enabled
 
     @property
     def is_returnable_bottle(self) -> bool:
@@ -251,6 +324,13 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
         admin screens (spec 2026-10-09 §3.1). Same expression an order is charged with."""
         return Decimal(str(self.calculate_price(quantity=1)))
 
+    def to_dict_multilingual(self, language=None, include_all_translations=False):
+        """Every column, minus the staff-only ones: no product dict built from this can leak them."""
+        result = super().to_dict_multilingual(language, include_all_translations)
+        for hidden in _STAFF_ONLY_COLUMNS:
+            result.pop(hidden, None)
+        return result
+
     def to_dict(self, user=None, quantity=1, language=None, include_all_translations=False):
         """Convert to dictionary with multilingual support"""
         result = self.to_dict_multilingual(language, include_all_translations)
@@ -278,25 +358,32 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
                 "stock_caps_purchase": self.stock_caps_purchase(),
             }
         )
+        # An accessory's stored `stock_quantity` is a projection that still counts the units on open orders; a
+        # customer is shown what is left to sell (spec 2026-11-18 §6.20).
+        from business_app.services.stock_ownership import customer_stock_quantity, is_van_stock_owned
+
+        if is_van_stock_owned(self):
+            result["stock_quantity"] = customer_stock_quantity(self)
 
         return result
 
     def stock_caps_purchase(self) -> bool:
-        """Whether stock_quantity limits what a customer may put in a cart.
+        """Whether the published stock number (`to_dict()["stock_quantity"]`) limits what a customer may put in a
+        cart: exactly when `stock_ownership.customer_stock_quantity` publishes one.
 
-        False for a marking-code product: its stock is the code pool, which
-        constrains only orders that will draw a code, and the page does not
-        know the payment rail.
-
-        Public because it is the SSOT for schema.org / feed availability too:
-        callers holding a Product (services.public_offer_service.product_offer_facts)
-        read it directly, callers holding a serialized dict read the same answer
-        from to_dict()["stock_caps_purchase"].
+        Always for an accessory (what is left to sell caps it). False for a marking-code product: its stock is the
+        code pool, which constrains only orders that will draw a code, and the page does not know the payment rail.
+        Otherwise while the stock is tracked. Read by the product page's stepper from `to_dict()`.
         """
-        from business_app.services.product_fiscal_service import ProductFiscalService
+        from business_app.services.stock_ownership import stock_owner
 
-        return bool(self.track_inventory) and not ProductFiscalService.is_stock_derived(self)
+        owner = stock_owner(self)
+        return owner == "van_stock" or (owner == "manual" and bool(self.track_inventory))
 
+
+# Columns `to_dict_multilingual` would publish that no customer payload may carry: the cash-only and add-on settings
+# and "Alert at", for water too (spec 2026-11-18 §6.6, §6.28). `serialize_product_admin` publishes them to staff.
+_STAFF_ONLY_COLUMNS = ("cash_only", "suggest_at_checkout", "min_stock_level")
 
 # The fields `Product.driver_trip_line_kind` is derived from.
 _DRIVER_TRIP_LINE_FIELDS = ("counted_on_bottle_trip", "tracks_returnable_bottles", "returnable_bottles_per_unit")
@@ -332,6 +419,18 @@ def _snapshot_driver_trip_line_kind_at_refresh(target, context, attrs):
     if any(getattr(state.attrs, name).history.has_changes() for name in _DRIVER_TRIP_LINE_FIELDS):
         return
     target._driver_trip_line_kind_at_load = target.driver_trip_line_kind
+
+
+class ProductOfferDismissal(db.Model):
+    """A customer's "no thanks" to a suggested add-on, so it is not offered again."""
+
+    __tablename__ = "product_offer_dismissals"
+    __table_args__ = (sa.UniqueConstraint("user_id", "product_id", name="uq_product_offer_dismissals_user_product"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    dismissed_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
 
 
 class ProductFiscalProfile(db.Model, TimestampMixin):

@@ -64,8 +64,14 @@ const NOTICE = "This order's delivery failed and is waiting for a new date.";
 const REASON_LABEL = 'Reason (internal, not shown to the customer)';
 const NOTE_LABEL = 'Note to the customer (optional)';
 // The refusals the page explains itself, named on every status PUT so api.js does not toast them
-// as well: one refusal, one message. The interceptor side is pinned in services/api.test.js.
-const HANDLED = { handledErrorCodes: ['ORDER_AWAITING_NEW_DATE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG'] };
+// as well: one refusal, one message. The interceptor side is pinned in services/api.test.js. The
+// last three are the van stock's Delivered refusals (spec 2026-11-18 §6.14, Orders.vanStock.test.js).
+const HANDLED = {
+  handledErrorCodes: [
+    'ORDER_AWAITING_NEW_DATE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG',
+    'STOCK_NOT_ON_BOARD', 'STOCK_OVERRIDE_FORBIDDEN', 'STOCK_ACTION_BLOCKED',
+  ],
+};
 
 // GET /orders/statuses: every order status, and shared/status_transitions.ORDER_STATUS_TRANSITIONS.
 const STATUSES = [

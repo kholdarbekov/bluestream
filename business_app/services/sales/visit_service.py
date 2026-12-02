@@ -371,8 +371,25 @@ class VisitService:
         visit.current_step = "order"
         db.session.commit()
         # `serialize_stock_check` stays the one shaper of a stock-check row; the order screen
-        # additionally needs "what did they order last time", which is not a column on the row.
-        return [{**serialize_stock_check(row), "last_order_qty": last_qty} for row, last_qty in rows]
+        # additionally needs "what did they order last time", which is not a column on the row,
+        # and whether each product can be ordered now (one stock read for every row).
+        availability = VisitService.stock_availability(row.product_id for row, _ in rows)
+        return [{**serialize_stock_check(row, availability), "last_order_qty": last_qty} for row, last_qty in rows]
+
+    @staticmethod
+    def stock_availability(product_ids) -> Dict[int, bool]:
+        """`{product_id: can an agent's order take one now}` for the visit's counted products, in ONE call of
+        `create_order`'s own stock gate (`OrderService.stock_availability`), on cash: the rail that gates the fewest
+        lines, so False means no rail of the agent's can take it (spec 2026-11-18 §6.20). A product the gate skips is
+        orderable. Read once per reply the basket reads (the stock-check reply, `GET /visits/current`), never per
+        row and never for a surface that does not draw the basket."""
+        ids = list(dict.fromkeys(pid for pid in product_ids if pid is not None))
+        if not ids:
+            return {}
+        answer = {pid: True for pid in ids}
+        results = OrderService().stock_availability([{"product_id": pid, "quantity": 1} for pid in ids], is_cash=True)
+        answer.update({result.product_id: bool(result.is_available) for result in results})
+        return answer
 
     # ------------------------------------------------------------------ order on behalf
     @staticmethod
@@ -504,6 +521,16 @@ class VisitService:
             delivery_address_id=outlet.address_id,
         ).get("available_methods", [])
         return [method for method in available if method.get("method") in AGENT_PAYMENT_METHODS]
+
+    @staticmethod
+    def payment_menu(outlet: Outlet, items: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """The agent's menu for the basket at the counter: `payment_methods`, narrowed last by the basket rule
+        (spec 2026-11-18 §6.4). `basket_restricted` says the basket took a method off, so the bot can blame an
+        empty menu on the basket (`no_rails_basket`)."""
+        from business_app.services.basket_rules import filter_menu_for_items
+
+        methods, basket_restricted = filter_menu_for_items(VisitService.payment_methods(outlet), items)
+        return {"methods": methods, "basket_restricted": basket_restricted}
 
     @staticmethod
     def _rail(raw: Any) -> str:

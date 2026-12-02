@@ -277,3 +277,119 @@ def test_the_order_edit_preview_trip_copy_is_seeded_as_the_page_writes_it():
             },
         },
     )
+
+
+def test_the_accessory_product_form_copy_is_seeded_as_the_page_writes_it():
+    """Spec 2026-11-18 §6.23: the accessory form's admin-only labels, with the spec's own uz words ("Faqat naqd",
+    "mijozlarga ko'rsatilmaydi", "Van stock sahifasida boshqariladi") verbatim."""
+    _assert_seeded_as_the_page_writes_it(
+        "Products.js",
+        {
+            "ui.products.accessory_settings": {
+                "en": "Accessory settings",
+                "uz": "Aksessuar sozlamalari",
+                "ru": "Настройки аксессуара",
+            },
+            "ui.products.cash_only": {"en": "Cash only", "uz": "Faqat naqd", "ru": "Только наличные"},
+            "ui.products.cash_only_help": {
+                "en": "Not shown to customers",
+                "uz": "mijozlarga ko'rsatilmaydi",
+                "ru": "Клиентам не показывается",
+            },
+            "ui.products.suggest_at_checkout": {
+                "en": "Suggest at checkout",
+                "uz": "To'lovdan oldin taklif qilish",
+                "ru": "Предлагать при оформлении заказа",
+            },
+            "ui.products.alert_at": {"en": "Alert at", "uz": "Ogohlantirish chegarasi", "ru": "Порог оповещения"},
+            "ui.products.alert_at_help": {
+                "en": "Shown as low once the units left to sell fall to this number.",
+                "uz": "Sotish uchun qolgan dona shu songa tushganda kam qoldiq deb ko'rsatiladi.",
+                "ru": "Остаток считается низким, когда доступных к продаже единиц остаётся столько или меньше.",
+            },
+            "ui.products.stock_managed_on_van_stock_page": {
+                "en": "Managed on the Van stock page",
+                "uz": "Van stock sahifasida boshqariladi",
+                "ru": "Ведётся на странице «Запас в машинах»",
+            },
+            "ui.products.tryout_never_for_accessory": {
+                "en": "Accessories are never try-out products.",
+                "uz": "Aksessuarlar hech qachon sinov mahsuloti bo'lmaydi.",
+                "ru": "Аксессуары не бывают пробными товарами.",
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "source, keys",
+    [
+        (
+            "utils/productRefusals.js",
+            [
+                "ui.products.error.stock_not_zero",
+                "ui.products.error.named_by_reward",
+                "ui.products.error.stock_managed_by_van_stock",
+                "ui.products.error.accessory_tryout",
+                "ui.products.error.accessory_returnable",
+                "ui.products.error.counted_twice",
+                "ui.products.error.fact_change_blocked.live_subscription",
+                "ui.products.error.fact_change_blocked.open_non_cash_order",
+                "ui.products.error.fact_change_blocked.pending_price_change",
+                "ui.products.error.fact_change_blocked.fiscalization_off",
+            ],
+        ),
+        ("pages/LoyaltyRewards.js", ["ui.loyalty.error.reward_product_not_eligible"]),
+        ("pages/CorporateContracts.js", ["ui.corporate.error.bank_price_cash_only"]),
+    ],
+)
+def test_every_coded_refusal_on_the_product_pages_renders_its_seeded_copy(source, keys):
+    """Each code's seeded `ui` row (Tasks 6, 7, 27) is the copy the admin page shows for it, falling back to the
+    seeded English byte for byte, never the backend's sentence."""
+    from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
+
+    text = (ROOT / "admin_ui" / "src" / source).read_text(encoding="utf-8")
+    for key in keys:
+        row = BACKEND_TRANSLATIONS[key]
+        assert row["uz"] and row["ru"], key
+        assert f"'{key}'" in text, f"{key} is not rendered by admin_ui/src/{source}"
+        english = row["en"].replace("'", "\\'")
+        assert english in text or row["en"] in text, f"{key}: {source} falls back to different English"
+
+
+@pytest.mark.parametrize(
+    "seed_module, table, page, keys",
+    [
+        (
+            "scripts.seed_ui_product_categories_translations",
+            "UI_PRODUCT_CATEGORIES_TRANSLATIONS",
+            "ProductCategories.js",
+            [
+                "category_kind",
+                "category_kind_water",
+                "category_kind_accessory",
+                "category_kind_locked_help",
+                "error_kind_locked",
+            ],
+        ),
+        (
+            "scripts.seed_ui_subscriptions_translations",
+            "UI_SUBSCRIPTIONS_TRANSLATIONS",
+            "Subscriptions.js",
+            ["sub_error_product_not_subscribable"],
+        ),
+    ],
+)
+def test_the_scoped_kind_and_subscription_copy_is_seeded_as_the_page_writes_it(seed_module, table, page, keys):
+    """The categories page's "Turi" select and PRODUCT_CATEGORY_KIND_LOCKED, and the Subscriptions page's
+    SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE, read bare keys of their own namespace (`ui_product_categories`,
+    `ui_subscriptions`); each is seeded in uz/ru/en and the page falls back to the seeded English."""
+    import importlib
+
+    translations = getattr(importlib.import_module(seed_module), table)
+    source = (ROOT / "admin_ui" / "src" / "pages" / page).read_text(encoding="utf-8")
+    for key in keys:
+        assert all(translations[language].get(key) for language in ("en", "uz", "ru")), key
+        assert f"t('{key}'" in source, f"{key} is not rendered by admin_ui/src/pages/{page}"
+        english = translations["en"][key]
+        assert english in source, f"{key}: {page} falls back to different English"

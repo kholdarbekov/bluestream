@@ -27,12 +27,18 @@ COURTESY_TABLE_NAME = "price_courtesies"
 # A payout debit is the same: the walk would delete the row that records which credit a prepayment
 # return drew, and the event's conservation (allocations + payout debits + unapplied) would break.
 # Live or undone, any debit row makes its order undeletable.
-PROTECTED_TABLES = ("sales_pay_ledger_lines", "customer_credit_payout_debits")
+# A stock movement is the append-only record of a unit leaving a van for this order: deleting it with the order
+# would turn a delivered pump back into one the van still holds, and the next count would charge the driver for it.
+PROTECTED_TABLES = ("sales_pay_ledger_lines", "customer_credit_payout_debits", "stock_movements")
 PROTECTED_REFUSAL = "sales-agent pay ledger lines reference this order; a credited order cannot be hard-deleted"
 PAYOUT_PROTECTED_REFUSAL = "prepayment returns drew on this order's cash collections; the order cannot be hard-deleted"
+STOCK_MOVEMENT_PROTECTED_REFUSAL = (
+    "van stock movements reference this order; a delivered accessory order cannot be hard-deleted"
+)
 PROTECTED_REFUSALS: Dict[str, str] = {
     "sales_pay_ledger_lines": PROTECTED_REFUSAL,
     "customer_credit_payout_debits": PAYOUT_PROTECTED_REFUSAL,
+    "stock_movements": STOCK_MOVEMENT_PROTECTED_REFUSAL,
 }
 
 

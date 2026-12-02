@@ -378,13 +378,15 @@ def _add(db, row):
 def _insert_product(db, *, name, price, category_name="Water"):
     """A `products` row (and its category) as raw SQL, and the product's id. For fixtures staged BEFORE the
     revision that added `products.counted_on_bottle_trip`: the ORM sends every mapped column, so an ORM
-    `Product` fails at any older schema (the same reason `_insert_user` goes through Core). The category table
-    has not changed, so the ORM is safe for it."""
-    from business_app.models.product import ProductCategory
-
-    category = ProductCategory(name=category_name, description="d", is_active=True)
-    db.session.add(category)
-    db.session.flush()
+    `Product` fails at any older schema (the same reason `_insert_user` goes through Core). The category goes in
+    as SQL too: its model gained `kind` (migration 4e7a1c9b2d63), which an older schema lacks."""
+    category_id = db.session.execute(
+        text(
+            "INSERT INTO product_categories (name, description, is_active, created_at, updated_at) "
+            "VALUES (:name, 'd', true, now(), now()) RETURNING id"
+        ),
+        {"name": category_name},
+    ).scalar_one()
     product_id = db.session.execute(
         text(
             "INSERT INTO products (name, description, category_id, size, volume, volume_unit, base_price, "
@@ -392,7 +394,7 @@ def _insert_product(db, *, name, price, category_name="Water"):
             "VALUES (:name, 'd', :category_id, '19L', 19.0, 'L', :price, 100000, 0, 1000000, true, now(), now()) "
             "RETURNING id"
         ),
-        {"name": name, "category_id": category.id, "price": price},
+        {"name": name, "category_id": category_id, "price": price},
     ).scalar_one()
     db.session.commit()
     return product_id

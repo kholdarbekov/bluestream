@@ -470,10 +470,16 @@ def serialize_order_placed(order) -> Optional[Dict[str, Any]]:
     }
 
 
-def serialize_stock_check(row) -> Dict[str, Any]:
-    return {
+def serialize_stock_check(row, availability: Optional[Dict[int, bool]] = None) -> Dict[str, Any]:
+    """One stock-check row. `availability` (`VisitService.stock_availability`, read ONCE per reply by the caller) adds
+    `is_in_stock`: only the replies the agent's basket reads pass it; every other surface (the admin Visits list,
+    a previous visit's pre-fill) gets no key and makes no stock read."""
+    data = {
         "product_id": row.product_id,
         "product_name": row.product.name if row.product is not None else None,
+        # `Product.is_accessory`: the agent's basket line marks an accessory with `ACCESSORIES_ICON` (spec 2026-11-18
+        # §6.24).
+        "is_accessory": bool(row.product is not None and row.product.is_accessory),
         "on_hand_qty": row.on_hand_qty,
         "empties_qty": row.empties_qty,
         "is_sold_out": bool(row.is_sold_out),
@@ -483,9 +489,14 @@ def serialize_stock_check(row) -> Dict[str, Any]:
         "rate_per_day": float(row.rate_per_day) if row.rate_per_day is not None else None,
         "rate_source": row.rate_source,
     }
+    if availability is not None:
+        # Whether the agent's order can take this product now (spec 2026-11-18 §6.20): the basket marks a line
+        # published False as out of stock, water and accessories alike. A product the gate skips is orderable.
+        data["is_in_stock"] = availability.get(row.product_id, True)
+    return data
 
 
-def serialize_visit(visit, *, previous_stock=None) -> Dict[str, Any]:
+def serialize_visit(visit, *, previous_stock=None, availability: Optional[Dict[int, bool]] = None) -> Dict[str, Any]:
     """The whole visit as the staff bot renders it.
 
     `previous_stock` (ruling 29, spec *Visit* step 2) is the outlet's LAST COMPLETED visit's
@@ -494,6 +505,9 @@ def serialize_visit(visit, *, previous_stock=None) -> Dict[str, Any]:
     two screen-opening routes (`POST /outlets/<id>/visits`, `GET /visits/current`) pass the
     rows in. Every other response publishes the key as `[]` — the bot keeps what it was
     given at entry and never runs the query itself.
+
+    `availability` (`VisitService.stock_availability`) is passed only by `GET /visits/current`, the
+    read the agent's basket re-reads its marks from; it adds `is_in_stock` to `stock_checks`.
     """
     order = visit.order
     return {
@@ -521,7 +535,8 @@ def serialize_visit(visit, *, previous_stock=None) -> Dict[str, Any]:
         "notes": visit.notes,
         "next_visit_at": _iso(visit.next_visit_at),
         "order": serialize_order_brief(order),
-        "stock_checks": [serialize_stock_check(row) for row in visit.stock_checks],
+        # `availability` only on THIS visit's rows, which the basket reads; `previous_stock` is a shelf pre-fill.
+        "stock_checks": [serialize_stock_check(row, availability) for row in visit.stock_checks],
         "previous_stock": [serialize_stock_check(row) for row in (previous_stock or [])],
     }
 

@@ -102,6 +102,28 @@ def fill_cart_from_order(order_id):
     return success_response(data=get_cart_service().fill_from_order(get_jwt_identity(), order_id))
 
 
+@cart_bp.route("/add-on/<int:product_id>/dismiss", methods=["POST"])
+@jwt_required()
+@handle_api_exception
+@swag_from(
+    {
+        "tags": ["Cart"],
+        "description": "✕ on the bot's one-tap add-on row: hide that product's offer from this customer for "
+        "ADD_ON_HIDE_DAYS (an upsert; a repeat restarts the window)",
+        "security": [{"Bearer": []}],
+        "parameters": [{"name": "product_id", "in": "path", "type": "integer", "required": True}],
+        "responses": {
+            "200": {"description": "data: {product_id}"},
+            "404": {"description": "Unknown product"},
+        },
+    }
+)
+def dismiss_add_on(product_id):
+    """Record the customer's "no thanks" to the offered add-on"""
+    get_cart_service().dismiss_add_on(int(get_jwt_identity()), product_id)
+    return success_response(data={"product_id": product_id})
+
+
 @cart_bp.route("/sync", methods=["POST"])
 @jwt_required()
 @handle_api_exception

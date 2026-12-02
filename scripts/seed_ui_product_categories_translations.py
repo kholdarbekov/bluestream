@@ -41,6 +41,12 @@ UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
         "delete_category": "Delete Category",
         "delete_category_title": "Delete Category?",
         "delete_category_has_products": "This category has {{count}} product(s). The category will be deactivated instead of deleted.",
+        "error_kind_locked": "A category's kind cannot be changed once it holds products.",
+        # The "Turi" (kind) select (spec 2026-11-18 §6.23).
+        "category_kind": "Kind",
+        "category_kind_water": "Water",
+        "category_kind_accessory": "Accessory",
+        "category_kind_locked_help": "Fixed once the category holds products.",
         "delete_category_confirm": 'Are you sure you want to delete "{{name}}"?',
         "deactivate": "Deactivate",
         "delete": "Delete",
@@ -105,6 +111,11 @@ UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
         "delete_category": "Kategoriyani o'chirish",
         "delete_category_title": "Kategoriya o'chirilsinmi?",
         "delete_category_has_products": "Ushbu kategoriyada {{count}} ta mahsulot mavjud. Kategoriya o'chirish o'rniga faolsizlantiriladi.",
+        "error_kind_locked": "Kategoriyada mahsulotlar bo'lsa, uning turini o'zgartirib bo'lmaydi.",  # NATIVE-READ
+        "category_kind": "Turi",  # NATIVE-READ
+        "category_kind_water": "Suv",  # NATIVE-READ
+        "category_kind_accessory": "Aksessuar",  # NATIVE-READ
+        "category_kind_locked_help": "Kategoriyada mahsulotlar paydo bo'lgach, turi o'zgarmaydi.",  # NATIVE-READ
         "delete_category_confirm": '"{{name}}" kategoriyasini o\'chirishga ishonchingiz komilmi?',
         "deactivate": "Faolsizlantirish",
         "delete": "O'chirish",
@@ -169,6 +180,11 @@ UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
         "delete_category": "Удалить категорию",
         "delete_category_title": "Удалить категорию?",
         "delete_category_has_products": "В этой категории {{count}} товар(ов). Категория будет деактивирована вместо удаления.",
+        "error_kind_locked": "Тип категории нельзя изменить, пока в ней есть товары.",  # NATIVE-READ
+        "category_kind": "Тип",  # NATIVE-READ
+        "category_kind_water": "Вода",  # NATIVE-READ
+        "category_kind_accessory": "Аксессуар",  # NATIVE-READ
+        "category_kind_locked_help": "Тип не меняется, когда в категории есть товары.",  # NATIVE-READ
         "delete_category_confirm": 'Вы уверены, что хотите удалить "{{name}}"?',
         "deactivate": "Деактивировать",
         "delete": "Удалить",
@@ -214,19 +230,42 @@ UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
 }
 
 
-def seed_ui_product_categories_translations(user_id: int | None = None) -> None:
-    """Upsert the ui_product_categories admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_PRODUCT_CATEGORIES_TRANSLATIONS, category=UI_PRODUCT_CATEGORIES_CATEGORY, user_id=user_id
-    )
+def _rows_other_pages_hold() -> set[tuple[str, str, str]]:
+    """The `(key, language, category)` of every row of this seed's keys that another category holds.
+
+    `translations` is unique on (key, language) alone, while the admin UI serves each scoped namespace from its own
+    category with BARE keys (AdminUiTranslationService). Several keys of this page (`created`, `name_required`,
+    `search_placeholder`, ...) are also the Time slots, Try-outs and Bottle tracking pages' keys, and the shared upsert
+    rewrites a row's value AND category, so writing them would take those pages' copy away.
+    """
+    keys = {key for translations in UI_PRODUCT_CATEGORIES_TRANSLATIONS.values() for key in translations}
+    rows = Translation.query.filter(
+        Translation.key.in_(keys), Translation.category != UI_PRODUCT_CATEGORIES_CATEGORY
+    ).all()
+    return {(row.key, row.language, row.category) for row in rows}
+
+
+def seed_ui_product_categories_translations(user_id: int | None = None) -> list[tuple[str, str, str]]:
+    """Upsert the ui_product_categories admin-UI translations (idempotent), leaving every row another admin page holds
+    as it is. Returns those rows, `(key, language, category)`, sorted."""
+    held = _rows_other_pages_hold()
+    held_pairs = {(key, language) for key, language, _ in held}
+    own = {
+        language: {key: value for key, value in translations.items() if (key, language) not in held_pairs}
+        for language, translations in UI_PRODUCT_CATEGORIES_TRANSLATIONS.items()
+    }
+    Translation.bulk_create_or_update(own, category=UI_PRODUCT_CATEGORIES_CATEGORY, user_id=user_id)
+    return sorted(held)
 
 
 def main() -> None:
     app = create_app()
     with app.app_context():
-        seed_ui_product_categories_translations()
+        skipped = seed_ui_product_categories_translations()
         total = len(UI_PRODUCT_CATEGORIES_TRANSLATIONS["en"])
-        print(f"Seeded {total} ui_product_categories translation rows (x3 languages).")
+        print(f"Seeded {total} ui_product_categories translation keys (x3 languages), less {len(skipped)} rows.")
+        for key, language, category in skipped:
+            print(f"  skipped {key} [{language}]: held by {category}")
 
 
 if __name__ == "__main__":

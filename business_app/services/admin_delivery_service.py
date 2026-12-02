@@ -144,8 +144,11 @@ class AdminDeliveryService:
         }
 
     @staticmethod
-    def update_delivery(delivery_id: int, payload: Dict[str, Any], actor_id: int) -> Dict[str, Any]:
-        """Update delivery notes and/or status from the admin panel."""
+    def update_delivery(
+        delivery_id: int, payload: Dict[str, Any], actor_id: int, *, actor_role: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Update delivery notes and/or status from the admin panel. ``actor_role`` is the caller's role claim
+        (`StaffService.update_delivery_status`)."""
         payload = payload or {}
         # Locked and re-read before any branch decides: Picked up, Returned and a notes edit
         # alike. A customer may cancel an order a driver has accepted (F5, amended 2026-10-21),
@@ -176,6 +179,8 @@ class AdminDeliveryService:
                     fail_reason=(payload.get("fail_reason") or "").strip() or None,
                     cash_collected=payload.get("cash_collected"),
                     reason=payload.get("reason"),
+                    actor_role=actor_role,
+                    override_missing_units=payload.get("override_missing_units") is True,
                 )
                 status_changed = True
 
@@ -367,6 +372,8 @@ class AdminDeliveryService:
         fail_reason: Optional[str],
         cash_collected: Optional[Any],
         reason: Optional[str] = None,
+        actor_role: Optional[str] = None,
+        override_missing_units: bool = False,
     ) -> None:
         current_status = delivery.status
         if current_status not in AdminDeliveryService.ADMIN_ALLOWED_TRANSITIONS:
@@ -402,6 +409,8 @@ class AdminDeliveryService:
                 staff_user_id=actor_id,
                 metadata=metadata,
                 enforce_bottle_capacity=False,
+                actor_role=actor_role,
+                override_missing_units=override_missing_units,
             )
             return
 

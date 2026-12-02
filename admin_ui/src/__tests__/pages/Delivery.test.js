@@ -137,7 +137,11 @@ const RETURN_REASON_LABEL = 'Reason (internal, not shown to the customer)';
 // named on every save so api.js does not toast them as well: one refusal, one message. The
 // interceptor side is pinned in services/api.test.js.
 const EXPLAINED_REFUSALS = {
-  handledErrorCodes: ['ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG', 'BOTTLE_SESSION_REQUIRED'],
+  handledErrorCodes: [
+    'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG', 'BOTTLE_SESSION_REQUIRED',
+    // The van stock's Delivered refusals (spec 2026-11-18 §6.14, Delivery.vanStock.test.js).
+    'STOCK_NOT_ON_BOARD', 'STOCK_OVERRIDE_FORBIDDEN', 'STOCK_ACTION_BLOCKED',
+  ],
 };
 
 // Lets every pending promise settle, so a check that nothing was sent proves it was not sent.

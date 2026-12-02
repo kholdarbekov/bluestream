@@ -97,7 +97,8 @@
       "transferred_out": 0
      }
     ],
-    "updated_at": "<wall-clock>"
+    "updated_at": "<wall-clock>",
+    "vehicle": null
    },
    {
     "bottles_collected_from_customers": 5,
@@ -159,7 +160,8 @@
     "transferable_empties": 5,
     "transferable_full": 10,
     "units": [],
-    "updated_at": "<wall-clock>"
+    "updated_at": "<wall-clock>",
+    "vehicle": null
    },
    {
     "bottles_collected_from_customers": 0,
@@ -229,7 +231,8 @@
       "transferred_out": 0
      }
     ],
-    "updated_at": "<wall-clock>"
+    "updated_at": "<wall-clock>",
+    "vehicle": null
    },
    {
     "bottles_collected_from_customers": 18,
@@ -291,7 +294,8 @@
     "transferable_empties": 18,
     "transferable_full": 40,
     "units": [],
-    "updated_at": "<wall-clock>"
+    "updated_at": "<wall-clock>",
+    "vehicle": null
    },
    {
     "bottles_collected_from_customers": 18,
@@ -383,7 +387,8 @@
       "transferred_out": 0
      }
     ],
-    "updated_at": "<wall-clock>"
+    "updated_at": "<wall-clock>",
+    "vehicle": null
    }
   ],
   "page": 1,

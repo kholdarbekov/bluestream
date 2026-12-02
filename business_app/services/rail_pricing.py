@@ -21,9 +21,10 @@ Which lines move:
     its stored split; a contract price written beside the old courtesy pair would be a line no
     formula agrees with.
 The subtotal moves by the changed lines only; `delivery_fee` and `discount_amount` stay as stored.
-The tier discount is re-quoted by `loyalty_service.tier_discount_for_rail` with the order's own
-channel: a move onto cash grants it only to the customer's own bot or website order, never to a
-staff-entered or subscription one (spec 2026-10-23).
+The tier discount is re-quoted by `loyalty_service.tier_discount_for_rail` on the re-priced paid lines that
+are not accessories (`LoyaltyService.tier_discount_basis`) and with the order's own channel: a move onto
+cash grants it only to the customer's own bot or website order, never to a staff-entered or subscription
+one (spec 2026-10-23).
 """
 
 from dataclasses import dataclass
@@ -90,11 +91,12 @@ def quote_order_for_rail(order: Order, payment_method: PaymentMethodLike) -> Rai
         PRICING_SOURCE_FALLBACK,
         CorporateContractService,
     )
-    from business_app.services.loyalty_service import tier_discount_for_rail
+    from business_app.services.loyalty_service import LoyaltyService, tier_discount_for_rail
 
     service = CorporateContractService()
+    items = sorted(order.order_items, key=lambda line: line.id or 0)
     lines = []
-    for item in sorted(order.order_items, key=lambda line: line.id or 0):
+    for item in items:
         quantity = int(item.quantity)
         old_unit = Decimal(str(item.unit_price))
         old_total = Decimal(str(item.total_price))
@@ -148,8 +150,14 @@ def quote_order_for_rail(order: Order, payment_method: PaymentMethodLike) -> Rai
     subtotal = previous_subtotal + sum((line.new_total_price - line.old_total_price for line in lines), Decimal("0.00"))
     discount_amount = Decimal(str(order.discount_amount or 0))
     loyalty_discount = Decimal(str(order.loyalty_discount or 0))
+    # The tier's basis is the re-priced lines the customer pays for that are not accessories.
+    basis = LoyaltyService.tier_discount_basis(
+        {"product": item.product, "is_reward_item": item.is_reward_item, "total_price": line.new_total_price}
+        for item, line in zip(items, lines)
+    )
     tier_discount = tier_discount_for_rail(
         order,
+        basis=basis,
         subtotal=subtotal,
         discount_amount=discount_amount,
         loyalty_discount=loyalty_discount,

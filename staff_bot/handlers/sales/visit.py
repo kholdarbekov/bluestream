@@ -41,6 +41,7 @@ from staff_bot.keyboards.sales import (
 )
 from staff_bot.permissions import require_auth, require_sales_agent
 from staff_bot.utils import flow_state
+from staff_bot.utils.accessories import OUT_OF_STOCK_KEY
 from staff_bot.utils.formatters import escape_html, format_currency, format_local_date
 from staff_bot.utils.price_lines import courtesy_line, courtesy_status_lines, price_changed_quote, upcoming_price_line
 # The answers `POST /visits/<id>/order` can give for `confirmation.state`, and the vocabulary
@@ -85,7 +86,10 @@ PHOTO_PREFIX = 'staff_sales_v_photo_'
 # quantity can be changed and where each line prints its own floor.
 MIN_QTY_ERROR_CODE = 'SALES_ORDER_MIN_QTY'
 MAX_QTY_ERROR_CODE = 'SALES_ORDER_QTY_INVALID'
-BASKET_ERROR_CODES = (MIN_QTY_ERROR_CODE, MAX_QTY_ERROR_CODE)
+# A line the stock cannot cover (an accessory with nothing left to sell, spec
+# 2026-11-18 §6.20): the basket again, where the line is marked and can be taken out.
+STOCK_ERROR_CODE = "ORDER_STOCK_UNAVAILABLE"
+BASKET_ERROR_CODES = (MIN_QTY_ERROR_CODE, MAX_QTY_ERROR_CODE, STOCK_ERROR_CODE)
 
 # The schedule branch of `place_order` (also a code-less 400 until Task 2
 # named it). The day is not a field the confirm card can change, so this one
@@ -1168,9 +1172,34 @@ class VisitHandler(SalesHubHandler):
                 # draws a basket of nameless " × 20" buttons that no
                 # callback-data assertion would notice.
                 'product_name': item.get('product_name') or '',
+                'is_accessory': bool(item.get('is_accessory')),
+                # The row's published answer (`serialize_stock_check.is_in_stock`, `create_order`'s
+                # own stock gate): water and accessories alike, decided by nothing here.
+                OUT_OF_STOCK_KEY: item.get('is_in_stock') is False,
                 'quantity': int(order_lines.get(str(product_id)) or 0),
             })
         return rows
+
+    async def _reread_availability(self, update: Update, context: ContextTypes.DEFAULT_TYPE, flow: Dict) -> None:
+        """Read the visit again (`GET /visits/current`) and take each counted product's published `is_in_stock`
+        onto the basket's rows, so a basket drawn after a refusal shows what is orderable NOW. Only that key moves:
+        the rows keep the stock-check reply's `last_order_qty` and the rest. A failed read keeps the marks they had:
+        the marks only inform, and the backend still refuses a line it cannot cover."""
+        token = await self._get_auth_token(update, context)
+        if not token:
+            return
+        async with api_client as client:
+            response = await client.sales_current_visit(token)
+        if not response.success:
+            logger.warning("Visit basket: availability not re-read (%s)", getattr(response, "error_code", None))
+            return
+        fresh = {
+            row.get("product_id"): row.get("is_in_stock")
+            for row in ((response.data or {}).get("visit") or {}).get("stock_checks") or []
+        }
+        for item in flow.get("suggestions") or []:
+            if item.get("product_id") in fresh:
+                item["is_in_stock"] = fresh[item.get("product_id")]
 
     @classmethod
     def _order_items(cls, flow: Dict) -> List[Dict]:
@@ -1195,10 +1224,21 @@ class VisitHandler(SalesHubHandler):
             lines.append(f"• {escape_html(row['product_name'])} × {row['quantity']}")
         return "\n".join(lines)
 
-    async def _render_order_edit(self, update: Update, flow: Dict, language: str) -> int:
-        await self._say(update, self._basket_text(flow, language),
+    async def _render_order_edit(
+        self, update: Update, flow: Dict, language: str, *, notice: Optional[str] = None
+    ) -> int:
+        text = self._basket_text(flow, language)
+        await self._say(update, f"{notice}\n\n{text}" if notice else text,
                         SalesKeyboards.order_edit(language, self._basket_rows(flow)))
         return V_ORDER_EDIT
+
+    async def _render_refused_basket(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, flow: Dict, language: str
+    ) -> int:
+        """The basket after the backend refused it: availability read again, so a line it could not cover is
+        marked."""
+        await self._reread_availability(update, context, flow)
+        return await self._render_order_edit(update, flow, language)
 
     @require_auth
     @require_sales_agent
@@ -1370,8 +1410,10 @@ class VisitHandler(SalesHubHandler):
         token = await self._get_auth_token(update, context)
         if not token:
             return await self._session_gone(update, context, language)
+        # The basket goes too: the backend narrows the menu by it (a pump is paid in
+        # cash only) and says so in `basket_restricted` (spec 2026-11-18 §6.4).
         async with api_client as client:
-            response = await client.sales_payment_methods(token, outlet_id)
+            response = await client.sales_payment_methods(token, outlet_id, self._order_items(flow))
         if not response.success:
             await self._handle_api_response_error(update, response, language)
             return V_ORDER
@@ -1381,6 +1423,17 @@ class VisitHandler(SalesHubHandler):
             method = entry.get('method') if isinstance(entry, dict) else entry
             if method in PAY_METHODS and method not in methods:
                 methods.append(method)
+        if not methods and (response.data or {}).get("basket_restricted"):
+            # The basket emptied the menu, so the basket is the screen: the
+            # notice above it, the current marks, and every line still
+            # tappable to take one out.
+            await self._reread_availability(update, context, flow)
+            return await self._render_order_edit(
+                update,
+                flow,
+                language,
+                notice=f"⚠️ {i18n.get('staff.order.no_rails_basket', language)}",
+            )
         if not methods:
             # An outlet with no rail cannot be ordered for at all; saying so
             # here is kinder than a 400 read at the end of the visit. Its OWN
@@ -1632,8 +1685,8 @@ class VisitHandler(SalesHubHandler):
             if error_code in BASKET_ERROR_CODES:
                 # The basket is what the backend refused, so the basket is the
                 # screen: it is the only one a quantity can be changed on, and
-                # it prints each line's floor.
-                return await self._render_order_edit(update, flow, language)
+                # it prints each line's floor and marks what is out of stock.
+                return await self._render_refused_basket(update, context, flow, language)
             # No quote, no confirm screen -- they are the same screen. The
             # confirm card simply omits the 💰 line when the total is missing,
             # which leaves Place order live under a basket with no price on it:
@@ -1810,7 +1863,7 @@ class VisitHandler(SalesHubHandler):
                 # one bills: an admin can move the floor or the ceiling
                 # between them. Offering Send again on a basket the backend
                 # has already refused is the one move that cannot work.
-                return await self._render_order_edit(update, flow, language)
+                return await self._render_refused_basket(update, context, flow, language)
             if error_code == DATE_ERROR_CODE:
                 # The day is the only field of this payload the confirm card
                 # cannot change, so it is the only thing re-asked: the basket,

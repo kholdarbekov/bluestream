@@ -90,6 +90,16 @@ MAX_CART_ITEMS = _int("MAX_CART_ITEMS", 50)
 MAX_QUANTITY_PER_ITEM = _int("MAX_QUANTITY_PER_ITEM", 100)
 LARGE_ORDER_THRESHOLD_UZS = _int("LARGE_ORDER_THRESHOLD_UZS", 500000)  # fraud/anomaly flag
 
+# ─── Accessories and van stock (spec 2026-11-18) ────────────────────────
+ADD_ON_HIDE_DAYS = _int("ADD_ON_HIDE_DAYS", 90)  # a dismissed add-on stays hidden this long
+STOCK_TRANSFER_ALERT_HOURS = _int("STOCK_TRANSFER_ALERT_HOURS", 4)  # a pending van transfer alerts after this
+STOCK_ZERO_ALERT_KEY_TTL_HOURS = _int("STOCK_ZERO_ALERT_KEY_TTL_HOURS", 26)  # a day's sold-out key outlives the day
+STOCK_UNANSWERED_DIGEST_HOURS = _int("STOCK_UNANSWERED_DIGEST_HOURS", 24)  # an unanswered load joins the digest
+VAN_COUNT_STALE_DAYS = _int("VAN_COUNT_STALE_DAYS", 7)  # a van not counted for this long is stale
+WAREHOUSE_COUNT_STALE_DAYS = _int("WAREHOUSE_COUNT_STALE_DAYS", 30)
+STOCK_CHARGE_DEADLINE_MONTHS = _int("STOCK_CHARGE_DEADLINE_MONTHS", 3)  # calendar months after discovery
+BASKET_ITEMS_MAX = _int("BASKET_ITEMS_MAX", 50)  # lines in one basket
+
 # ─── Delivery ───────────────────────────────────────────────────────────
 # Delivery is currently always free (default 0 matches the live .env). The keys
 # stay env-driven so a future zone-based fee model can set them per environment.

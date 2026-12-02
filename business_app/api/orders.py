@@ -96,6 +96,18 @@ def _rollback_session():
     db.session.rollback()
 
 
+def _refusal_response(e: ValidationError):
+    """A service refusal on the customer's order routes: its sentence in `message` (the bot and the website show it),
+    rolled back, and its code, when it has one, as `data.error_code` (PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS,
+    ORDER_STOCK_UNAVAILABLE, ORDER_MIN_AMOUNT, ...), so a client tells one refusal from another. An uncoded refusal is
+    answered as before. `error_response`, not `validation_error_response`, which would replace `message` with
+    "Validation failed"."""
+    _rollback_session()
+    return error_response(
+        message=e.message, status_code=400, data={"error_code": e.error_code} if e.error_code else None
+    )
+
+
 @orders_bp.route("/", methods=["GET"])
 @jwt_required()
 @handle_api_exception
@@ -271,7 +283,7 @@ def create_emergency_order():
     except ConflictError:
         return error_response(message=get_translation("error.forbidden"), status_code=429)
     except ValidationError as e:
-        return error_response(message=e.message, status_code=400)
+        return _refusal_response(e)
     except PydanticValidationError as e:
         return validation_error_response(e.errors())
     except Exception as e:
@@ -597,8 +609,8 @@ def create_order():
             envelope="customer",
         )
     except ValidationError as e:
-        _rollback_session()
-        return error_response(message=e.message, status_code=400)
+        # The envelope this route's schedule refusal and ASL_BELGISI_UNAVAILABLE already use.
+        return _refusal_response(e)
     except PydanticValidationError as e:
         _rollback_session()
         return validation_error_response(e.errors())
@@ -646,12 +658,8 @@ def retry_order_payment(order_id):
         _rollback_session()
         return state_changed_response()
     except ValidationError as e:
-        _rollback_session()
-        # `error_response`, not `validation_error_response`, which would replace `message` with "Validation failed":
-        # the bot and the website both show `message` (MARKING_CODES_POOL_SHORT's sentence, say).
-        return error_response(
-            message=e.message, status_code=400, data={"error_code": e.error_code} if e.error_code else None
-        )
+        # The bot and the website both show `message` (MARKING_CODES_POOL_SHORT's sentence, say).
+        return _refusal_response(e)
     except Exception as e:
         _rollback_session()
         current_app.logger.error(f"Retry order payment error: {e}")
@@ -802,6 +810,7 @@ def estimate_cart():
             # from CartEstimateRequest -- see the field's comment there.
             payment_method=cart_request.payment_method,
             reward_id=cart_request.reward_id,
+            add_on=cart_request.add_on,
         )
 
         return success_response(data=estimate, message=get_translation("success.saved"))
@@ -952,7 +961,7 @@ def repeat_order(order_id):
         return not_found_response(message=get_translation("api.orders.not_found"))
     except ValidationError as e:
         current_app.logger.warning(f"Repeat order validation error: {e.message}")
-        return error_response(message=e.message, status_code=400)
+        return _refusal_response(e)
     except ValueError as e:
         current_app.logger.warning(f"Repeat order validation error: {e}")
         return error_response(message=get_translation("api.orders.error.invalid_request_data"), status_code=400)

@@ -274,11 +274,23 @@ class DriverBottleSession(db.Model, TimestampMixin):
             postgresql_where=sa_text("status = 'open'"),
             sqlite_where=sa_text("status = 'open'"),
         ),
+        # A van's latest trip decides who answers for its stock (spec 2026-11-18 §6.12).
+        Index("ix_driver_bottle_sessions_vehicle_started", "vehicle_id", "started_at"),
+        # One open trip per van. A reopened trip (reopened_at set) carries no van for stock, so it does not hold it.
+        Index(
+            "uq_driver_bottle_sessions_open_vehicle",
+            "vehicle_id",
+            unique=True,
+            postgresql_where=sa_text("status = 'open' AND reopened_at IS NULL AND vehicle_id IS NOT NULL"),
+            sqlite_where=sa_text("status = 'open' AND reopened_at IS NULL AND vehicle_id IS NOT NULL"),
+        ),
     )
 
     id = Column(Integer, primary_key=True)
     session_ref = Column(String(100), unique=True, nullable=False, index=True)
     driver_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # The van this trip runs on; NULL for a trip opened without one (every trip before van stock).
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", name="fk_driver_bottle_sessions_vehicle_id"), nullable=True)
 
     status = Column(
         SqlEnum(
@@ -339,6 +351,8 @@ class DriverBottleSession(db.Model, TimestampMixin):
     loaded_by = relationship("User", foreign_keys=[loaded_by_user_id])
     closed_by = relationship("User", foreign_keys=[closed_by_user_id])
     reopened_by = relationship("User", foreign_keys=[reopened_by_user_id])
+    # The trip's van (`vehicle_id`); the session payload publishes it. List reads load it with `joinedload`.
+    vehicle = relationship("Vehicle")
 
     session_orders = relationship(
         "DriverBottleSessionOrder",

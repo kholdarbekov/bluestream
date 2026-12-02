@@ -37,6 +37,7 @@ outage puts it in.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 from pathlib import Path
@@ -140,6 +141,7 @@ AVAILABLE_DRIVERS_ENDPOINT = "/api/v1/staff/bottles/sessions/available-drivers"
 TRANSFER_RECIPIENTS_ENDPOINT = "/api/v1/staff/bottles/transfers/recipients"
 TRANSFERS_ENDPOINT = "/api/v1/staff/bottles/transfers"
 PENDING_TRANSFERS_ENDPOINT = "/api/v1/staff/bottles/transfers/pending"
+STOCK_PENDING_ENDPOINT = "/api/v1/staff/stock/transfers/pending"
 OPERATOR_SEARCH_ENDPOINT = "/api/v1/staff/operator/users/search"
 OPERATOR_USERS_ENDPOINT = "/api/v1/staff/operator/users"
 CUSTOMER_SEARCH_ENDPOINT = "/api/v1/staff/customers/search"
@@ -190,6 +192,20 @@ PENDING_TRANSFER = {
             "confirmed": None, "asked": True,
         },
     ],
+}
+
+# `GET /staff/stock/transfers/pending` (`StockTransfers.pending`): a van-stock transfer 9 waiting for the driver's
+# blind count, its products named and never a number sent.
+STOCK_PENDING = {
+    "incoming": [
+        {
+            "id": 9,
+            "sender_name": "Bek Toshev",
+            "sent_at": "2026-11-19T07:00:00+00:00",
+            "products": [{"product_id": 5, "name": "Ko'tarish dastagi"}, {"product_id": 4, "name": "Qo'l nasosi"}],
+        }
+    ],
+    "outgoing": [],
 }
 
 # The open visit `staff_sales_visit`'s entry point walks into. Two calls, not
@@ -380,6 +396,12 @@ ENTRY_TAP = {
     # Add expense opens from the Cash hub and READS the trip's cash before it asks anything, so it needs the
     # `prepare_backend` branch below (no trip cash ends the conversation on the spot).
     "staff_expense": "staff_expense_start",
+    # The ✍️ explanation of a van-stock case opens from the pushed `case_opened` message (and the 🚚 screen), so the
+    # tap carries a case id. Its entry point asks for the text without calling the backend: no `prepare_backend`.
+    "staff_stock_explanation": "stock_case_explain_9",
+    # The receiver's blind count of a van-stock transfer opens from its push, reminder or inbox row (🔢), so the tap
+    # carries a transfer id. It reads the transfer's products from the pending list first: `prepare_backend`.
+    "staff_stock_receive": "stock_receive_9",
 }
 
 # `staff_auth` is entered by /start rather than a button and only parks an
@@ -408,6 +430,9 @@ def prepare_backend(harness, name):
     elif name == "staff_bottle_transfer_confirm":
         # The count reads the transfer's lines from the inbox before it asks the first number.
         harness.backend.route("GET", PENDING_TRANSFERS_ENDPOINT, lambda _call: [dict(PENDING_TRANSFER)])
+    elif name == "staff_stock_receive":
+        # The blind count reads the transfer's products from the van-stock pending list, then asks its first box.
+        harness.backend.route("GET", STOCK_PENDING_ENDPOINT, lambda _call: copy.deepcopy(STOCK_PENDING))
     elif name in {"staff_create_user", "staff_create_order", "staff_search_user"}:
         harness.backend.route("GET", OPERATOR_SEARCH_ENDPOINT, lambda _call: [])
     elif name == "staff_expense":
@@ -1155,6 +1180,8 @@ async def test_walking_out_of_the_transfer_picker_disarms_the_transfer(monkeypat
     staff_member, labels = await sign_in(harness)
 
     await open_conversation(harness, staff_member, "staff_bottle_transfer")
+    # No hub read in this harness: 🔄 offers both kinds (`give_kinds`), and 💧 Suv is the water hand-over.
+    await harness.send(staff_member.tap("staff_give_water"))
     assert user_data(harness)["pending_transfer_flow"] == {
         "lines": OPEN_SESSION["lines"],
         "transferable_any": True,

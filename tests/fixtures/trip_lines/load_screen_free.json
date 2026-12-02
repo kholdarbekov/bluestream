@@ -19,13 +19,22 @@
    }
   ],
   "open_session": null,
+  "preselected_vehicle_id": null,
   "products": [
    {
     "product_id": 3,
     "product_name": "10 Litr suv"
    }
   ],
-  "refusal": null
+  "refusal": null,
+  "van_free_to_open": false,
+  "van_line": {
+   "kind": "none",
+   "owner_name": null,
+   "session_id": null,
+   "vehicle_id": null
+  },
+  "vehicles": []
  },
  "status": 200
 }

@@ -269,6 +269,9 @@ class CartEstimateRequest(BaseModel):
     # only, so a quote taken without one cannot answer "what will I pay".
     payment_method: Optional[str] = None
     reward_id: Optional[int] = None
+    # Sent only by the bot's confirmation render (spec 2026-11-18 §6.10): answer the one-tap add-on
+    # (`CartService.add_on_offer`). The website never sends it and is answered `add_on: null`.
+    add_on: bool = False
 
 
 class CartEstimateResponse(BaseModel):

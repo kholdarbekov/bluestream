@@ -1,0 +1,57 @@
+{
+ "case": "load_screen_handover",
+ "request": {
+  "body": null,
+  "method": "GET",
+  "path": "/api/v1/staff/bottles/session/load-screen"
+ },
+ "response": {
+  "lines": [
+   {
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "returnable": true
+   },
+   {
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returnable": false
+   }
+  ],
+  "open_session": null,
+  "preselected_vehicle_id": 1,
+  "products": [
+   {
+    "product_id": 3,
+    "product_name": "10 Litr suv"
+   }
+  ],
+  "refusal": null,
+  "van_free_to_open": true,
+  "van_line": {
+   "kind": "preselected",
+   "owner_name": null,
+   "session_id": null,
+   "vehicle_id": 1
+  },
+  "vehicles": [
+   {
+    "accountable_driver_name": "Ahmad",
+    "block_code": null,
+    "empty_load_ok": true,
+    "handover_count_products": [
+     {
+      "name": "Qo'l nasosi",
+      "product_id": 4
+     }
+    ],
+    "id": 1,
+    "name": "Damas",
+    "open_trip_driver_name": null,
+    "open_trip_id": null,
+    "plate_number": "01A123BC"
+   }
+  ]
+ },
+ "status": 200
+}

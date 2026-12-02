@@ -81,6 +81,21 @@ class APIResponse:
     status_code: Optional[int] = None
 
 
+def order_refusal_code(response: APIResponse) -> Optional[str]:
+    """The code a refused `create_order` carries, or None.
+
+    `POST /orders/` answers a service refusal with its sentence in `message` and its code under `data.error_code`
+    (`business_app/api/orders.py::_refusal_response`): `PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS`,
+    `ORDER_STOCK_UNAVAILABLE`, ... `_make_request` hands the whole error body back as `response.data`, so the code sits
+    one level down — not where `BaseHandler._response_error_code` reads the `@handle_api_exception` envelope.
+    """
+    if response.success:
+        return None
+    body = getattr(response, "data", None)
+    detail = body.get("data") if isinstance(body, dict) else None
+    return detail.get("error_code") if isinstance(detail, dict) else None
+
+
 class BusinessAPIClient:
     """Client for business application API"""
 
@@ -740,7 +755,7 @@ class BusinessAPIClient:
 
     # Order methods
     async def create_order(self, user_token: str, order_data: Dict) -> APIResponse:
-        """Create new order"""
+        """Create new order. A refusal's code is `order_refusal_code(response)` (this module)."""
         return await self._make_request('POST', '/api/v1/orders',
                                        user_token=user_token, data=order_data)
 
@@ -860,6 +875,7 @@ class BusinessAPIClient:
         user_token: str,
         context: str = "order",
         delivery_address_id: Optional[int] = None,
+        items: Optional[List[Dict[str, int]]] = None,
     ) -> APIResponse:
         """Get the user's eligible payment methods for the given context.
 
@@ -869,10 +885,17 @@ class BusinessAPIClient:
         creation would refuse it. Omitting it degrades to the person arm — which
         is what the bot did until Plan E, leaving the customer to be rejected
         after choosing Cash.
+
+        ``items`` is the basket the order will post (``[{product_id, quantity}]``),
+        sent as ``items=<id>:<qty>,…``: the backend offers only the ways that
+        basket may be paid (spec 2026-11-18 §6.4). Empty or None asks for the
+        menu without a basket.
         """
         params = {'context': context}
         if delivery_address_id is not None:
             params['delivery_address_id'] = delivery_address_id
+        if items:
+            params['items'] = ','.join(f"{item['product_id']}:{item['quantity']}" for item in items)
         return await self._make_request('GET', '/api/v1/payments/methods',
                                         params=params,
                                         user_token=user_token)
@@ -887,6 +910,11 @@ class BusinessAPIClient:
         """
         return await self._make_request('POST', '/api/v1/orders/cart/estimate',
                                         user_token=user_token, data=estimate_data)
+
+    async def dismiss_add_on(self, user_token: str, product_id: int) -> APIResponse:
+        """✕ on the confirmation's add-on row: the backend hides that offer from this customer for a while
+        (spec 2026-11-18 §6.10). The bot reads nothing from the answer but whether it succeeded."""
+        return await self._make_request("POST", f"/api/v1/cart/add-on/{product_id}/dismiss", user_token=user_token)
 
     async def get_payment_status(self, user_token: str, payment_id: str) -> APIResponse:
         """Get payment status"""

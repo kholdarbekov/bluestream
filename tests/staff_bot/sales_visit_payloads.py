@@ -23,7 +23,7 @@ def visit_payload(**over):
 
 
 def stock_row(**over):
-    """``serialize_stock_check`` — ten keys; the POST reply adds ``last_order_qty``.
+    """``serialize_stock_check`` — twelve keys; the POST reply adds ``last_order_qty``.
 
     SHARED WITH ``tests/staff_bot/test_sales_visit_orders_journey.py``, and
     the defaults are part of that contract: Task 12's basket assertions are
@@ -32,7 +32,11 @@ def stock_row(**over):
     backend's own key names.
     """
     base = {
-        "product_id": WATER_ID, "product_name": "Pure Water 19L", "on_hand_qty": 4,
+        "product_id": WATER_ID,
+        "product_name": "Pure Water 19L",
+        "is_accessory": False,
+        "is_in_stock": True,
+        "on_hand_qty": 4,
         "empties_qty": None, "is_sold_out": False, "is_low": False,
         "suggested_qty": 20, "accepted_qty": None,
         "rate_per_day": 1.857, "rate_source": "stock_checks", "last_order_qty": 15,

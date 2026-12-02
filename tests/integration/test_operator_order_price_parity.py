@@ -192,12 +192,15 @@ def _served_products(client, app, operator_user):
     return response.get_json()["data"]
 
 
-def _post_estimate(client, app, operator_user, client_id, items, payment_method=None):
-    """The REAL order-estimate route, called with a real operator JWT."""
+def _post_estimate(client, app, operator_user, client_id, items, payment_method=None, price_list=False):
+    """The REAL order-estimate route, called with a real operator JWT, with the body
+    ``StaffAPIClient.get_operator_order_estimate`` builds (``price_list`` for the product list's quote)."""
     token = _operator_token(app, operator_user)
     body = {"items": items}
     if payment_method is not None:
         body["payment_method"] = payment_method
+    if price_list:
+        body["price_list"] = True
     return client.post(
         f"/api/v1/staff/operator/users/{client_id}/order-estimate",
         json=body,
@@ -213,8 +216,8 @@ def _estimate_off_the_wire(client, app, operator_user):
     exact mistake that produced the 0-UZS bug this file was opened for.
     """
 
-    async def _call(_token, client_id, items, payment_method=None):
-        response = _post_estimate(client, app, operator_user, client_id, items, payment_method)
+    async def _call(_token, client_id, items, payment_method=None, price_list=False):
+        response = _post_estimate(client, app, operator_user, client_id, items, payment_method, price_list)
         if response.status_code != 200:
             return MagicMock(success=False, data=None, error=response.get_json())
         return _ok(response.get_json()["data"])

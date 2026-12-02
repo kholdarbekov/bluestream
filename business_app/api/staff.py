@@ -9,6 +9,7 @@ from flask import Blueprint, current_app, g, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from pydantic import ValidationError as PydanticValidationError
 
+from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.services.address_guard_service import take_confirm_flag
 from business_app.services.driver_expense.claims import DriverExpenseClaims
 from business_app.services.order_schedule_service import OrderScheduleService
@@ -441,23 +442,29 @@ def _place_cod_context(order) -> dict:
 def get_active_deliveries():
     """Get my active deliveries.
 
-    Each row's `progress_block_code` is the refusal the stop's next forward step would get from the progress guard
-    (`StaffService.progress_block_code`: BOTTLE_SESSION_REQUIRED, BOTTLE_SESSION_CAPACITY_EXCEEDED or null), so the
-    bot draws the remedy instead of that step (B-21). The driver's trip and its free figures are read once for the
-    whole list (`DriverTripState`), not once per stop. `data.joinable` says whether the driver has a trip to join
-    (`BottleTrackingService.any_joinable_for`, B-18).
+    Each row's `progress_block_code` is the refusal the stop's next forward step would get
+    (`StaffService.progress_block`: the trip guard's BOTTLE_SESSION_REQUIRED or BOTTLE_SESSION_CAPACITY_EXCEEDED, at
+    the Delivered step the van-stock booking's STOCK_NOT_ON_BOARD, or null), so the bot draws the remedy instead of
+    that step (B-21); `progress_block_details` is the STOCK_NOT_ON_BOARD refusal's `{reason, lines}` (else null).
+    `van_shortfall` is what the driver's van lacks for the stop's accessories (`VanStockService.van_shortfall`, spec
+    2026-11-18 §6.14): informational, it refuses nothing. The driver's trip and its free figures are read once for the
+    whole list (`DriverTripState`), and so is his van (`VanState`), not once per stop. `data.joinable` says whether
+    the driver has a trip to join (`BottleTrackingService.any_joinable_for`, B-18).
     """
     from business_app.services.bottle_tracking_service import BottleTrackingService, DriverTripState
+    from business_app.services.van_stock_service import VanState, VanStockService
 
     current_user_id = get_jwt_identity()
     deliveries = StaffService.get_active_deliveries(current_user_id)
     trip_state = DriverTripState(int(current_user_id))
+    van_state = VanState(int(current_user_id))
 
     items = []
     for delivery in deliveries:
         order = delivery.order
         address = order.delivery_address if order else None
         cod_projection = StaffService.get_cod_collection_projection(order)
+        progress_block = StaffService.progress_block(delivery, state=trip_state, van=van_state)
 
         item_list = []
         if order and order.order_items:
@@ -477,7 +484,13 @@ def get_active_deliveries():
                 "customer_id": order.user_id if order else None,
                 "order_number": order.order_number if order else None,
                 "status": delivery.status.value if hasattr(delivery.status, "value") else delivery.status,
-                "progress_block_code": StaffService.progress_block_code(delivery, state=trip_state),
+                "progress_block_code": progress_block.code,
+                "progress_block_details": progress_block.details,
+                "van_shortfall": (
+                    VanStockService.van_shortfall(int(current_user_id), order, delivery_id=delivery.id, van=van_state)
+                    if order
+                    else []
+                ),
                 "customer_name": (
                     f"{order.user.first_name} {order.user.last_name or ''}".strip() if order and order.user else ""
                 ),
@@ -923,24 +936,220 @@ def get_driver_hub():
     """What the driver's 💰 hub and trip menu may draw, in one read (`BottleTrackingService.trip_menu`).
 
     200: `{trip: {role, session, owner_name, actions: {load, close, hand_over, invite, join, leave},
-    incoming_pending}, add_expense}`. `role` is "owner" (their own open trip), "co_driver" (the trip they co-drive) or
-    "none"; `session` is that trip's session payload (with its `lines`), null for "none"; `owner_name` is the trip
-    owner's name for a co-driver, else null. `actions`: `load` (no trip: the Load screen has no refusal), `close` and
-    `invite` (owner), `hand_over` (owner with anything on board to hand over, `transferable_any`), `join` (no trip and
-    another driver's trip is open), `leave` (co-driver). `incoming_pending` counts the transfers waiting for their
-    count. `add_expense` is true when they have an active cash trip with cash above 0 to claim against
-    (`DriverExpenseClaims.can_add_expense`). Read-only, no lock.
+    incoming_pending, close_block_code, close_block_details}, add_expense, stock: {screen, give, incoming_pending,
+    van_free_to_open}}`. `role` is "owner" (their own open trip),
+    "co_driver" (the trip they co-drive) or "none"; `session` is that trip's session payload (with its `lines`), null
+    for "none"; `owner_name` is the trip owner's name for a co-driver, else null. `actions`: `load` (no trip: the Load
+    screen has no refusal), `close` and `invite` (owner), `hand_over` (owner with anything on board to hand over,
+    `transferable_any`), `join` (no trip and another driver's trip is open), `leave` (co-driver). `incoming_pending`
+    counts the transfers waiting for their count. `close_block_code` / `close_block_details` are the refusal the
+    owner's close would raise now (`BottleTrackingService.crew_stock_block`: BOTTLE_SESSION_CREW_STOCK_UNDER_WAY with
+    `{stops: [{order_id, driver_name}]}` while a co-driver has a stop holding an accessory On the way or Arrived),
+    null otherwise, so the bot shows it on 🏢 Return before the close picker. `add_expense` is true when they have an
+    active cash trip with cash above 0 to claim against (`DriverExpenseClaims.can_add_expense`). `stock` is the
+    van-stock buttons (`VanStockService.hub_stock`): `screen` (draw 🚚), `give` (the 🚚 Give, `can_give`),
+    `incoming_pending` (van-stock transfers waiting for his count) and `van_free_to_open` (the Load screen's, one rule:
+    he may open a trip of his own and some active van has no open trip, `VanStockService.van_free_to_open`).
+    Read-only, no lock.
     """
     from business_app.serializers.bottle_serializers import serialize_driver_hub
     from business_app.services.bottle_tracking_service import BottleTrackingService
+    from business_app.services.van_stock_service import VanStockService
 
     driver_id = int(get_jwt_identity())
     return success_response(
         serialize_driver_hub(
             BottleTrackingService().trip_menu(driver_id),
             add_expense=DriverExpenseClaims.can_add_expense(driver_id),
+            stock=VanStockService.hub_stock(driver_id),
         )
     )
+
+
+@staff_bp.route("/stock/mine", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def get_my_van_stock():
+    """The driver's 🚚 screen (`VanStockService.mine`), read for the caller. Read-only, no lock.
+
+    200: `{vehicle: {id, name, plate_number}|null, reason, is_accountable, accountable_driver_name, lines: [{product_id,
+    name, on_board, promised, free}], last_count, cases_needing_explanation, pending_transfers_in, can_give}`.
+    `vehicle` is the van he delivers from (`vehicle_for`); with none, `reason` is `no_trip`, `trip_no_vehicle` or
+    `trip_reopened` and `lines` is empty. `promised` is the units on the van's drivers' stops already On the way or
+    Arrived, `free` = `on_board` - `promised`. `cases_needing_explanation`: the open cases naming him that he has not
+    explained yet, `[{case_id, kind, vehicle_names, product_name, quantity, discovered_at}]` (`case_brief`), oldest
+    first. `pending_transfers_in` counts the van-stock transfers waiting for his count; `can_give` is the 🚚 Give
+    (`VanStockService.can_give`: he answers for the van he delivers from and the transfer recipients list is not
+    empty). Never an expected figure.
+    """
+    from business_app.services.van_stock_service import VanStockService
+
+    return success_response(VanStockService.mine(int(get_jwt_identity())))
+
+
+@staff_bp.route("/stock/counts/<int:count_id>/answer", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def answer_stock_count(count_id: int):
+    """The driver's Agree or Disagree to an office count of his van (spec 2026-11-18 §6.15). Body: `{answer:
+    "agree"|"disagree"}`.
+
+    200: the count as the admin page shows it (`StockCounts.row`). Disagree supersedes the count's open cases (a short
+    one's units go back on the van) and holds the van's loads, transfers and another driver's trip until a recount.
+    404 `STOCK_COUNT_NOT_FOUND` for a count he does not answer; 409 `STOCK_ANSWER_STALE` for a second answer.
+    """
+    from business_app.serializers.van_stock_serializers import StockCountAnswerBody
+    from business_app.services.van_stock.counts import StockCounts
+    from shared.enums import StockCountAnswer
+
+    try:
+        body = StockCountAnswerBody(**(request.get_json(silent=True) or {}))
+    except PydanticValidationError as exc:
+        raise ValidationError(
+            "Invalid answer", details={"errors": exc.errors(include_url=False, include_context=False)}
+        )
+    answered = StockCountAnswer.AGREED if body.answer == "agree" else StockCountAnswer.DISAGREED
+    count = StockCounts.answer(count_id, int(get_jwt_identity()), answered)
+    return success_response(StockCounts.row(count))
+
+
+@staff_bp.route("/stock/loads/<int:load_id>/answer", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def answer_stock_load(load_id: int):
+    """The driver's ✅ To'g'ri / ❌ Noto'g'ri to a load or return on his van (spec 2026-11-18 §6.13). Body: `{answer:
+    "correct"|"not_correct"}`.
+
+    200: `{load_id, answer, disputed_case_ids, on_board: [{product_name, quantity}]}`, for the "Qayd qilindi.
+    Mashinada: …" reply. Not correct opens a `load_disputed` case per line (Slack each), and the van's loads wait
+    until a manager decides them all.
+    404 `STOCK_LOAD_NOT_FOUND` for a load that was not sent to him; 409 `STOCK_ANSWER_STALE` for a second answer.
+    """
+    from business_app.serializers.van_stock_serializers import StockLoadAnswerBody
+    from business_app.services.van_stock.loads import StockLoads
+    from shared.enums import StockLoadAnswer
+
+    try:
+        body = StockLoadAnswerBody(**(request.get_json(silent=True) or {}))
+    except PydanticValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False)
+        raise ValidationError("Invalid answer", details={"errors": errors})
+    return success_response(StockLoads.answer(load_id, int(get_jwt_identity()), StockLoadAnswer(body.answer)))
+
+
+@staff_bp.route("/stock/cases/<int:case_id>/explanation", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def explain_stock_case(case_id: int):
+    """The driver's written explanation (✍️) of a stock case that names him (spec 2026-11-18 §6.16). Body: `{text}`.
+
+    200: `{case_id, explained_at}`. Stored with its time, once: 409 `STOCK_ANSWER_STALE` for a second explanation or a
+    case already decided; 404 `STOCK_CASE_NOT_FOUND` for a case that does not name him.
+    """
+    from business_app.serializers.van_stock_serializers import StockCaseExplanationBody
+    from business_app.services.van_stock.cases import StockCases
+
+    try:
+        body = StockCaseExplanationBody(**(request.get_json(silent=True) or {}))
+    except PydanticValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False)
+        raise ValidationError("Invalid explanation", details={"errors": errors})
+    return success_response(StockCases.explain(case_id, int(get_jwt_identity()), body.text))
+
+
+@staff_bp.route("/stock/transfers/recipients", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def list_stock_transfer_recipients():
+    """Who the 🚚 Give can send to (spec 2026-11-18 §6.17): `{recipients: [{driver_id, name, vehicle_name}], hint}`,
+    the drivers on every other active van; `hint` is `join_trip` when there is nobody (one van: the other driver joins
+    the trip on it). Read-only, no lock."""
+    from business_app.services.van_stock_service import VanStockService
+
+    return success_response(VanStockService.transfer_recipients(int(get_jwt_identity())))
+
+
+@staff_bp.route("/stock/transfers", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def send_stock_transfer():
+    """The 🚚 Give's Send (spec 2026-11-18 §6.17). Body: `{receiver_id, lines: [{product_id, quantity}]}`.
+
+    201: `{id, receiver_name, lines: [{product_id, name, quantity}], sent_at}`; the units are in transit and the
+    receiver is told (`transfer_incoming`, names only). 400 for a line that is no van-stock product; 409
+    `STOCK_TRANSFER_BLOCKED` with `details.block_code` (`not_accountable`, `receiver_no_vehicle`, `same_vehicle`,
+    `open_case`, `recount_pending`, `promised_to_stops`).
+    """
+    from business_app.serializers.van_stock_serializers import StockTransferCreate
+    from business_app.services.van_stock.transfers import StockTransfers
+
+    try:
+        body = StockTransferCreate(**(request.get_json(silent=True) or {}))
+    except PydanticValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False)
+        raise ValidationError("Invalid transfer", details={"errors": errors})
+    lines = [line.model_dump() for line in body.lines]
+    return success_response(StockTransfers.send(int(get_jwt_identity()), body.receiver_id, lines), status_code=201)
+
+
+@staff_bp.route("/stock/transfers/pending", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def list_pending_stock_transfers():
+    """The van-stock transfers waiting (spec 2026-11-18 §6.17): `{incoming: [{id, sender_name, products: [{product_id,
+    name}], sent_at}], outgoing: [{id, receiver_name, lines: [{product_id, name, quantity}], sent_at}]}`. The incoming
+    rows never carry the sent numbers: the receiver counts blind. Read-only, no lock."""
+    from business_app.services.van_stock.transfers import StockTransfers
+
+    return success_response(StockTransfers.pending(int(get_jwt_identity())))
+
+
+@staff_bp.route("/stock/transfers/<int:transfer_id>/answer", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def answer_stock_transfer(transfer_id: int):
+    """The receiver's blind count, `{lines: [{product_id, counted}]}` (one per product he was told of), or ❌ Olmadim,
+    `{reject: true}` (spec 2026-11-18 §6.17).
+
+    200: `{transfer_id, status, sender_name, receiver_name, from_vehicle_name, to_vehicle_name, lines: [{product_id,
+    name, sent, counted}]}`. The units land on the van he is on now; a difference opens a transfer case; a reject
+    returns them to the sending van and alerts Slack. 404 `STOCK_TRANSFER_NOT_FOUND` for a transfer not sent to him;
+    409 `STOCK_ANSWER_STALE` once it is answered or cancelled; 409 `STOCK_TRANSFER_BLOCKED` `receiver_no_vehicle`
+    (or `same_vehicle`) for a count from a driver on no other van (he can still reject).
+    """
+    from business_app.serializers.van_stock_serializers import StockTransferAnswerBody
+    from business_app.services.van_stock.transfers import StockTransfers
+
+    try:
+        body = StockTransferAnswerBody(**(request.get_json(silent=True) or {}))
+    except PydanticValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False)
+        raise ValidationError("Invalid answer", details={"errors": errors})
+    counted = [line.model_dump() for line in body.lines or []]
+    return success_response(
+        StockTransfers.answer(transfer_id, int(get_jwt_identity()), counted=counted, reject=body.reject)
+    )
+
+
+@staff_bp.route("/stock/transfers/<int:transfer_id>/cancel", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def cancel_stock_transfer(transfer_id: int):
+    """The sender takes back a van-stock transfer still waiting (spec 2026-11-18 §6.17): the units return to his van.
+    200: the outcome, as the answer's. 404 `STOCK_TRANSFER_NOT_FOUND` for a transfer he did not send; 409
+    `STOCK_ANSWER_STALE` once it is answered or cancelled."""
+    from business_app.services.van_stock.transfers import StockTransfers
+
+    return success_response(StockTransfers.cancel(transfer_id, int(get_jwt_identity())))
 
 
 @staff_bp.route("/expenses/options", methods=["GET"])
@@ -1225,6 +1434,8 @@ def get_client_order_estimate(user_id):
             user_id,
             data,
             payment_method=payment_method.value if payment_method is not None else None,
+            # The operator's product list: availability published per line (`phone_orderable`), never a refusal.
+            price_list=data.get("price_list") is True,
             order_source="phone",
         )
     )
@@ -1239,7 +1450,11 @@ def get_client_payment_methods(user_id):
     # Optional: when the operator has already picked the destination address,
     # the COD cap's PLACE arm is evaluated too (spec 5.5).
     delivery_address_id = request.args.get("delivery_address_id", type=int)
-    return success_response(StaffService.get_client_payment_methods(user_id, delivery_address_id=delivery_address_id))
+    # Optional: the basket being built (spec 2026-11-18 §6.4); a malformed one is a 400 BASKET_ITEMS_INVALID.
+    items = parse_basket_items_query(request.args.get("items"))
+    return success_response(
+        StaffService.get_client_payment_methods(user_id, delivery_address_id=delivery_address_id, items=items)
+    )
 
 
 @staff_bp.route("/operator/users/<int:user_id>/corporate-balance", methods=["GET"])
@@ -1463,13 +1678,16 @@ def open_bottle_session():
       service sorts the lines by today's returnability, read under the trips-table lock a returnability save waits on.
     - The old body `{bottles_loaded, units: [{product_id, quantity}], notes}`: `units` names each product the trip
       counts at most once, an omitted one is 0. `units` without `bottles_loaded` is refused.
-    Each number is 0 to MAX_BOTTLES_PER_SESSION.
-    201: the session payload, with one `units` line per counted product, and the trip's `lines` (`empties` on the
-    returnable line) beside the old keys.
-    400: BOTTLE_SESSION_EMPTY_LOAD (every number 0), TRIP_UNIT_NOT_COUNTED (`details.product_id`),
+    Each number is 0 to MAX_BOTTLES_PER_SESSION. Either shape may add `vehicle_id` (open on that van, one of the load
+    screen's `vehicles`) and `handover_lines: [{product_id, counted}]` (the van row's `handover_count_products`).
+    201: the session payload, with one `units` line per counted product, the trip's `lines` (`empties` on the
+    returnable line) beside the old keys, and `vehicle` (`{id, name, plate_number}` or null).
+    400: BOTTLE_SESSION_EMPTY_LOAD (every number 0 without a van), TRIP_UNIT_NOT_COUNTED (`details.product_id`),
     TRIP_LINE_DUPLICATE (`details.product_ids`: two returnable products in one `lines`), no load at all, or a number
     out of bounds. 409: BOTTLE_SESSION_ALREADY_OPEN or BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE, `details` =
-    `{session_id, owner_user_id, owner_name}` of the trip they are already on.
+    `{session_id, owner_user_id, owner_name}` of the trip they are already on; BOTTLE_SESSION_VEHICLE_BLOCKED,
+    `details.block_code` = vehicle_busy, vehicle_inactive, stop_under_way, transfer_pending, recount_pending or
+    handover_count_changed (`VanStockService.open_block`).
     """
     from business_app.serializers.bottle_serializers import (
         DriverBottleSessionOpenRequest,
@@ -1492,8 +1710,14 @@ def open_bottle_session():
         load = {"bottles_loaded": None, "loaded_lines": unit_counts(payload.lines)}
     else:
         load = {"bottles_loaded": payload.bottles_loaded, "units": unit_counts(payload.units)}
+    handover_lines = None if payload.handover_lines is None else [line.model_dump() for line in payload.handover_lines]
     session = BottleTrackingService().open_bottle_session(
-        current_user_id, **load, actor_user_id=current_user_id, notes=payload.notes
+        current_user_id,
+        **load,
+        actor_user_id=current_user_id,
+        notes=payload.notes,
+        vehicle_id=payload.vehicle_id,
+        handover_lines=handover_lines,
     )
     return success_response(serialize_bottle_session(session), status_code=201)
 
@@ -1523,7 +1747,12 @@ def get_bottle_load_screen():
 
     200: `{lines: [{product_id, product_name, returnable}], products: [{product_id, product_name}],
     refusal: null | {error_code, owner_name, session_id, bottles_on_board, units, lines},
-    open_session: <session payload, with its `lines`> | null}`. `lines` are the
+    open_session: <session payload, with its `lines`> | null, vehicles: [{id, name, plate_number, open_trip_id,
+    open_trip_driver_name, accountable_driver_name, handover_count_products: [{product_id, name}], block_code,
+    empty_load_ok}], preselected_vehicle_id, van_free_to_open, van_line: {kind, vehicle_id, owner_name, session_id} |
+    null}` (`VanStockService.open_preview`; no vans when refused). `accountable_driver_name` is who answers for the
+    van now (the handover count's "last accountable"), or null. `van_free_to_open` is
+    `VanStockService.van_free_to_open`, the hub's `stock.van_free_to_open` too. `lines` are the
     lines the open's `lines` answer: the returnable line
     first (left out when no product is returnable), then each product the trip counts; `products` (the counted
     products) is kept for the old bot. `refusal.error_code` is BOTTLE_SESSION_ALREADY_OPEN (their own trip, also given
@@ -1563,6 +1792,8 @@ def close_bottle_session():
     line's id first), TRIP_LINE_NOT_ASKED (`details.product_id`: a number above 0 for a line not asked),
     TRIP_UNIT_NOT_COUNTED (`details.product_id`: no line on the trip), TRIP_LINE_DUPLICATE (two lines in `lines`
     naming the trip's returnable line), or a number out of bounds. 404: BOTTLE_SESSION_NOT_FOUND.
+    409: BOTTLE_SESSION_CREW_STOCK_UNDER_WAY (`details.stops: [{order_id, driver_name}]`): a co-driver has a stop
+    holding an accessory On the way or Arrived (the hub's `trip.close_block_code`).
     """
     from business_app.serializers.bottle_serializers import (
         DriverBottleSessionCloseRequest,

@@ -477,6 +477,175 @@ describe('/checkout', () => {
     expect($1('#place-order-btn').disabled).toBe(false);
   });
 
+  // ---- the basket-aware menu (spec 2026-11-18 §6.4, §6.11): the backend decides the ways to pay for these lines ----
+
+  const METHODS_URL = 'GET /api/v1/payments/methods';
+  const PUMP_CART = [{ product_id: 5, quantity: 2 }, { product_id: 9, quantity: 1 }];
+  const query = (request) => Object.fromEntries(new URL(request.url, 'http://localhost').searchParams);
+  const cartWith = (lines) => ({ 'GET /api/v1/cart/': ok({ cart: { cart_items: lines } }) });
+  const refusedOrder = (code, message) => ({ status: 400, body: { success: false, message, data: { error_code: code } } });
+
+  it('sends the cart lines and shows one method for a pump', async () => {
+    // The quote prices a free reward line the server added (is_reward_item): it never reaches the menu's basket.
+    const rewardQuote = {
+      ...QUOTE,
+      items: [...QUOTE.items, { product_id: 11, product_name: 'Gift', quantity: 1, unit_price: 0, total_price: 0, is_reward_item: true }],
+    };
+    const { $$, sent, window } = await boot({
+      ...cartWith(PUMP_CART),
+      [METHODS_URL]: ok({ available_methods: [{ method: 'cash', display_name: 'Cash on Delivery' }] }),
+      [ESTIMATE]: ok(rewardQuote),
+    });
+
+    expect(sent(METHODS_URL)).toHaveLength(1);
+    expect(query(sent(METHODS_URL)[0])).toEqual({ context: 'order', items: '5:2,9:1', delivery_address_id: '101' });
+    expect($$('.payment-method').map((card) => card.dataset.method)).toEqual(['cash']);
+    expect(sent(ESTIMATE)[0].body).toMatchObject({ items: PUMP_CART, payment_method: 'cash' });
+
+    // Another address: the menu is asked again for it, then the quote.
+    const other = window.document.querySelector('.address-card[data-address-id="102"] input[type=radio]');
+    other.checked = true;
+    other.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await settle(window);
+
+    expect(sent(METHODS_URL).map((request) => query(request))).toEqual([
+      { context: 'order', items: '5:2,9:1', delivery_address_id: '101' },
+      { context: 'order', items: '5:2,9:1', delivery_address_id: '102' },
+    ]);
+    expect(sent(ESTIMATE).at(-1).body).toMatchObject({ delivery_address_id: 102, payment_method: 'cash' });
+  });
+
+  it('keeps the customer’s choice when the menu is asked again and still offers it', async () => {
+    const { $1, sent, window } = await boot();
+    const click = $1('.payment-method[data-method="click"] input[type=radio]');
+    click.checked = true;
+    click.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await settle(window);
+
+    const other = $1('.address-card[data-address-id="102"] input[type=radio]');
+    other.checked = true;
+    other.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await settle(window);
+
+    expect(sent(METHODS_URL)).toHaveLength(2);
+    expect($1('.payment-method[data-method="click"] input[type=radio]').checked).toBe(true);
+    expect(sent(ESTIMATE).at(-1).body).toMatchObject({ delivery_address_id: 102, payment_method: 'click' });
+  });
+
+  it('reloads methods on PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS and links the cart on ORDER_STOCK_UNAVAILABLE', async () => {
+    const notOffered = 'Please choose another payment method for this order.';
+    const { $1, $$, sent, island, window } = await boot({
+      ...cartWith(PUMP_CART),
+      [METHODS_URL]: [ok(METHODS), ok({ available_methods: [{ method: 'cash', display_name: 'Cash on Delivery' }] })],
+      [ORDERS]: [
+        refusedOrder('PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS', notOffered),
+        refusedOrder('ORDER_STOCK_UNAVAILABLE', 'Inventory check failed: Pump: Insufficient stock'),
+      ],
+    });
+    $1('.payment-method[data-method="click"] input[type=radio]').click();
+    await settle(window);
+    $1('#agree-terms').click();
+
+    // The basket changed since the menu was drawn: the menu is asked again and the customer picks from it.
+    await click_(window, $1('#place-order-btn'));
+
+    expect(sent(ORDERS).map((r) => r.body.payment_method)).toEqual(['click']);
+    expect(sent(METHODS_URL)).toHaveLength(2);
+    expect(query(sent(METHODS_URL)[1]).items).toBe('5:2,9:1');
+    expect($$('.payment-method').map((card) => card.dataset.method)).toEqual(['cash']);
+    expect($1('.payment-method[data-method="cash"] input[type=radio]').checked).toBe(true);
+    expect(sent(ESTIMATE).at(-1).body.payment_method).toBe('cash');
+    expect($1('#toast-container').textContent).toContain(notOffered);
+    expect($1('#place-order-btn').disabled).toBe(false);
+    expect($1('#loading-overlay').style.display).toBe('none');
+    expect(window.location.href).toBe('http://localhost/checkout');
+
+    // Sold out since the quote: the sold-out line with the way back to the cart; the order is held back.
+    await click_(window, $1('#place-order-btn'));
+
+    expect(sent(ORDERS)).toHaveLength(2);
+    expect($1('#min-order-warning').style.display).toBe('flex');
+    expect($1('#min-order-title').textContent).toBe(island.i18n.stock_out);
+    const cartLink = $1('#min-order-cart-link');
+    expect(cartLink.hidden).toBe(false);
+    expect(cartLink.getAttribute('href')).toBe(island.cart_url);
+    expect(cartLink.textContent).toBe(island.i18n.back_to_cart);
+    expect($$('[data-action="place-order"]').map((b) => b.disabled)).toEqual([true, true]);
+    expect($1('#toast-container').textContent).not.toContain('Inventory check failed');
+    expect($1('#loading-overlay').style.display).toBe('none');
+  });
+
+  it('a quote refused for stock shows the same sold-out line and cart link', async () => {
+    const { $1, island } = await boot({
+      [ESTIMATE]: { status: 400, body: { success: false, message: 'Cart validation failed: x', error_code: 'ORDER_STOCK_UNAVAILABLE' } },
+    });
+
+    expect($1('#min-order-title').textContent).toBe(island.i18n.stock_out);
+    expect($1('#min-order-cart-link').hidden).toBe(false);
+    expect($1('#place-order-btn').disabled).toBe(true);
+  });
+
+  it('a quote refused because the menu moved asks the menu again once and re-quotes on its answer', async () => {
+    const { $$, sent } = await boot({
+      [METHODS_URL]: [ok(METHODS), ok({ available_methods: [{ method: 'click', display_name: 'Click' }] })],
+      [ESTIMATE]: [
+        { status: 400, body: { success: false, message: 'x', error_code: 'PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS' } },
+        ok(QUOTE),
+      ],
+    });
+
+    expect(sent(METHODS_URL)).toHaveLength(2);
+    expect($$('.payment-method').map((card) => card.dataset.method)).toEqual(['click']);
+    expect(sent(ESTIMATE).map((r) => r.body.payment_method)).toEqual(['cash', 'click']);
+  });
+
+  it('only the newest menu is drawn: an older answer that lands last is dropped', async () => {
+    const { $1, $$, sent, window } = await boot();
+    // From here the menu's answers wait until the test releases them; every other request is answered as before.
+    const answered = window.fetch;
+    const pending = [];
+    window.fetch = (url, options = {}) => {
+      if (!url.startsWith('/api/v1/payments/methods')) return answered(url, options);
+      answered(url, options); // recorded like any other request
+      return new Promise((resolve) => pending.push(resolve));
+    };
+    const release = (index, methods) => pending[index]({
+      ok: true, status: 200, json: async () => ({ success: true, data: { available_methods: methods } }),
+    });
+    const pick = async (id) => {
+      const radio = $1(`.address-card[data-address-id="${id}"] input[type=radio]`);
+      radio.checked = true;
+      radio.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await settle(window);
+    };
+
+    await pick(102); // the older menu request
+    await pick(101); // the newer one
+    expect(sent(METHODS_URL).map((request) => query(request).delivery_address_id)).toEqual(['101', '102', '101']);
+
+    release(1, [{ method: 'cash', display_name: 'Cash on Delivery' }]); // the newer answer first
+    await settle(window);
+    release(0, [{ method: 'click', display_name: 'Click' }]); // then the older one
+    await settle(window);
+
+    expect($$('.payment-method').map((card) => card.dataset.method)).toEqual(['cash']);
+    expect($1('#selected-payment-method').value).toBe('cash');
+  });
+
+  it('shows the perk-toned empty-menu line', async () => {
+    const { $1, $$, sent, island } = await boot({ [METHODS_URL]: ok({ available_methods: [] }) });
+
+    expect(island.i18n.no_payment_method).toBe('Change your cart to carry on with this order.');
+    expect($$('.payment-method')).toHaveLength(0);
+    const container = $1('#payment-methods-container');
+    expect(container.textContent).toContain(island.i18n.no_payment_method);
+    expect(container.querySelector('a').getAttribute('href')).toBe(island.cart_url);
+    expect(container.getAttribute('aria-busy')).toBeNull();
+    // No method is assumed: the quote is asked without one, and the order is held back.
+    expect(sent(ESTIMATE)[0].body.payment_method).toBeNull();
+    expect($$('[data-action="place-order"]').map((b) => b.disabled)).toEqual([true, true]);
+  });
+
   it('a cleared day is said at the date field and asks no quote; the cart is not blamed', async () => {
     const { $1, sent, island, window } = await boot();
     expect(sent(ESTIMATE)).toHaveLength(1);

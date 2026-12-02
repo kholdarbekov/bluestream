@@ -31,6 +31,7 @@ from business_app.models.order import Order, OrderItem
 from business_app.models.product import Product
 from business_app.models.user import User, UserAddress
 from business_app.services.bottle_scope import BottleScope  # noqa: F401 — re-exported for callers
+from business_app.services.stock_ownership import holds_accessory
 from shared.enums import (
     BottleFineStatus,
     BottleLedgerEventType,
@@ -163,7 +164,9 @@ class LoadScreen(NamedTuple):
     `products` are the products the trip counts, by id. When they may not open a trip, `refusal_code` is the open's
     refusal, `refusal_details` its details and `refusal_session` the trip it names (its unit lines loaded);
     `open_session` is that trip only when it is their own. `returnable_line` names the returnable line
-    (`returnable_line_head`). A later build adds its fields after these, with defaults.
+    (`returnable_line_head`). The van fields (spec 2026-11-18 §6.18) are `VanStockService.open_preview`'s, filled
+    only when they may open a trip: `vehicles` (one row per active van), `preselected_vehicle_id`, `van_free_to_open`
+    and `van_line` (None when refused: no van is offered).
     """
 
     products: List[Product]
@@ -172,6 +175,10 @@ class LoadScreen(NamedTuple):
     refusal_session: Optional[DriverBottleSession]
     open_session: Optional[DriverBottleSession]
     returnable_line: Optional[ReturnableLineHead] = None
+    vehicles: Tuple[Dict, ...] = ()
+    preselected_vehicle_id: Optional[int] = None
+    van_free_to_open: bool = False
+    van_line: Optional[Dict] = None
 
 
 class TripActions(NamedTuple):
@@ -192,7 +199,9 @@ class TripMenu(NamedTuple):
 
     `role` is "owner" (his own open trip), "co_driver" (the trip of his active membership) or "none"; `session` is
     that trip (None for "none"); `owner_name` names the trip's owner for a co-driver only; `incoming_pending` counts
-    the transfers waiting for his count.
+    the transfers waiting for his count. `close_block` is the refusal his own close would raise now
+    (`BottleTrackingService.crew_stock_block`, `{code, details}`), for the owner only, else None: the bot shows it on
+    🏢 Return before the close picker opens.
     """
 
     role: str
@@ -200,6 +209,7 @@ class TripMenu(NamedTuple):
     owner_name: Optional[str]
     actions: TripActions
     incoming_pending: int
+    close_block: Optional[Dict[str, Any]] = None
 
 
 # The driver's trip role, by the `_open_trip_conflict` code that names it (no conflict: "none").
@@ -3480,10 +3490,13 @@ class BottleTrackingService:
         loaded_lines: Optional[Dict[int, int]] = None,
         actor_user_id: int = None,
         notes: str = None,
+        vehicle_id: Optional[int] = None,
+        handover_lines: Optional[List[Dict[str, int]]] = None,
     ) -> DriverBottleSession:
         """Open a trip session for the driver, then offer the pool to the new capacity (see `_open_bottle_session`).
 
-        The re-offer is queued only after the open has committed, so a refused open offers nothing.
+        After the open has committed, and only then: the pool re-offer is queued, then a handover count it took is
+        told to both drivers (`_announce_handover`). A refused open tells and offers nothing.
         """
         session = self._open_bottle_session(
             driver_user_id,
@@ -3492,9 +3505,29 @@ class BottleTrackingService:
             loaded_lines=loaded_lines,
             actor_user_id=actor_user_id,
             notes=notes,
+            vehicle_id=vehicle_id,
+            handover_lines=handover_lines,
         )
         self._reoffer_pool_after_capacity_gain()
+        self._announce_handover(session)
         return session
+
+    @staticmethod
+    def _announce_handover(session: DriverBottleSession) -> None:
+        """Tell both drivers the handover count the open took (`VanStockTripOpen.announce`). Call it only after the
+        open has committed. The open is already done, so a failure (a DB read, a broker) is logged, never raised: the
+        count is on both drivers' 🚚 screens and on the Handovers tab. The rollback clears a session the failed read
+        may have left unusable, so the reply's own reads start clean. The log names the trip by the id read before the
+        call: after the rollback `session.id` is a lazy refresh, which fails too when the DB is down."""
+        # Imported here: the van-stock service imports this module.
+        from business_app.services.van_stock.trip_open import VanStockTripOpen
+
+        trip_id = session.id
+        try:
+            VanStockTripOpen.announce(session)
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+            logger.exception("[BOTTLE] could not announce the handover count of trip %s", trip_id)
 
     @staticmethod
     def _reoffer_pool_after_capacity_gain() -> None:
@@ -3518,33 +3551,48 @@ class BottleTrackingService:
         loaded_lines: Optional[Dict[int, int]] = None,
         actor_user_id: int = None,
         notes: str = None,
+        vehicle_id: Optional[int] = None,
+        handover_lines: Optional[List[Dict[str, int]]] = None,
     ) -> DriverBottleSession:
         """Open a new trip for the driver (load from warehouse): `bottles_loaded` 18.9 L and `units`
         ({product_id: count}) of the one-way products the trip counts. Or `loaded_lines` instead of both (the new
         body's `lines` as {product_id: count}, `bottles_loaded` None): sorted by `_split_lines` after the trips-table
-        lock of step 2, so today's returnability, which a returnability save changes only under the conflicting
+        lock of step 3, so today's returnability, which a returnability save changes only under the conflicting
         SHARE lock, decides which line is the 18.9 L one (a trip being opened has no rows of its own yet).
+        `vehicle_id` opens it on that van (spec 2026-11-18 §6.18), with `handover_lines` (`[{product_id, counted}]`)
+        when the van's preview asked a handover count (`VanStockService.handover_count_products`).
 
-        In this order:
-          1. The driver's row in the first rung (`_lock_delivery_persons`: his DeliveryPerson row, or his users row when
-             he has no delivery profile), so his join, a reopening edit of his closed trip and this open queue on one
-             row. Loading happens AT the depot, so his stored position is then anchored there (his DeliveryPerson row;
-             see `_anchor_actor_at_warehouse`), and flushed.
-          2. `LOCK TABLE driver_bottle_sessions IN ROW EXCLUSIVE MODE`, then the products the setting counts: a save of
-             the setting (SHARE) waits for this open, or this open reads what it committed. Lock order: DeliveryPerson
-             row, then the trips table.
-          3. The refusals: the driver's own open trip, or a trip he co-drives (`_assert_free_to_open`); a product the
-             trip does not count (TRIP_UNIT_NOT_COUNTED); a negative number or one above `MAX_BOTTLES_PER_SESSION`;
-             nothing loaded at all (`_assert_load_not_empty`). A refusal rolls the anchor back with everything else.
-          4. The trip, then one line per counted product, an omitted one at 0.
+        In this order, the one lock order of every open, with or without a van (spec 2026-11-18 §6.20; the van steps
+        are `VanStockTripOpen`'s):
+          1. Every accessory row a count has a box for (`VanStockTripOpen.lock_accessories`: `count_products()`), never
+             the counted water.
+          2. The DeliveryPerson rows (`_lock_delivery_persons`: a driver with no delivery profile has his users row) of
+             the opener and, on a van, its accountable driver and its drivers (`VanStockTripOpen.drivers_to_lock`), in
+             one user-id-ordered statement, so his join, a reopening edit of his closed trip and this open queue on
+             one row and no stop of theirs moves into On the way during the check. Loading happens AT the depot, so
+             his stored position is then anchored there (his DeliveryPerson row; see `_anchor_actor_at_warehouse`),
+             and flushed.
+          3. `LOCK TABLE driver_bottle_sessions IN ROW EXCLUSIVE MODE`, then the products the setting counts: a save of
+             the setting (SHARE) waits for this open, or this open reads what it committed. Then the refusals: the
+             driver's own open trip, or a trip he co-drives (`_assert_free_to_open`, before any van step); on a van,
+             the van's row and `VanStockService.open_block` (BOTTLE_SESSION_VEHICLE_BLOCKED,
+             `VanStockTripOpen.refuse_blocked`); a product the trip does not count (TRIP_UNIT_NOT_COUNTED); a negative
+             number or one above `MAX_BOTTLES_PER_SESSION`; nothing loaded at all without a van
+             (`_assert_load_not_empty`). A refusal rolls the anchor back with everything else.
+          4. The trip, then one line per counted product, an omitted one at 0; on a van, the trip takes it, and a
+             handover count is written when one was asked (`VanStockTripOpen.open_on_vehicle`).
 
-        The DB partial unique index on (driver_user_id) WHERE status='open' is a second safety net against concurrent
-        opens.
+        The DB partial unique indexes on (driver_user_id) and on (vehicle_id) WHERE the trip is open are a second
+        safety net against concurrent opens.
         """
+        # Imported here: the van-stock service imports this module.
+        from business_app.services.van_stock.trip_open import VanStockTripOpen
+
         if loaded_lines is not None and (bottles_loaded is not None or units):
             raise ValueError("An open takes loaded_lines, or bottles_loaded and units, never both")
         units = dict(units or {})
-        self._lock_delivery_persons([driver_user_id])
+        locked_accessories = VanStockTripOpen.lock_accessories()
+        self._lock_delivery_persons(VanStockTripOpen.drivers_to_lock(driver_user_id, vehicle_id))
         self._anchor_actor_at_warehouse(driver_user_id, actor_user_id)
         db.session.flush()
         self.lock_trip_table("ROW EXCLUSIVE")
@@ -3553,6 +3601,8 @@ class BottleTrackingService:
             bottles_loaded, units = split.returnable or 0, split.units
         counted = self.counted_trip_products()
         self._assert_free_to_open(driver_user_id)
+        if vehicle_id is not None:
+            VanStockTripOpen.refuse_blocked(vehicle_id, driver_user_id, handover_lines, locked_accessories)
 
         if bottles_loaded < 0:
             raise ValidationError("bottles_loaded cannot be negative")
@@ -3568,7 +3618,7 @@ class BottleTrackingService:
             if quantity < 0:
                 raise ValidationError(f"units[{product_id}] cannot be negative")
             self._assert_bottle_count_within(f"units[{product_id}]", quantity, MAX_BOTTLES_PER_SESSION)
-        self._assert_load_not_empty(bottles_loaded, units)
+        self._assert_load_not_empty(bottles_loaded, units, vehicle_id)
 
         session = DriverBottleSession(
             driver_user_id=driver_user_id,
@@ -3583,6 +3633,8 @@ class BottleTrackingService:
         for product in counted:
             self._unit_line(session, product.id, create=True).loaded = units.get(product.id, 0)
         db.session.flush()
+        if vehicle_id is not None:
+            VanStockTripOpen.open_on_vehicle(session, vehicle_id, handover_lines)
         return session
 
     def _assert_free_to_open(self, driver_user_id: int) -> None:
@@ -3609,13 +3661,21 @@ class BottleTrackingService:
         )
 
     @staticmethod
-    def _assert_load_not_empty(bottles_loaded: int, units: Dict[int, int]) -> None:
-        """THE empty-load rule: a trip opens with at least one number above 0, 18.9 L or a unit.
+    def empty_load_ok(vehicle_id: Optional[int]) -> bool:
+        """THE empty-load rule's exception (spec 2026-11-18 §6.18): a trip opened on a van may load no water (a
+        pumps-only shift, or water that reaches the driver by transfer). The Load screen publishes it per van
+        (`empty_load_ok`, `VanStockService.open_preview`) and `_assert_load_not_empty` refuses from it."""
+        return vehicle_id is not None
+
+    @staticmethod
+    def _assert_load_not_empty(bottles_loaded: int, units: Dict[int, int], vehicle_id: Optional[int] = None) -> None:
+        """THE empty-load rule: a trip opens with at least one number above 0, 18.9 L or a unit, unless it opens on a
+        van (`empty_load_ok`).
 
         The request model and the bot's keypad only bound each number (0 to `MAX_BOTTLES_PER_SESSION`); this is the
         one place that refuses a load of nothing.
         """
-        if bottles_loaded == 0 and not any(units.values()):
+        if bottles_loaded == 0 and not any(units.values()) and not BottleTrackingService.empty_load_ok(vehicle_id):
             raise ValidationError(
                 "Load at least one bottle or unit to open a trip",
                 error_code="BOTTLE_SESSION_EMPTY_LOAD",
@@ -3624,12 +3684,28 @@ class BottleTrackingService:
     def load_screen(self, driver_user_id: int) -> LoadScreen:
         """What the Load screen shows, in one read: the products the trip counts, the returnable line's name
         (`returnable_line_head`), and the open's refusal if they may not open one (the same reader
-        `_assert_free_to_open` refuses from, so the screen and the open agree)."""
+        `_assert_free_to_open` refuses from, so the screen and the open agree); else the vans
+        (`VanStockService.open_preview`), so the bot makes one call at Load."""
+        # Imported here: the van-stock service imports this module.
+        from business_app.services.van_stock_service import VanStockService
+
         products = self.counted_trip_products()
         head = self.returnable_line_head()
         conflict = self._open_trip_conflict(driver_user_id)
         if conflict is None:
-            return LoadScreen(products, None, {}, None, None, head)
+            vans = VanStockService.open_preview(driver_user_id)
+            return LoadScreen(
+                products,
+                None,
+                {},
+                None,
+                None,
+                head,
+                vehicles=tuple(vans["vehicles"]),
+                preselected_vehicle_id=vans["preselected_vehicle_id"],
+                van_free_to_open=vans["van_free_to_open"],
+                van_line=vans["van_line"],
+            )
         code, trip = conflict
         refusal_session = db.session.get(
             DriverBottleSession,
@@ -3679,16 +3755,41 @@ class BottleTrackingService:
         `anchor_at_warehouse=False` is the same reasoning for a trip that closes
         mid-route (`_auto_close_sender_if_emptied`), which locks no DeliveryPerson row.
 
-        Lock order: the anchor writes the driver's DeliveryPerson row BEFORE the
-        session row is locked, the order every other path keeps (DeliveryPerson rows,
-        then the trip: assignment and the progress guard bind an order after their
-        DeliveryPerson lock, and Delivered adds to the trip's tallies after writing the
-        deliverer's row). Anchoring after the session lock deadlocked with them. A
-        refused close rolls the anchor back with everything else.
+        The driver's own close (`anchor_at_warehouse`), in this order (spec 2026-11-18 §6.18 "Close guard and its
+        lock"), every DeliveryPerson row before the trip's, the order every other path keeps (assignment and the
+        progress guard bind an order after their DeliveryPerson lock, and Delivered adds to the trip's tallies after
+        writing the deliverer's row):
+          1. The crew's DeliveryPerson rows, owner included (`crew_driver_ids` of his open trip, read unlocked first
+             to know the crew), in one user-id-ordered statement. A co-driver's tap moving a stop holding an
+             accessory into On the way or Arrived takes the same rows (`assert_driver_can_progress_delivery`), so
+             it lands before the check or waits for the close. Locking only the owner's row by the anchor, then the
+             co-drivers', would deadlock with that tap whenever the owner's user id is the higher.
+          2. The anchor, written to the owner's row.
+          3. The refusal BOTTLE_SESSION_CREW_STOCK_UNDER_WAY (`crew_stock_block`, published on the hub): a co-driver
+             has a stop holding an accessory On the way or Arrived, and would stand at a door on no van.
+          4. The trip's row (`_get_open_session_or_raise(lock=True)`), then the returns.
+        A refused close rolls the anchor back with everything else.
+
+        `anchor_at_warehouse=False` (`_auto_close_sender_if_emptied`) runs none of 1-3: it already holds the trip's
+        row, and a DeliveryPerson lock after it would break DeliveryPerson -> trip. That trip has no co-driver, and
+        only `StaffService.IN_PROGRESS_DELIVERY_STATUSES` keep it open (owner ruling).
         """
         if anchor_at_warehouse:
+            crew_trip = self.get_open_session(driver_user_id)
+            self._lock_delivery_persons(
+                self.crew_driver_ids(crew_trip) if crew_trip is not None else [int(driver_user_id)]
+            )
             self._anchor_actor_at_warehouse(driver_user_id, actor_user_id)
             db.session.flush()
+            if crew_trip is not None:
+                block = self.crew_stock_block(crew_trip)
+                if block is not None:
+                    raise ConflictError(
+                        "A co-driver has an order with an accessory on the way. Close the trip after it is "
+                        "delivered.",
+                        details=block["details"],
+                        error_code="BOTTLE_SESSION_CREW_STOCK_UNDER_WAY",
+                    )
         session = self._get_open_session_or_raise(driver_user_id, lock=True)
 
         self._close_returns(
@@ -3727,7 +3828,6 @@ class BottleTrackingService:
         db.session.flush()
         return session
 
-    @transactional
     def admin_force_close_session(
         self,
         session_id: int,
@@ -3738,7 +3838,39 @@ class BottleTrackingService:
         returned_lines: Optional[Dict[int, int]] = None,
         reason: str,
     ) -> DriverBottleSession:
-        """Admin force-closes an abandoned open session.
+        """Force-close the session (`_admin_force_close_session`), then, after the commit and only when its co-drivers
+        had stops holding an accessory On the way or Arrived, publish the one Slack alert listing them
+        (`VanStockAlerts.force_close_crew_stops`, spec 2026-11-18 §6.18). Never refused for them: the office closes
+        what the driver cannot, and those co-drivers' Delivered is refused until they are on a van again (or the
+        office marks it delivered anyway)."""
+        # Imported here: the van-stock modules import this module.
+        from business_app.services.van_stock.alerts import VanStockAlerts
+
+        session, crew_stops = self._admin_force_close_session(
+            session_id,
+            actor_user_id,
+            bottles_returned_to_warehouse=bottles_returned_to_warehouse,
+            units_returned=units_returned,
+            returned_lines=returned_lines,
+            reason=reason,
+        )
+        if crew_stops:
+            VanStockAlerts.force_close_crew_stops(session_id, crew_stops)
+        return session
+
+    @transactional
+    def _admin_force_close_session(
+        self,
+        session_id: int,
+        actor_user_id: int,
+        *,
+        bottles_returned_to_warehouse: Optional[int] = None,
+        units_returned: Optional[Dict[int, int]] = None,
+        returned_lines: Optional[Dict[int, int]] = None,
+        reason: str,
+    ) -> Tuple[DriverBottleSession, List[Dict[str, Any]]]:
+        """Admin force-closes an abandoned open session. Returns it with the co-drivers' accessory stops under way
+        (`crew_stock_block`'s `details.stops`, [] for none), read before the memberships are revoked.
 
         The discrepancy will reflect the full unaccounted load. The returns are read like the driver's close
         (`_close_returns`, `returned_lines` sorted by the trip's own lines there), except that a line left out is 0
@@ -3747,7 +3879,8 @@ class BottleTrackingService:
 
         The session is read under its row lock (and re-read) before its OPEN check, as `close_bottle_session` reads
         it: a force-close behind a transfer send seals the counters the send left, and a send behind it finds no open
-        session. Locks: the one session row, never a DeliveryPerson row.
+        session. Locks: the one session row, never a DeliveryPerson row (one after the trip's would break
+        DeliveryPerson -> trip), so the crew's stops are read unlocked: the alert lists what was under way then.
         """
         session = self._lock_session(session_id)
         if not session:
@@ -3782,6 +3915,7 @@ class BottleTrackingService:
                 released,
             )
 
+        block = self.crew_stock_block(session)
         session.status = DriverBottleSessionStatus.FORCE_CLOSED
         session.force_closed = True
         session.force_close_reason = reason.strip()
@@ -3796,7 +3930,7 @@ class BottleTrackingService:
                 session.id,
             )
         db.session.flush()
-        return session
+        return session, (block["details"]["stops"] if block is not None else [])
 
     def reopen_session(
         self,
@@ -3825,8 +3959,9 @@ class BottleTrackingService:
             raise ValidationError("A reason is required to reopen a bottle session")
 
         # The trip row's lock: its lines are reset below. On the order-edit path it comes after the driver's
-        # DeliveryPerson row and the Order, product and balance rows (DeliveryPerson -> Order -> product -> balance ->
-        # trip), so the conflict below is read while his open and his join wait.
+        # DeliveryPerson row (FOR KEY SHARE) and the Order, product and balance rows (Order -> product -> balance ->
+        # trip; the global order is stated at `CashCollectionService.lock_order_rows`), so the conflict below is read
+        # while his open and his join wait.
         session = self._lock_session(session_id)
         if not session:
             raise NotFoundError("Bottle session not found")
@@ -3958,6 +4093,32 @@ class BottleTrackingService:
             )
         ]
         return sorted({int(session.driver_user_id), *(int(m) for m in member_ids)})
+
+    @staticmethod
+    def crew_stock_block(session: DriverBottleSession) -> Optional[Dict[str, Any]]:
+        """THE close guard (spec 2026-11-18 §6.18), without raising: `{code: "BOTTLE_SESSION_CREW_STOCK_UNDER_WAY",
+        details: {stops: [{order_id, driver_name}]}}`, the one shape the close raises and the hub publishes as-is,
+        while a co-driver of the trip (the crew less its owner, `crew_driver_ids`) has a stop holding an accessory On
+        the way or Arrived (`VanStockService.stops_under_way_list`), else None.
+
+        No van, no block (controller ruling): on a trip with no van the co-driver delivers from no van and his
+        Delivered is refused anyway (`trip_no_vehicle`), so refusing the close would only strand the owner.
+
+        The owner's own close refuses from it under the crew's locks; the hub publishes it unlocked
+        (`trip.close_block_code`, `trip.close_block_details`), so the bot shows the refusal before the close picker;
+        the force-close is never refused and lists its stops on Slack. The owner's own stops never block: he is in
+        the van, and his late Delivered still draws from it."""
+        if session.vehicle_id is None:
+            return None
+        # Imported here: the van-stock service imports this module.
+        from business_app.services.van_stock_service import VanStockService
+
+        owner = int(session.driver_user_id)
+        co_drivers = [driver_id for driver_id in BottleTrackingService.crew_driver_ids(session) if driver_id != owner]
+        stops = VanStockService.stops_under_way_list(co_drivers)
+        if not stops:
+            return None
+        return {"code": "BOTTLE_SESSION_CREW_STOCK_UNDER_WAY", "details": {"stops": stops}}
 
     @staticmethod
     def promised_stops_query(driver_ids: Iterable[int]):
@@ -4196,6 +4357,11 @@ class BottleTrackingService:
             return "BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE", membership.session
         return None
 
+    def may_open_trip(self, driver_id: int) -> bool:
+        """Whether the open would not refuse this driver for being on a trip already (`_open_trip_conflict`): the
+        water-receive line's half of `VanStockService.van_free_to_open`."""
+        return self._open_trip_conflict(driver_id) is None
+
     def reopen_conflict(self, session: DriverBottleSession) -> Optional[str]:
         """Why `session` cannot be reopened, or None: BOTTLE_SESSION_ACTIVE_CONFLICT while its driver is on another
         trip, his own or one he co-drives (`_open_trip_conflict`). Read-only, no lock: the order-edit preview shows it,
@@ -4225,11 +4391,16 @@ class BottleTrackingService:
 
     @staticmethod
     def joinable_sessions_query(excluding_driver_id: int) -> Query:
-        """THE query of the trips a driver may ask to join: the OPEN trips of other drivers, newest first."""
-        return DriverBottleSession.query.filter(
-            DriverBottleSession.status == DriverBottleSessionStatus.OPEN,
-            DriverBottleSession.driver_user_id != excluding_driver_id,
-        ).order_by(DriverBottleSession.started_at.desc())
+        """THE query of the trips a driver may ask to join: the OPEN trips of other drivers, newest first, each with
+        its van loaded in the same statement (the join list names it)."""
+        return (
+            DriverBottleSession.query.options(joinedload(DriverBottleSession.vehicle))
+            .filter(
+                DriverBottleSession.status == DriverBottleSessionStatus.OPEN,
+                DriverBottleSession.driver_user_id != excluding_driver_id,
+            )
+            .order_by(DriverBottleSession.started_at.desc())
+        )
 
     def any_joinable_for(self, driver_id: int) -> bool:
         """Whether any trip is open for this driver to join (`joinable_sessions_query`). Read-only, no lock."""
@@ -4245,7 +4416,8 @@ class BottleTrackingService:
         """THE decider of the driver's trip buttons (`TripMenu`), for `GET /staff/driver/hub`.
 
         `role` comes from `_open_trip_conflict`, the reader the open, the Load screen and the join refuse from, so
-        `actions.load` is exactly "the Load screen has no refusal". Read-only, no lock.
+        `actions.load` is exactly "the Load screen has no refusal". `close_block` is the owner's close refusal
+        (`crew_stock_block`, the reader his close refuses from). Read-only, no lock.
         """
         driver_id = int(driver_id)
         conflict = self._open_trip_conflict(driver_id)
@@ -4265,6 +4437,7 @@ class BottleTrackingService:
             owner_name=session.driver.full_name if role == "co_driver" else None,
             actions=actions,
             incoming_pending=len(self.get_pending_transfers_for_driver(driver_id)),
+            close_block=self.crew_stock_block(session) if is_owner else None,
         )
 
     def _assert_free_to_join(self, driver_id: int) -> None:
@@ -4506,7 +4679,7 @@ class BottleTrackingService:
     def _requester_for_answer(self, requester_id: int) -> User:
         """The requester, provided they are still an active driver (accounts can
         be merged away or deactivated between the request and the answer)."""
-        requester = self._active_drivers_query().filter(User.id == requester_id).first()
+        requester = self.active_drivers_query().filter(User.id == requester_id).first()
         if requester is None:
             raise ConflictError(
                 "This join request is no longer valid",
@@ -4562,8 +4735,9 @@ class BottleTrackingService:
         return len(memberships)
 
     @staticmethod
-    def _active_drivers_query():
-        """Users who may work as a driver right now.
+    def active_drivers_query():
+        """Users who may work as a driver right now: THE active-driver definition (join answers, transfer
+        recipients, co-driver lists, and who answers for a van, `VanStockService.accountable_driver`).
 
         Holds the `delivery_driver` role through users.role OR staff_roles
         (`StaffService.staff_role_member_filter`, the one spelling), has an
@@ -4586,7 +4760,7 @@ class BottleTrackingService:
         with it, so the picker never offers a driver the send refuses. A
         co-driver on the sender's own session is left out: same truck.
         """
-        query = self._active_drivers_query().filter(User.id != sender_driver_id)
+        query = self.active_drivers_query().filter(User.id != sender_driver_id)
         sender_session = self.get_open_session(sender_driver_id)
         if sender_session is not None:
             truck_mates = select(DriverSessionMembership.member_driver_id).where(
@@ -4648,7 +4822,7 @@ class BottleTrackingService:
                 error_code="BOTTLE_SESSION_REQUIRED_TO_INVITE",
             )
 
-        drivers = self._active_drivers_query().filter(User.id != owner_driver_id).all()
+        drivers = self.active_drivers_query().filter(User.id != owner_driver_id).all()
 
         eligible: List[Dict[str, Any]] = []
         for driver in drivers:
@@ -4846,10 +5020,12 @@ class BottleTrackingService:
         the count that follows reload the trip's full-bottle tallies and its unit lines.
 
         Two taps that would promise the same full bottles (two co-drivers, or one driver twice) queue here, so
-        the later one counts the earlier one's stop. This is the first rung of the spec's lock order (2026-11-18
-        §6.2): DeliveryPerson rows → Order row → product rows → trip rows (a transfer: DeliveryPerson rows → transfer
-        row → trip rows). A trip row lock may follow it in the same transaction (a Delivered tallies the trip later);
-        no path locks a DeliveryPerson row after a trip row. The lock is a no-op on SQLite.
+        the later one counts the earlier one's stop. DeliveryPerson rows come before the trip rows (a transfer:
+        DeliveryPerson rows → transfer row → trip rows); a trip row lock may follow it in the same transaction (a
+        Delivered tallies the trip later), and no path locks a DeliveryPerson row after a trip row. Accessory product
+        rows come before any DeliveryPerson row FOR UPDATE, and a DeliveryPerson row comes before Order rows only FOR
+        KEY SHARE (the global order is stated at `CashCollectionService.lock_order_rows`). The lock is a no-op on
+        SQLite.
 
         The session was read before this lock, and the lock may have waited on a crew member's delivery. A
         delivery commits two things at once: its stop leaves the stops on their way, and its bottles leave the
@@ -4864,10 +5040,21 @@ class BottleTrackingService:
         self._lock_delivery_persons(self.crew_driver_ids(session))
         db.session.expire(session, [*DriverBottleSession.FULL_ON_BOARD_TALLIES, "unit_lines"])
 
+    def _lock_crew_of(self, driver_user_id: int) -> None:
+        """Lock the crew of the driver's effective trip (`_lock_crew_delivery_persons`), or, with no trip, his own
+        DeliveryPerson row: the lock a stop holding an accessory takes on its way into On the way or Arrived. The
+        trip is read unlocked to know the crew; a caller that needs it reads it again after this lock."""
+        effective = self.get_effective_session(driver_user_id)
+        if effective is None:
+            self._lock_delivery_persons([driver_user_id])
+        else:
+            self._lock_crew_delivery_persons(effective)
+
     @staticmethod
     def _lock_delivery_persons(user_ids: Iterable[int], *, key_share: bool = False) -> None:
-        """Lock one row per driver until this transaction ends, in user-id order: the first rung of the spec's lock
-        order (DeliveryPerson rows, then the trip). It is his DeliveryPerson row, FOR UPDATE. A driver with none (a
+        """Lock one row per driver until this transaction ends, in user-id order: DeliveryPerson rows before the trip
+        (after any accessory product row; before Order rows only with `key_share`; the global order is stated at
+        `CashCollectionService.lock_order_rows`). It is his DeliveryPerson row, FOR UPDATE. A driver with none (a
         staff account given the driver role without a delivery profile, whom the staff bot still lets in) has his users
         row locked instead, FOR NO KEY UPDATE, so rows that only point at him never wait on it: his open, his join and
         a count or resolve that opens him a trip still queue on one row. A no-op on SQLite.
@@ -5003,11 +5190,23 @@ class BottleTrackingService:
         raises ``BOTTLE_SESSION_REQUIRED``; in legacy mode it logs and returns
         ``None`` so the legacy flow is unaffected. Returns the session the order
         is (now) bound to, or ``None`` when no enforcement applies.
+
+        A stop holding an accessory (spec 2026-11-18 §6.18 (a)): its move into On the way or Arrived first takes the
+        crew's DeliveryPerson rows (`_lock_crew_of`), even when it puts nothing on the trip, so it serializes with the
+        owner's close, which checks the co-drivers' accessory stops under the same rows. Then the early return of an
+        order with nothing for the trip. Delivered and Picked up take no such lock (a Delivered already holds its
+        product rows, and takes no DeliveryPerson lock after them).
         """
         order = getattr(delivery, "order", None)
         if not order:
             return None
         trip_units = self.trip_units_for_order(order)
+        if (
+            delivery.delivery_person_id is not None
+            and to_status in DELIVERY_BOTTLES_PROMISED_STATES
+            and holds_accessory((item.product, item.quantity) for item in order.order_items)
+        ):
+            self._lock_crew_of(delivery.delivery_person_id)
         if not trip_units.any:
             return None
 
@@ -6433,7 +6632,7 @@ class BottleTrackingService:
     ) -> Dict:
         """Get paginated session history for a specific driver."""
         query = DriverBottleSession.query.filter_by(driver_user_id=driver_user_id).options(
-            joinedload(DriverBottleSession.driver)
+            joinedload(DriverBottleSession.driver), joinedload(DriverBottleSession.vehicle)
         )
 
         if status:
@@ -6463,6 +6662,7 @@ class BottleTrackingService:
         """Get paginated session list for admin with optional filters."""
         query = DriverBottleSession.query.options(
             joinedload(DriverBottleSession.driver),
+            joinedload(DriverBottleSession.vehicle),
             selectinload(DriverBottleSession.unit_lines).joinedload(DriverBottleSessionUnit.product),
         )
 

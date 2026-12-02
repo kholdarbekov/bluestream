@@ -11,7 +11,9 @@
 {% set refund_answer = 'web.shop.product.refund_a'|t %}
 {% set smallest_order = offer_product.smallest_order_quantity if offer_product else (product.min_order_quantity or 1) %}
 {#- In stock / low stock are the products API's answers (the view passes inventory.is_in_stock / is_low_stock, which
-    /cart reads too); the stock count only caps the stepper and names the number left. -#}
+    /cart reads too); the stock count only caps the stepper and names the number left. The count and whether it caps
+    are `Product.to_dict`'s published `stock_quantity` / `stock_caps_purchase`: an accessory's is what is left to sell
+    (spec 2026-11-18 §6.20). An accessory's page prints its `public_accessory_facts` entry as `offer_product`. -#}
 {% set stock_caps = product.stock_caps_purchase %}
 {% set stock = product.stock_quantity or 0 %}
 {% set sold_out = not in_stock %}

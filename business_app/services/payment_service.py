@@ -112,9 +112,9 @@ def _click_checkout_in_progress(payment: Optional[Payment]) -> bool:
 class PaymentContext(str, Enum):
     """Where a payment method is being offered.
 
-    ORDER carries an item list (or None, before a cart exists); SUBSCRIPTION
-    never has line items, so business_account eligibility always falls back
-    to the user-level predicate for it.
+    ORDER may carry the basket (or None, before a cart exists), which the
+    basket rule narrows the menu by; SUBSCRIPTION never holds a cash-only
+    product, so it ignores any basket.
     """
 
     ORDER = "order"
@@ -215,7 +215,13 @@ class PaymentService:
         the COD cap's PLACE arm is evaluated too (spec 5.5), so cash disappears
         from the menu exactly when order creation would refuse it. Omitted (or
         an ungrouped address) ⇒ person arm only, unchanged from before.
+
+        ``items`` is the raw basket (``parse_basket_items_query``), read only by
+        the basket rule, last: a basket holding a cash-only product keeps only
+        the cash rail (spec 2026-11-18 §6.4). A subscription never holds one, so
+        ``context=subscription`` ignores it. The customer never learns why.
         """
+        from business_app.services.basket_rules import filter_menu_for_items
         from business_app.services.cash_collection_service import CashCollectionService
         from business_app.services.corporate_contract_service import CorporateContractService
 
@@ -240,17 +246,8 @@ class PaymentService:
         if cod_context.get("cod_restricted"):
             available = [entry for entry in available if entry["method"] != PaymentMethod.CASH.value]
 
-        contract_service = CorporateContractService()
-        if items:
-            # Item-level mirror of validate_business_account_order: if we
-            # offer it, creating the order will succeed.
-            business_account_ok = contract_service.order_qualifies_for_business_account(user, items)
-        else:
-            # No cart yet (menu render) or a context with no line items
-            # (e.g. subscriptions). User-level half of the same predicate.
-            business_account_ok = contract_service.user_can_use_business_account(user)
-
-        if business_account_ok:
+        # User-level half of validate_business_account_order; the order write checks the lines.
+        if CorporateContractService().user_can_use_business_account(user):
             available.append(
                 {
                     "method": PaymentMethod.BUSINESS_ACCOUNT.value,
@@ -264,6 +261,9 @@ class PaymentService:
                 }
             )
 
+        if context is not PaymentContext.SUBSCRIPTION:
+            # `basket_restricted` is a staff-only flag; the customer menu never publishes a reason.
+            available, _basket_restricted = filter_menu_for_items(available, items)
         return available
 
     @staticmethod
@@ -579,9 +579,10 @@ class PaymentService:
         `POST /orders/<id>/retry-payment` is its only caller, so the bot and the website open a payment the same
         way. Each step runs only if the one before it passed:
 
-        1. the order's payment row, then the order, both locked, in the order the Click and Payme webhooks lock them
-           (payment first), so a tap racing a webhook waits for it instead of deadlocking on PostgreSQL. Someone
-           else's order or a missing one is `NotFoundError`, and its payment row is never locked;
+        1. the order, then its payment row, both locked, in THE lock order every writer keeps (Order, then Payment:
+           the Click and Payme webhooks, the reconcile, the Delivered, the order edit, the cancel), so a tap racing
+           any of them waits for it instead of deadlocking on PostgreSQL. Someone else's order or a missing one is
+           `NotFoundError`, and nothing of it is locked;
         2. the one Pay rule (`pay_refusal`), the answer every order payload publishes: `PayRefusedError`;
         3. the amount the screen showed (`expected_amount`) against the order total: `StateChangedError`;
         4. a legacy Payme payment whose Payme checkout is still open (CreateTransaction passed, PerformTransaction
@@ -595,16 +596,10 @@ class PaymentService:
 
         Returns `{"payment", "payment_link", "payment_url"}` and commits. Nothing is written when a check refuses.
         """
-        payment = (
-            Payment.query.join(Order, Payment.order_id == Order.id)
-            .filter(Order.id == order_id, Order.user_id == user_id)
-            .with_for_update(of=Payment)
-            .populate_existing()
-            .first()
-        )
         order = Order.query.filter_by(id=order_id, user_id=user_id).with_for_update().populate_existing().first()
         if order is None:
             raise NotFoundError(get_translation("api.orders.not_found"))
+        payment = Payment.query.filter_by(order_id=order.id).with_for_update().populate_existing().first()
         refusal = pay_refusal(order)
         if refusal is not None:
             raise PayRefusedError(refusal)
@@ -882,11 +877,15 @@ class PaymentService:
         """Re-read `payment` FOR UPDATE before the reconcile writes its answer (step-4 Task Hfix).
 
         The reconcile reads the payment unlocked and then asks the gateway, so a Click COMPLETE can finish it in
-        between. This takes the row lock the webhook takes first (Payment, then the Order its completion locks), so
-        a COMPLETE in flight is waited for and then seen, and one that arrives later waits for this decision. Never
-        two completions for one payment. False when another writer already decided it: the transaction is rolled
-        back, so nothing the caller flushed before the lock persists, and the lock is released.
+        between. This takes the locks the webhook takes, in THE lock order (the Order its completion writes,
+        `CashCollectionService.lock_gateway_orders`, then the Payment), so a COMPLETE in flight is waited for and then
+        seen, and one that arrives later waits for this decision. Never two completions for one payment. False when
+        another writer already decided it: the transaction is rolled back, so nothing the caller flushed before the
+        lock persists, and the locks are released.
         """
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        CashCollectionService().lock_gateway_orders(payment.order_id)
         Payment.query.filter_by(id=payment.id).with_for_update().populate_existing().one()
         if payment.status == PaymentStatus.PENDING:
             return True

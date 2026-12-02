@@ -19,7 +19,7 @@ item, and `tier` / `product_id` for a tier), so the plan editor can point at the
 import copy
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, NoReturn, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Tuple
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -309,6 +309,23 @@ def _tiers_audit(config: PlanConfig) -> Dict[str, Any]:
     }
 
 
+def _accessory_ids_reader() -> Callable[[], frozenset]:
+    """One resolved plan's reader of every accessory's id: an accessory without a schedule of its own earns no
+    commission (spec 2026-11-18 §6.7, `PlanConfig.schedule_for`). It queries on its first call and keeps the answer
+    for the plan's life, so resolving a plan reads no product facts until a product is actually scheduled on the
+    default schedule (a plan read for its tiers alone, as on a pre-accessories schema, reads none)."""
+    ids: List[frozenset] = []
+
+    def read() -> frozenset:
+        if not ids:
+            ids.append(
+                frozenset(product_id for (product_id,) in db.session.query(Product.id).filter(Product.is_accessory))
+            )
+        return ids[0]
+
+    return read
+
+
 def _resolved(row: SalesPayPlanVersion) -> ResolvedPlan:
     default_tiers, product_tiers = _schedules(row)
     config = PlanConfig(
@@ -325,6 +342,7 @@ def _resolved(row: SalesPayPlanVersion) -> ResolvedPlan:
         bonus_min_combined_total=row.bonus_min_combined_total,
         bonus_min_orders_any_amount=row.bonus_min_orders_any_amount,
         bonus_prior_customer_lookback_days=row.bonus_prior_customer_lookback_days,
+        accessory_product_ids=_accessory_ids_reader(),
     )
     return ResolvedPlan(
         plan_id=row.plan_id,

@@ -64,7 +64,7 @@ from business_app.services.reorder_reminders.messaging import DETAIL_ALREADY_CLA
 from business_app.services.reorder_reminders.settings import ACTOR_CUSTOMER, DETAIL_OFF
 from business_app.services.sales.outlet_service import user_display_name
 from business_app.utils import local_windows
-from business_app.utils.order_timing import delivered_order_instants_select
+from business_app.utils.order_timing import water_delivery_instants_select
 from business_app.utils.timezone_utils import ensure_utc
 from business_app.utils.user_search import build_user_search_filter
 from shared.i18n_rendering import reminder_language
@@ -736,11 +736,11 @@ def _place_groups(group_ids: List[int]) -> Dict[int, dict]:
 
 
 def _last_place_deliveries(groups: Dict[int, dict]) -> Dict[Tuple[int, int], datetime]:
-    """`{(group id, user id): that user's newest delivery to any address of the group}`."""
+    """`{(group id, user id): that user's newest water delivery to any address of the group}`."""
     group_of = {address_id: group_id for group_id, group in groups.items() for address_id, _, _ in group["addresses"]}
     if not group_of:
         return {}
-    instants = delivered_order_instants_select().subquery()
+    instants = water_delivery_instants_select().subquery()
     rows = (
         db.session.query(instants.c.user_id, instants.c.delivery_address_id, func.max(instants.c.delivered_at))
         .filter(instants.c.delivery_address_id.in_(sorted(group_of)))

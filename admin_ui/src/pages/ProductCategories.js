@@ -17,7 +17,8 @@ import {
   message,
   Switch,
   Divider,
-  Tabs
+  Tabs,
+  Select
 } from 'antd';
 import {
   SearchOutlined,
@@ -34,11 +35,20 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 import adminService from '../services/adminService';
 import { formatLocalDate } from '../utils/dateUtils';
+import { apiErrorCode } from '../utils/apiError';
 
 const { TextArea } = Input;
 
+// What a category sells (`ProductCategoryKind`, shared/enums.py; spec 2026-11-18 §6.1): every product in it is water
+// or an accessory. The backend refuses a change once the category holds products (PRODUCT_CATEGORY_KIND_LOCKED).
+const CATEGORY_KINDS = ['water', 'accessory'];
+
 const ProductCategories = () => {
   const { t } = useTranslation('product_categories');
+  const kindLabel = (kind) => (kind === 'accessory'
+    ? t('category_kind_accessory', { defaultValue: 'Accessory' })
+    : t('category_kind_water', { defaultValue: 'Water' }));
+  const kindOptions = CATEGORY_KINDS.map((kind) => ({ value: kind, label: kindLabel(kind) }));
   const [searchText, setSearchText] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [isDetailModalVisible, setIsDetailModalVisible] = useState(false);
@@ -96,7 +106,9 @@ const ProductCategories = () => {
     },
 
     onError: (error) => {
-      const errorMessage = error.response?.data?.message || t('update_failed', { defaultValue: 'Failed to update category' });
+      const errorMessage = apiErrorCode(error) === 'PRODUCT_CATEGORY_KIND_LOCKED'
+        ? t('error_kind_locked', { defaultValue: "A category's kind cannot be changed once it holds products." })
+        : error.response?.data?.message || t('update_failed', { defaultValue: 'Failed to update category' });
       message.error(errorMessage);
     },
   });
@@ -147,6 +159,13 @@ const ProductCategories = () => {
       width: 100,
       align: 'center',
       sorter: (a, b) => a.sort_order - b.sort_order
+    },
+    {
+      title: t('category_kind', { defaultValue: 'Kind' }),
+      dataIndex: 'kind',
+      key: 'kind',
+      width: 120,
+      render: (kind) => <Tag color={kind === 'accessory' ? 'purple' : 'cyan'}>{kindLabel(kind)}</Tag>
     },
     {
       title: t('products', { defaultValue: 'Products' }),
@@ -243,7 +262,8 @@ const ProductCategories = () => {
 
       sort_order: category.sort_order,
       icon_url: category.icon_url,
-      is_active: category.is_active
+      is_active: category.is_active,
+      kind: category.kind || 'water'
     });
     setIsEditModalVisible(true);
   };
@@ -583,6 +603,10 @@ const ProductCategories = () => {
             </Col>
           </Row>
 
+          <Form.Item name="kind" label={t('category_kind', { defaultValue: 'Kind' })} initialValue="water">
+            <Select options={kindOptions} />
+          </Form.Item>
+
           <Form.Item
             name="icon_url"
             label={t('icon_url', { defaultValue: 'Icon URL (optional)' })}
@@ -722,6 +746,18 @@ const ProductCategories = () => {
               </Form.Item>
             </Col>
           </Row>
+
+          {/* The kind is fixed once the category holds any product: the backend publishes it (`kind_locked`, the
+              rule PRODUCT_CATEGORY_KIND_LOCKED refuses on); the page never counts for itself. */}
+          <Form.Item
+            name="kind"
+            label={t('category_kind', { defaultValue: 'Kind' })}
+            extra={selectedCategory?.kind_locked
+              ? t('category_kind_locked_help', { defaultValue: 'Fixed once the category holds products.' })
+              : undefined}
+          >
+            <Select options={kindOptions} disabled={Boolean(selectedCategory?.kind_locked)} />
+          </Form.Item>
 
           <Form.Item
             name="icon_url"

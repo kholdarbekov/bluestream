@@ -17,10 +17,10 @@ month, product and tier, inside `tier_allocation`, never on order money. `tier_a
 only place a rate meets a unit (S-36).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
@@ -364,10 +364,19 @@ class GateBand:
     multiplier: Decimal
 
 
+# What an accessory without a schedule of its own earns (spec 2026-11-18 §6.7): nothing.
+NO_COMMISSION_SCHEDULE = TierSchedule(tiers=(Tier(from_unit=1, rate=Rate(mode=_PER_UNIT, value=Decimal("0"))),))
+
+
 @dataclass(frozen=True)
 class PlanConfig:
     """One plan version's numbers, as `SalesPayPlanService.validate` accepts them (spec §4.10).
-    `default_tiers` pays every product without a schedule of its own (C3). `gate_bands` run strictly
+    `default_tiers` pays every product without a schedule of its own (C3), except an accessory, which
+    earns nothing without one (spec 2026-11-18 §6.7). `accessory_product_ids` is the resolved plan's
+    reader of the accessory ids (`pay_plan_service._resolved` hands it one): it is read once per
+    resolved plan, the first time a product without a schedule of its own is scheduled, and never
+    stored with the version. A plan whose every product has its own schedule never reads it, and a
+    config built from a payload (`validate`) knows no accessories. `gate_bands` run strictly
     descending by `min_pct`, and the last one is 0."""
 
     default_tiers: TierSchedule
@@ -380,12 +389,18 @@ class PlanConfig:
     bonus_min_combined_total: Decimal
     bonus_min_orders_any_amount: int
     bonus_prior_customer_lookback_days: int
+    accessory_product_ids: Callable[[], AbstractSet[int]] = field(default=frozenset, compare=False, repr=False)
 
     def schedule_for(self, product_id: int) -> Tuple[TierSchedule, bool]:
         """The schedule one product's units fill under this version, and whether it is the default.
-        A product on the default schedule is still counted on its own (C3)."""
+        A product on the default schedule is still counted on its own (C3). An accessory without a
+        schedule of its own fills `NO_COMMISSION_SCHEDULE`: its units are counted, at 0."""
         own = self.product_tiers.get(product_id)
-        return (self.default_tiers, True) if own is None else (own, False)
+        if own is not None:
+            return own, False
+        if product_id in self.accessory_product_ids():
+            return NO_COMMISSION_SCHEDULE, False
+        return self.default_tiers, True
 
 
 @dataclass(frozen=True)

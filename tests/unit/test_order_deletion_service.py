@@ -30,6 +30,7 @@ from business_app.services.order_deletion_service import (
     PROTECTED_REFUSAL,
     PROTECTED_REFUSALS,
     PROTECTED_TABLES,
+    STOCK_MOVEMENT_PROTECTED_REFUSAL,
     OrderDeletionService,
 )
 from business_app.utils.constants import (
@@ -365,10 +366,11 @@ def _post_credit_line(*, order: Order, agent_id: int, admin_id: int) -> SalesPay
 
 
 def test_the_protected_tables_and_the_refusal_text_are_the_contracts():
-    assert PROTECTED_TABLES == ('sales_pay_ledger_lines', 'customer_credit_payout_debits')
+    assert PROTECTED_TABLES == ("sales_pay_ledger_lines", "customer_credit_payout_debits", "stock_movements")
     assert PROTECTED_REFUSALS == {
         'sales_pay_ledger_lines': PROTECTED_REFUSAL,
         'customer_credit_payout_debits': PAYOUT_PROTECTED_REFUSAL,
+        'stock_movements': STOCK_MOVEMENT_PROTECTED_REFUSAL,
     }
     assert PAYOUT_PROTECTED_REFUSAL == (
         "prepayment returns drew on this order's cash collections; the order cannot be hard-deleted"

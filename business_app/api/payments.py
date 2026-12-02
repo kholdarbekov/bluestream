@@ -21,6 +21,7 @@ except ImportError:
 from business_app.utils.service_factory import get_payment_service, get_order_service
 from business_app.utils.translations import get_translation
 from shared.redis_keyspace import RedisKeyspace
+from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.serializers.payment_serializers import (
     serialize_payment,
     serialize_credit_card,
@@ -147,6 +148,13 @@ def get_payment_methods():
                 status_code=400,
             )
 
+        # Optional: the basket the customer will order (spec 2026-11-18 §6.4). It may narrow the menu; the
+        # payload never says why and gains no key.
+        try:
+            items = parse_basket_items_query(request.args.get("items"))
+        except ValidationError as e:
+            return validation_error_response(e.message, error_code=e.error_code)
+
         # Optional: the address the customer is checking out to. When supplied,
         # the COD cap's PLACE arm is evaluated as well as the person arm, so the
         # menu and the restrictions payload match what create_order will accept.
@@ -167,7 +175,7 @@ def get_payment_methods():
                 )
 
         available_methods = get_payment_service().get_available_payment_methods(
-            user, context=context, delivery_address_id=delivery_address_id
+            user, context=context, items=items, delivery_address_id=delivery_address_id
         )
         cod_context = CashCollectionService().get_cod_restriction_context(
             current_user_id, delivery_address_id=delivery_address_id

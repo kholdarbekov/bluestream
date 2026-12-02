@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import adminService from '../../services/adminService';
 import MoneyInput from '../common/MoneyInput';
-import { extractApiErrorMessages } from '../../utils/apiError';
+import { apiErrorCode, extractApiErrorMessages } from '../../utils/apiError';
 import { PRICE_CHANGES_KEY } from '../../utils/constants';
 import { formatMoneyUZS } from '../../utils/formatMoney';
 
@@ -56,7 +56,7 @@ const PriceChangeFormModal = ({ open, priceChange, onClose, onSaved }) => {
   const invalidate = useInvalidatePriceChanges();
   const { data: productsData } = useQuery({
     queryKey: ['products', 'price-change-form'],
-    queryFn: () => adminService.getProducts({ per_page: 100, is_active: true }),
+    queryFn: () => adminService.getProducts({ per_page: 100, is_active: true, price_change_eligible: true }),
     enabled: open,
   });
   const products = productsData?.data?.items || [];
@@ -83,7 +83,10 @@ const PriceChangeFormModal = ({ open, priceChange, onClose, onSaved }) => {
       onClose();
     },
     onError: (error) => setErrors(
-      extractApiErrorMessages(error, t('ui.price_changes.form.save_failed', 'Could not save the price change')),
+      // The backend's sentence is plain English; the admin sees the page's own seeded copy for this code.
+      apiErrorCode(error) === 'PRICE_CHANGE_PRODUCT_NOT_ELIGIBLE'
+        ? [t('ui.price_changes.error.product_not_eligible', 'This product is not water, so its price cannot be scheduled here.')]
+        : extractApiErrorMessages(error, t('ui.price_changes.form.save_failed', 'Could not save the price change')),
     ),
   });
 

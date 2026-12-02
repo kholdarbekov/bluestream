@@ -16,6 +16,7 @@ import DriverExpenses from './pages/DriverExpenses';
 import Dispatch from './pages/Dispatch';
 import Tryouts from './pages/Tryouts';
 import BottleTracking from './pages/BottleTracking';
+import VanStock from './pages/VanStock';
 import Loyalty from './pages/Loyalty';
 import LoyaltyMembers from './pages/LoyaltyMembers';
 import LoyaltyPrograms from './pages/LoyaltyPrograms';
@@ -110,6 +111,16 @@ function App() {
                   <Route path="/delivery/dispatch" element={<Dispatch />} />
                   <Route path="/tryouts" element={<Tryouts />} />
                   <Route path="/delivery/bottles" element={<BottleTracking />} />
+                  {/* Van stock (spec 2026-11-18 §6.23): admins and managers (`can_manage_van_stock`). The Slack alerts
+                      link here with ?case=, ?count= or ?transfer= (services/van_stock/alerts.py); the page reads them. */}
+                  <Route
+                    path="/delivery/van-stock"
+                    element={(
+                      <PermissionGuard permission="can_manage_van_stock" fallback={<Navigate to="/dashboard" replace />}>
+                        <VanStock />
+                      </PermissionGuard>
+                    )}
+                  />
                   <Route path="/delivery-time-slots" element={<TimeSlots />} />
                   <Route path="/loyalty" element={<Loyalty />} />
                   <Route path="/loyalty/members" element={<LoyaltyMembers />} />

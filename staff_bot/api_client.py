@@ -105,6 +105,9 @@ RETRY_SAFE_METHODS = IDEMPOTENT_METHODS | {"PUT"}
 # to key on.
 TRANSPORT_AMBIGUOUS_ERROR_CODE = "TRANSPORT_AMBIGUOUS"
 
+# A body key left out, as opposed to sent as null (`open_bottle_session`'s `vehicle_id`).
+_NOT_SENT = object()
+
 
 
 class CircuitBreaker:
@@ -776,8 +779,27 @@ class StaffAPIClient:
             token=token
         )
 
+    @staticmethod
+    def basket_items_query(items: Optional[List[Dict]]) -> Optional[str]:
+        """The basket as every payment-method menu reads it (``?items=``, spec 2026-11-18 §6.4):
+        ``product_id:quantity`` pairs joined by commas, in the basket's order, e.g. ``"12:2,15:1"``.
+
+        Only the lines the staff member chose: no server-added reward line ever reaches a staff basket. A line of 0
+        is no line (the backend refuses it). None for an empty basket, which asks for today's menu.
+        """
+        pairs = [
+            f"{int(item['product_id'])}:{int(item['quantity'])}"
+            for item in (items or [])
+            if int(item.get("quantity") or 0) > 0
+        ]
+        return ",".join(pairs) or None
+
     async def get_operator_payment_methods(
-        self, token: str, user_id: int, delivery_address_id: Optional[int] = None
+        self,
+        token: str,
+        user_id: int,
+        delivery_address_id: Optional[int] = None,
+        items: Optional[List[Dict]] = None,
     ) -> APIResponse:
         """Get debt-aware payment methods for an operator-created client order.
 
@@ -786,17 +808,30 @@ class StaffAPIClient:
         (business_app/api/staff.py — ``get_client_payment_methods``). Without it
         ``payment_restrictions`` can never carry ``restriction_scope == 'place'``
         and the operator would relay a coworker's debt as the customer's own.
+
+        ``items`` is the basket (``[{product_id, quantity}]``): the backend narrows
+        the menu by it last and says so in ``basket_restricted``.
         """
-        params = {'delivery_address_id': delivery_address_id} if delivery_address_id else None
+        params = {}
+        if delivery_address_id:
+            params["delivery_address_id"] = delivery_address_id
+        basket = self.basket_items_query(items)
+        if basket:
+            params["items"] = basket
         return await self._make_request(
             'GET',
             f'{config.business_api.operator_endpoint}/users/{user_id}/payment-methods',
             token=token,
-            params=params,
+            params=params or None,
         )
 
     async def get_operator_order_estimate(
-        self, token: str, user_id: int, items: List[Dict], payment_method: Optional[str] = None
+        self,
+        token: str,
+        user_id: int,
+        items: List[Dict],
+        payment_method: Optional[str] = None,
+        price_list: bool = False,
     ) -> APIResponse:
         """Price a basket FOR THE CLIENT — the only money the operator screen renders.
 
@@ -812,10 +847,16 @@ class StaffAPIClient:
 
         ``payment_method`` is sent once the operator has picked one: from then on a
         contract client's price depends on it (spec 2026-10-09 §4.3).
+
+        ``price_list=True`` is the product list's quote: each line publishes
+        ``phone_orderable`` (can it go on a phone order now) instead of the
+        backend refusing the whole list for one unavailable product.
         """
         data = {'items': items}
         if payment_method:
             data['payment_method'] = payment_method
+        if price_list:
+            data["price_list"] = True
         return await self._make_request(
             'POST',
             f'{config.business_api.operator_endpoint}/users/{user_id}/order-estimate',
@@ -1022,10 +1063,20 @@ class StaffAPIClient:
             'GET', '/api/v1/staff/sales/stock-check-products', token=token
         )
 
-    async def sales_payment_methods(self, token: str, outlet_id: int) -> APIResponse:
-        """The payment methods this outlet may actually use, already filtered."""
+    async def sales_payment_methods(
+        self, token: str, outlet_id: int, items: Optional[List[Dict]] = None
+    ) -> APIResponse:
+        """The payment methods this outlet may actually use, already filtered.
+
+        ``items`` is the basket (``[{product_id, quantity}]``): the backend narrows the menu by it last and answers
+        ``{methods, basket_restricted}``.
+        """
+        basket = self.basket_items_query(items)
         return await self._make_request(
-            'GET', f'/api/v1/staff/sales/outlets/{outlet_id}/payment-methods', token=token
+            "GET",
+            f"/api/v1/staff/sales/outlets/{outlet_id}/payment-methods",
+            token=token,
+            params={"items": basket} if basket else None,
         )
 
     async def sales_order_estimate(self, token: str, outlet_id: int, items: List[Dict],
@@ -1147,11 +1198,13 @@ class StaffAPIClient:
     # --- Shared Operations ---
 
     async def get_products(self, token: str) -> APIResponse:
-        """Get available products (for operator order creation)"""
+        """The product list of the operator's order and the driver's try-out picker: the route's whole page
+        (`per_page` is its cap, 100), never its default 20, which cut a longer catalogue's tail."""
         return await self._make_request(
             'GET',
             '/api/v1/products/',
-            token=token
+            token=token,
+            params={'page': 1, 'per_page': 100},
         )
 
     async def get_user_addresses(self, token: str, user_id: int) -> APIResponse:
@@ -1257,6 +1310,98 @@ class StaffAPIClient:
         return await self._make_request(
             'POST',
             f'/api/v1/staff/expenses/{expense_id}/withdraw',
+            token=token,
+        )
+
+    # --- Van stock (spec 2026-11-18 §6.13-§6.16) ---
+
+    async def answer_stock_load(self, token: str, load_id: int, answer: str) -> APIResponse:
+        """The driver's ✅ / ❌ on a load, return or correction pushed to him: `answer` is "correct" or "not_correct".
+
+        The answer is `{load_id, answer, disputed_case_ids, on_board: [{product_name, quantity}]}`; a second answer
+        is 409 `STOCK_ANSWER_STALE`.
+        """
+        return await self._make_request(
+            "POST",
+            f"/api/v1/staff/stock/loads/{load_id}/answer",
+            token=token,
+            data={"answer": answer},
+        )
+
+    async def answer_stock_count(self, token: str, count_id: int, answer: str) -> APIResponse:
+        """The driver's ✅ / ❌ on an office or handover count of his van: `answer` is "agree" or "disagree". A second
+        answer is 409 `STOCK_ANSWER_STALE`."""
+        return await self._make_request(
+            "POST",
+            f"/api/v1/staff/stock/counts/{count_id}/answer",
+            token=token,
+            data={"answer": answer},
+        )
+
+    async def get_my_van_stock(self, token: str) -> APIResponse:
+        """The driver's 🚚 screen (`GET /staff/stock/mine`): the van he delivers from or the reason he has none, who
+        answers for it, its accessories, the last count, the cases waiting for his explanation, the transfers waiting
+        for his count and whether he may give."""
+        return await self._make_request("GET", "/api/v1/staff/stock/mine", token=token)
+
+    async def explain_stock_case(self, token: str, case_id: int, text: str) -> APIResponse:
+        """The driver's written explanation (✍️) of a case that names him; given once, a second one (or one on a
+        decided case) is 409 `STOCK_ANSWER_STALE`."""
+        return await self._make_request(
+            "POST",
+            f"/api/v1/staff/stock/cases/{case_id}/explanation",
+            token=token,
+            data={"text": text},
+        )
+
+    # --- Van-stock transfers between vans (spec 2026-11-18 §6.17) ---
+
+    async def get_stock_transfer_recipients(self, token: str) -> APIResponse:
+        """Who the 🚚 Give can go to: `{recipients: [{driver_id, name, vehicle_name}], hint}`, the drivers on every
+        other active van; `hint` is set when there is nobody because only one van exists (he joins its trip)."""
+        return await self._make_request("GET", "/api/v1/staff/stock/transfers/recipients", token=token)
+
+    async def send_stock_transfer(self, token: str, receiver_id: int, lines: list) -> APIResponse:
+        """The 🚚 Give's Send: `lines` is `[{product_id, quantity}]`, one per typed line of the `stock_send` picker.
+        The answer is `{id, receiver_name, lines: [{product_id, name, quantity}], sent_at}`; 409
+        `STOCK_TRANSFER_BLOCKED` with `details.block_code` refuses it."""
+        return await self._make_request(
+            "POST",
+            "/api/v1/staff/stock/transfers",
+            token=token,
+            data={"receiver_id": receiver_id, "lines": lines},
+        )
+
+    async def get_pending_stock_transfers(self, token: str) -> APIResponse:
+        """The van-stock transfers waiting: `{incoming: [{id, sender_name, products: [{product_id, name}], sent_at}],
+        outgoing: [...]}`. The incoming rows never carry the sent numbers (the receiver counts blind)."""
+        return await self._make_request("GET", "/api/v1/staff/stock/transfers/pending", token=token)
+
+    async def answer_stock_transfer(
+        self,
+        token: str,
+        transfer_id: int,
+        *,
+        lines: Optional[list] = None,
+        reject: bool = False,
+    ) -> APIResponse:
+        """The receiver's blind count, `lines` (`[{product_id, counted}]`, one per product he was told of), or ❌
+        Olmadim (`reject`). The answer is the outcome with both numbers; 409 `STOCK_ANSWER_STALE` once it is answered
+        or cancelled."""
+        data = {"reject": True} if reject else {"lines": lines}
+        return await self._make_request(
+            "POST",
+            f"/api/v1/staff/stock/transfers/{transfer_id}/answer",
+            token=token,
+            data=data,
+        )
+
+    async def cancel_stock_transfer(self, token: str, transfer_id: int) -> APIResponse:
+        """The sender takes back a van-stock transfer still waiting: the units return to his van. Empty body. The
+        answer is the outcome; 409 `STOCK_ANSWER_STALE` once it is answered or cancelled."""
+        return await self._make_request(
+            "POST",
+            f"/api/v1/staff/stock/transfers/{transfer_id}/cancel",
             token=token,
         )
 
@@ -1397,17 +1542,31 @@ class StaffAPIClient:
     # --- Bottle Session endpoints ---
 
     async def open_bottle_session(
-        self, token: str, bottles_loaded: int = None, units: list = None, notes: str = None, *, lines: list = None
+        self,
+        token: str,
+        bottles_loaded: int = None,
+        units: list = None,
+        notes: str = None,
+        *,
+        lines: list = None,
+        vehicle_id=_NOT_SENT,
+        handover_lines: list = None,
     ) -> APIResponse:
         """Open the trip. `lines` is `[{'product_id', 'quantity'}]`, one per line of the load picker (spec
         2026-11-25 §6.4), and is the body (with `notes`) when given. Without it, the old body: `bottles_loaded` and
-        `units` (one per product the load screen named; the key is left out when there is none to send)."""
+        `units` (one per product the load screen named; the key is left out when there is none to send).
+        `vehicle_id` (spec 2026-11-18 §6.18) is sent whenever it is passed, None included (the driver chose no van);
+        `handover_lines` (`[{'product_id', 'counted'}]`, the handover count) only when given."""
         if lines is not None:
             data = {'lines': lines}
         else:
             data = {'bottles_loaded': bottles_loaded}
             if units is not None:
                 data['units'] = units
+        if vehicle_id is not _NOT_SENT:
+            data["vehicle_id"] = vehicle_id
+        if handover_lines is not None:
+            data["handover_lines"] = handover_lines
         if notes:
             data['notes'] = notes
         return await self._make_request('POST', '/api/v1/staff/bottles/session/open', token=token, data=data)

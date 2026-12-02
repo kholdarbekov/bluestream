@@ -4,7 +4,11 @@ from typing import Dict, List, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from staff_bot.i18n import i18n
+from staff_bot.utils.accessories import OUT_OF_STOCK_KEY, accessory_name
 from staff_bot.utils.formatters import format_pay_amount, format_pay_month, format_pay_status
+
+# The longest product name a basket line prints; the label around it keeps the quantity and the out-of-stock mark.
+ORDER_LINE_NAME_MAX = 40
 
 # Stage decoration only. The WORDS come from `staff.sales.stage.<stage>`, whose
 # family is registered in `staff_bot/i18n.py::_add_dynamic_family_keys` — the
@@ -850,9 +854,11 @@ class SalesKeyboards:
     def order_edit(language: str, lines: List[Dict]) -> InlineKeyboardMarkup:
         """The basket, one tappable line per product, then Continue.
 
-        `lines` are `{product_id, product_name, quantity}` (ruling 32) --
-        `product_name` is `serialize_stock_check`'s name, so the basket, the
-        shelf and the confirm screen all read one key.
+        `lines` are `{product_id, product_name, quantity, is_accessory, out_of_stock}` (ruling 32) --
+        `product_name` and `is_accessory` are `serialize_stock_check`'s, so the basket, the
+        shelf and the confirm screen all read one key. An accessory reads with `ACCESSORIES_ICON`;
+        a line the handler stamped `OUT_OF_STOCK_KEY` (the row's published `is_in_stock: false`)
+        adds "❌ Out of stock" (spec 2026-11-18 §6.20).
 
         Continue is hidden while every line is 0 (B-44): that basket is not an
         order, and Back leads to ⏭ No order.
@@ -860,9 +866,13 @@ class SalesKeyboards:
         rows = []
         for line in lines:
             product_id = line.get('product_id')
-            label = f"{line.get('product_name', '')} × {line.get('quantity', 0)}"
+            # The NAME is shortened, never the label: the quantity and the mark after it always show.
+            name = accessory_name((line.get("product_name") or "")[:ORDER_LINE_NAME_MAX], line.get("is_accessory"))
+            label = f"{name} × {line.get('quantity', 0)}"
+            if line.get(OUT_OF_STOCK_KEY):
+                label += f" · ❌ {i18n.get('staff.order.out_of_stock', language)}"
             rows.append([InlineKeyboardButton(
-                label[:60],
+                label,
                 callback_data=f"staff_sales_v_oqty_{product_id}",
             )])
         if any(int(line.get('quantity') or 0) > 0 for line in lines):

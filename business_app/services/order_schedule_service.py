@@ -849,7 +849,9 @@ class OrderScheduleService:
         return Delivery.query.filter_by(order_id=order_id).with_for_update().populate_existing().one_or_none()
 
     @classmethod
-    def lock_delivery_then_order(cls, order_id: int) -> Tuple[Optional[Delivery], Order]:
+    def lock_delivery_then_order(
+        cls, order_id: int, *, key_share: bool = False, also_order_ids: Iterable[int] = ()
+    ) -> Tuple[Optional[Delivery], Order]:
         """The order's delivery (or None) and the order, both locked and re-read from the database.
 
         Delivery first, then Order: the order `update_delivery_status`,
@@ -858,13 +860,29 @@ class OrderScheduleService:
         instead of deadlocking. Call it inside the caller's transaction, which
         holds both locks until it ends.
 
+        `key_share=True` takes the Order row FOR NO KEY UPDATE instead of FOR UPDATE: it still queues behind (and
+        holds off) every FOR UPDATE and NO KEY UPDATE of the row, but not the FOR KEY SHARE a foreign-key check takes,
+        so another transaction inserting a row that names the order does not wait for this one (a Delivered,
+        `OrderService.lock_for_delivered`, whose claim UPDATE took the same strength).
+
+        `also_order_ids`: other orders' rows this transaction will write (a Delivered's settlement batch), taken with
+        this order's row in ONE ascending statement right after the Delivery row
+        (`CashCollectionService.lock_order_rows`, FOR NO KEY UPDATE), so this order's row is never held while waiting
+        for a lower one. The order is then re-read under the lock it already holds.
+
         Raises NotFoundError (ORDER_NOT_FOUND).
         """
         from business_app import db
         from business_app.utils.exceptions import NotFoundError
 
         delivery = cls._lock_delivery(order_id)
-        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+        if also_order_ids:
+            from business_app.services.cash_collection_service import CashCollectionService
+
+            CashCollectionService.lock_order_rows([order_id, *also_order_ids])
+        order = db.session.get(
+            Order, order_id, with_for_update={"key_share": True} if key_share else True, populate_existing=True
+        )
         if order is None:
             raise NotFoundError("Order not found", error_code="ORDER_NOT_FOUND")
         if delivery is None:

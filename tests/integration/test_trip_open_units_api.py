@@ -367,6 +367,11 @@ def test_the_load_screen_lists_counted_products_and_nothing_else_for_a_free_driv
         "products": [{"product_id": small.id, "product_name": "10 Litr suv"}],
         "refusal": None,
         "open_session": None,
+        # The van keys (accessories plan Task 19): no active van here.
+        "vehicles": [],
+        "preselected_vehicle_id": None,
+        "van_free_to_open": False,
+        "van_line": {"kind": "none", "vehicle_id": None, "owner_name": None, "session_id": None},
     }
 
 

@@ -3,6 +3,11 @@
  * API client for staff management operations (Phase 6)
  */
 import api from './api';
+import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
+
+// The writes that can deactivate a driver or take his role away: a driver who still has van stock business is refused
+// with STAFF_DRIVER_HOLDS_STOCK, which every caller words itself (`holdsStockRefusalText`), so api.js stays silent.
+const HOLDS_STOCK_CONFIG = { handledErrorCodes: STAFF_HOLDS_STOCK_CODES };
 
 class StaffServiceClass {
   // ─── Delivery Persons ─────────────────────────────────
@@ -37,7 +42,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   updateDeliveryPerson(id, payload) {
-    return api.put(`/admin/staff/delivery-persons/${id}`, payload);
+    return api.put(`/admin/staff/delivery-persons/${id}`, payload, HOLDS_STOCK_CONFIG);
   }
 
   /**
@@ -64,7 +69,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   createOperator(payload) {
-    return api.post('/admin/staff/operators', payload);
+    return api.post('/admin/staff/operators', payload, HOLDS_STOCK_CONFIG);
   }
 
   /**
@@ -73,7 +78,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   updateOperator(id, payload) {
-    return api.put(`/admin/staff/operators/${id}`, payload);
+    return api.put(`/admin/staff/operators/${id}`, payload, HOLDS_STOCK_CONFIG);
   }
 
   /**
@@ -82,7 +87,7 @@ class StaffServiceClass {
    * @param {string[]} staffRoles
    */
   updateStaffRoles(userId, staffRoles) {
-    return api.put(`/admin/staff/users/${userId}/roles`, { staff_roles: staffRoles });
+    return api.put(`/admin/staff/users/${userId}/roles`, { staff_roles: staffRoles }, HOLDS_STOCK_CONFIG);
   }
 
   // ─── Sales Agents ─────────────────────────────────────

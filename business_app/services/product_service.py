@@ -4,22 +4,137 @@ Handles all product-related business logic including querying, filtering, pricin
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
+from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any, Optional, Tuple
-from sqlalchemy import or_, func, desc, literal
+from sqlalchemy import or_, func, desc, literal, exists
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import selectinload
 
 from business_app.models.product import Product, ProductCategory, PriceRule
 from business_app.models.user import User
 from business_app.models.order import Order, OrderItem
+from business_app.models.subscription import Subscription, SubscriptionItem
 from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.inventory_service import PRODUCT_ROW_LOCK
+from business_app.services.stock_ownership import refuse_van_stock_write, stock_status_clause
+from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
 from business_app.utils.service_logging import log_service_call, log_database_query
 from business_app import db
+from shared.enums import (
+    LIVE_SUBSCRIPTION_STATUSES,
+    PaymentMethod,
+    ProductCategoryKind,
+    SubscriptionStatus,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ProductFieldError(ValidationError):
+    """A refusal of the admin product form in its long-standing shape (`validation_error_response`: a message or a
+    field -> message map, and an optional `data.error_code`). The routes answer it with that response, so a water
+    product's refusals are byte-identical to what they were before the save moved into `ProductService.save_product`."""
+
+    def __init__(self, errors, *, error_code: Optional[str] = None):
+        super().__init__("Validation failed", error_code=error_code)
+        self.field_errors = errors
+
+
+@dataclass(frozen=True)
+class ProductFactsBefore:
+    """What a saved product was before the save: the two facts the fact-change guards compare with (spec §6.1)."""
+
+    is_accessory: bool
+    cash_only: bool
+
+
+# Keys the form sends that are copied as they are, on create and on update alike.
+_PLAIN_PRODUCT_FIELDS = (
+    "description",
+    "short_description",
+    "sku",
+    "discount_price",
+    "volume",
+    "volume_unit",
+    "weight",
+    "weight_unit",
+    "is_featured",
+    "requires_prescription",
+    "track_inventory",
+    "is_tryout_eligible",
+    "cash_only",
+    "suggest_at_checkout",
+    "expire_days",
+    "min_stock_level",
+    "max_stock_level",
+    "images",
+    "nutrition_facts",
+    "ingredients",
+    "barcode",
+    "slug",
+    "meta_title",
+    "meta_description",
+)
+
+_FISCAL_PAYLOAD_KEYS = frozenset(
+    {
+        "barcode",
+        "spic",
+        "package_code",
+        "units",
+        "vat_percent",
+        "fiscalization_enabled",
+        "requires_marking_codes",
+        "fiscal_extra_data",
+    }
+)
+
+
+def _stock_is_derived(product: Product, data: Dict[str, Any]) -> bool:
+    """Does the marking-code pool own `stock_quantity` once this payload is applied? Reads the value the request is
+    establishing, not the one it replaces: a payload that turns marking codes off frees the field in that submit."""
+    from business_app.services.product_fiscal_service import ProductFiscalService
+
+    return ProductFiscalService.is_stock_derived(product, requires_marking_codes=data.get("requires_marking_codes"))
+
+
+def resolve_returnable_bottle_config(data, *, current_tracks=False, current_per_unit=0):
+    """Normalise the two returnable-bottle columns into ONE coherent pair.
+
+    They are two halves of a single fact -- "is this SKU in the swap pool, and at what rate" -- and the admin form
+    writes them from independent keys, so without this every incoherent combination was storable. That is not
+    academic: a 10 L SKU carrying `tracks=True, per_unit=1.00` is what booked seven bottles onto a customer for an
+    order of three (TG_000095_26), and the mirror state (`tracks=False, per_unit=1.00`) kept
+    `OrderEditService._cascade_bottle` writing ledger rows for a product an admin believed they had switched off.
+
+    Returns ``(tracks, per_unit)`` to write, or raises ``ValueError`` with an operator-readable message. Turning the
+    flag off zeroes the number with it, so the off switch leaves nothing live behind it.
+    """
+    tracks = data["tracks_returnable_bottles"] if "tracks_returnable_bottles" in data else current_tracks
+    tracks = tracks in (True, "true", "True", 1, "1")
+
+    if "returnable_bottles_per_unit" in data:
+        raw = data["returnable_bottles_per_unit"]
+        try:
+            per_unit = Decimal(str(raw if raw is not None else 0))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("returnable_bottles_per_unit must be a number")
+    else:
+        per_unit = Decimal(str(current_per_unit or 0))
+
+    if per_unit < 0:
+        raise ValueError("returnable_bottles_per_unit cannot be negative")
+    if tracks and per_unit <= 0:
+        raise ValueError(
+            "returnable_bottles_per_unit must be greater than 0 when " "tracks_returnable_bottles is enabled"
+        )
+    if not tracks:
+        # No live number behind an off switch.
+        per_unit = Decimal("0.00")
+    return tracks, per_unit
 
 
 class ProductService:
@@ -42,20 +157,54 @@ class ProductService:
         self.cache_ttl = 300  # 5 minutes
 
     @staticmethod
-    def check_product_save(product: Product) -> None:
-        """THE check of an admin product save, run after every field is set (spec 2026-11-18 §6.1, 2026-11-25 Q1).
+    def facts_before(product: Product) -> ProductFactsBefore:
+        """The two facts of a saved product as they stand, taken before a save changes any field."""
+        return ProductFactsBefore(is_accessory=bool(product.is_accessory), cash_only=bool(product.cash_only))
 
-        Refuses a returnable bottle counted on the bottle trip (TRIP_UNIT_ON_RETURNABLE), and, while any trip is open,
-        a save that changes `Product.driver_trip_line_kind` through `counted_on_bottle_trip` or either returnability
-        field (TRIP_UNIT_SETTING_BLOCKED, `details.open_trips`): open trips hold the product's numbers in the bottle
-        columns or a one-way line, so taking it off or putting it on the trip strands them, and so does switching it
-        between the two kinds of line while it stays on the trip. A save that keeps its line kind (a new per-unit
-        number on a returnable product, a price) never asks about trips. Transfers are never read. On a change it
-        locks the product row, then the trips table in SHARE mode, until the save commits or rolls back.
+    @staticmethod
+    def check_product_save(
+        product: Product,
+        *,
+        before: Optional[ProductFactsBefore] = None,
+        fiscalization_enabled: Optional[bool] = None,
+        requires_marking_codes: Optional[bool] = None,
+    ) -> None:
+        """THE check of an admin product save, run after every field is set (spec 2026-11-18 §6.1, §6.8, 2026-11-25 Q1).
+
+        It judges the product as it WILL be saved, category, returnability, the trip setting and `cash_only`
+        together, never one field against the old row. In this order it refuses:
+
+        1. a returnable bottle counted on the bottle trip (400 TRIP_UNIT_ON_RETURNABLE);
+        2. an accessory on the returnable trip line (400 PRODUCT_ACCESSORY_RETURNABLE), and an accessory on a one-way
+           trip line, which would count it on the trip and on the van (400 PRODUCT_COUNTED_TWICE); both read
+           `Product.driver_trip_line_kind`, so there is one rule;
+        3. an accessory that is try-out eligible (400 PRODUCT_ACCESSORY_TRYOUT);
+        3b. an accessory that is not stock-tracked or that requires marking codes (409
+           PRODUCT_STOCK_MANAGED_BY_VAN_STOCK, `stock_ownership`): its number is the van-stock ledger's alone;
+        4. a product entering Accessories (created there, or moved) with stock other than 0 or a line on an open order
+           (409 PRODUCT_STOCK_NOT_ZERO), or moved there while an active free-product reward names it (409
+           PRODUCT_NAMED_BY_REWARD);
+        5. a fact change (409 PRODUCT_FACT_CHANGE_BLOCKED, `details.reason`): `cash_only` turned on, or a move into
+           Accessories, while the product is on a live or trial subscription (`live_subscription`), an open non-cash
+           order (`open_non_cash_order`) or a pending price change (`pending_price_change`); and `cash_only` turned
+           off (or an accessory saved without it) while fiscalization is off (`fiscalization_off`);
+        6. while any trip is open, a save that changes `Product.driver_trip_line_kind` through
+           `counted_on_bottle_trip` or either returnability field (409 TRIP_UNIT_SETTING_BLOCKED,
+           `details.open_trips`): open trips hold the product's numbers in the bottle columns or a one-way line, so
+           taking it off or putting it on the trip strands them, and so does switching it between the two kinds of
+           line while it stays on the trip. A save that keeps its line kind (a new per-unit number on a returnable
+           product, a price) never asks about trips. Transfers are never read. On a change it locks the product row,
+           then the trips table in SHARE mode, until the save commits or rolls back.
+
+        `before` is `facts_before(product)` taken before the fields were set; a saved product without it skips the
+        fact-change rules (4 and 5 compare with it), a new product never needs one. `fiscalization_enabled` is the
+        value the save establishes (the form's key, else the stored profile); so is `requires_marking_codes`.
 
         A saved product is compared with the snapshot `Product._driver_trip_line_kind_at_load` (models/product.py),
         not the attribute history, which the route's `set_translations` autoflush has already reset; a product without
-        one compares equal, so it is never blocked. A new product changes when it is on the trip at all.
+        one compares equal, so it is never blocked. The snapshot goes stale if one instance is committed and then
+        saved again in one session (it is taken at load, and at refresh only when absent); every admin route uses a
+        per-request session. A new product changes when it is on the trip at all.
         """
         state = sa_inspect(product)
         is_new = state.transient or state.pending
@@ -70,6 +219,25 @@ class ProductService:
                 "Turn off the trip setting before making a product counted on the trip returnable.",
                 error_code="TRIP_UNIT_ON_RETURNABLE",
             )
+        if product.is_accessory:
+            if kind == "returnable":
+                raise ValidationError(
+                    "An accessory cannot track returnable bottles.", error_code="PRODUCT_ACCESSORY_RETURNABLE"
+                )
+            if kind == "one_way":
+                raise ValidationError(
+                    "An accessory is counted on the van; it cannot also be counted on the bottle trip.",
+                    error_code="PRODUCT_COUNTED_TWICE",
+                )
+            if product.is_tryout_eligible:
+                raise ValidationError("An accessory cannot be a try-out.", error_code="PRODUCT_ACCESSORY_TRYOUT")
+            if not product.track_inventory:
+                refuse_van_stock_write(product, "track_inventory")
+            marked = product.requires_marking_codes if requires_marking_codes is None else requires_marking_codes
+            if marked:
+                refuse_van_stock_write(product, "requires_marking_codes")
+        ProductService._check_product_facts(product, is_new, before, fiscalization_enabled)
+
         if not changed:
             return
         if not is_new:
@@ -83,6 +251,332 @@ class ProductService:
                 error_code="TRIP_UNIT_SETTING_BLOCKED",
                 details={"open_trips": open_trips},
             )
+
+    @staticmethod
+    def _check_product_facts(
+        product: Product, is_new: bool, before: Optional[ProductFactsBefore], fiscalization_enabled: Optional[bool]
+    ) -> None:
+        """Rules 4 and 5 of `check_product_save`: what entering Accessories and changing `cash_only` need."""
+        fiscal_on = product.fiscalization_enabled if fiscalization_enabled is None else bool(fiscalization_enabled)
+        had = before is not None and not is_new
+        entering_accessories = bool(product.is_accessory) and (is_new or (had and not before.is_accessory))
+        cash_only_on = bool(product.cash_only) and had and not before.cash_only
+        cash_only_off = not product.cash_only and had and before.cash_only
+
+        if entering_accessories:
+            if (product.stock_quantity or 0) != 0:
+                raise ConflictError(
+                    "Set the stock to 0 before moving a product into Accessories; the Van stock page records "
+                    "receipts.",
+                    error_code="PRODUCT_STOCK_NOT_ZERO",
+                    details={"reason": "stock", "stock_quantity": product.stock_quantity},
+                )
+            if had and ProductService._on_open_order(product.id, non_cash_only=False):
+                raise ConflictError(
+                    "A product on an open order cannot be moved into Accessories.",
+                    error_code="PRODUCT_STOCK_NOT_ZERO",
+                    details={"reason": "open_order"},
+                )
+            from business_app.services.loyalty_service import LoyaltyService
+
+            if had and LoyaltyService.product_named_by_live_reward(product.id):
+                # A free-product reward cannot name an accessory (§6.8 [C22]); the reward routes hold the other end.
+                raise ConflictError(
+                    "An active free-product reward names this product, so it cannot be moved into Accessories.",
+                    error_code="PRODUCT_NAMED_BY_REWARD",
+                )
+        if had and (cash_only_on or entering_accessories):
+            reason = ProductService._fact_change_blocker(product.id)
+            if reason:
+                raise ConflictError(
+                    "This product's facts cannot change while it is on a subscription, an open non-cash order or a "
+                    "pending price change.",
+                    error_code="PRODUCT_FACT_CHANGE_BLOCKED",
+                    details={"reason": reason},
+                )
+        # The end state, never one field against the old row (§6.1, C17): an accessory sold on the card rails needs
+        # fiscalization, whether it is created so, moved in so, or loses its fiscalization in this save; and water
+        # may not drop `cash_only` while fiscalization is off.
+        accessory_not_cash = bool(product.is_accessory) and not product.cash_only
+        if (accessory_not_cash or cash_only_off) and not fiscal_on:
+            raise ConflictError(
+                "A cash-only product, and every accessory, stays cash only until fiscalization is on.",
+                error_code="PRODUCT_FACT_CHANGE_BLOCKED",
+                details={"reason": "fiscalization_off"},
+            )
+
+    @staticmethod
+    def _on_open_order(product_id: int, *, non_cash_only: bool) -> bool:
+        """Is there a line of the product on an order that is not over (and, if asked, not paid in cash)?"""
+        query = (
+            db.session.query(OrderItem.id)
+            .join(Order, Order.id == OrderItem.order_id)
+            .filter(OrderItem.product_id == product_id, Order.status.in_(ACTIVE_ORDER_STATUSES))
+        )
+        if non_cash_only:
+            # Mirrors `shared.payment_methods.is_cod_rail` negated: CASH is the only cash rail, so a NULL or unknown
+            # rail is non-cash too.
+            query = query.filter(or_(Order.payment_method.is_(None), Order.payment_method != PaymentMethod.CASH))
+        return query.first() is not None
+
+    @staticmethod
+    def _fact_change_blocker(product_id: int) -> Optional[str]:
+        """The first thing that stops a product's facts changing (`details.reason` of PRODUCT_FACT_CHANGE_BLOCKED)."""
+        from business_app.services.price_change.schedule import PriceChangeService
+
+        live = LIVE_SUBSCRIPTION_STATUSES | {SubscriptionStatus.TRIAL}
+        on_subscription = (
+            db.session.query(SubscriptionItem.id)
+            .join(Subscription, Subscription.id == SubscriptionItem.subscription_id)
+            .filter(SubscriptionItem.product_id == product_id, Subscription.status.in_(live))
+            .first()
+        )
+        if on_subscription is not None:
+            return "live_subscription"
+        if ProductService._on_open_order(product_id, non_cash_only=True):
+            return "open_non_cash_order"
+        if PriceChangeService().blocks_direct_price_edit(product_id):
+            return "pending_price_change"
+        return None
+
+    @staticmethod
+    def save_product(data: Dict[str, Any], *, product: Optional[Product], actor_user_id) -> Product:
+        """THE admin product save: create (`product` is None) and update, one method (spec 2026-11-18 §6.8).
+
+        Resolves the category (`category_id`, else `category` as an id or a name), applies the form's fields, gives a
+        new accessory its defaults (`cash_only`, no size, no try-out, stock 0; the form's own values still win and the
+        guards then judge them), runs `check_product_save` on the end state, writes the fiscal profile and commits.
+        Raises `ProductFieldError` for the form's long-standing refusals and the codes of `check_product_save`; the
+        session is rolled back here, so the route need not (a `ConflictError` is rolled back by `handle_api_exception`).
+        """
+        try:
+            return ProductService._save_product(data, product=product, actor_user_id=actor_user_id)
+        except ProductFieldError:
+            db.session.rollback()
+            raise
+
+    @staticmethod
+    def _save_product(data: Dict[str, Any], *, product: Optional[Product], actor_user_id) -> Product:
+        is_new = product is None
+        facts = None
+        if is_new:
+            ProductService._require_create_fields(data)
+        else:
+            facts = ProductService.facts_before(product)
+            ProductService._guard_update_payload(product, data)
+
+        category = ProductService._resolve_product_category(data)
+        if is_new and category is None:
+            raise ProductFieldError({"missing_fields": ["category"]})
+
+        if is_new:
+            product = ProductService._new_product(data, category)
+        stock_is_derived = False if is_new else _stock_is_derived(product, data)
+        ProductService._apply_product_fields(product, data, is_new=is_new, stock_is_derived=stock_is_derived)
+        if category is not None and (is_new or category.id != product.category_id):
+            product.category = category
+            product.category_id = category.id
+
+        if not is_new and product.is_accessory and not facts.is_accessory and "is_tryout_eligible" not in data:
+            # An accessory is never a try-out; a form that moves a product in and says nothing about it means off.
+            product.is_tryout_eligible = False
+
+        if "translations" in data and not is_new:
+            product.set_translations(data["translations"])
+        # check_product_save compares with the product's at-load snapshot, so the set_translations autoflush above
+        # cannot hide a flip.
+        ProductService.check_product_save(
+            product,
+            before=facts,
+            fiscalization_enabled=data["fiscalization_enabled"] if "fiscalization_enabled" in data else None,
+            requires_marking_codes=data["requires_marking_codes"] if "requires_marking_codes" in data else None,
+        )
+
+        if is_new:
+            db.session.add(product)
+            db.session.flush()
+        if any(key in data for key in _FISCAL_PAYLOAD_KEYS):
+            from business_app.services.product_fiscal_service import ProductFiscalService
+
+            ProductFiscalService().update_product_fiscal_profile(product, data, actor_user_id=actor_user_id)
+        if not is_new:
+            product.updated_at = datetime.now(UTC)
+        db.session.commit()
+
+        if is_new and "translations" in data:
+            product.set_translations(data["translations"])
+            db.session.commit()
+        return product
+
+    @staticmethod
+    def _require_create_fields(data: Dict[str, Any]) -> None:
+        missing = [field for field in ["name"] if not data.get(field)]
+        if missing:
+            raise ProductFieldError({"missing_fields": missing})
+        if not (data.get("price") or data.get("base_price")):
+            raise ProductFieldError({"missing_fields": ["price"]})
+        if not (data.get("category_id") or data.get("category")):
+            raise ProductFieldError({"missing_fields": ["category"]})
+
+    @staticmethod
+    def _guard_update_payload(product: Product, data: Dict[str, Any]) -> None:
+        """The two refusals an update makes before it touches a field: a price held by a pending price change
+        (spec 2026-11-16 §5.2) and a hand-typed stock for a product whose stock is the marking-code pool."""
+        from business_app.services.price_change.schedule import (
+            PRICE_LOCKED_MESSAGE,
+            PRODUCT_PRICE_LOCKED_BY_PRICE_CHANGE,
+            PriceChangeService,
+            price_fields_changed,
+        )
+        from business_app.services.product_fiscal_service import ProductFiscalService
+
+        # The modal echoes `price` on every save, so only an ACTUAL change is refused.
+        if price_fields_changed(product, data) and PriceChangeService().blocks_direct_price_edit(product.id):
+            raise ProductFieldError({"price": PRICE_LOCKED_MESSAGE}, error_code=PRODUCT_PRICE_LOCKED_BY_PRICE_CHANGE)
+        # Only an ACTUAL change is refused: the modal echoes the published value (the pool count), and the stored
+        # column is tolerated too, because it is never written for a derived product anyway.
+        # An accessory's number is the ledger's: the echoed value passes, a changed one is refused.
+        if "stock_quantity" in data and data["stock_quantity"] not in (
+            product.stock_quantity,
+            product.stock_quantity or 0,
+        ):
+            refuse_van_stock_write(product, "stock_quantity")
+        if _stock_is_derived(product, data) and "stock_quantity" in data:
+            unchanged_values = (ProductFiscalService.published_stock_quantity(product), product.stock_quantity)
+            if data["stock_quantity"] not in unchanged_values:
+                raise ProductFieldError(ProductFiscalService.STOCK_DERIVED_MESSAGE)
+
+    @staticmethod
+    def _resolve_product_category(data: Dict[str, Any]) -> Optional[ProductCategory]:
+        """The category a form names: `category_id`, else `category` (an id, a digit string or a name). None when it
+        names none, or (an update) a name that matches nothing, which keeps the product where it is."""
+        if data.get("category_id") not in (None, ""):
+            category = db.session.get(ProductCategory, data["category_id"])
+            if category is None:
+                raise ProductFieldError({"category_id": "Category not found"})
+            return category
+        raw = data.get("category")
+        if raw in (None, ""):
+            return None
+        if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
+            category = db.session.get(ProductCategory, int(raw))
+            if category is not None:
+                return category
+        if isinstance(raw, str):
+            return ProductCategory.query.filter(func.lower(ProductCategory.name) == raw.strip().lower()).first()
+        return None
+
+    @staticmethod
+    def _new_product(data: Dict[str, Any], category: ProductCategory) -> Product:
+        """A product with every create default; the form's values are applied over it by `_apply_product_fields`."""
+        accessory = category.kind == ProductCategoryKind.ACCESSORY.value
+        return Product(
+            name=data["name"],
+            base_price=data.get("price") or data.get("base_price"),
+            category=category,
+            category_id=category.id,
+            volume_unit="L",
+            weight_unit="kg",
+            is_active=True,
+            is_featured=False,
+            requires_prescription=False,
+            track_inventory=True,
+            # An accessory is sold for cash, has no bottle size, no try-out and no stock but the van-stock ledger's.
+            is_tryout_eligible=not accessory,
+            cash_only=accessory,
+            suggest_at_checkout=False,
+            in_sales_stock_check=False,
+            tracks_returnable_bottles=False,
+            returnable_bottles_per_unit=Decimal("0.00"),
+            counted_on_bottle_trip=False,
+            stock_quantity=0,
+            min_stock_level=0,
+            max_stock_level=1000,
+            min_order_quantity=1,
+            images=[],
+            nutrition_facts={},
+            expire_days=None,
+            size=None if accessory else ProductService._size_from_name(data["name"]),
+        )
+
+    @staticmethod
+    def _size_from_name(name: str):
+        """A water product's default size when the form sends none: read off the name, else 18.9 L."""
+        from business_app.models.product import ProductSizeEnum
+
+        lowered = name.lower()
+        if "19" in lowered or "19л" in lowered:
+            return ProductSizeEnum.SIZE_19L
+        if "10" in lowered or "10л" in lowered:
+            return ProductSizeEnum.SIZE_10L
+        if "5" in lowered or "5л" in lowered:
+            return ProductSizeEnum.SIZE_5L
+        return ProductSizeEnum.SIZE_19L
+
+    @staticmethod
+    def _apply_product_fields(product: Product, data: Dict[str, Any], *, is_new: bool, stock_is_derived: bool) -> None:
+        """Copy the form's keys onto the product (create and update share every rule but the three marked)."""
+        from business_app.models.product import ProductSizeEnum
+
+        if "name" in data:
+            product.name = data["name"]
+        # The form sends `price`; the column is `base_price`.
+        if is_new:
+            product.base_price = data.get("price") or data.get("base_price")
+        elif "price" in data:
+            product.base_price = data["price"]
+        elif "base_price" in data:
+            product.base_price = data["base_price"]
+        for key in _PLAIN_PRODUCT_FIELDS:
+            if key in data:
+                setattr(product, key, data[key])
+
+        if "size" in data:
+            size = data["size"]
+            if size in (None, "") and is_new:
+                pass  # a new product keeps the size its name or category gave it
+            elif isinstance(size, str):
+                try:
+                    product.size = ProductSizeEnum(size)
+                except ValueError:
+                    if is_new:
+                        raise ProductFieldError({"size": f"Size must be one of: {[e.value for e in ProductSizeEnum]}"})
+                    # An update keeps the existing size for an unknown one.
+            else:
+                product.size = size
+
+        # The form sends `status` ('active'/'inactive'); an API client sends `is_active`.
+        if "status" in data:
+            product.is_active = data["status"] in ["active", True, "true", 1]
+        elif "is_active" in data:
+            product.is_active = data["is_active"]
+
+        # bool() because the edit modal echoes the listing row back and older payloads may carry 0/1 or null.
+        if "in_sales_stock_check" in data:
+            product.in_sales_stock_check = bool(data["in_sales_stock_check"])
+        if "counted_on_bottle_trip" in data:
+            product.counted_on_bottle_trip = bool(data["counted_on_bottle_trip"])
+        # Resolved as a PAIR even when only one key was sent: clearing the flag has to zero the number with it, and
+        # raising the number on a product whose flag is off must not quietly re-arm the bottle cascade.
+        if "tracks_returnable_bottles" in data or "returnable_bottles_per_unit" in data:
+            try:
+                product.tracks_returnable_bottles, product.returnable_bottles_per_unit = (
+                    resolve_returnable_bottle_config(
+                        data,
+                        current_tracks=product.tracks_returnable_bottles,
+                        current_per_unit=product.returnable_bottles_per_unit,
+                    )
+                )
+            except ValueError as exc:
+                raise ProductFieldError({"returnable_bottles_per_unit": str(exc)})
+        # The marking-code pool owns the column for a derived product; this save never writes it.
+        if "stock_quantity" in data and not stock_is_derived:
+            product.stock_quantity = data["stock_quantity"]
+        if "min_order_quantity" in data and data["min_order_quantity"] is not None:
+            min_qty = int(data["min_order_quantity"] or (1 if is_new else 0))
+            if min_qty < 1 and not is_new:
+                raise ProductFieldError({"min_order_quantity": "Must be at least 1"})
+            product.min_order_quantity = max(min_qty, 1)
 
     @log_service_call(operation_type="product_query", track_performance=True)
     @log_database_query(query_type="SELECT", entity_type="product")
@@ -152,23 +646,22 @@ class ProductService:
             query = query.filter(Product.base_price <= max_price)
 
         if in_stock_only:
+            # The one rule (`stock_status_clause`). A marking-code product keeps its exemption (its stock is the code
+            # pool, which gates only orders that draw a code, so it stays findable for a cash shopper at an empty
+            # pool): `stock_status` does not cover that, it is the customer-surface override of
+            # `is_product_in_stock`, spelled here as the same requires_marking_codes EXISTS.
             from business_app.models.product import ProductFiscalProfile
 
-            # A marking-code product's stock is its code pool, which gates only orders that will
-            # draw a code. It must stay findable for a cash shopper even at an empty pool. This is
-            # a SQL filter (cannot call ProductFiscalService.is_stock_derived per row), so the rule
-            # is spelled directly as a requires_marking_codes EXISTS subquery instead.
             derived = (
                 db.session.query(ProductFiscalProfile.product_id)
                 .filter(
                     ProductFiscalProfile.product_id == Product.id,
                     ProductFiscalProfile.requires_marking_codes.is_(True),
+                    ~Product.is_accessory,
                 )
                 .exists()
             )
-            query = query.filter(
-                or_(Product.track_inventory == False, Product.stock_quantity > 0, derived)  # noqa: E712
-            )
+            query = query.filter(or_(~stock_status_clause("out_of_stock"), derived))
 
         # Apply sorting
         order_field = self._get_sort_field(sort_by)
@@ -312,6 +805,24 @@ class ProductService:
 
         return categories
 
+    @log_service_call(operation_type="category_query", track_performance=True)
+    def get_customer_categories(self) -> List[Tuple[ProductCategory, bool]]:
+        """The active categories a customer browses, in display order, each with whether it holds at least one active
+        product: one statement, an EXISTS per row (never a query per category). `GET /api/v1/products/categories`
+        publishes it as `has_active_products`; the customer bot shows an accessory category only when it is True."""
+        has_active_products = (
+            exists()
+            .where(Product.category_id == ProductCategory.id, Product.is_active.is_(True))
+            .label("has_active_products")
+        )
+        rows = (
+            db.session.query(ProductCategory, has_active_products)
+            .filter(ProductCategory.is_active.is_(True))
+            .order_by(ProductCategory.sort_order, ProductCategory.name)
+            .all()
+        )
+        return [(category, bool(has_active)) for category, has_active in rows]
+
     @log_service_call(operation_type="category_fetch", track_performance=True)
     def get_category_by_id(
         self, category_id: int, language: str = "uz", include_inactive: bool = False
@@ -342,9 +853,46 @@ class ProductService:
 
         return category
 
+    @staticmethod
+    def category_kind_locked(category: ProductCategory) -> bool:
+        """Is this category's kind fixed (spec 2026-11-18 §6.8)? Yes once it holds ANY product, active or not, because
+        every product in it derives `is_accessory` from it; an unsaved category holds none. `apply_category_kind`
+        refuses on it, and the admin category row publishes it (`kind_locked`), so the page never counts for itself."""
+        if category.id is None:
+            return False
+        return db.session.query(Product.query.filter(Product.category_id == category.id).exists()).scalar()
+
+    @staticmethod
+    def apply_category_kind(category: ProductCategory, kind: str) -> None:
+        """Set what a category sells (spec 2026-11-18 §6.8): a known kind, and fixed once the category holds products,
+        because every product in it derives `is_accessory` (and with it its stock, rails and subscriptions) from it.
+        Raises 400 for an unknown kind and 409 PRODUCT_CATEGORY_KIND_LOCKED for a change on a category with products."""
+        if kind not in {k.value for k in ProductCategoryKind}:
+            raise ValidationError(
+                f"Category kind must be one of: {sorted(k.value for k in ProductCategoryKind)}",
+                details={"kind": kind},
+            )
+        current = category.kind or ProductCategoryKind.WATER.value
+        if kind == current:
+            category.kind = kind
+            return
+        if ProductService.category_kind_locked(category):
+            raise ConflictError(
+                "A category's kind cannot change once it holds products.",
+                error_code="PRODUCT_CATEGORY_KIND_LOCKED",
+                details={"kind": current},
+            )
+        category.kind = kind
+
     @log_service_call(operation_type="create_category", track_performance=True)
     def create_category(
-        self, name: str, description: str = None, icon_url: str = None, sort_order: int = 0, is_active: bool = True
+        self,
+        name: str,
+        description: str = None,
+        icon_url: str = None,
+        sort_order: int = 0,
+        is_active: bool = True,
+        kind: str = ProductCategoryKind.WATER.value,
     ) -> ProductCategory:
         """
         Create a new product category
@@ -355,6 +903,7 @@ class ProductService:
             icon_url: URL to category icon
             sort_order: Sort order for display
             is_active: Whether category is active
+            kind: What it sells (`ProductCategoryKind`: water or accessory)
 
         Returns:
             Created ProductCategory object
@@ -375,6 +924,7 @@ class ProductService:
         category = ProductCategory(
             name=name.strip(), description=description, icon_url=icon_url, sort_order=sort_order, is_active=is_active
         )
+        ProductService.apply_category_kind(category, kind)
 
         db.session.add(category)
         db.session.commit()
@@ -392,6 +942,7 @@ class ProductService:
         icon_url: str = None,
         sort_order: int = None,
         is_active: bool = None,
+        kind: str = None,
     ) -> ProductCategory:
         """
         Update a product category
@@ -440,6 +991,9 @@ class ProductService:
 
         if is_active is not None:
             category.is_active = is_active
+
+        if kind is not None:
+            ProductService.apply_category_kind(category, kind)
 
         db.session.commit()
 

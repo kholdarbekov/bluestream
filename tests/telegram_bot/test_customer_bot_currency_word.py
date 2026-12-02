@@ -147,7 +147,7 @@ async def test_the_product_buttons_print_a_formatted_price_and_the_word(monkeypa
     products = [{"id": 1, "name": "Suv 18.9 L", "pricing": {"current_price": 20000.0}}]
     expected = f"Suv 18.9 L - {format_money(20000.0, language)}"
 
-    listing = ProductKeyboards.product_list(products, language=language)
+    listing = ProductKeyboards.product_list(products, language=language, orderable={1: True})
     subscription = ProductKeyboards.product_list_for_subscription(products, language=language)
 
     assert listing.inline_keyboard[0][0].text == expected

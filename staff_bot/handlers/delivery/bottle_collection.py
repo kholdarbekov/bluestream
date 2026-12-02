@@ -15,10 +15,16 @@ from telegram.ext import ContextTypes, ConversationHandler
 # numbers themselves live in exactly one place. They are deliberately DIFFERENT
 # numbers: the load-out is a business ceiling, the return is a storage bound
 # (over-returning is legitimate). See shared/staff_constants.py for both.
-from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING, MAX_BOTTLES_PER_SESSION
+from shared.staff_constants import (
+    BOTTLE_RETURN_COLUMN_CEILING,
+    MAX_BOTTLES_PER_SESSION,
+    VEHICLE_OPEN_BLOCK_KEYS,
+    VehicleOpenBlock,
+)
 from staff_bot.api_client import TRANSPORT_AMBIGUOUS_ERROR_CODE, api_client
 from staff_bot.handlers.base import BaseHandler
-from staff_bot.handlers.delivery.bottle_session import membership_screen_text
+from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler, membership_screen_text
+from staff_bot.handlers.delivery.van_stock import StockTransferFlow
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.delivery import DeliveryKeyboards
@@ -34,24 +40,38 @@ from staff_bot.utils.formatters import (
     format_trip_close_result,
     format_trip_screen,
     format_user_card,
+    format_vehicle,
 )
 from staff_bot.utils.search import detect_search_type
 from staff_bot.utils.trip_picker import (
     accepts_edit,
     all_typed,
     body_lines,
+    busy_vehicle,
     carry_values,
+    carry_van,
+    change_vehicle,
+    choose_vehicle,
+    choosable,
+    chosen_vehicle,
     empties_value,
     first_to_ask,
+    handover_products,
     lines_for_close,
     lines_for_count,
-    lines_for_load,
     lines_for_send,
+    lines_for_stock_count,
+    load_picker,
+    max_value,
     min_value,
     new_picker,
     next_to_ask,
+    open_body,
+    ready,
     set_awaiting,
     set_value,
+    van_pending,
+    vehicle_row,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,6 +84,9 @@ BOTTLE_FINE_AMOUNT_INPUT = 111
 BOTTLE_FINE_NOTE_INPUT = 112
 BOTTLE_TRANSFER_DRIVER_SELECT = 122
 BOTTLE_TRANSFER_SEND_CHOICE = 125
+# 🔄 Hand over when the hub publishes both water to hand over and van stock to give: 💧 Suv or 🚚 Mashinadagi tovar
+# first (spec 2026-11-18 §6.17). 142 is the van-stock branch's recipient list (`van_stock.STOCK_GIVE_RECEIVER_SELECT`).
+BOTTLE_TRANSFER_KIND_CHOICE = 141
 # Every trip picker conversation (Load, Close, Send and the receiver's count) uses both: the buttons on screen, and a
 # line's number being typed. 130-132 are the expense conversation's.
 TRIP_PICKER_TAP = 133
@@ -81,6 +104,14 @@ class PickerCallbacks(NamedTuple):
 
 class BottleCollectionHandler(BaseHandler):
     """Handle standalone bottle collection and fine creation outside delivery flow."""
+
+    def __init__(self, membership_handler: Optional[BottleSessionMembershipHandler] = None):
+        """`membership_handler` is the bot's co-driver handler (bot.py builds one and hands it here), whose join
+        confirm 🤝 under a busy van at Load opens (`join_busy_van`). The van-stock transfers (`stock_transfers`, spec
+        2026-11-18 §6.17) are drawn on this handler's trip pickers, so it owns them."""
+        super().__init__()
+        self.membership_handler = membership_handler or BottleSessionMembershipHandler()
+        self.stock_transfers = StockTransferFlow(self)
 
     @staticmethod
     async def _clear_flow(
@@ -1129,7 +1160,6 @@ class BottleCollectionHandler(BaseHandler):
                 else:
                     text = self._trip_screen_text(language, session)
             else:
-                trip = None
                 async with api_client as client:
                     response = await client.get_current_bottle_session(token)
                 if not response.success:
@@ -1139,7 +1169,7 @@ class BottleCollectionHandler(BaseHandler):
                 own_trip_open = bool(response.data)
 
             await query.edit_message_text(
-                text, reply_markup=DeliveryKeyboards.trip_menu(language, trip, own_trip_open=own_trip_open),
+                text, reply_markup=DeliveryKeyboards.trip_menu(language, hub, own_trip_open=own_trip_open),
                 parse_mode='HTML',
             )
         except Exception as exc:
@@ -1159,7 +1189,7 @@ class BottleCollectionHandler(BaseHandler):
         when the driver's own `/session/current` read shows their open trip (`_own_trip_open`)."""
         hub = await self._read_driver_hub(token)
         if hub is not None:
-            return DeliveryKeyboards.trip_menu(language, hub['trip'])
+            return DeliveryKeyboards.trip_menu(language, hub)
         return DeliveryKeyboards.trip_menu(language, None, own_trip_open=await self._own_trip_open(token))
 
     @staticmethod
@@ -1214,7 +1244,8 @@ class BottleCollectionHandler(BaseHandler):
             )
             return ConversationHandler.END
 
-        picker = new_picker('load', lines_for_load(screen))
+        # The van line is the load screen's (`van_line`, `vehicles`): the bot draws it and decides nothing.
+        picker = load_picker(screen)
         context.user_data[flow_state.LOAD_FLOW_KEY] = picker
         return await self._open_picker(update, context, picker)
 
@@ -1242,35 +1273,100 @@ class BottleCollectionHandler(BaseHandler):
 
     async def _submit_load(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str,
                            picker: dict):
-        """The one open call, with every typed line of the picker (an untyped one is left out, opened at 0).
+        """The load picker's ✅: the handover count first when the chosen van's row asks one (its published
+        `handover_count_products`, spec 2026-11-18 §6.18), else the one open call."""
+        if van_pending(picker):
+            # The van line still waits for the driver (🔄 raced with ✅): the van choice again, and no open, which
+            # would name a van he never picked (`open_body` refuses it too).
+            await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+            return TRIP_PICKER_TAP
+        products = handover_products(picker)
+        if products:
+            return await self._ask_handover_count(update, context, picker, products)
+        return await self._open_trip(update, context, language, token, picker)
 
-        ✅ shows only once a line is typed (`trip_picker.ready`), so an all-zero load reaches the backend only from a ✅
-        on an older message; it stays the backend's to refuse: the refusal, then the picker again in a fresh message,
-        numbers kept. A product unticked since the load screen was read (`TRIP_UNIT_NOT_COUNTED`): the load screen is
-        read again and the picker redrawn over the lines it lists now, keeping the numbers of the lines still there
-        (`_redraw_picker`), under the picker's own refusal sentence (`staff.trip.unit_not_counted_redrawn`; the
-        generic one says to reopen the load screen, which the redraw already is)."""
-        key = flow_state.LOAD_FLOW_KEY
+    async def _ask_handover_count(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, load: dict, products: list
+    ) -> int:
+        """The blind handover count (`stock_count` picker, pre-flight F4), drawn in the load picker's own message:
+        one box per product the van row names, under the van and the driver who answered for it. It holds the load
+        it opens with (`load`), and its draft replaces the load's, so a typed number reaches only the count."""
+        count = new_picker("stock_count", lines_for_stock_count(products))
+        count.update(purpose="handover", vehicle=chosen_vehicle(load), load=load, message=load["message"])
+        context.user_data.pop(flow_state.LOAD_FLOW_KEY, None)
+        context.user_data[flow_state.STOCK_COUNT_PICKER_KEY] = count
+        return await self._open_picker(update, context, count)
+
+    async def _submit_stock_count(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str, picker: dict
+    ) -> int:
+        """The van-stock count's ✅: the handover count opens the trip with the load it holds."""
+        if picker.get("purpose") == "handover":
+            return await self._open_trip(update, context, language, token, picker["load"], count=picker)
+        raise ValueError(f"no van-stock count submit for {picker.get('purpose')!r}")
+
+    # Refusals of the open after which the load screen is read again and the load picker drawn over it: a product
+    # unticked since it was read (`TRIP_UNIT_NOT_COUNTED`), and the van refused (`BOTTLE_SESSION_VEHICLE_BLOCKED`,
+    # whose `handover_count_changed` asks the count again from the ✅ of the picker read again).
+    LOAD_SCREEN_REREAD_REFUSALS = frozenset({"TRIP_UNIT_NOT_COUNTED", "BOTTLE_SESSION_VEHICLE_BLOCKED"})
+
+    async def _open_trip(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        language: str,
+        token: str,
+        load: dict,
+        *,
+        count: Optional[dict] = None,
+    ):
+        """The one open call (`trip_picker.open_body`): every typed line of the load picker (an untyped one is left
+        out, opened at 0), the van when the load screen offered one (`vehicle_id`, null without one), and the handover
+        `count` when one was asked (`handover_lines`). The picker on screen is `count` when there is one, else `load`.
+
+        ✅ shows only when the load picker can be submitted (`trip_picker.ready`), so an all-zero load without a van
+        reaches the backend only from a ✅ on an older message; it stays the backend's to refuse: the refusal, then the
+        load picker again in a fresh message, numbers and van kept. A product unticked since the load screen was read
+        (`TRIP_UNIT_NOT_COUNTED`) or the van refused (`BOTTLE_SESSION_VEHICLE_BLOCKED`): the load screen is read again
+        and the load picker redrawn over it, keeping the numbers of the lines still there (`carry_values`) and the
+        driver's own van answer while it still stands (`carry_van`), under the refusal: the picker's own sentence for
+        a product (`staff.trip.unit_not_counted_redrawn`; the generic one says to reopen the load screen, which the
+        redraw already is), the block code's for the van (`handover_count_changed` included: its ✅ asks the count
+        again)."""
+        on_screen = count or load
         try:
             async with api_client as client:
-                response = await client.open_bottle_session(token, lines=body_lines(picker))
+                response = await client.open_bottle_session(token, **open_body(load, count))
                 error_code = None if response.success else getattr(response, 'error_code', None)
                 screen = (
-                    await client.get_bottle_load_screen(token) if error_code == 'TRIP_UNIT_NOT_COUNTED' else None
+                    await client.get_bottle_load_screen(token)
+                    if error_code in self.LOAD_SCREEN_REREAD_REFUSALS
+                    else None
                 )
 
             if error_code == 'BOTTLE_SESSION_EMPTY_LOAD':
-                return await self._redraw_picker(update, context, language, picker, picker, refusal=response)
+                self._drop(context, (flow_state.STOCK_COUNT_PICKER_KEY,))
+                return await self._redraw_picker(update, context, language, on_screen, load, refusal=response)
             if screen is not None and screen.success and not (screen.data or {}).get('refusal'):
-                redrawn = carry_values(picker, new_picker('load', lines_for_load(screen.data or {})))
-                return await self._redraw_picker(
-                    update, context, language, picker, redrawn, refusal_key='staff.trip.unit_not_counted_redrawn',
-                )
+                self._drop(context, (flow_state.STOCK_COUNT_PICKER_KEY,))
+                redrawn = carry_van(load, carry_values(load, load_picker(screen.data or {})))
+                if error_code == "TRIP_UNIT_NOT_COUNTED":
+                    return await self._redraw_picker(
+                        update,
+                        context,
+                        language,
+                        on_screen,
+                        redrawn,
+                        refusal_key="staff.trip.unit_not_counted_redrawn",
+                    )
+                return await self._redraw_picker(update, context, language, on_screen, redrawn, refusal=response)
 
-            context.user_data.pop(key, None)
+            self._drop(context, self.LOAD_FLOW_KEYS)
             if error_code == 'BOTTLE_SESSION_ALREADY_OPEN':
                 await self._edit_picker(
-                    context, picker, i18n.get('staff.delivery.bottle_session_already_open_short', language),
+                    context,
+                    on_screen,
+                    i18n.get("staff.delivery.bottle_session_already_open_short", language),
                     await self._trip_answer_menu(token, language),
                 )
                 return ConversationHandler.END
@@ -1283,14 +1379,83 @@ class BottleCollectionHandler(BaseHandler):
             text = '\n'.join([
                 i18n.get('staff.delivery.bottle_session_opened_header', language, ref=escape_html(ref)),
                 *format_trip_amounts(language, session.get('lines'), field='loaded'),
+                *([f"🚐 {format_vehicle(session['vehicle'])}"] if session.get('vehicle') else []),
             ])
-            await self._edit_picker(context, picker, text, await self._trip_answer_menu(token, language))
+            await self._edit_picker(context, on_screen, text, await self._trip_answer_menu(token, language))
             return ConversationHandler.END
         except Exception as exc:
             logger.error("Error opening bottle session: %s", exc, exc_info=True)
-            context.user_data.pop(key, None)
+            self._drop(context, self.LOAD_FLOW_KEYS)
             await self._handle_error(update, context)
             return ConversationHandler.END
+
+    # ------------------------------------------------------------------
+    # The van line at Load (spec 2026-11-18 §6.18): 🔄, the van list, "I'm not in this van", 🤝 Join
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _van_block_text(language: str, code) -> str:
+        """The sentence for a published van block code (`VehicleOpenBlock`), or the generic one for an unknown code."""
+        if code in {block.value for block in VehicleOpenBlock}:
+            return i18n.get(f"{VEHICLE_OPEN_BLOCK_KEYS}.{code}", language)
+        return i18n.get("staff.error.api.bottle_session_vehicle_blocked", language)
+
+    @require_auth
+    @require_delivery_driver
+    async def change_load_van(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """🔄 Another / without a van (`staff_load_van_change`): the picker's message lists the published vans and
+        "without a van"; every typed number stays."""
+        language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, "load")
+        if not isinstance(picker, dict):
+            return picker
+        await update.callback_query.answer()
+        change_vehicle(picker)
+        set_awaiting(picker, None)
+        await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+        return TRIP_PICKER_TAP
+
+    @require_auth
+    @require_delivery_driver
+    async def choose_load_van(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """A van from the list (`staff_load_van_<id>`), or without one (`staff_load_van_none`, also "I'm not in this
+        van" under a busy one): the picker again with that van line. A van row the load screen published with a
+        `block_code` is not chosen: its reason is said and the list stays."""
+        query = update.callback_query
+        language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, "load")
+        if not isinstance(picker, dict):
+            return picker
+        tail = query.data.rsplit("_", 1)[1]
+        vehicle_id = None if tail == "none" else int(tail)
+        if vehicle_id is not None and not choosable(picker, vehicle_id):
+            row = vehicle_row(picker, vehicle_id)
+            if row is None:
+                # A van of an earlier draw of this message: the picker is drawn again as it is.
+                await self._point_to_the_live_picker(update, language, strip_tapped=False)
+                await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+                return TRIP_PICKER_TAP
+            await query.answer(text=self._van_block_text(language, row.get("block_code")), show_alert=True)
+            return TRIP_PICKER_TAP
+        await query.answer()
+        choose_vehicle(picker, vehicle_id)
+        set_awaiting(picker, None)
+        return await self._open_picker(update, context, picker)
+
+    @require_auth
+    @require_delivery_driver
+    async def join_busy_van(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """🤝 Join under a busy van (`bottles_join_confirm_<trip id>`, the trip id the load screen published): the
+        load is left (its draft dropped, so no number reaches it) and the bot's join confirm takes over. A 🤝 from a
+        message that is not the live picker's is pointed at the live one, and the load stays armed
+        (`_picker_for_tap`)."""
+        language = await self._get_language(update, context)
+        picker = await self._picker_for_tap(update, context, language, "load")
+        if not isinstance(picker, dict):
+            return TRIP_PICKER_TAP if picker is None else picker
+        self._drop(context, self.LOAD_FLOW_KEYS)
+        await self.membership_handler.confirm_join_session(update, context)
+        return ConversationHandler.END
 
     # ------------------------------------------------------------------
     # The trip picker (spec 2026-11-25 §7.1): one machine for Load, Close, Send (Choose amounts) and the receiver's
@@ -1307,8 +1472,19 @@ class BottleCollectionHandler(BaseHandler):
     # Where each kind's picker lives in `user_data`.
     PICKER_DRAFT_KEYS = {
         'load': flow_state.LOAD_FLOW_KEY, 'close': flow_state.RETURN_FLOW_KEY, 'send': flow_state.SEND_PICKER_KEY,
-        'count': flow_state.COUNT_PICKER_KEY,
+        'count': flow_state.COUNT_PICKER_KEY, 'stock_count': flow_state.STOCK_COUNT_PICKER_KEY,
+        'stock_send': flow_state.STOCK_SEND_PICKER_KEY, 'stock_receive': flow_state.STOCK_RECEIVE_PICKER_KEY,
     }
+
+    # The pickers whose submit refuses a picker that is not `ready` in its own words (Close: "type every line",
+    # B24); every other ✅ that cannot be submitted just draws its picker again (`confirm_picker`).
+    OWN_NOT_READY_REFUSAL = frozenset({"close"})
+
+    # The pickers one conversation's typed number may reach, by the kind its number handler is bound to: Load goes on
+    # to the handover count after its ✅ (spec 2026-11-18 §6.18) in the same conversation, so its number reaches
+    # whichever of the two is armed (one at a time: the count takes the load's place). 🔄 Hand over's conversation
+    # sends water or van stock (§6.17): its number reaches whichever send picker is armed (one at a time).
+    PICKER_CONVERSATION_KINDS = {"load": ("load", "stock_count"), "send": ("send", "stock_send")}
 
     def picker_callbacks(self, kind: str) -> PickerCallbacks:
         """`pick_line`, `type_picker_number`, `back_to_picker` and `confirm_picker` bound to one picker kind, for one
@@ -1326,12 +1502,35 @@ class BottleCollectionHandler(BaseHandler):
         )
 
     @staticmethod
-    def _picker_title(language: str, picker: dict) -> str:
-        """The text above a picker's buttons. Close draws the trip above its question (`picker['screen']`, the trip
-        screen as it was read when the picker was drawn); Send names the colleague (`picker['receiver']`)."""
+    def _load_title(language: str, picker: dict) -> str:
+        """The load picker's title under its van line (spec 2026-11-18 §6.18), drawn from the load screen's `van_line`
+        and the driver's answer to it: the van it opens on, "without a van", a busy van and its trip's owner, or the
+        van list's question. No van line when the load screen offered no van."""
+        title = i18n.get("staff.trip.load_title", language)
+        kind = (picker.get("van") or {}).get("kind", "none")
+        if kind == "busy":
+            return i18n.get(
+                "staff.trip.van_line_busy",
+                language,
+                vehicle=format_vehicle(busy_vehicle(picker)),
+                owner=escape_html(picker["van"].get("owner_name") or i18n.get("staff.common.unknown_driver", language)),
+            )
+        if kind == "choose":
+            return i18n.get("staff.trip.van_choose_title", language)
+        if kind == "without":
+            return f"{i18n.get('staff.trip.van_line_without', language)}\n\n{title}"
+        if kind in ("preselected", "chosen"):
+            return f"🚐 {format_vehicle(chosen_vehicle(picker))}\n\n{title}"
+        return title
+
+    @classmethod
+    def _picker_title(cls, language: str, picker: dict) -> str:
+        """The text above a picker's buttons. Load draws its van line (`_load_title`); Close draws the trip above its
+        question (`picker['screen']`, the trip screen as it was read when the picker was drawn); Send names the
+        colleague (`picker['receiver']`); the handover count names the van and the driver who answered for it."""
         kind = picker['kind']
         if kind == 'load':
-            return i18n.get('staff.trip.load_title', language)
+            return cls._load_title(language, picker)
         if kind == 'close':
             title = i18n.get('staff.trip.close_title', language)
             return f"{picker['screen']}\n\n{title}" if picker.get('screen') else title
@@ -1339,6 +1538,18 @@ class BottleCollectionHandler(BaseHandler):
             return i18n.get('staff.trip.send_title', language, receiver=escape_html(picker['receiver']))
         if kind == 'count':
             return i18n.get('staff.trip.count_title', language)
+        if kind in ('stock_send', 'stock_receive'):
+            return StockTransferFlow.picker_title(language, picker)
+        if kind == "stock_count" and picker.get("purpose") == "handover":
+            vehicle = picker.get("vehicle") or {}
+            return i18n.get(
+                "staff.trip.handover_count_title",
+                language,
+                vehicle=format_vehicle(vehicle),
+                driver=escape_html(
+                    vehicle.get("accountable_driver_name") or i18n.get("staff.common.unknown_driver", language)
+                ),
+            )
         raise ValueError(f"no trip picker title for {kind!r}")
 
     @staticmethod
@@ -1356,13 +1567,19 @@ class BottleCollectionHandler(BaseHandler):
             return i18n.get('staff.trip.send_prompt', language, product=product, max=line['cap'])
         if kind == 'count':
             return i18n.get('staff.trip.count_prompt', language, product=product, n=line['sent'])
+        if kind == 'stock_count':
+            # Blind: no figure to count against (pre-flight F4).
+            return i18n.get("staff.trip.stock_count_prompt", language, product=product)
+        if kind in ("stock_send", "stock_receive"):
+            return StockTransferFlow.picker_prompt(language, kind, line, product)
         raise ValueError(f"no trip picker prompt for {kind!r}")
 
     @staticmethod
     def _picker_ceiling(kind: str) -> int:
-        """The largest number a line takes: a load-out is a business ceiling; every other number (a return, a
-        send, a count) is bounded only by what the ledger column holds. The backend caps the rest."""
-        return MAX_BOTTLES_PER_SESSION if kind == 'load' else BOTTLE_RETURN_COLUMN_CEILING
+        """The largest number a line takes: a load-out is a business ceiling, and the handover count shares it (the
+        open's `HandoverLine` bound); every other number (a return, a send, a count) is bounded only by what the
+        ledger column holds. The backend caps the rest."""
+        return MAX_BOTTLES_PER_SESSION if kind in ("load", "stock_count") else BOTTLE_RETURN_COLUMN_CEILING
 
     @staticmethod
     def _picker_message_of(update: Update) -> Optional[tuple]:
@@ -1459,10 +1676,14 @@ class BottleCollectionHandler(BaseHandler):
     @classmethod
     def _picker_question(cls, language: str, picker: dict, index: int) -> str:
         """The picker's message while line `index` is asked: its prompt, under the trip screen at Close (the driver
-        counts against what the trip says), as `_picker_title` puts it above the close question."""
+        counts against what the trip says), as `_picker_title` puts it above the close question, and under the van
+        and who answered for it on the van-stock count, and under the receiver's question on his blind count (what he
+        is counting)."""
         prompt = cls._picker_prompt(language, picker['kind'], picker['lines'][index])
         if picker['kind'] == 'close' and picker.get('screen'):
             return f"{picker['screen']}\n\n{prompt}"
+        if picker["kind"] in ("stock_count", "stock_receive"):
+            return f"{cls._picker_title(language, picker)}\n\n{prompt}"
         return prompt
 
     async def _show_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, picker: dict, *, title: str,
@@ -1540,18 +1761,23 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def type_picker_number(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
-        """A number typed in this kind's conversation. When this kind's draft is gone (another picker was entered,
-        so this conversation was displaced while still waiting), the number is handed to the one live picker and
-        this conversation ends; with no live picker it is answered as timed out."""
-        key = self.PICKER_DRAFT_KEYS[kind]
-        if context.user_data.get(key) is None:
-            live = self._live_picker(context)
-            if live is not None:
-                await self._type_into_picker(update, context, live)
-            else:
-                await self._answer_gone_flow(update, context, key)
-            return ConversationHandler.END
-        return await self._type_into_picker(update, context, kind)
+        """A number typed in this kind's conversation, for its own armed picker (Load's: the load, or the handover
+        count it went on to, `PICKER_CONVERSATION_KINDS`). When its drafts are gone (another picker was entered, so
+        this conversation was displaced while still waiting), the number is handed to the one live picker and this
+        conversation ends; with no live picker it is answered as timed out."""
+        own = [
+            own_kind
+            for own_kind in self.PICKER_CONVERSATION_KINDS.get(kind, (kind,))
+            if context.user_data.get(self.PICKER_DRAFT_KEYS[own_kind]) is not None
+        ]
+        if own:
+            return await self._type_into_picker(update, context, own[0])
+        live = self._live_picker(context)
+        if live is not None:
+            await self._type_into_picker(update, context, live)
+        else:
+            await self._answer_gone_flow(update, context, self.PICKER_DRAFT_KEYS[kind])
+        return ConversationHandler.END
 
     async def type_into_live_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         """The global text router's call (bot.py `_handle_text_message`) for text no conversation state took: a
@@ -1573,7 +1799,8 @@ class BottleCollectionHandler(BaseHandler):
         await self._type_into_picker(update, context, kind)
 
     async def _type_into_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str):
-        """The number for the line being asked. A slip (below the kind's `min_value` included) is refused with the
+        """The number for the line being asked. A slip (below the kind's `min_value`, or above the line's `max_value`
+        where the picker has one, included) is refused with the
         same prompt, and its message is the one an Edit may fix (`accepts_edit`); a number goes on the line, and the
         picker's message asks the next line `next_to_ask` names (Close walking through its lines) or shows the
         buttons again; with no line tapped the driver is asked to tap one first and every number stays. Any other
@@ -1591,15 +1818,24 @@ class BottleCollectionHandler(BaseHandler):
             return TRIP_PICKER_TAP
 
         minimum = min_value(kind)
-        count = self._parse_count(message.text, self._picker_ceiling(kind), minimum=minimum)
+        ceiling = max_value(picker, index)
+        count = self._parse_count(
+            message.text,
+            self._picker_ceiling(kind) if ceiling is None else ceiling,
+            minimum=minimum,
+        )
         if count is None:
-            slip = 'staff.delivery.invalid_bottle_count' if minimum > 0 else 'staff.delivery.invalid_count_zero_ok'
+            typed = self._parse_count(message.text, BOTTLE_RETURN_COLUMN_CEILING)
+            if ceiling is not None and typed is not None and typed > ceiling:
+                # A whole number above the line's published cap (the van-stock Give's `free`): say the cap.
+                slip_text = i18n.get("staff.stock.give.over_free", language, max=ceiling)
+            elif minimum > 0:
+                slip_text = i18n.get("staff.delivery.invalid_bottle_count", language)
+            else:
+                slip_text = i18n.get('staff.delivery.invalid_count_zero_ok', language)
             picker['slip_message_id'] = message.message_id
             await message.reply_text(
-                "\n\n".join([
-                    i18n.get(slip, language),
-                    self._picker_prompt(language, kind, picker['lines'][index]),
-                ]),
+                "\n\n".join([slip_text, self._picker_prompt(language, kind, picker['lines'][index])]),
                 parse_mode='HTML',
             )
             return TRIP_PICKER_NUMBER
@@ -1637,12 +1873,19 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def confirm_picker(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, kind: str):
-        """✅ (`staff_pick_<kind>_ok`): the kind's one submit, with every number on the picker."""
+        """✅ (`staff_pick_<kind>_ok`): the kind's one submit, with every number on the picker. Only a picker that can
+        be submitted is (`trip_picker.ready`, owner ruling): a ✅ left on its message by a draw that has changed since
+        (🔄 raced with it, a line typed elsewhere) draws the picker again as it is now, and nothing is posted. Close
+        says it in its own words first (`_submit_return`, B24: every line must be answered)."""
         language = await self._get_language(update, context)
         picker = await self._picker_for_tap(update, context, language, kind)
         if not isinstance(picker, dict):
             return picker
         await update.callback_query.answer()
+        if kind not in self.OWN_NOT_READY_REFUSAL and not ready(picker):
+            set_awaiting(picker, None)
+            await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
+            return TRIP_PICKER_TAP
         token = await self._get_auth_token(update, context)
         if not token:
             await self._handle_auth_error(update, language)
@@ -1659,6 +1902,12 @@ class BottleCollectionHandler(BaseHandler):
             )
         if kind == 'count':
             return await self._submit_count(update, context, language, picker)
+        if kind == "stock_count":
+            return await self._submit_stock_count(update, context, language, token, picker)
+        if kind == "stock_send":
+            return await self.stock_transfers.submit_send(update, context, language, token, picker)
+        if kind == "stock_receive":
+            return await self.stock_transfers.submit_receive(update, context, language, token, picker)
         raise ValueError(f"no trip picker submit for {kind!r}")
 
     # ------------------------------------------------------------------
@@ -1669,7 +1918,12 @@ class BottleCollectionHandler(BaseHandler):
     @require_delivery_driver
     async def start_return_to_warehouse(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start closing the trip: ONE read of the trip draws it, and under it the close picker over the lines the
-        backend asks at Close, each untyped (spec 2026-11-25 §16.1, §16.3)."""
+        backend asks at Close, each untyped (spec 2026-11-25 §16.1, §16.3).
+
+        First the driver hub: when it publishes the refusal the close would meet now (`trip.close_block_code`, a
+        co-driver's accessory stop under way, spec 2026-11-18 §6.18), that refusal and its stops are shown with the
+        trip buttons instead, and no picker opens. A hub that cannot be read opens the picker as before; the close
+        still refuses with the same copy."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -1680,6 +1934,21 @@ class BottleCollectionHandler(BaseHandler):
 
         # A fresh close, and the other pickers' drafts go: one typed number reaches one picker.
         self._drop(context, self.PICKER_FLOW_KEYS)
+        hub = await self._read_driver_hub(token)
+        block_code = hub["trip"].get("close_block_code") if hub is not None else None
+        if block_code:
+            refusal = self._resolve_api_error_message(
+                language,
+                error_code=block_code,
+                details=hub["trip"].get("close_block_details"),
+                html=True,
+            )
+            await query.edit_message_text(
+                f"⚠️ {refusal}",
+                reply_markup=DeliveryKeyboards.trip_menu(language, hub),
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
         try:
             async with api_client as client:
                 response = await client.get_current_bottle_session(token)
@@ -1773,21 +2042,31 @@ class BottleCollectionHandler(BaseHandler):
     # walking away drops it and every button left in the chat is refused out loud. It caps nothing: the backend caps
     # each number, and its refusal says which one was too high.
 
-    # What the transfer itself drops when it starts over or ends; every key is also in
-    # `flow_state.PENDING_FLOW_USER_DATA_KEYS`, so leaving by a menu tap drops them too.
-    TRANSFER_FLOW_KEYS = ('pending_transfer_flow', 'pending_transfer_receiver_id', flow_state.SEND_PICKER_KEY)
+    # What the transfer itself drops when it starts over or ends, water or van stock (one hand-over conversation,
+    # spec 2026-11-18 §6.17); every key is also in `flow_state.PENDING_FLOW_USER_DATA_KEYS`, so leaving by a menu
+    # tap drops them too.
+    TRANSFER_FLOW_KEYS = (
+        "pending_transfer_flow",
+        "pending_transfer_receiver_id",
+        flow_state.SEND_PICKER_KEY,
+    ) + StockTransferFlow.GIVE_FLOW_KEYS
     # The receiver's "Enter other numbers" draft: the transfer being counted, and the count picker over its asked
     # lines.
     CONFIRM_FLOW_KEYS = ('pending_confirm_transfer_id', flow_state.COUNT_PICKER_KEY)
     # The Load and Return drafts (`flow_state`), as the conversations that own them name them.
-    LOAD_FLOW_KEYS = (flow_state.LOAD_FLOW_KEY,)
+    # The load and the handover count it goes on to (spec 2026-11-18 §6.18): one flow, one conversation.
+    LOAD_FLOW_KEYS = (flow_state.LOAD_FLOW_KEY, flow_state.STOCK_COUNT_PICKER_KEY)
     RETURN_FLOW_KEYS = (flow_state.RETURN_FLOW_KEY,)
-    # The four conversations a driver types trip numbers into (Load, Return, the send, the receiver's count) sit in
-    # handler group 0, Load first and the count last, so while two are armed a typed number goes to the first one
-    # waiting for text, whichever prompt is on screen. Entering any of them drops all four drafts: an earlier draft
-    # of its own and the other three. A displaced one then answers its next message as timed out
+    # The receiver's blind count of a van-stock transfer: a conversation and draft of its own.
+    STOCK_RECEIVE_FLOW_KEYS = StockTransferFlow.RECEIVE_FLOW_KEYS
+    # The five conversations a driver types trip numbers into (Load, Return, the send, the receiver's count, the
+    # van-stock receiver's count) sit in handler group 0, Load first, so while two are armed a typed number goes to
+    # the first one waiting for text, whichever prompt is on screen. Entering any of them drops all five drafts: an
+    # earlier draft of its own and the others. A displaced one then answers its next message as timed out
     # (`_answer_gone_flow`) and ends, and its timeout drops only its own keys (bot.py `_flow_timeout(own_keys=...)`).
-    PICKER_FLOW_KEYS = LOAD_FLOW_KEYS + RETURN_FLOW_KEYS + TRANSFER_FLOW_KEYS + CONFIRM_FLOW_KEYS
+    PICKER_FLOW_KEYS = (
+        LOAD_FLOW_KEYS + RETURN_FLOW_KEYS + TRANSFER_FLOW_KEYS + CONFIRM_FLOW_KEYS + STOCK_RECEIVE_FLOW_KEYS
+    )
 
     # The send picker alone: what choosing amounts again, or a redrawn send screen, starts over.
     TRANSFER_DRAFT_KEYS = (flow_state.SEND_PICKER_KEY,)
@@ -1883,23 +2162,66 @@ class BottleCollectionHandler(BaseHandler):
             return None
         return flow
 
-    @require_auth
-    @require_delivery_driver
-    async def start_transfer_bottles(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Start transfer flow: check open session, then show active driver list."""
-        query = update.callback_query
-        await query.answer()
+    async def _start_give(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Every entry into 🔄 Hand over's branches: the tap answered, a fresh flow (nothing an earlier, abandoned one
+        picked or typed carries over, and its screens stay dead even if this one stops early; a load, a return or a
+        count being typed is abandoned too, so a number meant for this hand-over never reaches it,
+        `PICKER_FLOW_KEYS`). Returns `(language, token)`, token None once the sign-in failure is answered."""
+        await update.callback_query.answer()
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
             await self._handle_auth_error(update, language)
-            return ConversationHandler.END
-
-        # A fresh flow: nothing an earlier, abandoned one picked or typed carries
-        # over, and its send screen stays dead even if this one stops early. A
-        # load, a return or an "Enter other numbers" being typed is abandoned too:
-        # a number meant for this send must never reach it (`PICKER_FLOW_KEYS`).
+            return language, None
         self._drop(context, self.PICKER_FLOW_KEYS)
+        return language, token
+
+    @require_auth
+    @require_delivery_driver
+    async def start_transfer_bottles(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """🔄 Hand over (My trip's row, the 🚚 screen's Give): water or van stock, as the driver hub publishes them
+        (`DeliveryKeyboards.give_kinds`, spec 2026-11-18 §6.17, pre-flight F5). Both published, or the hub unreadable
+        (both offered, as `trip_menu` draws every row then, audit §0 rule 4): 💧 Suv or 🚚 Mashinadagi tovar first,
+        and each branch's own route refuses what it must. Van stock alone: straight to it, a driver with no trip
+        included. Otherwise the water hand-over, whose own checks say why there is nothing to hand over."""
+        language, token = await self._start_give(update, context)
+        if not token:
+            return ConversationHandler.END
+        water, stock = DeliveryKeyboards.give_kinds(await self._read_driver_hub(token))
+        if water and stock:
+            await update.callback_query.edit_message_text(
+                i18n.get("staff.stock.give.choice_title", language),
+                reply_markup=DeliveryKeyboards.give_choice(language),
+                parse_mode="HTML",
+            )
+            return BOTTLE_TRANSFER_KIND_CHOICE
+        if stock:
+            return await self.stock_transfers.start_give(update, context, language, token)
+        return await self._start_water_transfer(update, context, language, token)
+
+    @require_auth
+    @require_delivery_driver
+    async def give_water(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """💧 Suv on the choice: the water hand-over, unchanged (spec 2026-11-18 §6.17)."""
+        language, token = await self._start_give(update, context)
+        if not token:
+            return ConversationHandler.END
+        return await self._start_water_transfer(update, context, language, token)
+
+    @require_auth
+    @require_delivery_driver
+    async def give_stock(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """🚚 Mashinadagi tovar on the choice: the van-stock Give (`StockTransferFlow.start_give`)."""
+        language, token = await self._start_give(update, context)
+        if not token:
+            return ConversationHandler.END
+        return await self.stock_transfers.start_give(update, context, language, token)
+
+    async def _start_water_transfer(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, token: str
+    ):
+        """The water hand-over: check the open session, then show the colleagues who may receive."""
+        query = update.callback_query
 
         # Must have open session
         try:
@@ -2009,7 +2331,10 @@ class BottleCollectionHandler(BaseHandler):
         await update.callback_query.answer()
 
         # A fresh picker, and the other pickers' drafts go: one typed number reaches one picker.
-        self._drop(context, self.LOAD_FLOW_KEYS + self.RETURN_FLOW_KEYS + self.CONFIRM_FLOW_KEYS)
+        self._drop(
+            context,
+            self.LOAD_FLOW_KEYS + self.RETURN_FLOW_KEYS + self.CONFIRM_FLOW_KEYS + self.STOCK_RECEIVE_FLOW_KEYS,
+        )
         picker = new_picker('send', lines_for_send(flow))
         picker['receiver'] = flow['receivers'].get(context.user_data['pending_transfer_receiver_id']) or i18n.get(
             'staff.common.unknown_driver', language,
@@ -2101,7 +2426,11 @@ class BottleCollectionHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def show_pending_transfers(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Show pending incoming transfers for the driver: who sent what, every line, and three answers each."""
+        """The inbox (📥): the transfers waiting for the driver, both kinds in one list (spec 2026-11-18 §6.17). Water:
+        who sent what, every line, and three answers each. Van stock (`GET /staff/stock/transfers/pending`'s
+        incoming rows): who gives which products, never a number sent, with 🔢 (the blind count) and ❌ Olmadim. A
+        failed read of one half keeps the other half's rows and adds the resolver's line for the failed half; with
+        nothing to list, a failed read is not "nothing waiting": the resolver says why."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
@@ -2113,13 +2442,16 @@ class BottleCollectionHandler(BaseHandler):
         try:
             async with api_client as client:
                 response = await client.get_pending_bottle_transfers(token)
+                stock_response = await client.get_pending_stock_transfers(token)
 
-            if not response.success:
-                await self._handle_api_response_error(update, response, language)
+            failed = [read for read in (response, stock_response) if not read.success]
+            transfers = (response.data or []) if response.success else []
+            stock_transfers = ((stock_response.data or {}).get("incoming") or []) if stock_response.success else []
+            if failed and not transfers and not stock_transfers:
+                # Nothing to list and a read failed: not "nothing waiting", the resolver says why.
+                await self._handle_api_response_error(update, failed[0], language)
                 return
-
-            transfers = response.data or []
-            if not transfers:
+            if not transfers and not stock_transfers:
                 await query.edit_message_text(
                     i18n.get('staff.delivery.no_pending_transfers', language),
                     reply_markup=CommonKeyboards.back_button(language, callback_data="staff_cash_hub"),
@@ -2129,15 +2461,36 @@ class BottleCollectionHandler(BaseHandler):
 
             rows = [i18n.get('staff.delivery.pending_transfers_title', language) + "\n"]
             rows.extend(DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers)
+            rows.extend(DeliveryKeyboards.stock_inbox_row(language, t) for t in stock_transfers)
+            # The water-receive line is about receiving water: drawn only while water waits.
+            if transfers and await self._van_free_to_open(token):
+                rows.extend(["", i18n.get("staff.trip.receive_open_on_van_first", language)])
+            # One half could not be read: the other half's rows stay, and the failed half says why, once.
+            if failed:
+                rows.append("")
+                rows.extend(f"⚠️ {self._resolve_response_error(language, read, html=True)}" for read in failed)
 
             await query.edit_message_text(
                 "\n".join(rows),
-                reply_markup=DeliveryKeyboards.pending_transfer_list(language, transfers),
+                reply_markup=DeliveryKeyboards.pending_transfer_list(language, transfers, stock_transfers),
                 parse_mode='HTML',
             )
         except Exception as exc:
             logger.error("Error fetching pending transfers: %s", exc, exc_info=True)
             await self._handle_error(update, context)
+
+    @staticmethod
+    async def _van_free_to_open(token: str) -> bool:
+        """The water-receive line's one rule (spec 2026-11-18 §6.18): the load screen's `van_free_to_open` (the
+        driver may open a trip of his own and a van has none), read once on this screen; False when it cannot be
+        read, so a failed read shows no advice rather than a wrong one."""
+        try:
+            async with api_client as client:
+                response = await client.get_bottle_load_screen(token)
+        except Exception as exc:
+            logger.warning("Load screen read for the water-receive line failed: %s", exc)
+            return False
+        return bool(response.success and (response.data or {}).get("van_free_to_open"))
 
     @staticmethod
     def _tapped_transfer_id(query) -> Optional[int]:

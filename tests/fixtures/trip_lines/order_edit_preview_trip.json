@@ -143,6 +143,7 @@
    "tier_discount": 0.0,
    "total_amount": 63000.0
   },
+  "van_shortfall": [],
   "warnings": []
  },
  "status": 200

@@ -46,7 +46,13 @@ def process_payment_webhook(self, payment_id: int, webhook_data: Dict[str, Any])
 
         payment_service = PaymentService()
 
-        # Acquire row-level lock for idempotent processing
+        # Acquire row-level lock for idempotent processing, in THE lock order: the Orders the webhook may write (the
+        # order's own, and the customer's debts a late Click debit is credited onto), then the Payment.
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        identity = db.session.query(Payment.order_id, Payment.user_id).filter(Payment.id == payment_id).first()
+        if identity is not None:
+            CashCollectionService().lock_gateway_orders(identity.order_id, debts_of_customer_id=identity.user_id)
         payment = Payment.query.filter_by(id=payment_id).with_for_update().first()
 
         if not payment:
@@ -158,10 +164,20 @@ def reconcile_pending_payments():
     now = datetime.now(timezone.utc)
     reconcile_threshold = now - timedelta(minutes=reconcile_after_minutes)
 
-    pending_payments = Payment.query.filter(
-        Payment.status == PaymentStatus.PENDING,
-        Payment.created_at < reconcile_threshold,
-    ).all()
+    # In ascending ORDER id (THE lock order: Orders ascending, then Payments). The loop is one transaction: an iteration
+    # that leaves its payment PENDING keeps its Order and Payment rows locked until the trailing commit (a discovered
+    # Click id, `_persist_click_payment_id`), and every later iteration takes its own Order row on top of them. Polled
+    # in any other order, the task would hold Order X and then wait for a lower Order Y, while a writer taking both in
+    # one ascending statement (a Click COMPLETE of Y crediting debt X, a Delivered or an edit of Y) holds Y and waits
+    # for X: a deadlock. Ascending, the task only ever waits for a row above every one it holds.
+    pending_payments = (
+        Payment.query.filter(
+            Payment.status == PaymentStatus.PENDING,
+            Payment.created_at < reconcile_threshold,
+        )
+        .order_by(Payment.order_id.asc().nullsfirst(), Payment.id)
+        .all()
+    )
 
     # The PENDING-payment gauges used to be sampled here. They are now computed
     # on the /metrics scrape in the WEB process (prometheus_metrics.

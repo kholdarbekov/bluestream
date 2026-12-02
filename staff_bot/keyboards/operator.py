@@ -7,6 +7,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from typing import List, Dict
 
 from staff_bot.i18n import i18n
+from staff_bot.utils.accessories import OUT_OF_STOCK_KEY, accessory_name
 
 
 class OperatorKeyboards:
@@ -63,15 +64,24 @@ class OperatorKeyboards:
 
         `cart` maps product id -> quantity in the basket. A product in it reads "· {n}" (B-38); ✅ Done selecting is
         drawn only once the cart has a line (B-37; a stale Done tap still gets "No items selected yet.").
+
+        An accessory (the row's `is_accessory`) reads with `ACCESSORIES_ICON`; a row the handler stamped
+        `OUT_OF_STOCK_KEY` (the price list's published `phone_orderable: false`) reads "❌ Out of stock" in place of
+        its price (spec 2026-11-18 §6.20).
         """
         keyboard = []
         for product in products:
-            name = product.get('name') or i18n.get('staff.common.not_available', language)
-            price = product.get('price', 0)
+            name = accessory_name(
+                product.get("name") or i18n.get("staff.common.not_available", language),
+                product.get("is_accessory"),
+            )
+            if product.get(OUT_OF_STOCK_KEY):
+                offer = f"❌ {i18n.get('staff.order.out_of_stock', language)}"
+            else:
+                offer = f"{product.get('price', 0):,.0f} {i18n.get('staff.currency.uzs', language)}"
             in_cart = cart.get(product['id'])
             keyboard.append([InlineKeyboardButton(
-                f"{name} - {price:,.0f} {i18n.get('staff.currency.uzs', language)}"
-                + (f" · {in_cart}" if in_cart else ""),
+                f"{name} - {offer}" + (f" · {in_cart}" if in_cart else ""),
                 callback_data=f"staff_op_product_{product['id']}"
             )])
 

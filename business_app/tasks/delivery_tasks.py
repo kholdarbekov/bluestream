@@ -16,7 +16,7 @@ from business_app.services.delivery_service import DeliveryService
 from business_app.services.notification_service import NotificationService
 from shared.enums import DeliveryStatus, UserRole, OrderStatus
 from business_app import db
-from business_app.utils.exceptions import ValidationError
+from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
 
 logger = get_task_logger(__name__)
@@ -40,6 +40,27 @@ def _can_carry(driver_user_id: int, trip_units: TripUnits, bottle_service: Bottl
     the bot's accept require one. Never called for an order that puts nothing on the truck."""
     session = bottle_service.get_effective_session(driver_user_id)
     return session is not None and not bottle_service.trip_shortfall(session, trip_units)
+
+
+def carry_refusal(driver_user_id: int, order, bottle_service: BottleTrackingService) -> Optional[Dict[str, Any]]:
+    """Why the driver cannot carry the order, or None when he can (`can_carry`): `{"trip": <trip units>}` when his crew
+    cannot carry the trip lines, else `{"van_shortfall": [...]}` when his van lacks free units of an accessory line."""
+    from business_app.services.van_stock_service import VanStockService
+
+    trip_units = _trip_units(order)
+    if trip_units is not None and not _can_carry(driver_user_id, trip_units, bottle_service):
+        return {"trip": trip_units}
+    van_shortfall = VanStockService.van_shortfall(driver_user_id, order)
+    return {"van_shortfall": van_shortfall} if van_shortfall else None
+
+
+def can_carry(driver_user_id: int, order, bottle_service: BottleTrackingService) -> bool:
+    """THE question auto-assign and the pool-insertion suggestion ask of a driver, for every order (spec 2026-11-18
+    §6.14): the trip side (`_can_carry`; yes when the order puts nothing on the truck) and the van side (his van's free
+    units cover every accessory line: an empty `VanStockService.van_shortfall`). Nothing else in those tasks decides
+    it; `carry_refusal` says which side refused. The bot's accept is never refused for the van side: a short van only
+    shows on his card (`van_shortfall`)."""
+    return carry_refusal(driver_user_id, order, bottle_service) is None
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=300, time_limit=600, soft_time_limit=540)
@@ -82,17 +103,19 @@ def auto_assign_delivery_task(self, delivery_id: int):
         is_cash = order_pm == PaymentMethod.CASH or getattr(order_pm, "value", None) == "cash"
         recon = DriverReconciliationService() if is_cash else None
 
-        # An order that puts anything on the trip (18.9 L bottles or counted units) needs a driver whose crew can
-        # carry every line (spec A8); one without goes to anyone.
+        # Every order needs a driver who can carry it (`can_carry`): a crew with every trip line free (spec A8) and a
+        # van whose free units cover every accessory line (spec 2026-11-18 §6.14). Only an order that puts anything on
+        # the trip requires a trip at assignment.
         trip_units = _trip_units(order)
         bottle_service = BottleTrackingService()
-        skipped_for_bottles = False
+        cannot_carry: Dict[int, Dict[str, Any]] = {}  # driver user id -> why (`carry_refusal`, the `can_carry` rule)
 
         for driver in available_drivers:
             if is_cash and recon.is_driver_blocked_from_cod(driver.user_id):
                 continue
-            if trip_units is not None and not _can_carry(driver.user_id, trip_units, bottle_service):
-                skipped_for_bottles = True
+            refusal = carry_refusal(driver.user_id, order, bottle_service)
+            if refusal is not None:
+                cannot_carry[driver.user_id] = refusal
                 continue
             if delivery_service._is_driver_available(driver.user_id):
                 # TODO: Replace with real GPS-based distance calculation when driver location tracking is implemented
@@ -127,11 +150,11 @@ def auto_assign_delivery_task(self, delivery_id: int):
                 "driver_id": best_driver.user_id,
                 "driver_name": best_driver.full_name,
             }
-        elif skipped_for_bottles:
-            # Drivers are on shift but none can carry every line of the order. Retrying changes nothing: the pool is
-            # re-offered (`reoffer_pool_deliveries_task`) the moment a session opens, a co-driver joins or full bottles
-            # arrive.
-            logger.warning(f"No driver can carry every line of delivery {delivery_id}: {trip_units} needed")
+        elif cannot_carry:
+            # Drivers are on shift but none can carry every line of the order (`can_carry`: the trip or the van).
+            # Retrying changes nothing: the pool is re-offered (`reoffer_pool_deliveries_task`) the moment a session
+            # opens, a co-driver joins or full bottles arrive, and a driver may still accept it from the pool.
+            logger.warning("No driver can carry every line of delivery %s: %s", delivery_id, cannot_carry)
             return {"success": False, "delivery_id": delivery_id, "error": NO_DRIVER_WITH_ENOUGH_BOTTLES}
         else:
             logger.warning(f"No available drivers found for delivery {delivery_id}")
@@ -440,11 +463,10 @@ def evaluate_pool_insertion_suggestions_task(self, delivery_id: int):
                 .all()
             )
             candidates = [c for c in candidates if c.is_working_now]
-            # A driver who cannot carry the order could not accept it either (the bot's accept requires every line).
-            trip_units = _trip_units(delivery.order)
-            if trip_units is not None:
-                bottle_service = BottleTrackingService()
-                candidates = [c for c in candidates if _can_carry(c.user_id, trip_units, bottle_service)]
+            # The same question auto-assign asks (`can_carry`): a driver whose crew cannot carry the trip lines could
+            # not accept it either, and one whose van lacks the order's accessories is not offered it.
+            bottle_service = BottleTrackingService()
+            candidates = [c for c in candidates if can_carry(c.user_id, delivery.order, bottle_service)]
             service = RouteOptimizationService()
             for cand in candidates:
                 gain_info = service.compute_diversion_gain(cand.user_id, delivery_id)
@@ -720,13 +742,27 @@ def process_delivery_confirmation_task(self, delivery_id: int, confirmation_data
             exc,
         )
         return {"success": False, "delivery_id": delivery_id, "error": str(exc)}
-    except Exception as exc:
-        logger.error(f"Failed to process delivery confirmation: {exc}")
-        # End the transaction before the retry, as auto-assign does: `update_order_status` claimed the order row (an
-        # UPDATE) and does not roll back on its own, and a dev (eager) retry claims it again at once, inline, on a new
-        # connection. Only what this run had not committed is dropped.
+    except ConflictError as exc:
+        # STOCK_NOT_ON_BOARD only: the van does not hold the order's accessories (spec 2026-11-18 §6.14), and a retry
+        # cannot load the van, so end the transaction the claim opened and fail the task. Every other conflict (a
+        # BOTTLE_SCOPE_LOCK_TIMEOUT from the trip tally, free seconds later) keeps the retry below.
+        if exc.error_code != "STOCK_NOT_ON_BOARD":
+            return _retry_delivery_confirmation(self, exc)
         db.session.rollback()
-        raise self.retry(exc=exc)
+        logger.error("Delivery confirmation %s refused: %s (%s)", delivery_id, exc, exc.error_code)
+        return {"success": False, "delivery_id": delivery_id, "error": str(exc), "error_code": exc.error_code}
+    except Exception as exc:
+        return _retry_delivery_confirmation(self, exc)
+
+
+def _retry_delivery_confirmation(task, exc: Exception):
+    """`process_delivery_confirmation_task`'s retry for a failure a later run may not meet."""
+    logger.error(f"Failed to process delivery confirmation: {exc}")
+    # End the transaction before the retry, as auto-assign does: `update_order_status` claimed the order row (an
+    # UPDATE) and does not roll back on its own, and a dev (eager) retry claims it again at once, inline, on a new
+    # connection. Only what this run had not committed is dropped.
+    db.session.rollback()
+    raise task.retry(exc=exc)
 
 
 @shared_task(time_limit=600, soft_time_limit=540)

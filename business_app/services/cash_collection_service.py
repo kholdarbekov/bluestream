@@ -427,6 +427,9 @@ class CashCollectionService:
         ids = sorted({int(pid) for pid in payment_ids})
         if not ids:
             return {}
+        # The Order rows allocating to these payments writes, first (THE settlement lock order, see
+        # `lock_order_rows`). A re-request for an entry that already took them.
+        self.lock_order_rows(payment_ids=ids)
         locked = (
             Payment.query.filter(Payment.id.in_(ids))
             .order_by(Payment.id.asc())
@@ -2378,11 +2381,27 @@ class CashCollectionService:
         # exempt precisely because SKIP LOCKED never waits: a transaction that
         # cannot block cannot be an edge in a deadlock cycle. Do NOT drop
         # skip_locked here without also moving this onto _lock_payments_by_ids.
+        #
+        # The ORDER row is taken here too, SKIP LOCKED, in the same statement
+        # (FOR NO KEY UPDATE OF payments, orders): a reservation that covers the
+        # payment settles it, and the settlement writes the order (`is_paid`,
+        # `paid_at`). Locking only the payment, that write waited for whoever
+        # held the order (a Delivered of it: Order, then its Payment) while this
+        # transaction held the payment: 40P01. A pending order whose payment OR
+        # order row is held elsewhere is skipped, never waited for.
+        #
+        # What this statement DID lock stays locked until the transaction ends:
+        # every row it returned keeps its Payment (and Order) lock to commit,
+        # whether or not the loop below reserves anything on it. So nothing
+        # after this sweep, in post_collection or its callers, may take an
+        # Order row: it would be an Order lock taken after Payment rows this
+        # transaction holds, the inversion the global order (Orders, then
+        # Payments) forbids.
         if db.engine.dialect.name == "postgresql":
             # Count first (without lock) so we can detect rows silently
             # dropped by skip_locked when a concurrent transaction holds them.
             expected_count = query.order_by(None).with_entities(func.count(Payment.id)).scalar() or 0
-            query = query.with_for_update(of=Payment, skip_locked=True)
+            query = query.with_for_update(of=(Payment, Order), key_share=True, skip_locked=True)
             payments = query.all()
             actual_count = len(payments)
             if actual_count != expected_count:
@@ -3577,6 +3596,13 @@ class CashCollectionService:
             manual_allocations=manual_allocations,
             bypass_driver_block_check=bypass_driver_block_check,
         )
+        # THE settlement lock order (`lock_order_rows`): the Order rows this collection may write (its order's, its
+        # batch's and its manual targets'), in one ascending statement, before its first Payment row.
+        batch_payment_ids = self._combine_candidate_ids(
+            *self._scoped_candidate_payment_ids(scope=scope, order_id=order_id)
+        )
+        manual_payment_ids = {a["payment_id"] for a in (manual_allocations or []) if a.get("payment_id") is not None}
+        self.lock_order_rows([order_id], payment_ids=batch_payment_ids | manual_payment_ids)
         if source_enum == CashCollectionSource.PERSONAL_CARD_TRANSFER:
             # Acquire the WHOLE id-ordered candidate set — the transfer's target
             # included — BEFORE resolving it and before the target-first
@@ -3850,12 +3876,7 @@ class CashCollectionService:
             collector = User.query.get(collector_user_id)
             if not collector:
                 raise NotFoundError("Collector user not found")
-            staff_roles = getattr(collector, "staff_roles", []) or []
-            if isinstance(staff_roles, str):
-                staff_roles = [role.strip().strip("\"'") for role in staff_roles.strip("[]").split(",") if role.strip()]
-            role_values = {getattr(collector.role, "value", collector.role)}
-            role_values.update(staff_roles)
-            if UserRole.DELIVERY_DRIVER.value not in role_values:
+            if not CashCollectionService.may_collect_cash(collector):
                 raise ValidationError("Collector must be an authorized delivery driver")
 
             from business_app.services.driver_reconciliation_service import DriverReconciliationService
@@ -3963,6 +3984,21 @@ class CashCollectionService:
     }
 
     _ELECTRONIC_METHODS = frozenset({PaymentMethod.CLICK, PaymentMethod.PAYME, PaymentMethod.CARD})
+
+    @staticmethod
+    def may_collect_cash(user: Optional[User]) -> bool:
+        """THE rule of who a collection may name as its cash collector (`post_collection` refuses anyone else,
+        "Collector must be an authorized delivery driver"): a user whose role or staff roles hold the driver role. The
+        admin Delivery page records its actor so, so a refused Delivered publishes `can_override` from this too
+        (`VanStockBooking.override_block`)."""
+        if user is None:
+            return False
+        staff_roles = getattr(user, "staff_roles", []) or []
+        if isinstance(staff_roles, str):
+            staff_roles = [role.strip().strip("\"'") for role in staff_roles.strip("[]").split(",") if role.strip()]
+        role_values = {getattr(user.role, "value", user.role)}
+        role_values.update(staff_roles)
+        return UserRole.DELIVERY_DRIVER.value in role_values
 
     @classmethod
     def is_offline_settleable_electronic(cls, order) -> bool:
@@ -4364,6 +4400,9 @@ class CashCollectionService:
         )
         if anchor_customer_id is None:
             raise NotFoundError("Cash collection event not found")
+        # THE settlement lock order (`lock_order_rows`): every Order row the reversal and the replay write, in one
+        # ascending statement, before the credit events and any Payment row.
+        self.lock_order_rows(self.adjustment_order_ids(event_id))
         cluster_candidate_ids = [
             r[0]
             for r in db.session.query(CashCollectionEvent.id)
@@ -4741,12 +4780,131 @@ class CashCollectionService:
         walking the batch in id order. Holding the batch first makes the later
         single-row lock a re-request of a row we already own.
         """
-        scope = self.resolve_allocation_scope(
-            order.user_id,
-            delivery_address_id=order.delivery_address_id,
-            source=source,
+        return self._lock_payments_by_ids(self._settlement_candidate_payment_ids(order, source=source))
+
+    # ------------------------------------------------------------------ #
+    # THE settlement lock order: Order rows (ascending), then Payment rows
+    # ------------------------------------------------------------------ #
+    #
+    # Allocating a payment writes its order (``is_paid``, ``paid_at``:
+    # ``sync_payment_projection``), so a settlement writes the Order row of every
+    # debt it pays. Every settlement takes those Order rows, its own order's row
+    # with them, in ONE ascending statement BEFORE any Payment row (and, on the
+    # Delivered and the order edit, before any product row). The global lock order
+    # (spec 2026-11-18 §6.20, as built):
+    #   * accessory product rows before any DeliveryPerson row taken FOR UPDATE
+    #     (the trip open locks the accessories its count boxes, then the drivers);
+    #   * a DeliveryPerson row before Order rows only FOR KEY SHARE (the order edit's
+    #     bound driver, `OrderEditService._lock_bound_driver`), never FOR UPDATE;
+    #   * Orders (ascending, one statement) -> products -> Payments / credit events
+    #     and balances -> trip.
+    # A Delivered that took the debt's Order row only at its settlement, after
+    # its product rows, deadlocked with an office edit of that debt (Order ->
+    # product); one that took it before its Payment rows deadlocked with every
+    # payment-first collection. ``_lock_payments_by_ids`` therefore takes the
+    # batch's Order rows first, and every entry that holds another row before it
+    # reaches a payment batch (the Delivered, the order edit, the collected-cash
+    # edit, the adjustment, ``post_collection``, the Click COMPLETE) takes its
+    # own row and its batch's rows here, at its entry.
+
+    @staticmethod
+    def lock_order_rows(order_ids: Iterable[Optional[int]] = (), *, payment_ids: Iterable[int] = ()) -> None:
+        """THE Order-row lock of a settlement: the rows of ``order_ids`` and of the
+        orders of ``payment_ids``, in ONE statement, ``ORDER BY orders.id``, FOR NO
+        KEY UPDATE (the strength the projection's UPDATE takes, so a foreign-key
+        check naming an order never waits on it). Ids only: no ORM state is read or
+        refreshed, so a caller's unflushed change to an order it holds is never
+        discarded. A no-op on SQLite."""
+        orders = sorted({int(order_id) for order_id in order_ids if order_id is not None})
+        payments = sorted({int(payment_id) for payment_id in payment_ids if payment_id is not None})
+        if not orders and not payments:
+            return
+        wanted = []
+        if orders:
+            wanted.append(Order.id.in_(orders))
+        if payments:
+            wanted.append(Payment.id.in_(payments))
+        (
+            db.session.query(Order.id)
+            .outerjoin(Payment, Payment.order_id == Order.id)
+            .filter(or_(*wanted))
+            .order_by(Order.id)
+            .with_for_update(of=Order, key_share=True)
+            .all()
         )
-        return self._lock_scoped_payments(scope=scope, order_id=order.id)
+
+    def lock_gateway_orders(self, order_id: Optional[int], *, debts_of_customer_id: Optional[int] = None) -> None:
+        """A payment-gateway writer's Order rows, before the order's Payment row (THE settlement lock order: Orders,
+        then Payments): the order's own row (the completion writes `is_paid`, `paid_at`, its status), and with
+        `debts_of_customer_id` the customer's debts a late debit can be credited onto (the BACKFILL batch,
+        `settlement_payment_ids`), in one ascending statement (`lock_order_rows`). Every Payment writer on the rails
+        (the Pay tap, Click PREPARE and COMPLETE, Payme Perform, the reconcile, the webhook task) takes it first, as
+        the Delivered, the order edit, the cancel and the collected-cash edit take the Order before its Payment."""
+        payment_ids = (
+            self.settlement_payment_ids(debts_of_customer_id, source=CashCollectionSource.BACKFILL)
+            if debts_of_customer_id is not None
+            else ()
+        )
+        self.lock_order_rows([order_id], payment_ids=payment_ids)
+
+    @staticmethod
+    def payment_order_ids(payment_ids: Iterable[int]) -> List[int]:
+        """The orders of these payments: the Order rows allocating to them writes."""
+        ids = sorted({int(payment_id) for payment_id in payment_ids})
+        if not ids:
+            return []
+        rows = db.session.query(Payment.order_id).filter(Payment.id.in_(ids), Payment.order_id.isnot(None))
+        return sorted({order_id for (order_id,) in rows})
+
+    def settlement_payment_ids(
+        self,
+        customer_id: int,
+        *,
+        source: Any,
+        delivery_address_id: Optional[int] = None,
+        order_id: Optional[int] = None,
+    ) -> set:
+        """THE batch a settlement walks, phase 1 (no lock): the payment ids
+        ``post_collection`` resolves for this customer, address, source and
+        order (ring 1, ring 2 and the order's own payment)."""
+        scope = self.resolve_allocation_scope(customer_id, delivery_address_id=delivery_address_id, source=source)
+        return self._combine_candidate_ids(*self._scoped_candidate_payment_ids(scope=scope, order_id=order_id))
+
+    def settlement_order_ids(self, order: Order, *, source: Any) -> List[int]:
+        """``order`` and the orders of the batch a settlement of it walks
+        (``settlement_payment_ids``), sorted. Phase 1 only: no lock is taken.
+        What an entry passes to ``lock_order_rows`` before its first Payment row
+        (and, on a Delivered or an order edit, before its first product row)."""
+        return sorted({order.id, *self.payment_order_ids(self._settlement_candidate_payment_ids(order, source=source))})
+
+    def adjustment_order_ids(self, event_id: int) -> List[int]:
+        """The orders ``adjust_event_amount(event_id)`` writes, phase 1 (no lock):
+        the event's own order, the orders of the payments its live allocations
+        paid (the reversal writes them), and the replay's batch (the event's
+        frozen scope, its order)."""
+        from business_app.services.allocation_scope import AllocationScope
+
+        event = db.session.get(CashCollectionEvent, event_id)
+        if event is None:
+            return []
+        reversed_payment_ids = [
+            payment_id
+            for (payment_id,) in db.session.query(CashCollectionAllocation.payment_id).filter(
+                CashCollectionAllocation.cash_collection_event_id == event_id,
+                CashCollectionAllocation.reversed_at.is_(None),
+            )
+        ]
+        replay = self._combine_candidate_ids(
+            *self._scoped_candidate_payment_ids(scope=AllocationScope.from_event(event), order_id=event.order_id)
+        )
+        return sorted({event.order_id, *self.payment_order_ids({*reversed_payment_ids, *replay})} - {None})
+
+    def _settlement_candidate_payment_ids(self, order: Order, *, source: Any) -> set:
+        """Phase 1 for a settlement of ``order``: the payment ids of the batch,
+        resolved in the scope ``post_collection`` resolves. No lock."""
+        return self.settlement_payment_ids(
+            order.user_id, source=source, delivery_address_id=order.delivery_address_id, order_id=order.id
+        )
 
     @staticmethod
     def _combine_candidate_ids(

@@ -11,7 +11,8 @@ outbound calls are recorded: Celery (`enqueued`) and Slack (`slack`).
 
 Determinism: no wall-clock value survives (a string under a key ending `_at`, or shaped like a timestamp, is
 `<wall-clock>`; a refusal's `trace_id` and `request_id` are `<request-id>`); the product ids are renamed to 2 (the returnable) and 3 (the 10 L); every other id is renumbered from 1
-per kind, in order of first appearance, in the path, the request and the answer alike; every `session_ref` and
+per kind, in order of first appearance, in the path, the request and the answer alike (a van's own `id`, under
+`vehicle` / `vehicles`, is a van id; an `open_trip_id` is a session id); every `session_ref` and
 `transfer_ref` (route-created rows carry a uuid) becomes a fixed string per row (`TRP-0412-0000`, `TRP-0413-0000`,
 `TRF-0001-0000`, ...); an id spelled in a message ("Product 2", "Session 1") follows its kind; the builders' sequence-numbered order numbers and street addresses are renumbered the same way.
 
@@ -23,6 +24,15 @@ Readers (Tasks 10-19 of the revision-2 plan): the staff bot's Load, Close, Send 
 suites (Bottle tracking sessions and transfers, Products, Orders edit preview) in `admin_ui/src/__tests__/`.
 The admin suites read only answers recorded through the admin routes (`admin_*`, `session_closed_*`,
 `order_edit_preview_trip`), never a staff-route answer standing in for one.
+
+The `load_screen_*_van` / `load_screen_handover` / `open_*_van*` cases (accessories plan Task 19) record the van keys
+of the Load screen and the open on a van, for the staff bot's van line and handover count (Task 37), which adds
+`load_screen_two_vans`, `open_answer_on_van_empty`, `open_answer_handover`, `open_refused_handover_count_changed` and
+`join_request_on_van`.
+`driver_hub_owner_crew_stock_under_way` and `joinable_on_van` (Task 21) record the owner's close refusal on the hub
+and the join list's `vehicle`, for the bot's 🏢 Return and Join (Task 36). `driver_hub_stock_give_incoming`
+(Task 22) records the hub's `stock` block with Give on and one incoming van-stock transfer, for the 🚚 / 🔄 / 📥
+rows (Tasks 36-38).
 
 Two cases carry a slice of an answer: `admin_product_returnable` and `admin_product_one_way` hold the product's row of
 the `GET /admin/products` listing (the modal is filled from it), and `push_transfer_received` holds the payload
@@ -39,7 +49,8 @@ from typing import Any, Callable, Dict, List, Optional
 import pytest
 
 from business_app.models.bottle import DriverBottleSession
-from shared.enums import DeliveryStatus
+from shared.enums import DeliveryStatus, OrderStatus
+from tests.integration._van_stock_helpers import make_accessory, make_van, put_on_van
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
     bind,
@@ -77,6 +88,7 @@ RETURNABLE_STABLE_ID, ONE_WAY_STABLE_ID = 2, 3
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _PERSON_WORDS = ("driver", "user", "sender", "receiver", "owner", "member", "by", "loadedby", "closedby")
 _KEEP_AS_IS = ("telegram", "chat")
+_VEHICLE_KEYS = ("vehicle", "vehicles")
 
 
 @dataclass
@@ -123,8 +135,10 @@ class Stable:
             return "product"
         if "orderitem" in stem:
             return "item"
-        if "session" in stem:
+        if "session" in stem or stem.endswith("trip"):
             return "session"
+        if "vehicle" in stem:
+            return "vehicle"
         if any(word in stem for word in _PERSON_WORDS):
             return "person"
         return stem or None
@@ -160,7 +174,8 @@ class Stable:
 
     def walk(self, value, root: str, key: str = ""):
         if isinstance(value, dict):
-            return {k: self.walk(v, root, k) for k, v in value.items()}
+            inner = "vehicle" if key in _VEHICLE_KEYS else root  # a van's own `id`, under `vehicle` / `vehicles`
+            return {k: self.walk(v, inner, k) for k, v in value.items()}
         if isinstance(value, list):
             return [self.walk(item, root, key) for item in value]
         if isinstance(value, str):
@@ -255,6 +270,101 @@ def load_screen_co_driver(w):
     owned = trip(w.db, w.ahmad, bottles=40, units={w.small.id: 12})
     member(w.db, owned, w.aziz)
     return Call("GET", f"{STAFF}/session/load-screen", w.staff(w.aziz), root="session")
+
+
+def _van(w):
+    return make_van(w.db)
+
+
+def _on_van(w, driver, van):
+    """`driver` opens a trip of 40 full on `van` through the real route, with the bot's body."""
+    return w.post(
+        f"{STAFF}/session/open", driver, {"lines": [w.line(w.big, 40)], "vehicle_id": van.id, "handover_lines": None}
+    )
+
+
+def load_screen_free_with_van(w):
+    """One active van, nobody on it: preselected."""
+    _van(w)
+    return Call("GET", f"{STAFF}/session/load-screen", w.staff(w.aziz), root="session")
+
+
+def load_screen_busy_van(w):
+    """The one van is on Ahmad's open trip: the busy van line, with the trip to join."""
+    _on_van(w, w.ahmad, _van(w))
+    return Call("GET", f"{STAFF}/session/load-screen", w.staff(w.aziz), root="session")
+
+
+def load_screen_handover(w):
+    """Ahmad answers for the van and left 2 pumps on it: Aziz is asked the handover count (names only)."""
+    _handover_van(w)
+    return Call("GET", f"{STAFF}/session/load-screen", w.staff(w.aziz), root="session")
+
+
+def load_screen_two_vans(w):
+    """Two free vans and Aziz answers for neither: he chooses (`van_line.kind` "choose"; Task 37's van list)."""
+    _van(w)
+    make_van(w.db, "Labo", "01B456CD")
+    return Call("GET", f"{STAFF}/session/load-screen", w.staff(w.aziz), root="session")
+
+
+def _handover_van(w):
+    """`load_screen_handover`'s van: Ahmad answers for it and left 2 pumps on it. Returns (van, pump)."""
+    van = _van(w)
+    pump = make_accessory(w.db)
+    _on_van(w, w.ahmad, van)
+    put_on_van(w.db, van, pump, 2)
+    w.close(w.ahmad, {"lines": [w.line(w.big, 40)]})
+    return van, pump
+
+
+def open_answer_on_van_empty(w):
+    """The bot's 0-water open on a van (`{"lines": [], "vehicle_id"}`): a pumps-only shift opens (Task 37)."""
+    body = {"lines": [], "vehicle_id": _van(w).id}
+    return Call("POST", f"{STAFF}/session/open", w.staff(w.aziz), body, root="session")
+
+
+def open_answer_handover(w):
+    """Aziz opens on `load_screen_handover`'s van with the handover count he typed (Task 37)."""
+    van, pump = _handover_van(w)
+    body = {
+        "lines": [w.line(w.big, 40)],
+        "vehicle_id": van.id,
+        "handover_lines": [{"product_id": pump.id, "counted": 2}],
+    }
+    return Call("POST", f"{STAFF}/session/open", w.staff(w.aziz), body, root="session")
+
+
+def open_refused_handover_count_changed(w):
+    """Aziz's Load screen asked no count, and Ahmad's pumps went on the van before his ✅: the open names
+    `handover_count_changed` and the bot reads the Load screen again (Task 37)."""
+    van, _pump = _handover_van(w)
+    body = {"lines": [w.line(w.big, 40)], "vehicle_id": van.id}
+    return Call("POST", f"{STAFF}/session/open", w.staff(w.aziz), body)
+
+
+def join_request_on_van(w):
+    """Aziz taps 🤝 Join on the busy van's line: the join request to Ahmad's trip on it (Task 37)."""
+    opened = _on_van(w, w.ahmad, _van(w))
+    return Call(
+        "POST",
+        f"{STAFF}/session/join-request",
+        w.staff(w.aziz),
+        {"session_id": opened["id"]},
+        root="session",
+    )
+
+
+def open_answer_on_van(w):
+    body = {"lines": [w.line(w.big, 40), w.line(w.small, 12)], "vehicle_id": _van(w).id, "handover_lines": None}
+    return Call("POST", f"{STAFF}/session/open", w.staff(w.aziz), body, root="session")
+
+
+def open_refused_vehicle_busy(w):
+    van = _van(w)
+    _on_van(w, w.ahmad, van)
+    body = {"lines": [w.line(w.big, 40)], "vehicle_id": van.id, "handover_lines": None}
+    return Call("POST", f"{STAFF}/session/open", w.staff(w.aziz), body)
 
 
 def open_answer_mixed(w):
@@ -363,6 +473,39 @@ def driver_hub_none(w):
 def driver_hub_none_joinable(w):
     trip(w.db, w.ahmad, bottles=40, units={w.small.id: 12})
     return _hub(w, w.aziz)
+
+
+def driver_hub_owner_crew_stock_under_way(w):
+    """Aziz opened on the van and Ahmad co-drives; Ahmad is On the way with a pump from the van: the owner's close
+    refusal is published before the close picker (`close_block_code`, `close_block_details.stops`; Task 21)."""
+    van = _van(w)
+    opened = _on_van(w, w.aziz, van)
+    pump = make_accessory(w.db)
+    put_on_van(w.db, van, pump, 2)
+    member(w.db, w.db.session.get(DriverBottleSession, opened["id"]), w.ahmad)
+    order = order_with_lines(w.db, w.customer, [(pump, 1)], status=OrderStatus.OUT_FOR_DELIVERY)
+    delivery_for(w.db, order, w.ahmad, DeliveryStatus.IN_TRANSIT)
+    return _hub(w, w.aziz)
+
+
+def driver_hub_stock_give_incoming(w):
+    """Aziz answers for the Damas, Ahmad for the Labo; Ahmad sent Aziz one pump: the hub's `stock` block draws 🚚,
+    Give (another van has a driver to give to) and one incoming van-stock transfer (Task 22, for Tasks 36-38)."""
+    van, labo = _van(w), make_van(w.db, "Labo", "01B456CD")
+    _on_van(w, w.aziz, van)
+    _on_van(w, w.ahmad, labo)
+    pump = make_accessory(w.db)
+    put_on_van(w.db, labo, pump, 2)
+    body = {"receiver_id": w.aziz.id, "lines": [{"product_id": pump.id, "quantity": 1}]}
+    sent = w.client.post(f"{API}/staff/stock/transfers", json=body, headers=w.staff(w.ahmad))
+    assert sent.status_code == 201, sent.get_json()
+    return _hub(w, w.aziz)
+
+
+def joinable_on_van(w):
+    """Ahmad's trip is on the van: the join list names it (`vehicle`; Task 21)."""
+    _on_van(w, w.ahmad, _van(w))
+    return Call("GET", f"{STAFF}/sessions/joinable", w.staff(w.aziz), root="session")
 
 
 def close_refused_incomplete(w):
@@ -561,7 +704,17 @@ CASES: Dict[str, Callable[[World], Call]] = {
         load_screen_free,
         load_screen_already_open,
         load_screen_co_driver,
+        load_screen_free_with_van,
+        load_screen_busy_van,
+        load_screen_handover,
+        load_screen_two_vans,
         open_answer_mixed,
+        open_answer_on_van,
+        open_answer_on_van_empty,
+        open_answer_handover,
+        open_refused_vehicle_busy,
+        open_refused_handover_count_changed,
+        join_request_on_van,
         open_refused_empty,
         open_refused_not_counted,
         session_open_mixed,
@@ -583,6 +736,9 @@ CASES: Dict[str, Callable[[World], Call]] = {
         driver_hub_co_driver,
         driver_hub_none,
         driver_hub_none_joinable,
+        driver_hub_owner_crew_stock_under_way,
+        driver_hub_stock_give_incoming,
+        joinable_on_van,
         admin_transfer_disputed_ten_litre_only,
         push_transfer_received,
         confirm_answer_disputed,
@@ -601,6 +757,11 @@ CASES: Dict[str, Callable[[World], Call]] = {
 
 EXPECTED_STATUS = {
     "open_answer_mixed": 201,
+    "open_answer_on_van": 201,
+    "open_answer_on_van_empty": 201,
+    "open_answer_handover": 201,
+    "open_refused_vehicle_busy": 409,
+    "open_refused_handover_count_changed": 409,
     "open_refused_empty": 400,
     "open_refused_not_counted": 400,
     "close_refused_incomplete": 400,

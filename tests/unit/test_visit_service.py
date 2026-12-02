@@ -49,7 +49,7 @@ VISIT_KEYS = {
     "stock_checks", "previous_stock",
 }
 STOCK_CHECK_KEYS = {
-    "product_id", "product_name", "on_hand_qty", "empties_qty", "is_sold_out", "is_low",
+    "product_id", "product_name", "is_accessory", "on_hand_qty", "empties_qty", "is_sold_out", "is_low",
     "suggested_qty", "accepted_qty", "rate_per_day", "rate_source",
 }
 STOCK_CHECK_PRODUCT_KEYS = {"id", "name", "is_returnable_bottle", "min_order_quantity"}
@@ -187,6 +187,7 @@ def test_serialize_visit_publishes_the_full_key_set(db, outlet, sales_agent_user
         {
             "product_id": sample_product.id,
             "product_name": "Pure Water 19L",
+            "is_accessory": False,
             "on_hand_qty": 3,
             "empties_qty": 6,
             "is_sold_out": False,
@@ -568,6 +569,8 @@ def test_stock_check_stores_the_rows_and_moves_the_visit_to_the_order_step(
         {
             "product_id": stock_product.id,
             "product_name": "Pure Water 19L",
+            "is_accessory": False,
+            "is_in_stock": True,
             "on_hand_qty": 7,
             "empties_qty": 2,
             "is_sold_out": False,

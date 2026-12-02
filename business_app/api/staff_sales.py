@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.serializers.sales_pay_serializers import EarningsLinesQuery, to_wire
 from business_app.serializers.sales_serializers import (
     AddVisitPhotoPayload,
@@ -299,7 +300,13 @@ def current_visit():
         raise NotFoundError("No open visit", error_code="SALES_VISIT_NOT_FOUND")
     # The other screen-opening route (ruling 29): a resumed visit renders its own
     # `stock_checks`, a fresh one renders `previous_stock`, and both arrive in one reply.
-    data = serialize_visit(visit, previous_stock=VisitService.previous_stock_rows(visit))
+    # The basket re-reads its out-of-stock marks here, so this visit's rows carry `is_in_stock`
+    # (one stock read for the whole visit, spec 2026-11-18 §6.20).
+    data = serialize_visit(
+        visit,
+        previous_stock=VisitService.previous_stock_rows(visit),
+        availability=VisitService.stock_availability(row.product_id for row in visit.stock_checks),
+    )
     # B-42: this visit, named once and handed to the card, which would otherwise look it up again.
     agent_open_visit = VisitService.agent_open_visit(actor_id, open_visit=visit)
     # `OutletService.get`, not `get_for_agent`: the visit IS the ownership proof, and re-asking the
@@ -372,8 +379,10 @@ def outlet_payment_methods(outlet_id):
     # An EMPTY list is a valid answer (200), not an error: only a missing customer account or
     # address is SALES_OUTLET_NOT_ACTIVE, and the service raises that itself. Task 12 shows the
     # empty menu as `staff.sales.error.outlet_not_active` and keeps the agent on the order screen.
+    # `items`: the basket the agent is building (spec 2026-11-18 §6.4); `basket_restricted` says it narrowed the menu.
+    items = parse_basket_items_query(request.args.get("items"))
     outlet = OutletService.get_for_agent(_actor_id(), outlet_id)
-    return success_response(data={"methods": VisitService.payment_methods(outlet)})
+    return success_response(data=VisitService.payment_menu(outlet, items))
 
 
 @staff_sales_bp.route("/sales/outlets/<int:outlet_id>/order-estimate", methods=["POST"])

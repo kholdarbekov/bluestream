@@ -1,6 +1,19 @@
 import adminService from '../../services/adminService';
 import api from '../../services/api';
 
+// Every coded refusal of a product save the Products page words itself (spec 2026-11-18 §6.23).
+const PRODUCT_SAVE_HANDLED = [
+  'TRIP_UNIT_ON_RETURNABLE',
+  'TRIP_UNIT_SETTING_BLOCKED',
+  'PRODUCT_STOCK_NOT_ZERO',
+  'PRODUCT_NAMED_BY_REWARD',
+  'PRODUCT_STOCK_MANAGED_BY_VAN_STOCK',
+  'PRODUCT_ACCESSORY_TRYOUT',
+  'PRODUCT_ACCESSORY_RETURNABLE',
+  'PRODUCT_COUNTED_TWICE',
+  'PRODUCT_FACT_CHANGE_BLOCKED',
+];
+
 // Mock the API
 vi.mock('../../services/api', () => ({
   __esModule: true,
@@ -86,6 +99,22 @@ describe('AdminService', () => {
 
       expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods');
       expect(result).toEqual(mockData);
+    });
+
+    it('asks the menu for the basket as the `items` query, product_id:quantity pairs (spec 2026-11-18 §6.4)', async () => {
+      api.get.mockResolvedValue({ data: { data: { available_methods: [{ method: 'cash' }], basket_restricted: true } } });
+
+      await adminService.getUserPaymentMethods(42, { items: [{ product_id: 5, quantity: 2 }, { product_id: 3, quantity: 1 }] });
+
+      expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods', { params: { items: '5:2,3:1' } });
+    });
+
+    it('asks with no basket while no line is complete', async () => {
+      api.get.mockResolvedValue({ data: { data: { available_methods: [] } } });
+
+      await adminService.getUserPaymentMethods(42, { items: [] });
+
+      expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods');
     });
   });
 
@@ -409,10 +438,11 @@ describe('AdminService', () => {
 
       const result = await adminService.updateUserStatus(1, 'inactive', 'Account suspended');
 
+      // A driver holding van stock is refused (STAFF_DRIVER_HOLDS_STOCK); the Users page words it itself.
       expect(api.put).toHaveBeenCalledWith('/admin/users/1/status', {
         status: 'inactive',
         reason: 'Account suspended'
-      });
+      }, { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK'] });
       expect(result).toEqual(mockResponse);
     });
 
@@ -477,7 +507,12 @@ describe('AdminService', () => {
 
       const result = await adminService.updateCorporateContractPrices(7, prices);
 
-      expect(api.put).toHaveBeenCalledWith('/admin/corporate/contracts/7/prices', { prices });
+      // The page words CONTRACT_BANK_PRICE_CASH_ONLY itself and points at the row, so api.js stays silent for it.
+      expect(api.put).toHaveBeenCalledWith(
+        '/admin/corporate/contracts/7/prices',
+        { prices },
+        { handledErrorCodes: ['CONTRACT_BANK_PRICE_CASH_ONLY'] },
+      );
       expect(result).toEqual(mockResponse);
     });
 
@@ -538,6 +573,16 @@ describe('AdminService', () => {
       expect(config).toStrictEqual({ handledErrorCodes });
       expect(result).toEqual(envelope);
     });
+
+    it('sends override_missing_units only for "Mark delivered anyway" (spec 2026-11-18 §6.14)', async () => {
+      api.put.mockResolvedValue({ data: { success: true } });
+
+      await adminService.updateOrderStatus(9, 'delivered', '', { override_missing_units: true });
+      await adminService.updateOrderStatus(9, 'delivered', '', { override_missing_units: false });
+
+      expect(api.put.mock.calls[0][1]).toStrictEqual({ status: 'delivered', notes: '', override_missing_units: true });
+      expect(api.put.mock.calls[1][1]).toStrictEqual({ status: 'delivered', notes: '' });
+    });
   });
 
   describe('getProducts', () => {
@@ -572,9 +617,10 @@ describe('AdminService', () => {
 
       const result = await adminService.createProduct(productData);
 
-      // The Products page explains the bottle-trip setting's two refusals itself, so api.js must not toast them.
+      // The Products page explains the bottle-trip setting's and the accessory rules' refusals itself, so api.js must
+      // not toast them.
       expect(api.post).toHaveBeenCalledWith('/admin/products', productData, {
-        handledErrorCodes: ['TRIP_UNIT_ON_RETURNABLE', 'TRIP_UNIT_SETTING_BLOCKED'],
+        handledErrorCodes: PRODUCT_SAVE_HANDLED,
       });
       expect(result).toEqual(mockResponse);
     });
@@ -590,7 +636,7 @@ describe('AdminService', () => {
       const result = await adminService.updateProduct(1, productData);
 
       expect(api.put).toHaveBeenCalledWith('/admin/products/1', productData, {
-        handledErrorCodes: ['TRIP_UNIT_ON_RETURNABLE', 'TRIP_UNIT_SETTING_BLOCKED'],
+        handledErrorCodes: PRODUCT_SAVE_HANDLED,
       });
       expect(result).toEqual(mockResponse);
     });

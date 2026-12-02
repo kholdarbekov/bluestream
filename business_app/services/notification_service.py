@@ -784,8 +784,9 @@ class NotificationService:
             )
             raise BottleSummaryNotReady(f"Bottle ledger not committed yet for order {order.id}")
 
-        # Step 3b — R8: the bot draws "Order again" from this field only. Read before the claim so a
-        # failing read never strands the notif:bottle_summary:<id> key.
+        # Step 3b — R8: the bot draws "Order again" from this field only, null for a subscription's delivery
+        # and for an order with no reorderable line (spec 2026-11-18 §6.8: an accessory-only order offers none).
+        # Read before the claim so a failing read never strands the notif:bottle_summary:<id> key.
         from business_app.services.order_service import OrderService
 
         reorder_order_id = order.id if OrderService.can_reorder(order) else None

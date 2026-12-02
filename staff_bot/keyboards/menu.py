@@ -133,18 +133,24 @@ class MenuKeyboards:
             )],
         ])
 
+    # The driver's 🚚 van-stock screen (spec 2026-11-18 §6.24): (icon, label key, callback). The Cash hub's row and
+    # the `STOCK_NOT_ON_BOARD` remedy (`BaseHandler.API_ERROR_REMEDY_BUTTONS`) are this one button.
+    VAN_STOCK_BUTTON = ("🚚", "staff.menu.van_stock", "staff_van_stock")
+
     @staticmethod
     def cash_hub(language: str, hub: Optional[dict] = None) -> InlineKeyboardMarkup:
         """Sub-menu for cash-handling actions (delivery driver only).
 
         `hub` is the driver hub read (`GET /staff/driver/hub`, spec 2026-11-25 §16.5); each trip row is drawn from
         what it publishes: exactly one of 📦 Load (`trip.actions.load`) and 🏢 Return (`trip.actions.close`), neither
-        for a co-driver (B-1), and ⛽ Add expense only while `add_expense` (B-2). The other rows lead to screens whose
-        empty state explains itself (B-3). Without a hub (its read failed) every row is drawn, as before the hub
-        existed (audit §0 rule 4): the handlers behind them still refuse what they must."""
+        for a co-driver (B-1), ⛽ Add expense only while `add_expense` (B-2), and 🚚 Van stock only while
+        `stock.screen` (spec 2026-11-18 §6.24, pre-flight F5). The other rows lead to screens whose empty state
+        explains itself (B-3). Without a hub (its read failed) every row is drawn, as before the hub existed (audit §0
+        rule 4): the handlers behind them still refuse what they must."""
         full = hub is None
         actions = ((hub or {}).get('trip') or {}).get('actions') or {}
         load, close = full or bool(actions.get('load')), full or bool(actions.get('close'))
+        van_stock = full or bool((hub.get('stock') or {}).get('screen'))
         rows = [
             ("🧾", 'staff.menu.cash_reconciliation', "staff_reconcile_session", True),
             ("💸", 'staff.menu.collect_cod_debt', "staff_cod_collect_menu", True),
@@ -152,6 +158,7 @@ class MenuKeyboards:
             ("📦", 'staff.menu.log_bottles_loaded', "staff_bottle_log_loaded", load),
             ("🏢", 'staff.menu.return_to_warehouse', "staff_bottle_return_warehouse", close),
             ("📊", 'staff.menu.my_bottle_accountability', "staff_bottle_my_accountability", True),
+            (*MenuKeyboards.VAN_STOCK_BUTTON, van_stock),
             ("⛽", 'staff.menu.add_expense', "staff_expense_start", full or bool(hub.get('add_expense'))),
             ("🧾", 'staff.menu.my_expenses', "staff_expense_list", True),
             ("⬅️", 'staff.back', "staff_back_to_main", True),

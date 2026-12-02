@@ -21,7 +21,7 @@ These tests pin the split: membership from ownership, sequence from
 `optimized_order`.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -50,7 +50,7 @@ def _delivery(db, sample_user, sample_order, *, driver_id, status=DeliveryStatus
         status=OrderStatus.OUT_FOR_DELIVERY,
         payment_method=sample_order.payment_method,
         delivery_address_id=address.id,
-        delivery_date=datetime.now(timezone.utc),
+        delivery_date=DispatchService.today(),
     )
     db.session.add(order)
     db.session.flush()
@@ -103,7 +103,7 @@ class TestMembershipComesFromOwnership:
         _route(db, delivery_driver.id, [delivery.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == []
 
@@ -120,7 +120,7 @@ class TestMembershipComesFromOwnership:
         _route(db, second_delivery_driver.id, [delivery.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == []
         assert _stops_for(second_delivery_driver.id, snapshot) == [delivery.id]
@@ -140,7 +140,7 @@ class TestMembershipComesFromOwnership:
         _route(db, delivery_driver.id, [delivery.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == []
         assert [p["delivery_id"] for p in snapshot["pool"]] == [delivery.id]
@@ -164,7 +164,7 @@ class TestMembershipComesFromOwnership:
         _route(db, delivery_driver.id, [delivery.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == []
 
@@ -179,7 +179,7 @@ class TestSequenceStillComesFromOptimizedOrder:
         _route(db, delivery_driver.id, [second.id, first.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == [second.id, first.id]
 
@@ -199,7 +199,7 @@ class TestSequenceStillComesFromOptimizedOrder:
         _route(db, delivery_driver.id, [sequenced.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert _stops_for(delivery_driver.id, snapshot) == [sequenced.id, unsequenced.id]
 
@@ -216,7 +216,7 @@ class TestSequenceStillComesFromOptimizedOrder:
         _route(db, delivery_driver.id, [kept.id, moved.id, tail.id])
         db.session.commit()
 
-        routes = DispatchService.get_snapshot(date.today())["routes"]
+        routes = DispatchService.get_snapshot(DispatchService.today())["routes"]
         stops = next(r for r in routes if r["driver_id"] == delivery_driver.id)["stops"]
 
         assert [s["delivery_id"] for s in stops] == [kept.id, tail.id]
@@ -319,7 +319,7 @@ class TestTheSelectedDayAppliesToRoutesToo:
         _route(db, delivery_driver.id, [delivery.id])
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today() - timedelta(days=1))
+        snapshot = DispatchService.get_snapshot(DispatchService.today() - timedelta(days=1))
 
         assert snapshot["routes"] == []
 
@@ -331,8 +331,8 @@ class TestTheSelectedDayAppliesToRoutesToo:
         route.route_date = datetime.now(timezone.utc) - timedelta(days=1)
         db.session.commit()
 
-        yesterday = DispatchService.get_snapshot(date.today() - timedelta(days=1))["routes"]
-        today = DispatchService.get_snapshot(date.today())["routes"]
+        yesterday = DispatchService.get_snapshot(DispatchService.today() - timedelta(days=1))["routes"]
+        today = DispatchService.get_snapshot(DispatchService.today())["routes"]
 
         assert [r["driver_id"] for r in yesterday] == [delivery_driver.id]
         assert route.id not in [r["route_id"] for r in today]
@@ -352,7 +352,7 @@ class TestTheSelectedDayAppliesToRoutesToo:
         route.route_date = datetime.now(timezone.utc) - timedelta(days=1)
         db.session.commit()
 
-        routes = DispatchService.get_snapshot(date.today() - timedelta(days=1))["routes"]
+        routes = DispatchService.get_snapshot(DispatchService.today() - timedelta(days=1))["routes"]
 
         assert [s["delivery_id"] for s in routes[0]["stops"]] == [old_stop.id]
         assert todays_stop.id not in [s["delivery_id"] for s in routes[0]["stops"]]

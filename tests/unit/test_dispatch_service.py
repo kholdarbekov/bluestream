@@ -45,18 +45,18 @@ class TestOrderLayer:
         [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.OUT_FOR_DELIVERY],
     )
     def test_includes_every_active_status(self, db, sample_user, sample_order, status):
-        make_order(db, sample_user, sample_order, status=status, delivery_date=datetime.now(timezone.utc))
+        make_order(db, sample_user, sample_order, status=status, delivery_date=DispatchService.today())
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert status.value in {o["status"] for o in snapshot["orders"]}
 
     @pytest.mark.parametrize("status", [OrderStatus.DELIVERED, OrderStatus.CANCELLED, OrderStatus.RETURNED])
     def test_excludes_finished_statuses(self, db, sample_user, sample_order, status):
-        make_order(db, sample_user, sample_order, status=status, delivery_date=datetime.now(timezone.utc))
+        make_order(db, sample_user, sample_order, status=status, delivery_date=DispatchService.today())
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert status.value not in {o["status"] for o in snapshot["orders"]}
 
     def test_yesterdays_unfinished_order_is_included_and_flagged_overdue(
@@ -67,11 +67,11 @@ class TestOrderLayer:
             sample_user,
             sample_order,
             status=OrderStatus.CONFIRMED,
-            delivery_date=datetime.now(timezone.utc) - timedelta(days=1),
+            delivery_date=DispatchService.today() - timedelta(days=1),
         )
         db.session.commit()
 
-        orders = DispatchService.get_snapshot(date.today())["orders"]
+        orders = DispatchService.get_snapshot(DispatchService.today())["orders"]
         assert len(orders) == 1
         assert orders[0]["is_overdue"] is True
 
@@ -81,11 +81,11 @@ class TestOrderLayer:
             sample_user,
             sample_order,
             status=OrderStatus.CONFIRMED,
-            delivery_date=datetime.now(timezone.utc) + timedelta(days=1),
+            delivery_date=DispatchService.today() + timedelta(days=1),
         )
         db.session.commit()
 
-        assert DispatchService.get_snapshot(date.today())["orders"] == []
+        assert DispatchService.get_snapshot(DispatchService.today())["orders"] == []
 
     def test_tomorrows_order_scheduled_only_via_delivery_is_excluded_from_todays_snapshot(
         self, db, sample_user, sample_order
@@ -100,7 +100,7 @@ class TestOrderLayer:
         purpose: the exclusion path for `order.delivery_date` itself is already covered above, and
         this fixture would previously have been silently dropped rather than tested at all."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         delivery = Delivery(
             order_id=order.id,
@@ -112,7 +112,7 @@ class TestOrderLayer:
         db.session.add(delivery)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert order.id not in {o["order_id"] for o in snapshot["orders"]}
         assert order.order_number not in {u["order_number"] for u in snapshot["unmapped"]}
 
@@ -123,7 +123,7 @@ class TestOrderLayer:
         `Delivery` row must still land in `orders` for the right day — that
         is the single root cause behind the empty-map bugs this task fixes."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         delivery = Delivery(
             order_id=order.id,
@@ -135,7 +135,7 @@ class TestOrderLayer:
         db.session.add(delivery)
         db.session.commit()
 
-        orders = DispatchService.get_snapshot(date.today())["orders"]
+        orders = DispatchService.get_snapshot(DispatchService.today())["orders"]
         matching = [o for o in orders if o["order_id"] == order.id]
         assert len(matching) == 1
         assert matching[0]["is_overdue"] is False
@@ -146,7 +146,7 @@ class TestOrderLayer:
         """`is_overdue` must compute from the RESOLVED schedule, not the raw
         (always-NULL-in-production) `order.delivery_date`."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         delivery = Delivery(
             order_id=order.id,
@@ -158,7 +158,7 @@ class TestOrderLayer:
         db.session.add(delivery)
         db.session.commit()
 
-        orders = DispatchService.get_snapshot(date.today())["orders"]
+        orders = DispatchService.get_snapshot(DispatchService.today())["orders"]
         matching = [o for o in orders if o["order_id"] == order.id]
         assert len(matching) == 1
         assert matching[0]["is_overdue"] is True
@@ -166,10 +166,10 @@ class TestOrderLayer:
     def test_customer_name_comes_from_the_order_owner(self, db, sample_user, sample_order):
         """orders has two FKs to users; an unpinned join(User) picks the wrong one."""
         make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                   delivery_date=datetime.now(timezone.utc))
+                   delivery_date=DispatchService.today())
         db.session.commit()
 
-        orders = DispatchService.get_snapshot(date.today())["orders"]
+        orders = DispatchService.get_snapshot(DispatchService.today())["orders"]
         assert orders[0]["customer_name"] == sample_user.full_name
         assert orders[0]["user_id"] == sample_user.id
 
@@ -177,12 +177,12 @@ class TestOrderLayer:
 class TestUnmapped:
     def test_ungeocoded_order_is_reported_not_dropped(self, db, sample_user, sample_order):
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_address.latitude = None
         order.delivery_address.longitude = None
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert snapshot["orders"] == []
         # Filtered by order_number rather than asserting `unmapped` is exactly
         # one item: the `sample_order` fixture itself is an active order with
@@ -206,11 +206,11 @@ class TestUnmapped:
         not on any day's board, regardless of whether its address is
         geocoded."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert snapshot["orders"] == []
         unmapped_entries = [u for u in snapshot["unmapped"] if u["order_number"] == order.order_number]
         assert len(unmapped_entries) == 1
@@ -224,7 +224,7 @@ class TestUnmapped:
         the missing-coordinates case must not be misreported as
         `not_scheduled` just because `order.delivery_date` itself is NULL."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         order.delivery_address.latitude = None
         order.delivery_address.longitude = None
@@ -238,7 +238,7 @@ class TestUnmapped:
         db.session.add(delivery)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         unmapped_entries = [u for u in snapshot["unmapped"] if u["order_number"] == order.order_number]
         assert len(unmapped_entries) == 1
         assert unmapped_entries[0]["reason"] == "no_coordinates"
@@ -247,7 +247,7 @@ class TestUnmapped:
 class TestPoolAndRoutes:
     def test_unassigned_claimable_delivery_lands_in_pool(self, db, sample_user, sample_order):
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         delivery = Delivery(
             order_id=order.id,
             delivery_person_id=None,
@@ -258,7 +258,7 @@ class TestPoolAndRoutes:
         db.session.add(delivery)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert [p["delivery_id"] for p in snapshot["pool"]] == [delivery.id]
 
     def test_pool_repopulates_for_claimable_delivery_whose_order_has_no_delivery_date(
@@ -271,7 +271,7 @@ class TestPoolAndRoutes:
         row was scheduled and unassigned. This is real production shape: 22/22
         active orders have `delivery_date IS NULL`."""
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         order.delivery_date = None
         delivery = Delivery(
             order_id=order.id,
@@ -283,7 +283,7 @@ class TestPoolAndRoutes:
         db.session.add(delivery)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert [p["delivery_id"] for p in snapshot["pool"]] == [delivery.id]
 
     def test_unassigned_delivery_in_non_pool_status_is_excluded_from_pool(self, db, sample_user, sample_order):
@@ -297,7 +297,7 @@ class TestPoolAndRoutes:
         exactly the case a blocklist lets through and an allowlist does not.
         """
         order = make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                           delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         delivery = Delivery(
             order_id=order.id,
             delivery_person_id=None,
@@ -308,7 +308,7 @@ class TestPoolAndRoutes:
         db.session.add(delivery)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
         assert snapshot["pool"] == []
 
     def test_route_stops_are_returned_in_optimized_order(
@@ -319,7 +319,7 @@ class TestPoolAndRoutes:
         ids = []
         for i in range(2):
             order = make_order(db, sample_user, sample_order, status=OrderStatus.OUT_FOR_DELIVERY,
-                               delivery_date=datetime.now(timezone.utc), lat=41.31 + i / 100)
+                               delivery_date=DispatchService.today(), lat=41.31 + i / 100)
             delivery = Delivery(
                 order_id=order.id,
                 delivery_person_id=delivery_driver.id,
@@ -345,7 +345,7 @@ class TestPoolAndRoutes:
         )
         db.session.commit()
 
-        routes = DispatchService.get_snapshot(date.today())["routes"]
+        routes = DispatchService.get_snapshot(DispatchService.today())["routes"]
         assert len(routes) == 1
         assert [s["delivery_id"] for s in routes[0]["stops"]] == [ids[1], ids[0]]
         assert [s["position"] for s in routes[0]["stops"]] == [0, 1]
@@ -365,7 +365,7 @@ class TestPoolAndRoutes:
         from business_app.models.delivery import DeliveryRoute
 
         order = make_order(db, sample_user, sample_order, status=OrderStatus.OUT_FOR_DELIVERY,
-                            delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         delivery = Delivery(
             order_id=order.id,
             delivery_person_id=delivery_driver.id,
@@ -389,7 +389,7 @@ class TestPoolAndRoutes:
         )
         db.session.commit()
 
-        routes = DispatchService.get_snapshot(date.today())["routes"]
+        routes = DispatchService.get_snapshot(DispatchService.today())["routes"]
         assert len(routes) == 1
         assert routes[0]["metrics_stale"] is True
 
@@ -404,7 +404,7 @@ class TestPoolAndRoutes:
         from business_app.models.delivery import DeliveryRoute
 
         order = make_order(db, sample_user, sample_order, status=OrderStatus.OUT_FOR_DELIVERY,
-                            delivery_date=datetime.now(timezone.utc))
+                           delivery_date=DispatchService.today())
         delivery = Delivery(
             order_id=order.id,
             delivery_person_id=delivery_driver.id,
@@ -427,7 +427,7 @@ class TestPoolAndRoutes:
         )
         db.session.commit()
 
-        routes = DispatchService.get_snapshot(date.today())["routes"]
+        routes = DispatchService.get_snapshot(DispatchService.today())["routes"]
         assert len(routes) == 1
         assert routes[0]["metrics_stale"] is False
 
@@ -521,7 +521,7 @@ class TestQueryBudget:
     def test_snapshot_is_not_n_plus_one(self, db, sample_user, sample_order, count_queries):
         for i in range(12):
             make_order(db, sample_user, sample_order, status=OrderStatus.CONFIRMED,
-                       delivery_date=datetime.now(timezone.utc), lat=41.31 + i / 1000)
+                       delivery_date=DispatchService.today(), lat=41.31 + i / 1000)
 
         # Several ACTIVE drivers with real location data, so `_drivers()`'s
         # per-driver loop (and its location-freshness lookup) is actually
@@ -563,7 +563,7 @@ class TestQueryBudget:
         db.session.commit()
 
         with count_queries() as counter:
-            DispatchService.get_snapshot(date.today())
+            DispatchService.get_snapshot(DispatchService.today())
 
         # Fixed cost regardless of order/driver count: one query for active
         # orders, one for active drivers (single joinedload, no per-driver

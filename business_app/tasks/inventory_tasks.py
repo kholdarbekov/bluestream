@@ -66,6 +66,10 @@ def send_low_stock_alert_task(self, product_id: int):
             logger.error(f"Product {product_id} not found for low stock alert")
             return {"success": False, "error": "Product not found"}
 
+        if product.is_accessory:
+            # An accessory's low/out is the Van stock page's to show (spec §6.22), never this mail's.
+            return {"success": True, "skipped": "accessory", "product_id": product_id}
+
         # Get inventory status
         inventory_status = get_inventory_service().get_inventory_status(product_id)
 
@@ -128,7 +132,7 @@ def generate_inventory_report_task(self, report_type: str = "daily"):
         logger.info(f"Generating {report_type} inventory report")
 
         # Get all active products
-        products = Product.query.filter_by(is_active=True).all()
+        products = Product.query.filter(Product.is_active.is_(True), ~Product.is_accessory).all()
 
         low_stock_products = []
         out_of_stock_products = []
@@ -245,7 +249,10 @@ def auto_reorder_products_task(self):
         language = get_current_language()
 
         products = Product.query.filter(
-            Product.is_active == True, Product.min_stock_level.isnot(None), Product.max_stock_level.isnot(None)
+            Product.is_active == True,
+            ~Product.is_accessory,
+            Product.min_stock_level.isnot(None),
+            Product.max_stock_level.isnot(None),
         ).all()
 
         for product in products:
@@ -254,9 +261,8 @@ def auto_reorder_products_task(self):
 
                 # Check if product needs reordering
                 if (
-                    inventory_status["available_quantity"] <= product.min_stock_level
-                    and product.max_stock_level > product.min_stock_level
-                ):
+                    inventory_status["is_low_stock"] or inventory_status["is_out_of_stock"]
+                ) and product.max_stock_level > product.min_stock_level:
 
                     suggested_quantity = product.max_stock_level - inventory_status["current_stock"]
 

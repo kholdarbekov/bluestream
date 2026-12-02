@@ -22,7 +22,7 @@ from business_app.models.corporate import (
     CorporatePrepaymentBalance,
 )
 from business_app.models.order import Order
-from business_app.models.product import Product
+from business_app.models.product import Product, ProductFiscalProfile
 from business_app.models.sales import Outlet, SalesAgentProfile
 from business_app.models.sales_visits import OrderConfirmationRequest
 from business_app.models.user import User
@@ -46,12 +46,14 @@ pytestmark = pytest.mark.integration
 
 VISITS = "/api/v1/staff/sales/visits"
 STOCK_CHECK_PRODUCTS = "/api/v1/staff/sales/stock-check-products"
-# The eleven-key superset the bot's stock screen renders: `serialize_stock_check` plus the
+# The thirteen-key superset the bot's stock screen renders: `serialize_stock_check` plus the
 # `last_order_qty` the "Same as last order" button is built from. Pinned as a SET so a route that
 # drops one -- or quietly adds a twelfth the bot ignores -- fails here rather than in Tashkent.
 STOCK_CHECK_ROW_KEYS = {
     "product_id",
     "product_name",
+    "is_accessory",
+    "is_in_stock",
     "on_hand_qty",
     "empties_qty",
     "is_sold_out",
@@ -863,6 +865,67 @@ def test_an_order_over_the_available_stock_is_refused_with_the_code(
     assert Order.query.filter_by(visit_id=visit_id).count() == 0
 
 
+def _quote_and_order(client, headers, outlet, visit_id, basket, rail):
+    """The agent's quote and the agent's order on the same basket and rail, as the staff bot sends them."""
+    quoted = client.post(
+        f"{OUTLETS}/{outlet['id']}/order-estimate", json={"items": basket, "payment_method": rail}, headers=headers
+    )
+    placed = client.post(f"{VISITS}/{visit_id}/order", json={"items": basket, "payment_method": rail}, headers=headers)
+    return quoted, placed
+
+
+def test_the_quote_refuses_tracked_water_at_zero_exactly_as_the_order_does(
+    client, sales_agent_auth_headers, operator_auth_headers, flagged_product, db
+):
+    """The agent's quote refuses on the agent's order's own stock gate (`OrderService.stock_availability` on the rail's
+    `is_cash`), not the operator's phone rule, which never checks water: a quote that passed a basket the order then
+    refuses had the agent read out a total for an order that cannot be placed."""
+    flagged_product.track_inventory = True
+    flagged_product.stock_quantity = 0
+    db.session.commit()
+    outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers)
+    visit_id = _at_order_step(client, sales_agent_auth_headers, outlet["id"], flagged_product)
+    basket = [{"product_id": flagged_product.id, "quantity": 2}]
+
+    quoted, placed = _quote_and_order(client, sales_agent_auth_headers, outlet, visit_id, basket, "cash")
+
+    assert placed.status_code == 400, placed.get_data(as_text=True)
+    assert placed.get_json()["error_code"] == "ORDER_STOCK_UNAVAILABLE"
+    assert quoted.status_code == 400, quoted.get_data(as_text=True)
+    assert quoted.get_json()["error_code"] == "ORDER_STOCK_UNAVAILABLE"
+    assert Order.query.filter_by(visit_id=visit_id).count() == 0
+
+
+def test_the_quote_refuses_a_marking_code_product_on_a_non_cash_rail_exactly_as_the_order_does(
+    client, sales_agent_auth_headers, operator_auth_headers, flagged_product, db
+):
+    """A marking-code product's stock is its code pool, which gates only an order that draws a code (a non-cash
+    rail). With the pool empty the agent's business-account order is refused, so its quote is too; on cash neither
+    is."""
+    db.session.add(
+        ProductFiscalProfile(product_id=flagged_product.id, fiscalization_enabled=True, requires_marking_codes=True)
+    )
+    db.session.commit()
+    outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
+    _fund_business_account(db, outlet["user_id"], flagged_product)
+    visit_id = _at_order_step(client, sales_agent_auth_headers, outlet["id"], flagged_product)
+    basket = [{"product_id": flagged_product.id, "quantity": 4}]
+
+    quoted, placed = _quote_and_order(client, sales_agent_auth_headers, outlet, visit_id, basket, "business_account")
+
+    assert placed.status_code == 400, placed.get_data(as_text=True)
+    assert placed.get_json()["error_code"] == "ORDER_STOCK_UNAVAILABLE"
+    assert quoted.status_code == 400, quoted.get_data(as_text=True)
+    assert quoted.get_json()["error_code"] == "ORDER_STOCK_UNAVAILABLE"
+    # The cash rail draws no code: the quote passes, as the order would.
+    on_cash = client.post(
+        f"{OUTLETS}/{outlet['id']}/order-estimate",
+        json={"items": basket, "payment_method": "cash"},
+        headers=sales_agent_auth_headers,
+    )
+    assert on_cash.status_code == 200, on_cash.get_data(as_text=True)
+
+
 def test_a_visit_with_nothing_to_count_still_reaches_the_order_screen(
     client, sales_agent_auth_headers, operator_auth_headers, db
 ):
@@ -989,10 +1052,12 @@ def test_the_shelf_screen_opens_pre_filled_from_the_last_completed_visit(
     assert [(r["product_id"], r["on_hand_qty"], r["empties_qty"]) for r in visit["previous_stock"]] == [
         (flagged_product.id, 9, 4)
     ]
-    # EXACTLY the ten-key `serialize_stock_check` shape: `last_order_qty` is the stock-check
-    # RESPONSE's eleventh key, computed per submission, and is not a column on the row. Pinned as
+    # EXACTLY the eleven-key `serialize_stock_check` shape: `last_order_qty` is a key of the stock-check
+    # RESPONSE, computed per submission, and is not a column on the row. Pinned as
     # equality so the pre-fill and the live screen stay two known shapes rather than "some subset".
-    assert set(visit["previous_stock"][0]) == STOCK_CHECK_ROW_KEYS - {"last_order_qty"}
+    # Nor `is_in_stock`: availability rides only on the rows the basket reads (the stock-check reply and this
+    # visit's own `stock_checks` on `GET /visits/current`), never on a previous visit's pre-fill.
+    assert set(visit["previous_stock"][0]) == STOCK_CHECK_ROW_KEYS - {"last_order_qty", "is_in_stock"}
 
     resumed = client.get(f"{VISITS}/current", headers=sales_agent_auth_headers).get_json()["data"]["visit"]
     assert resumed["previous_stock"] == visit["previous_stock"]

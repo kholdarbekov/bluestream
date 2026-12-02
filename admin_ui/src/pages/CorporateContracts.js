@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next';
 import adminService from '../services/adminService';
 import { formatDateTimeShort } from '../utils/dateUtils';
 import { fetchAllPages } from '../utils/pagination';
+import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
 import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
 
 const { Search, TextArea } = Input;
@@ -86,6 +87,8 @@ const CorporateContracts = () => {
   const [editingContract, setEditingContract] = useState(null);
   const [contractOverlapPreview, setContractOverlapPreview] = useState(null);
   const [pricesOverlapPreview, setPricesOverlapPreview] = useState(null);
+  // The product whose bank-transfer price the last save refused (CONTRACT_BANK_PRICE_CASH_ONLY `details.product_id`).
+  const [bankPriceRefusedFor, setBankPriceRefusedFor] = useState(null);
 
   const [contractForm] = Form.useForm();
   const [topupForm] = Form.useForm();
@@ -136,6 +139,19 @@ const CorporateContracts = () => {
     enabled: isPricesDrawerOpen,
   });
 
+  // The products a bank-transfer price may name: the backend's own answer (`cash_only=false`, the rule of
+  // CONTRACT_BANK_PRICE_CASH_ONLY, spec 2026-11-18 §6.8), never a copy of it here. A cash price may name any product.
+  const bankPriceProductsQuery = useQuery({
+    queryKey: ['corporate-contract-bank-price-products'],
+    queryFn: () => fetchAllPages(
+      // No `is_active` here: the guard judges `cash_only` alone, so an inactive row's product is never mislabelled.
+      (page) => adminService.getProducts({ page, per_page: BULK_LOAD_PAGE_SIZE, cash_only: false }),
+      (resp) => resp?.data?.items || [],
+      BULK_LOAD_PAGE_SIZE,
+    ),
+    enabled: isPricesDrawerOpen,
+  });
+
   const contractDetailQuery = useQuery({
     queryKey: ['corporate-contract-detail', selectedContractId],
     queryFn: () => adminService.getCorporateContract(selectedContractId),
@@ -165,6 +181,11 @@ const contractBalanceQuery = useQuery({
   const ledgerItems = contractLedgerQuery.data?.data?.items || [];
   const availableUsers = usersQuery.data || [];
   const availableProducts = productsQuery.data || [];
+  const bankPriceProductIds = new Set((bankPriceProductsQuery.data || []).map((product) => product.id));
+  const bankPriceCashOnlyText = t(
+    'ui.corporate.error.bank_price_cash_only',
+    'This product is sold for cash only, so it cannot have a bank-transfer price. Leave that price empty; a cash price can be set.'
+  );
 
   // An empty contract price is the LIVE catalogue price for that payment method, never a copied
   // figure (spec 2026-10-09 §3.1). The backend publishes the catalogue figure; this only labels it.
@@ -253,6 +274,19 @@ const contractBalanceQuery = useQuery({
     },
 
     onError: (error) => {
+      // A refused bank-transfer price is shown on its row (`details.product_id`), in the admin's words; adminService
+      // keeps api.js from toasting it too.
+      if (apiErrorCode(error) === 'CONTRACT_BANK_PRICE_CASH_ONLY') {
+        const productId = apiErrorDetails(error)?.product_id;
+        const rowIndex = (pricesForm.getFieldValue('prices') || []).findIndex((row) => row?.product_id === productId);
+        if (rowIndex >= 0) {
+          setBankPriceRefusedFor(productId);
+          pricesForm.scrollToField(['prices', rowIndex, 'business_account_unit_price']);
+        } else {
+          message.error(bankPriceCashOnlyText);
+        }
+        return;
+      }
       message.error(error.response?.data?.message || t('ui.corporate.prices_update_failed', 'Failed to update prices'));
     },
   });
@@ -354,6 +388,7 @@ const contractBalanceQuery = useQuery({
     }
 
     setPricesOverlapPreview(null);
+    setBankPriceRefusedFor(null);
     pricesForm.setFieldsValue({
       prices: selectedContract.prices?.length
         ? selectedContract.prices.map((price) => ({
@@ -1228,7 +1263,12 @@ const contractBalanceQuery = useQuery({
         <div style={{ marginBottom: 16 }}>
           {renderOverlapPreview(pricesOverlapPreview)}
         </div>
-        <Form form={pricesForm} layout="vertical" onFinish={handlePricesSubmit}>
+        <Form
+          form={pricesForm}
+          layout="vertical"
+          onFinish={handlePricesSubmit}
+          onValuesChange={() => setBankPriceRefusedFor(null)}
+        >
           <Form.List name="prices">
             {(fields, { add, remove }) => (
               <>
@@ -1267,20 +1307,36 @@ const contractBalanceQuery = useQuery({
                       noStyle
                       shouldUpdate={(previous, next) => (
                         previous.prices?.[field.name]?.product_id !== next.prices?.[field.name]?.product_id
+                        || previous.prices?.[field.name]?.business_account_unit_price
+                          !== next.prices?.[field.name]?.business_account_unit_price
                       )}
                     >
                       {() => {
-                        const placeholder = cataloguePlaceholder(
-                          pricesForm.getFieldValue(['prices', field.name, 'product_id'])
-                        );
+                        const productId = pricesForm.getFieldValue(['prices', field.name, 'product_id']);
+                        const bankPrice = pricesForm.getFieldValue(['prices', field.name, 'business_account_unit_price']);
+                        const placeholder = cataloguePlaceholder(productId);
+                        // Not on the backend's bank-price list: an empty bank price stays empty; a stored one stays
+                        // editable so the admin can empty it. The refused row shows the same sentence as its error.
+                        const cashOnly = productId != null && bankPriceProductsQuery.isSuccess
+                          && !bankPriceProductIds.has(productId);
+                        const refused = productId != null && productId === bankPriceRefusedFor;
                         return (
                           <Row gutter={16}>
                             <Col span={12}>
                               <Form.Item
                                 name={[field.name, 'business_account_unit_price']}
                                 label={t('ui.corporate.business_account_price', 'Bank transfer price')}
+                                validateStatus={refused ? 'error' : undefined}
+                                help={refused ? bankPriceCashOnlyText : undefined}
+                                extra={cashOnly && !refused ? bankPriceCashOnlyText : undefined}
                               >
-                                <InputNumber min={0} step={100} style={{ width: '100%' }} placeholder={placeholder} />
+                                <InputNumber
+                                  min={0}
+                                  step={100}
+                                  style={{ width: '100%' }}
+                                  placeholder={placeholder}
+                                  disabled={cashOnly && (bankPrice === null || bankPrice === undefined)}
+                                />
                               </Form.Item>
                             </Col>
                             <Col span={12}>

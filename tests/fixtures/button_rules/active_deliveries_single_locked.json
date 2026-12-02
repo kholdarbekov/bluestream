@@ -55,9 +55,11 @@
     "place_group_label": null,
     "place_outstanding_cod_total": 0.0,
     "progress_block_code": null,
+    "progress_block_details": null,
     "route_position": null,
     "status": "assigned",
-    "total_amount": 30000.0
+    "total_amount": 30000.0,
+    "van_shortfall": []
    }
   ],
   "joinable": false,

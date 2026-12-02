@@ -101,11 +101,12 @@
                     <fieldset class="ae-co__step" id="payment-section">
                         <legend class="ae-co__step-title"><span class="ae-co__num" aria-hidden="true">3</span>{{ 'web.checkout.co.pay_title'|t }}</legend>
                         <div class="ae-co__methods" id="payment-methods-container" role="radiogroup" aria-label="{{ 'web.checkout.co.pay_title'|t }}" aria-busy="true">
-                            {# Drawn by checkout.js from GET /payments/methods?context=order. #}
+                            {# Drawn by checkout.js from GET /payments/methods?context=order&items=…&delivery_address_id=…: the
+                               backend's menu for these lines and this address; an empty menu says so, never assumes cash. #}
                             <span class="ae-skeleton ae-co__method-skeleton"></span>
                             <span class="ae-skeleton ae-co__method-skeleton"></span>
                         </div>
-                        <input type="hidden" id="selected-payment-method" value="cash">
+                        <input type="hidden" id="selected-payment-method" value="">
                     </fieldset>
 
                     {# 4. Comment and terms #}
@@ -175,6 +176,8 @@
                         <div>
                             <strong class="ae-alert__title" id="min-order-title"></strong>
                             <p id="min-order-text"></p>
+                            {#- Shown when the basket itself must change (a line sold out since it was added). #}
+                            <a class="ae-link" id="min-order-cart-link" href="{{ url_for('frontend.cart') }}" hidden>{{ 'web.checkout.co.back_to_cart'|t }}</a>
                         </div>
                     </div>
 
@@ -257,6 +260,9 @@
         'agree_terms': 'web.checkout.co.terms_error' | t,
         'place_order_failed': 'web.checkout.co.place_failed' | t,
         'price_changed': 'web.checkout.co.price_changed' | t,
+        'no_payment_method': 'web.checkout.no_payment_method' | t,
+        'stock_out': 'web.shop.stock_out' | t,
+        'back_to_cart': 'web.checkout.co.back_to_cart' | t,
         'window_anytime': 'api.subscriptions.time.any_time' | t,
         'window_morning': 'web.checkout.window_morning' | t,
         'window_afternoon': 'web.checkout.window_afternoon' | t,

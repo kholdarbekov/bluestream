@@ -12,6 +12,7 @@ from staff_bot.handlers.operator.search_user import send_client_results
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.operator import OperatorKeyboards
 from staff_bot.keyboards.common import CommonKeyboards
+from staff_bot.utils.accessories import OUT_OF_STOCK_KEY
 from staff_bot.utils.formatters import format_currency, escape_html
 from staff_bot.utils.price_lines import courtesy_line, courtesy_status_lines, price_changed_quote, upcoming_price_line
 from staff_bot.utils.search import detect_search_type
@@ -102,13 +103,16 @@ class CreateOrderHandler(BaseHandler):
         :attr:`CLIENT_QUOTE_KEY`, which :meth:`_display_unit_price` reads before
         any catalogue field, so a contract client's screen states the contract
         price; its ``upcoming_price`` block is stamped under
-        :attr:`CLIENT_UPCOMING_KEY` for the dated line.
+        :attr:`CLIENT_UPCOMING_KEY` for the dated line. The line's published
+        ``phone_orderable: false`` (``StaffService.phone_order_refusals``) is
+        stamped as ``OUT_OF_STOCK_KEY``: the bot draws it and decides nothing.
         """
         quotes = client_quote_lines or {}
         stamped = []
         for product in (products or []):
             row = {**(product or {})}
             quoted_line = quotes.get(row.get('id')) or {}
+            row[OUT_OF_STOCK_KEY] = quoted_line.get('phone_orderable') is False
             if quoted_line.get('unit_price') is not None:
                 row[cls.CLIENT_QUOTE_KEY] = quoted_line['unit_price']
             if quoted_line.get('upcoming_price'):
@@ -138,6 +142,7 @@ class CreateOrderHandler(BaseHandler):
             response = await client.get_operator_order_estimate(
                 token, client_id,
                 [{'product_id': pid, 'quantity': 1} for pid in product_ids],
+                price_list=True,
             )
 
         if not response.success:
@@ -370,6 +375,7 @@ class CreateOrderHandler(BaseHandler):
 
             # Resolve the price ONCE, here, before anything renders it — and
             # resolve it FOR THE CLIENT, not for the operator holding the token.
+            # The same quote publishes which products cannot go on a phone order now.
             client_lines, quote_error = await self._client_quote_lines(
                 token, context.user_data.get('new_order', {}).get('client_id'), products,
             )
@@ -416,9 +422,15 @@ class CreateOrderHandler(BaseHandler):
             context.user_data['selecting_product_id'] = product_id
 
             upcoming = upcoming_price_line(product.get(self.CLIENT_UPCOMING_KEY), language)
+            # A product the price list published as not orderable now: the mark, not a price to read out.
+            offer = (
+                f"❌ {i18n.get('staff.order.out_of_stock', language)}"
+                if product.get(OUT_OF_STOCK_KEY)
+                else f"💰 {format_currency(self._display_unit_price(product), language=language)}"
+            )
             text = (
                 f"📦 <b>{escape_html(product.get('name', ''))}</b>\n"
-                f"💰 {format_currency(self._display_unit_price(product), language=language)}\n"
+                f"{offer}\n"
                 f"{upcoming + chr(10) if upcoming else ''}\n"
                 f"{i18n.get('staff.operator.select_quantity', language)}"
             )
@@ -484,9 +496,13 @@ class CreateOrderHandler(BaseHandler):
             quote_error = await self._quote_cart(context, token)
             if quote_error is not None:
                 # `_quote_cart` stores nothing on failure, so the previous
-                # basket is left beside its own valid quote.
+                # basket is left beside its own valid quote. The product list is
+                # drawn again under the refusal (an accessory out of stock, say):
+                # the quantity grid on screen has no live button in this state.
                 order_data['items'] = previous_items
                 await self._handle_api_response_error(update, quote_error, language)
+                await self._reprice_product_list(token, context)
+                await self._show_product_list(query, context, language)
                 return SELECT_PRODUCTS
 
             await self._show_product_list(query, context, language)
@@ -500,11 +516,17 @@ class CreateOrderHandler(BaseHandler):
     @require_auth
     @require_operator
     async def back_to_products(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """⬅️ Back on the quantity grid: the product list again, the cart unchanged (B-38)."""
+        """⬅️ Back on the quantity grid: the product list again, the cart unchanged (B-38), repriced so its
+        out-of-stock marks are current."""
         query = update.callback_query
         await query.answer()
         language = await self._get_language(update, context)
+        token = await self._get_auth_token(update, context)
+        if not token:
+            await self._handle_auth_error(update, language)
+            return ConversationHandler.END
         try:
+            await self._reprice_product_list(token, context)
             await self._show_product_list(query, context, language)
             return SELECT_PRODUCTS
         except Exception as e:
@@ -517,6 +539,22 @@ class CreateOrderHandler(BaseHandler):
         """The basket as product id -> quantity, for the product list's buttons."""
         items = (context.user_data.get('new_order') or {}).get('items') or []
         return {item['product_id']: item['quantity'] for item in items}
+
+    async def _reprice_product_list(self, token: str, context) -> None:
+        """Ask the price list again and re-stamp the stored products, so the list drawn after a refusal shows what
+        is orderable NOW (a pump sold out since the list was drawn is marked). A failed read keeps the rows as they
+        were: the marks only inform, and the cart's quote still refuses."""
+        products = list(context.user_data.get("available_products", {}).values())
+        client_lines, quote_error = await self._client_quote_lines(
+            token,
+            (context.user_data.get("new_order") or {}).get("client_id"),
+            products,
+        )
+        if quote_error is not None or not client_lines:
+            return
+        context.user_data["available_products"] = {
+            str(row.get("id")): row for row in self._with_display_price(products, client_lines)
+        }
 
     async def _show_product_list(self, query, context, language: str) -> None:
         """The cart, then the product list drawn from it."""
@@ -558,10 +596,13 @@ class CreateOrderHandler(BaseHandler):
         # precedes SELECT_PRODUCTS), so pass it: the backend then evaluates the
         # COD cap's PLACE arm too and the restriction copy below can name the
         # workplace that actually caused a block instead of blaming the customer.
+        # The basket goes too: the backend narrows the menu by it (a pump is paid in cash only) and says so in
+        # `basket_restricted` (spec 2026-11-18 §6.4).
         async with api_client as client:
             response = await client.get_operator_payment_methods(
                 token, client_id,
                 delivery_address_id=order_data.get('delivery_address_id'),
+                items=[{'product_id': item['product_id'], 'quantity': item['quantity']} for item in items],
             )
 
         if not response.success:
@@ -586,6 +627,18 @@ class CreateOrderHandler(BaseHandler):
         text = self._format_cart_summary(context, language)
         if restrictions.get('cod_restricted'):
             text += f"\n\n⚠️ {self._cod_restriction_notice(restrictions, language)}"
+        if not available_methods and payment_payload.get("basket_restricted"):
+            # The basket emptied the menu: say so over the product list, where the basket can be changed,
+            # repriced first so its marks are what is orderable now.
+            text += f"\n\n⚠️ {i18n.get('staff.order.no_rails_basket', language)}"
+            await self._reprice_product_list(token, context)
+            products = list(context.user_data.get("available_products", {}).values())
+            await query.edit_message_text(
+                text,
+                reply_markup=OperatorKeyboards.product_list(language, products, self._cart(context)),
+                parse_mode="HTML",
+            )
+            return SELECT_PRODUCTS
         text += f"\n\n{i18n.get('staff.operator.select_payment', language)}"
 
         if not available_methods:

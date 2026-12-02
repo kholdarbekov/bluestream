@@ -30,6 +30,7 @@ from shared.validators import (
 )
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
 from business_app.services.driver_expense.permissions import DRIVER_EXPENSE_REVIEW_PERMISSIONS
+from business_app.services.stock_permissions import STOCK_MANAGE_PERMISSIONS, STOCK_WRITE_OFF_PERMISSIONS
 from business_app.services.price_change.permissions import (
     PRICE_CHANGE_CANCEL_ANNOUNCED_PERMISSIONS,
     PRICE_CHANGE_MANAGE_PERMISSIONS,
@@ -1655,6 +1656,9 @@ class AuthService:
             "can_cancel_announced_price_changes": False,
             # Driver expense claims (spec 2026-11-17 §6.8): derived below from the route guards' own tuple.
             "can_review_driver_expenses": False,
+            # Van stock (spec 2026-11-18): derived below from the route guards' own tuples.
+            "can_manage_van_stock": False,
+            "can_write_off_stock": False,
         }
         # Get role value for comparison (handle both enum and string)
         role_value = user.role.value if hasattr(user.role, "value") else user.role
@@ -1714,6 +1718,11 @@ class AuthService:
         # - can_review_driver_expenses: the Driver expenses page, its menu entry and badge read it;
         #   `validate_admin_action(list(DRIVER_EXPENSE_REVIEW_PERMISSIONS))` guards every /admin/driver-expenses route.
         permissions["can_review_driver_expenses"] = has_admin_permission(user, DRIVER_EXPENSE_REVIEW_PERMISSIONS)
+        # - can_manage_van_stock / can_write_off_stock: the Van stock page and its write-off button read them;
+        #   `validate_admin_action` over the same tuples guards every /admin/vehicles and /admin/van-stock route.
+        #   Write-off is admin-only: no role is granted "write_off_stock" by name, only the "all" wildcard.
+        permissions["can_manage_van_stock"] = has_admin_permission(user, STOCK_MANAGE_PERMISSIONS)
+        permissions["can_write_off_stock"] = has_admin_permission(user, STOCK_WRITE_OFF_PERMISSIONS)
 
         return permissions
 

@@ -2,13 +2,13 @@
 Telegram keyboard layouts and UI components
 """
 import re
-from typing import Callable, List, Dict, Literal, NamedTuple, Optional, Any, Sequence, Tuple
+from typing import Callable, List, Dict, Literal, Mapping, NamedTuple, Optional, Any, Sequence, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, LoginUrl, ReplyKeyboardMarkup
 
 from i18n import i18n
 from config import config
 from utils import format_date, format_money
-from shared.constants import ORDER_STATUS_ICONS, SUBSCRIPTION_STATUS_ICONS, DEFAULT_STATUS_ICON
+from shared.constants import ACCESSORIES_ICON, ORDER_STATUS_ICONS, SUBSCRIPTION_STATUS_ICONS, DEFAULT_STATUS_ICON
 from shared import reorder_reminder_copy
 from shared.telegram_login import subscription_target
 from website_links import open_on_website_url
@@ -556,8 +556,17 @@ class ProductKeyboards:
                     total_pages: int = 1, language: str = 'en',
                     quick_suggestions: Optional[List[Dict]] = None,
                     single_category: bool = False,
-                    category_id: Any = None) -> InlineKeyboardMarkup:
+                    category_id: Any = None, *,
+                    orderable: Mapping[int, bool],
+                    accessory_categories: Sequence[Dict] = ()) -> InlineKeyboardMarkup:
         """Product list keyboard with pagination.
+
+        ``orderable`` is the caller's answer per product id
+        (``ProductHandlers._is_orderable``): a False entry is drawn
+        ``❌ <name> — <out of stock>`` (spec 2026-11-18 §6.9), with no price.
+        ``accessory_categories`` are the categories the caller found for the
+        accessories row: one row each, under the products, tapping
+        ``category_<id>``. This keyboard decides neither.
 
         When `single_category` is True the products menu skipped the category
         step, so "Back" must go straight to the main menu (the category list
@@ -584,11 +593,12 @@ class ProductKeyboards:
 
         # Add product buttons
         for product in products:
-            price = get_product_display_price(product)
-            buttons.append([{
-                'text': f"{product['name']} - {format_money(price, language)}",
-                'callback_data': f"product_{product['id']}"
-            }])
+            if orderable[product["id"]]:
+                price = get_product_display_price(product)
+                text = f"{product['name']} - {format_money(price, language)}"
+            else:
+                text = f"❌ {product['name']} — {i18n.get('telegram.products.out_of_stock', language)}"
+            buttons.append([{"text": text, "callback_data": f"product_{product['id']}"}])
 
         # Add pagination if needed. Each button is rendered only when it can
         # address itself; `product_page_callback` returns None otherwise.
@@ -609,6 +619,16 @@ class ProductKeyboards:
 
             if nav_row:
                 buttons.append(nav_row)
+
+        for category in accessory_categories:
+            buttons.append(
+                [
+                    {
+                        "text": i18n.get("telegram.products.accessories_button", language, icon=ACCESSORIES_ICON),
+                        "callback_data": f"category_{category['id']}",
+                    }
+                ]
+            )
 
         # Back returns to the category list. With a single category that list is skipped, so
         # there is no Back row at all: the bottom keyboard is the way out.
@@ -677,7 +697,7 @@ class ProductKeyboards:
     def quantity_selector(product_id: int, current_quantity: int = 1,
                          language: str = 'en', *, min_order_qty: int,
                          max_quantity: int, orderable: bool,
-                         back_callback: str) -> InlineKeyboardMarkup:
+                         back_callback: str, presets: bool) -> InlineKeyboardMarkup:
         """Quantity selection keyboard with offset-based presets + fine-tune row.
 
         Layout:
@@ -691,15 +711,16 @@ class ProductKeyboards:
         ``_is_orderable``) and are REQUIRED: a default here would be a second,
         silent opinion about what the customer may order, and the sold-out case
         is precisely where the default would be wrong. A product nothing of
-        which is orderable gets Back alone.
+        which is orderable gets Back alone. ``presets`` False (an accessory,
+        spec 2026-11-18 §6.9) leaves the stepper alone, with no preset row.
         """
         buttons: List[List[Dict[str, str]]] = []
 
         if orderable:
-            presets = ProductKeyboards._build_quantity_presets(min_order_qty, max_quantity)
-            if presets:
+            values = ProductKeyboards._build_quantity_presets(min_order_qty, max_quantity) if presets else []
+            if values:
                 preset_row = []
-                for value in presets:
+                for value in values:
                     # Show the absolute target quantity (e.g. "5", "8", "12")
                     # rather than an offset — customers think in terms of how
                     # many they want, not deltas from a hidden floor.
@@ -897,9 +918,20 @@ class OrderKeyboards:
         return KeyboardBuilder.build_inline_keyboard(buttons)
 
     @staticmethod
+    def no_payment_method(language: str = "en") -> InlineKeyboardMarkup:
+        """The payment step when the backend offers the basket no way to pay (spec 2026-11-18 §6.9): ✏️ Edit opens
+        the cart to change (the confirmation's own Edit button and callback), Back returns to the address step."""
+        return KeyboardBuilder.build_inline_keyboard(
+            [
+                [{"text": i18n.get("telegram.order.edit", language), "callback_data": "edit_order"}],
+                [{"text": i18n.get("telegram.back", language), "callback_data": "back_to_delivery"}],
+            ]
+        )
+
+    @staticmethod
     def order_confirmation(
         language: str = 'en', meets_minimum: bool = True, has_reward: bool = False,
-        show_reward: bool = True, address_id: int = None,
+        show_reward: bool = True, address_id: int = None, add_on: Optional[Dict[str, Any]] = None,
     ) -> InlineKeyboardMarkup:
         """Order confirmation buttons.
 
@@ -915,6 +947,10 @@ class OrderKeyboards:
 
         There is no Change address button (owner 2026-10-23): Back reaches the
         payment picker, whose Back reaches the address step in every flow.
+
+        ``add_on`` is the quote's ``add_on`` (``{product_id, name, unit_price}``) exactly as the backend
+        published it, or None: one row ``[ ➕ {name} · {price} ][ ✕ ]`` under Confirm/Edit, above Back
+        (spec 2026-11-18 §6.10). Whether there is one is the backend's answer, never this keyboard's.
         """
         if meets_minimum:
             primary_row = [
@@ -949,6 +985,23 @@ class OrderKeyboards:
             ])
         else:
             buttons.append([edit_button])
+
+        if add_on:
+            product_id = add_on["product_id"]
+            buttons.append(
+                [
+                    {
+                        "text": i18n.get(
+                            "telegram.orders.add_on_button",
+                            language,
+                            name=add_on["name"],
+                            price=format_money(add_on["unit_price"], language),
+                        ),
+                        "callback_data": f"addon_add_{product_id}",
+                    },
+                    {"text": "✕", "callback_data": f"addon_no_{product_id}"},
+                ]
+            )
 
         # The address travels WITH the Back button. Without it the handler has
         # to read `selected_address_id` out of `context.user_data`, which a

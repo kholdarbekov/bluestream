@@ -420,7 +420,8 @@ describe('checkout.js places a Click order and reads the answer', () => {
     cart: CART,
     script: read('business_app/static/js/pages/checkout.js'),
     answers: {
-      'GET /api/v1/payments/methods?context=order': ok({ success: true, data: { available_methods: [{ method: 'click', display_name: 'Click' }] } }),
+      // The menu for this basket (the cart's lines) and the selected address (spec 2026-11-18 §6.4).
+      'GET /api/v1/payments/methods?context=order&items=1%3A2&delivery_address_id=1': ok({ success: true, data: { available_methods: [{ method: 'click', display_name: 'Click' }] } }),
       'POST /api/v1/orders/cart/estimate': ok({ success: true, data: { items: [], pricing: { items_subtotal: 60000, delivery_fee: 0, final_total: exchangeOf('checkout_click_slow').body.expected_total, tier_discount: 0 } } }),
       [`POST ${ORDERS}`]: orderAnswers,
       ...extra,

@@ -13,8 +13,8 @@ floor keeps a shop that buys every other day from looking lapsed after one quiet
 
 The two cadence functions (`delivery_days`, `typical_interval_days`) are pure: no database, no app
 config. The two loaders at the end (`delivery_instants_by_customer`, `place_supply_by_customer`,
-spec §9.3) are batched SQL on THE delivered-instant building block
-(`order_timing.delivered_order_instants_select`): one query per 500 ids, whatever the number of
+spec §9.3) are batched SQL on THE delivered-instant building block, water deliveries only
+(`order_timing.water_delivery_instants_select`): one query per 500 ids, whatever the number of
 customers, so the reorder-reminder facts never read deliveries per customer. The local date comes
 from `local_windows.local_date`, the module that owns "which Tashkent day is this instant".
 """
@@ -28,7 +28,7 @@ from sqlalchemy import select
 
 from business_app import db
 from business_app.utils.local_windows import local_date
-from business_app.utils.order_timing import delivered_order_instants_select
+from business_app.utils.order_timing import water_delivery_instants_select
 from business_app.utils.timezone_utils import ensure_utc
 
 # How many gaps the median is taken over ("the last 5"): the newest 6 delivery days.
@@ -68,13 +68,14 @@ DELIVERY_FACTS_CHUNK = 500
 
 
 def _delivered_rows(column_name: str, ids: Iterable[int]):
-    """Delivered orders whose `column_name` (`user_id` or `delivery_address_id`) is in `ids`.
+    """Delivered orders that hold water whose `column_name` (`user_id` or `delivery_address_id`) is in `ids`.
 
     Built on THE delivered-instant building block, so "current status DELIVERED, dated by its
-    latest DELIVERED history row, legacy rows without one excluded" is never spelled twice.
+    latest DELIVERED history row, legacy rows without one excluded" is never spelled twice; an
+    accessory-only order is no water delivery (`order_timing.water_delivery_instants_select`).
     """
     ordered = sorted({int(value) for value in ids})
-    instants = delivered_order_instants_select().subquery()
+    instants = water_delivery_instants_select().subquery()
     column = instants.c[column_name]
     for offset in range(0, len(ordered), DELIVERY_FACTS_CHUNK):
         chunk = ordered[offset : offset + DELIVERY_FACTS_CHUNK]

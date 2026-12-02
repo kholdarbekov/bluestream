@@ -419,7 +419,7 @@ async def test_continuing_past_the_notice_lets_the_customer_choose_product_quant
 
     assert bot.telegram.last_shown().text.startswith(uz("telegram.orders.select_payment"))
     (methods_query,) = backend_calls(bot, "GET", "/api/v1/payments/methods")
-    assert methods_query.params == {"context": "order", "delivery_address_id": WORK[0]}
+    assert methods_query.params == {"context": "order", "delivery_address_id": WORK[0], "items": f"{BOTTLE_5L}:7"}
     assert shop.cart == {BOTTLE_5L: 7}
     assert fill_calls(bot) == []
     assert backend_calls(bot, "POST", "/api/v1/orders") == []

@@ -66,13 +66,18 @@ from staff_bot.handlers.delivery import (
     BottleCollectionHandler, HistoryHandler, LocationHandler, ExpenseHandler
 )
 from staff_bot.handlers.delivery.expenses import EXPENSE_CATEGORY, EXPENSE_AMOUNT, EXPENSE_CONFIRM
+from staff_bot.handlers.delivery.van_stock import (
+    STOCK_EXPLANATION_TEXT,
+    STOCK_GIVE_RECEIVER_SELECT,
+    VanStockHandler,
+)
 from staff_bot.handlers.delivery.status_update import BOTTLE_RETURN_INPUT
 from staff_bot.handlers.delivery.bottle_collection import (
     BOTTLE_COLLECTION_SEARCH_INPUT, BOTTLE_COLLECTION_QTY_INPUT,
     BOTTLE_COLLECTION_NOTE_INPUT, BOTTLE_FINE_QTY_INPUT,
     BOTTLE_FINE_AMOUNT_INPUT, BOTTLE_FINE_NOTE_INPUT,
     TRIP_PICKER_TAP, TRIP_PICKER_NUMBER,
-    BOTTLE_TRANSFER_DRIVER_SELECT, BOTTLE_TRANSFER_SEND_CHOICE,
+    BOTTLE_TRANSFER_DRIVER_SELECT, BOTTLE_TRANSFER_SEND_CHOICE, BOTTLE_TRANSFER_KIND_CHOICE,
 )
 from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler
 from staff_bot.handlers.delivery.shared_place import SharedPlaceHandler
@@ -569,9 +574,11 @@ class StaffBot:
         active_delivery_handler = ActiveDeliveryHandler()
         status_update_handler = StatusUpdateHandler()
         cash_collection_handler = CashCollectionHandler()
-        bottle_collection_handler = BottleCollectionHandler()
-        expense_handler = ExpenseHandler()
         bottle_session_membership_handler = BottleSessionMembershipHandler()
+        # Load's 🤝 under a busy van opens the same membership handler's join confirm.
+        bottle_collection_handler = BottleCollectionHandler(membership_handler=bottle_session_membership_handler)
+        expense_handler = ExpenseHandler()
+        van_stock_handler = VanStockHandler()
         shared_place_handler = SharedPlaceHandler()
         history_handler = HistoryHandler()
         location_handler = LocationHandler()
@@ -1342,24 +1349,42 @@ class StaffBot:
                 CallbackQueryHandler(callbacks.back, pattern=rf"^staff_pick_{kind}_back$"),
             ]
 
-        # Driver loads water at the warehouse: the load picker, one number per line, one open on ✅
+        # Driver loads water at the warehouse: the load picker under its van line (🔄 another van or none, the van
+        # list, 🤝 Join a busy van's trip), one number per line; on ✅ the van's handover count when its row asks one
+        # (the `stock_count` picker), then one open (spec 2026-11-18 §6.18)
         load_picker = bottle_collection_handler.picker_callbacks('load')
+        handover_count_picker = bottle_collection_handler.picker_callbacks('stock_count')
+        load_van_taps = [
+            CallbackQueryHandler(bottle_collection_handler.change_load_van, pattern="^staff_load_van_change$"),
+            CallbackQueryHandler(bottle_collection_handler.choose_load_van, pattern=r"^staff_load_van_(\d+|none)$"),
+        ]
         bottle_loaded_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^staff_bottle_log_loaded$"),
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^staff_bottle_session_load$"),
                 CallbackQueryHandler(bottle_collection_handler.start_log_loaded, pattern="^bottles_start_session$"),
                 *_trip_picker_taps(load_picker, 'load'),
+                *_trip_picker_taps(handover_count_picker, 'stock_count'),
+                *load_van_taps,
             ],
             states={
                 TRIP_PICKER_TAP: [
                     menu_escape,
                     *_trip_picker_taps(load_picker, 'load'),
+                    *_trip_picker_taps(handover_count_picker, 'stock_count'),
+                    *load_van_taps,
+                    # 🤝 under a busy van: the load is left and the join confirm takes over.
+                    CallbackQueryHandler(
+                        bottle_collection_handler.join_busy_van,
+                        pattern=r"^bottles_join_confirm_\d+$",
+                    ),
                 ],
                 TRIP_PICKER_NUMBER: [
                     menu_escape,
+                    # The load's number, or the handover count's once ✅ went on to it.
                     MessageHandler(filters.TEXT & ~filters.COMMAND, load_picker.number),
                     *_trip_picker_taps(load_picker, 'load'),
+                    *_trip_picker_taps(handover_count_picker, 'stock_count'),
                 ],
                 # Displaceable by any other trip picker (it drops this draft): the timeout drops only this flow's
                 # keys, and is silent once they are gone.
@@ -1414,11 +1439,28 @@ class StaffBot:
         )
         self.application.add_handler(bottle_returned_wh_conv)
 
-        # Driver hands over to another driver: the colleague, the send screen, then Send all or the send picker
+        # Driver hands over to another driver (spec 2026-11-18 §6.17): 💧 water or 🚚 van stock first when the hub
+        # publishes both. Water: the colleague, the send screen, then Send all or the send picker. Van stock: a
+        # driver on another van, then the `stock_send` picker.
         send_picker = bottle_collection_handler.picker_callbacks('send')
+        stock_send_picker = bottle_collection_handler.picker_callbacks('stock_send')
+        stock_transfers = bottle_collection_handler.stock_transfers
+        give_kind_taps = [
+            CallbackQueryHandler(bottle_collection_handler.give_water, pattern="^staff_give_water$"),
+            CallbackQueryHandler(bottle_collection_handler.give_stock, pattern="^staff_give_stock$"),
+        ]
+        stock_receiver_tap = CallbackQueryHandler(
+            stock_transfers.choose_receiver,
+            pattern=r"^staff_give_stock_to_\d+$",
+        )
         bottle_transfer_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(bottle_collection_handler.start_transfer_bottles, pattern="^staff_bottle_transfer_start$"),
+                # The choice and a van-stock recipient tapped from a screen already left: the choice starts its
+                # branch afresh; a recipient row is refused out loud once its Give is over.
+                *give_kind_taps,
+                stock_receiver_tap,
+                *_trip_picker_taps(stock_send_picker, 'stock_send'),
                 # A driver button, or a send-screen button, tapped from a screen
                 # the driver already walked away from. Now that a menu tap ENDS
                 # this conversation, the buttons still sitting in the scrollback
@@ -1434,6 +1476,14 @@ class StaffBot:
                 *_trip_picker_taps(send_picker, 'send'),
             ],
             states={
+                BOTTLE_TRANSFER_KIND_CHOICE: [
+                    menu_escape,
+                    *give_kind_taps,
+                ],
+                STOCK_GIVE_RECEIVER_SELECT: [
+                    menu_escape,
+                    stock_receiver_tap,
+                ],
                 BOTTLE_TRANSFER_DRIVER_SELECT: [
                     menu_escape,
                     CallbackQueryHandler(bottle_collection_handler.receive_transfer_driver_select, pattern=r"^staff_transfer_driver_\d+$"),
@@ -1447,11 +1497,14 @@ class StaffBot:
                 TRIP_PICKER_TAP: [
                     menu_escape,
                     *_trip_picker_taps(send_picker, 'send'),
+                    *_trip_picker_taps(stock_send_picker, 'stock_send'),
                 ],
                 TRIP_PICKER_NUMBER: [
                     menu_escape,
+                    # The water send's number, or the van-stock Give's (`PICKER_CONVERSATION_KINDS`).
                     MessageHandler(filters.TEXT & ~filters.COMMAND, send_picker.number),
                     *_trip_picker_taps(send_picker, 'send'),
+                    *_trip_picker_taps(stock_send_picker, 'stock_send'),
                 ],
                 # Displaceable by the load, the return and the receiver's "Enter other numbers" (each drops this
                 # flow's keys): the timeout drops only this flow's keys, and is silent once they are gone.
@@ -1507,6 +1560,54 @@ class StaffBot:
         )
         self.application.add_handler(bottle_transfer_confirm_conv)
 
+        # The receiver's blind count of a van-stock transfer (spec 2026-11-18 §6.17): 🔢 on its push, its reminder or
+        # the inbox opens the `stock_receive` picker, one empty box per product, one answer on ✅. Its own
+        # conversation and draft, never Load's handover count.
+        stock_receive_picker = bottle_collection_handler.picker_callbacks("stock_receive")
+        stock_receive_conv = ConversationHandler(
+            entry_points=[
+                CallbackQueryHandler(stock_transfers.start_receive, pattern=r"^stock_receive_\d+$"),
+                *_trip_picker_taps(stock_receive_picker, 'stock_receive'),
+            ],
+            states={
+                TRIP_PICKER_TAP: [
+                    menu_escape,
+                    *_trip_picker_taps(stock_receive_picker, 'stock_receive'),
+                ],
+                TRIP_PICKER_NUMBER: [
+                    menu_escape,
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, stock_receive_picker.number),
+                    *_trip_picker_taps(stock_receive_picker, 'stock_receive'),
+                ],
+                # Displaceable by any other trip picker (each drops this draft), as they are by this.
+                ConversationHandler.TIMEOUT: _flow_timeout(
+                    own_keys=bottle_collection_handler.STOCK_RECEIVE_FLOW_KEYS,
+                ),
+            },
+            fallbacks=[
+                CommandHandler("cancel", _cancel_trip_flow),
+                start_reset,
+                CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
+                CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
+            ],
+            per_chat=True,
+            per_user=True,
+            name="staff_stock_receive",
+            conversation_timeout=300,
+            allow_reentry=True,
+        )
+        self.application.add_handler(stock_receive_conv)
+        # ❌ Olmadim (asked once, then the reject) and the sender's ↩️ Cancel: one tap each, no conversation.
+        self.application.add_handler(
+            CallbackQueryHandler(stock_transfers.start_reject, pattern=r"^stock_receive_reject_\d+$")
+        )
+        self.application.add_handler(
+            CallbackQueryHandler(stock_transfers.confirm_reject, pattern=r"^stock_receive_reject_yes_\d+$")
+        )
+        self.application.add_handler(
+            CallbackQueryHandler(stock_transfers.cancel, pattern=r"^stock_transfer_cancel_\d+$")
+        )
+
         # Driver adds a cash expense claim: category -> amount -> note/receipt -> Send for approval
         expense_conv = ConversationHandler(
             entry_points=[
@@ -1551,6 +1652,38 @@ class StaffBot:
             allow_reentry=True,
         )
         self.application.add_handler(expense_conv)
+
+        # Van stock (spec 2026-11-18 §6.24): the driver's ✅ / ❌ on a pushed load or count, and the ✍️ explanation
+        # of a case, one message long (`handlers/delivery/van_stock.py`; the 🚚 screen reuses the ✍️ entry).
+        self.application.add_handler(
+            CallbackQueryHandler(van_stock_handler.answer, pattern=r"^stock_(load|count)_(ok|bad)_\d+$")
+        )
+        # The 🚚 screen: the Cash hub's row and the STOCK_NOT_ON_BOARD remedy (`MenuKeyboards.VAN_STOCK_BUTTON`).
+        self.application.add_handler(CallbackQueryHandler(van_stock_handler.show_screen, pattern="^staff_van_stock$"))
+        stock_explanation_conv = ConversationHandler(
+            entry_points=[
+                CallbackQueryHandler(van_stock_handler.start_explanation, pattern=r"^stock_case_explain_\d+$"),
+            ],
+            states={
+                STOCK_EXPLANATION_TEXT: [
+                    menu_escape,
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, van_stock_handler.receive_explanation),
+                ],
+                ConversationHandler.TIMEOUT: _flow_timeout(own_keys=van_stock_handler.FLOW_KEYS),
+            },
+            fallbacks=[
+                CommandHandler("cancel", _cancel_other_flow),
+                start_reset,
+                CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
+                CallbackQueryHandler(_leave_conversation, pattern="^staff_back_to_main$"),
+            ],
+            per_chat=True,
+            per_user=True,
+            name="staff_stock_explanation",
+            conversation_timeout=300,
+            allow_reentry=True,
+        )
+        self.application.add_handler(stock_explanation_conv)
 
         # Co-driver session join/leave handlers
         self.application.add_handler(

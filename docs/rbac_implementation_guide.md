@@ -209,17 +209,6 @@ def modify_order():
     pass
 ```
 
-### Resource Ownership Validation
-
-```python
-from business_app.utils.rbac import require_own_resource_or_staff
-
-@require_own_resource_or_staff('user_id')
-def get_user_profile(user_id):
-    """Users can only access their own profile, staff can access any."""
-    pass
-```
-
 ### Convenience Decorators
 
 ```python
@@ -373,14 +362,6 @@ def delete_user():
 @audit_sensitive_operation("financial_report_access", "financial_data")
 @require_permission(Permission.VIEW_FINANCIAL_REPORTS)
 def generate_financial_report():
-    pass
-```
-
-### 5. Handle Resource Ownership
-```python
-# GOOD - Allows users to access own data, staff to access any
-@require_own_resource_or_staff('user_id')
-def get_user_orders(user_id):
     pass
 ```
 

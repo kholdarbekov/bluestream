@@ -90,6 +90,7 @@ def make_celery(app=None):
             "business_app.tasks.reorder_reminder_tasks",
             "business_app.tasks.seo_tasks",
             "business_app.tasks.price_change_tasks",
+            "business_app.tasks.van_stock_tasks",
         ],
     )
 
@@ -491,6 +492,17 @@ def make_celery(app=None):
             "task": "business_app.tasks.customer_link_tasks.reconcile_customer_link_invariants_task",
             "schedule": crontab(hour=3, minute=30),
         },
+        # Van stock (spec 2026-11-18 §6.17): a van-to-van transfer still unanswered STOCK_TRANSFER_ALERT_HOURS after
+        # it was sent alerts Slack once and reminds both drivers. Each run claims what it alerts, so overlapping
+        # runs never alert a transfer twice.
+        "van-stock-transfer-alerts": {
+            "task": "van_stock.transfer_alerts",
+            "schedule": crontab(minute="*/15"),
+        },
+        # Van stock (spec §6.21): the previous Tashkent day's digest to Slack at 09:00, when there is something to list.
+        "van-stock-daily-digest": {"task": "van_stock.daily_digest", "schedule": crontab(hour=9, minute=0)},
+        # Van stock (spec §6.21): the nightly ledger check. Read-only: it posts the drifting products, fixes nothing.
+        "van-stock-integrity-check": {"task": "van_stock.integrity_check", "schedule": crontab(hour=3, minute=30)},
     }
 
     # Set timezone

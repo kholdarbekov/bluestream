@@ -1432,6 +1432,14 @@ def pending_inbox(harness, *rows):
     harness.backend.route("GET", TRANSFERS_PENDING, lambda _call: [dict(row) for row in rows])
 
 
+async def tap_hand_over(harness, driver_updates):
+    """🔄 Hand over, then 💧 Suv. This harness leaves the driver hub unread, and with no hub 🔄 offers both kinds of
+    hand-over (`DeliveryKeyboards.give_kinds`, spec 2026-11-18 §6.17): the water hand-over is one tap further."""
+    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    assert harness.telegram.last_shown().callback_data() == ["staff_give_water", "staff_give_stock", "staff_cash_hub"]
+    await harness.send(driver_updates.tap("staff_give_water"))
+
+
 async def start_transfer(harness, driver_updates, labels):
     """Cash hub → session menu → transfer → colleague, ending on the send screen."""
     await open_cash_hub(harness, driver_updates, labels)
@@ -1441,7 +1449,7 @@ async def start_transfer(harness, driver_updates, labels):
         f"the session screen offers no transfer button: {session_menu.callback_data()}"
     )
 
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     picker = harness.telegram.last_shown()
     assert f"staff_transfer_driver_{RECEIVER_DRIVER_ID}" in picker.callback_data()
     assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_DRIVER_SELECT
@@ -1734,10 +1742,32 @@ async def test_an_older_backends_refusal_without_a_kind_still_names_both_numbers
     )
 
 
-async def test_nothing_to_send_is_the_backends_answer(monkeypatch):
-    """✅ does not show before a number is typed; one tapped on an older message is sent as it is, with no line:
-    "nothing to send" is the backend's decision; its refusal comes first, then the send picker again (still without
-    ✅), as a load's all-zero refusal brings the load picker back."""
+async def test_a_send_confirm_with_no_number_posts_nothing(monkeypatch):
+    """✅ does not show before a number is typed, and one tapped anyway (left on the message by an earlier draw)
+    submits nothing: ✅ submits only a picker that can be submitted (owner ruling; accessories Task 37 fix round 1).
+    The send picker is drawn again as it is, still without ✅, and the colleague is kept. The backend's own "nothing
+    to send" is `test_send_all_refused_as_nothing_to_send_draws_the_send_screen_under_the_refusal`."""
+    harness = await build_driver(monkeypatch)
+    transfer_backend(harness, full=5, empties=2)
+    driver_updates, labels = await sign_in(harness)
+    message_id = await choose_amounts(harness, driver_updates, labels)
+
+    await send_the_picker(harness, driver_updates, message_id)
+
+    assert not backend_calls(harness, "POST", TRANSFERS), "a send with no line reached the backend"
+    shown = harness.telegram.last_shown()
+    assert (int(shown.params["message_id"]), shown.text, shown.button_labels()) == (
+        message_id,
+        SEND_PICKER_TITLE,
+        ["💧 19 litrlik suv (full): — / 5", "♻️ 19 litrlik suv (empties): — / 2", PICKER_CANCEL],
+    )
+    assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP
+    assert user_data(harness)["pending_transfer_receiver_id"] == RECEIVER_DRIVER_ID
+
+
+async def test_send_all_refused_as_nothing_to_send_draws_the_send_screen_under_the_refusal(monkeypatch):
+    """ "Nothing to send" is the backend's decision (Send all books whatever is on the truck then): its refusal comes
+    first, then the send screen as the trip is now, the colleague kept."""
     harness = await build_driver(monkeypatch)
     transfer_backend(harness, full=5, empties=2)
     harness.backend.route("POST", TRANSFERS, lambda _call: staff_backend_failure(
@@ -1745,20 +1775,25 @@ async def test_nothing_to_send_is_the_backends_answer(monkeypatch):
         error_code="BOTTLE_TRANSFER_NOTHING_TO_SEND", error_type="VALIDATION_ERROR",
     ))
     driver_updates, labels = await sign_in(harness)
-    message_id = await choose_amounts(harness, driver_updates, labels)
+    await start_transfer(harness, driver_updates, labels)
+    harness.telegram.reset()
 
-    await send_the_picker(harness, driver_updates, message_id)
+    await harness.send(driver_updates.tap("staff_transfer_send_all"))
 
     assert [call.data for call in backend_calls(harness, "POST", TRANSFERS)] == [
-        {"receiver_driver_id": RECEIVER_DRIVER_ID, "lines": [], "empty_quantity": 0}
+        {"receiver_driver_id": RECEIVER_DRIVER_ID, "send_all": True}
     ]
     assert _curated("staff.error.api.transfer_nothing_to_send") == (
         "Nothing to transfer. Choose at least one bottle to send."
     )
-    assert_back_on_the_send_picker(
-        harness, old_message_id=message_id, refusal="❌ " + _curated("staff.error.api.transfer_nothing_to_send"),
-        labels=["💧 19 litrlik suv (full): — / 5", "♻️ 19 litrlik suv (empties): — / 2"], confirm=False,
-    )
+    screen = harness.telegram.last_shown()
+    assert screen.text.split("\n") == [
+        "❌ " + _curated("staff.error.api.transfer_nothing_to_send"),
+        "",
+        *send_screen_lines(full=5, empties=2),
+    ]
+    assert screen.callback_data() == SEND_SCREEN_TAPS
+    assert user_data(harness)["pending_transfer_receiver_id"] == RECEIVER_DRIVER_ID
 
 
 @pytest.mark.parametrize(
@@ -1815,7 +1850,7 @@ async def test_a_driver_with_an_empty_truck_is_told_there_is_nothing_to_transfer
 
     await open_cash_hub(harness, driver_updates, labels)
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
 
     assert harness.telegram.last_shown().text == _curated("staff.delivery.no_bottles_to_transfer")
     assert harness.conversation_state("staff_bottle_transfer") is None
@@ -2018,7 +2053,7 @@ async def test_walking_away_from_the_driver_picker_disarms_the_stale_send_button
 
     await open_cash_hub(harness, driver_updates, labels)
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_DRIVER_SELECT
     assert "pending_transfer_flow" in user_data(harness), "fixture: opening the picker arms the flow"
 
@@ -2704,7 +2739,7 @@ async def test_a_send_started_mid_count_disarms_the_receivers_count(monkeypatch,
     if at_a_line:
         await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
 
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     assert harness.conversation_state("staff_bottle_transfer") == BOTTLE_TRANSFER_DRIVER_SELECT
     for key in CONFIRM_FLOW_KEYS:
         assert key not in user_data(harness), f"the count's {key} is still armed under the send"
@@ -2768,7 +2803,7 @@ async def test_the_count_displaced_by_a_send_times_out_in_silence_and_leaves_the
     await harness.send(driver_updates.tap("staff_pick_count_0", message_id=count_id))
     last_count_update = driver_updates.text("4")
     await harness.send(last_count_update)
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     await harness.send(driver_updates.tap(f"staff_transfer_driver_{RECEIVER_DRIVER_ID}"))
     harness.telegram.reset()
 
@@ -3142,7 +3177,7 @@ async def test_the_transfer_picker_lists_every_recipient_with_their_session_stat
     await open_cash_hub(harness, driver_updates, labels)
     await harness.send(driver_updates.tap("staff_bottle_log_loaded"))
 
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
 
     picker = harness.telegram.last_shown()
     assert [f"staff_transfer_driver_{100 + i}" for i in range(12)] == picker.callback_data()[:12]

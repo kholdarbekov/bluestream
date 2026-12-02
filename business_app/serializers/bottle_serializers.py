@@ -103,6 +103,16 @@ class TripUnitLoad(BaseModel):
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
 
+class HandoverLine(BaseModel):
+    """One box of the handover count at a trip's open on a van (spec 2026-11-18 §6.18): an accessory and the units
+    the opener counted on the van. Blind: each box may be 0."""
+
+    product_id: int
+    counted: int = Field(..., ge=0, le=MAX_BOTTLES_PER_SESSION)
+
+    model_config = {"alias_generator": to_camel, "populate_by_name": True}
+
+
 class TripUnitCount(BaseModel):
     """`TripUnitLoad` with the storage bound (`BOTTLE_RETURN_COLUMN_CEILING`) of the 18.9 L count it goes beside: a line
     of a body that counts what came back, such as the close's `units_returned`."""
@@ -114,8 +124,8 @@ class TripUnitCount(BaseModel):
 
 
 def _distinct_products(
-    lines: List[Union[TripUnitLoad, TripUnitCount]],
-) -> List[Union[TripUnitLoad, TripUnitCount]]:
+    lines: List[Union[TripUnitLoad, TripUnitCount, HandoverLine]],
+) -> List[Union[TripUnitLoad, TripUnitCount, HandoverLine]]:
     """A body's `units` name each product once (`field_validator` on every body that carries them)."""
     seen = set()
     for line in lines:
@@ -177,7 +187,8 @@ def _one_trip_shape(
 class DriverBottleSessionOpenRequest(BaseModel):
     """A trip's load: `lines` (one `{product_id, quantity}` per line of the Load screen's `lines`), or the old body,
     `bottles_loaded` plus `units` (the running staff bot's, kept for the restart window). Never both
-    (`_one_trip_shape`).
+    (`_one_trip_shape`). Either shape may add `vehicle_id` (the van it opens on, one of the Load screen's `vehicles`)
+    and `handover_lines` (`[{product_id, counted}]`, the van row's `handover_count_products`, each product once).
     The route hands `lines` to the service as sent, which sorts them by today's returnability under the trips-table
     lock (`BottleTrackingService._split_lines`)."""
 
@@ -193,14 +204,16 @@ class DriverBottleSessionOpenRequest(BaseModel):
     units: List[TripUnitLoad] = []
     lines: Optional[List[TripUnitLoad]] = None
     notes: Optional[str] = None
+    vehicle_id: Optional[int] = None
+    handover_lines: Optional[List[HandoverLine]] = None
 
     _shape: str = PrivateAttr()
 
     model_config = {"alias_generator": to_camel, "populate_by_name": True}
 
-    @field_validator("units", "lines")
+    @field_validator("units", "lines", "handover_lines")
     @classmethod
-    def _one_line_per_product(cls, lines: Optional[List[TripUnitLoad]]) -> Optional[List[TripUnitLoad]]:
+    def _one_line_per_product(cls, lines):
         return _distinct_products(lines) if lines is not None else None
 
     @model_validator(mode="after")
@@ -604,9 +617,13 @@ def serialize_bottle_session(
     if session is None:
         return None
 
+    from business_app.services.van_stock_service import vehicle_ref
+
     data = session.to_dict()
     data.update(_capacity_fields(session, head=head))
     data["has_discrepancy"] = session.has_discrepancy
+    # The trip's van, `{id, name, plate_number}`, or null (spec 2026-11-18 §6.18); list reads load it joined.
+    data["vehicle"] = vehicle_ref(session.vehicle)
 
     if session.driver:
         data["driver_name"] = f"{session.driver.first_name or ''} {session.driver.last_name or ''}".strip()
@@ -682,8 +699,10 @@ def serialize_load_screen(screen) -> Dict[str, Any]:
     when no product is returnable), then each product the trip counts. `products` is the counted products alone, kept
     for the old bot. `refusal` is null when the driver may open a trip; otherwise the open's refusal, with the trip it
     names: its owner, its lines (the session payload's `lines`) and, for the old bot, its full bottles on board and its
-    unit lines (`units`). `open_session` is the driver's own trip, only when that is the refusal. A later build adds
-    keys here from fields it adds to `LoadScreen`; the route returns this unchanged.
+    unit lines (`units`). `open_session` is the driver's own trip, only when that is the refusal. The van keys
+    (`VanStockService.open_preview`, spec 2026-11-18 §6.18): `vehicles` (each row with its `accountable_driver_name`),
+    `preselected_vehicle_id`, `van_free_to_open` (`VanStockService.van_free_to_open`, the hub's too) and `van_line`;
+    `[]`, null, false and null when the load screen refuses. The route returns this unchanged.
     """
     from business_app.services.bottle_tracking_service import BottleTrackingService
 
@@ -709,13 +728,22 @@ def serialize_load_screen(screen) -> Dict[str, Any]:
         "products": [{"product_id": product.id, "product_name": product.name} for product in screen.products],
         "refusal": refusal,
         "open_session": serialize_bottle_session(screen.open_session),
+        "vehicles": list(screen.vehicles),
+        "preselected_vehicle_id": screen.preselected_vehicle_id,
+        "van_free_to_open": screen.van_free_to_open,
+        "van_line": screen.van_line,
     }
 
 
-def serialize_driver_hub(menu: "TripMenu", *, add_expense: bool) -> Dict[str, Any]:
+def serialize_driver_hub(menu: "TripMenu", *, add_expense: bool, stock: Dict[str, Any]) -> Dict[str, Any]:
     """THE payload of `GET /staff/driver/hub` (a `BottleTrackingService.TripMenu`): `{trip: {role, session,
-    owner_name, actions: {load, close, hand_over, invite, join, leave}, incoming_pending}, add_expense}`, `session`
-    being the session payload of the trip or null."""
+    owner_name, actions: {load, close, hand_over, invite, join, leave}, incoming_pending, close_block_code,
+    close_block_details}, add_expense, stock}`, `session` being the session payload of the trip or null.
+    `close_block_code` is the refusal the owner's close would raise now (`BottleTrackingService.crew_stock_block`,
+    e.g. BOTTLE_SESSION_CREW_STOCK_UNDER_WAY) and `close_block_details` its details (`{stops: [{order_id,
+    driver_name}]}`), both null when it would not refuse or he is not the owner. `stock` is the van-stock buttons,
+    `{screen, give, incoming_pending, van_free_to_open}` (`VanStockService.hub_stock`), published as given."""
+    block = menu.close_block
     return {
         "trip": {
             "role": menu.role,
@@ -723,8 +751,11 @@ def serialize_driver_hub(menu: "TripMenu", *, add_expense: bool) -> Dict[str, An
             "owner_name": menu.owner_name,
             "actions": menu.actions._asdict(),
             "incoming_pending": menu.incoming_pending,
+            "close_block_code": block["code"] if block is not None else None,
+            "close_block_details": block["details"] if block is not None else None,
         },
         "add_expense": add_expense,
+        "stock": stock,
     }
 
 
@@ -907,7 +938,10 @@ def serialize_session_membership(membership) -> Dict[str, Any]:
 
 
 def serialize_joinable_session(session, *, head: Optional["ReturnableLineHead"] = None) -> Dict[str, Any]:
-    """Compact session view for the join-session list; the list passes the returnable line's `head`, read once."""
+    """Compact session view for the join-session list; the list passes the returnable line's `head`, read once.
+    `vehicle` is the trip's van (`vehicle_ref`, spec 2026-11-18 §6.18: a joiner delivers from it), or null."""
+    from business_app.services.van_stock_service import vehicle_ref
+
     owner = session.driver
     owner_name = f"{owner.first_name or ''} {owner.last_name or ''}".strip() if owner else None
     return {
@@ -922,11 +956,15 @@ def serialize_joinable_session(session, *, head: Optional["ReturnableLineHead"] 
         "bottles_delivered": session.bottles_delivered,
         "started_at": session.started_at.isoformat() if session.started_at else None,
         "active_members_count": sum(1 for m in (session.memberships or []) if m.status.value == "active"),
+        "vehicle": vehicle_ref(session.vehicle),
     }
 
 
 def serialize_membership_session_info(membership, session) -> Dict[str, Any]:
-    """Current membership info for GET /staff/bottles/session/membership."""
+    """Current membership info for GET /staff/bottles/session/membership. `vehicle` is the trip's van, the one the
+    co-driver delivers from (`vehicle_ref`), or null."""
+    from business_app.services.van_stock_service import vehicle_ref
+
     owner = session.driver
     owner_name = f"{owner.first_name or ''} {owner.last_name or ''}".strip() if owner else None
     return {
@@ -942,4 +980,5 @@ def serialize_membership_session_info(membership, session) -> Dict[str, Any]:
         "started_at": session.started_at.isoformat() if session.started_at else None,
         "joined_at": membership.joined_at.isoformat() if membership.joined_at else None,
         "status": membership.status.value if hasattr(membership.status, "value") else membership.status,
+        "vehicle": vehicle_ref(session.vehicle),
     }

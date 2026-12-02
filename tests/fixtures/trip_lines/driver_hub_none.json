@@ -7,6 +7,12 @@
  },
  "response": {
   "add_expense": false,
+  "stock": {
+   "give": false,
+   "incoming_pending": 0,
+   "screen": false,
+   "van_free_to_open": false
+  },
   "trip": {
    "actions": {
     "close": false,
@@ -16,6 +22,8 @@
     "leave": false,
     "load": true
    },
+   "close_block_code": null,
+   "close_block_details": null,
    "incoming_pending": 0,
    "owner_name": null,
    "role": "none",

@@ -577,6 +577,10 @@ _PRODUCTS = [
     {"id": 8, "name": "Aqua Element 10L", "current_price": 16000},
 ]
 _CATEGORIES = [{"id": 1, "name": "Suv"}, {"id": 2, "name": "Kulerlar"}]
+# What the list handler hands the keyboard: every product orderable but the second (drawn ❌, same callback).
+_ORDERABLE = {7: True, 8: False}
+# The accessories row's category (spec 2026-11-18 §6.9): its button taps `category_<id>`.
+_ACCESSORY_CATEGORIES = [{"id": 5, "name": "Aksessuarlar", "kind": "accessory", "has_active_products": True}]
 # Saved addresses through the producer's own serializer (`UserAddress.to_dict()`), `display_label` included.
 _ADDRESSES = [
     address_row(91, title="Uy", full_address="15, Chilonzor dahasi, Toshkent shahri", is_default=True),
@@ -645,7 +649,25 @@ def _keyboard_callbacks(lang: str = "uz") -> list[tuple[str, str]]:
     add(
         "ProductKeyboards.product_list(paginated)",
         ProductKeyboards.product_list(
-            _PRODUCTS, page=2, total_pages=3, language=lang, category_id=1
+            _PRODUCTS,
+            page=2,
+            total_pages=3,
+            language=lang,
+            category_id=1,
+            orderable=_ORDERABLE,
+        ),
+    )
+    add(
+        "ProductKeyboards.product_list(with the accessories row)",
+        ProductKeyboards.product_list(
+            _PRODUCTS,
+            page=1,
+            total_pages=1,
+            language=lang,
+            single_category=True,
+            category_id=1,
+            orderable=_ORDERABLE,
+            accessory_categories=_ACCESSORY_CATEGORIES,
         ),
     )
     # The single-category screen renders the SAME row with a different Back
@@ -654,13 +676,18 @@ def _keyboard_callbacks(lang: str = "uz") -> list[tuple[str, str]]:
         "ProductKeyboards.product_list(paginated, single category)",
         ProductKeyboards.product_list(
             _PRODUCTS, page=2, total_pages=3, language=lang,
-            single_category=True, category_id=1,
+            single_category=True, category_id=1, orderable=_ORDERABLE,
         ),
     )
     add(
         "ProductKeyboards.product_list(single category)",
         ProductKeyboards.product_list(
-            _PRODUCTS, page=1, total_pages=1, language=lang, single_category=True
+            _PRODUCTS,
+            page=1,
+            total_pages=1,
+            language=lang,
+            single_category=True,
+            orderable=_ORDERABLE,
         ),
     )
     add(
@@ -671,21 +698,34 @@ def _keyboard_callbacks(lang: str = "uz") -> list[tuple[str, str]]:
         "ProductKeyboards.quantity_selector(in category)",
         ProductKeyboards.quantity_selector(
             7, current_quantity=3, language=lang, min_order_qty=2, max_quantity=40,
-            orderable=True, back_callback="category_1",
+            orderable=True, back_callback="category_1", presets=True,
+        ),
+    )
+    add(
+        "ProductKeyboards.quantity_selector(accessory, no presets)",
+        ProductKeyboards.quantity_selector(
+            9,
+            current_quantity=1,
+            language=lang,
+            min_order_qty=1,
+            max_quantity=3,
+            orderable=True,
+            back_callback="category_5",
+            presets=False,
         ),
     )
     add(
         "ProductKeyboards.quantity_selector(no category)",
         ProductKeyboards.quantity_selector(
             7, current_quantity=3, language=lang, min_order_qty=2, max_quantity=40,
-            orderable=True, back_callback="menu_products",
+            orderable=True, back_callback="menu_products", presets=True,
         ),
     )
     add(
         "ProductKeyboards.quantity_selector(sold out)",
         ProductKeyboards.quantity_selector(
             7, current_quantity=2, language=lang, min_order_qty=2, max_quantity=0,
-            orderable=False, back_callback="category_1",
+            orderable=False, back_callback="category_1", presets=True,
         ),
     )
 
@@ -741,6 +781,15 @@ def _keyboard_callbacks(lang: str = "uz") -> list[tuple[str, str]]:
                         show_reward=show_reward,
                     ),
                 )
+    # The one-tap add-on row (spec 2026-11-18 §6.10): `add_on` as the estimate publishes it.
+    add(
+        "OrderKeyboards.order_confirmation(add-on row)",
+        OrderKeyboards.order_confirmation(
+            lang,
+            address_id=900,
+            add_on={"product_id": 9, "name": "Qo'l nasosi", "unit_price": 60000.0},
+        ),
+    )
     add(
         "OrderKeyboards.checkout_reward_picker",
         OrderKeyboards.checkout_reward_picker(
@@ -1125,7 +1174,12 @@ async def test_the_product_list_pagination_buttons_re_render_the_list(bot, user)
     in ``tests/telegram_bot/test_product_list_pagination.py``.
     """
     rendered = ProductKeyboards.product_list(
-        _PRODUCTS, page=2, total_pages=3, language="uz", category_id=4
+        _PRODUCTS,
+        page=2,
+        total_pages=3,
+        language="uz",
+        category_id=4,
+        orderable=_ORDERABLE,
     )
     pagination = [
         button.callback_data

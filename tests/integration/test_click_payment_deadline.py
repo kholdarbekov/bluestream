@@ -871,8 +871,9 @@ def _answered(response) -> tuple:
 
 class _LockPoint:
     """The first row lock a named writer thread takes on `table`, signalled by the writer itself: `reached` is set just
-    before its `SELECT ... FOR UPDATE` on that table goes to Postgres, `taken` once Postgres has answered it (the lock
-    is held). Read through SQLAlchemy's cursor events on `pg_app`'s engine, so no test polls `pg_stat_activity`."""
+    before its `SELECT ... FOR UPDATE` (or `FOR NO KEY UPDATE`, the strength `CashCollectionService.lock_order_rows`
+    takes an order with) on that table goes to Postgres, `taken` once Postgres has answered it (the lock is held).
+    Read through SQLAlchemy's cursor events on `pg_app`'s engine, so no test polls `pg_stat_activity`."""
 
     def __init__(self, engine, thread_name: str, table: str):
         self.engine, self.thread_name, self.table = engine, thread_name, table
@@ -883,7 +884,7 @@ class _LockPoint:
     def _is_the_lock(self, statement: str) -> bool:
         return (
             threading.current_thread().name == self.thread_name
-            and "FOR UPDATE" in statement
+            and ("FOR UPDATE" in statement or "FOR NO KEY UPDATE" in statement)
             and f"FROM {self.table}" in statement
         )
 
@@ -948,8 +949,9 @@ def _sweep() -> dict:
 
 class TestTheSweepDecidesOnLockedRows:
     """Spec §4.4 and the step-4 Task 3 security review: the sweep decides each order on its Delivery, Payment and Order
-    rows locked and re-read, in the order the customer's cancel, Pay and the payment webhooks take them, and cancels
-    inside that same transaction. A Click COMPLETE or a driver's pickup that commits first is seen and the order is
+    rows locked and re-read (the Order SKIP LOCKED: the customer's cancel, Pay and the payment webhooks take the Order
+    before the Payment, so the sweep never waits for one that holds it), and cancels inside that same transaction. A
+    Click COMPLETE or a driver's pickup that commits first is seen and the order is
     left alone. One that arrives while the sweep holds the rows waits for it, and then meets a cancelled order. The
     admin Cancel, which holds only the Order, re-reads the payment it cancels, so it never writes over a COMPLETE
     that committed behind it.
@@ -962,22 +964,23 @@ class TestTheSweepDecidesOnLockedRows:
     def test_a_click_payment_that_lands_while_the_sweep_cancels_waits_and_is_refused(
         self, pg_app, pg_db, pg_world, monkeypatch, notices_published, lock_point
     ):
-        """COMPLETE queues on the payment row the sweep holds. Once the cancel commits it reads the cancelled
-        payment, whose amount the cancel set to what was collected (0), and answers Click with an error. Nothing is
-        booked as paid on the cancelled order, and the cancelled row is not rewritten."""
+        """COMPLETE queues on the order row the sweep holds (every gateway writer takes the order's row before its
+        payment's, and the sweep holds both). Once the cancel commits it reads the cancelled payment, whose amount the
+        cancel set to what was collected (0), and answers Click with an error. Nothing is booked as paid on the
+        cancelled order, and the cancelled row is not rewritten."""
         world = pg_world
         form = _click_complete_form(pg_db, world)
         answers, errors, seen = {}, [], {}
         complete = _on_its_own_thread(
             "click-complete", pg_app, lambda: PaymentService().handle_click_webhook(dict(form)), answers, errors
         )
-        payment_lock = lock_point("click-complete", "payments")
+        order_lock = lock_point("click-complete", "orders")
         claim = OrderService._claim_status_transition
 
         def the_payment_lands_now(self, order, old_status, new_status):
             if new_status is OrderStatus.CANCELLED and not complete.ident:
                 complete.start()
-                seen["complete"] = _committed_or_queued(complete, payment_lock)
+                seen["complete"] = _committed_or_queued(complete, order_lock)
             return claim(self, order, old_status, new_status)
 
         monkeypatch.setattr(OrderService, "_claim_status_transition", the_payment_lands_now)
@@ -987,7 +990,7 @@ class TestTheSweepDecidesOnLockedRows:
             _finish(*([complete] if complete.ident else []))
 
         assert errors == []
-        assert seen == {"complete": "queued"}, "the COMPLETE did not wait for the sweep's lock on the payment"
+        assert seen == {"complete": "queued"}, "the COMPLETE did not wait for the sweep's lock on the order"
         assert result == {"cancelled_count": 1}
         assert answers["click-complete"] == {"error": -2, "error_note": "Incorrect amount"}
         pg_db.session.expire_all()

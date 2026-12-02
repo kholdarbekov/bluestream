@@ -487,6 +487,8 @@ class TestOrderHandlerDeepFlows:
             orders_module,
             "api_client",
             FakeAPIClientContext(
+                # The picker asks the menu for the cart's lines, so it reads the cart first.
+                get_cart=_resp(success=True, data=served_cart(({"name": "Bottle", "current_price": 12000}, 2))),
                 get_payment_methods=_resp(
                     success=True,
                     data={
@@ -533,7 +535,13 @@ class TestOrderHandlerDeepFlows:
         # kwarg. Bind an AsyncMock for that one method instead — the assertion
         # is on the PAYLOAD, not on call-occurrence.
         methods = AsyncMock(return_value=_resp(success=True, data=_PAYMENT_METHODS_OK))
-        fake = FakeAPIClientContext()
+        # The menu is asked for the cart's lines (spec 2026-11-18 §6.4), and cash is on offer, so the picker
+        # also quotes the cart.
+        cart_data = served_cart(({"name": "Bottle", "current_price": 12000}, 2))
+        fake = FakeAPIClientContext(
+            get_cart=_resp(success=True, data=cart_data),
+            estimate_cart=_resp(success=True, data=served_estimate(cart_data, payment_method="cash")),
+        )
         fake.get_payment_methods = methods
         monkeypatch.setattr(orders_module, "api_client", fake)
 
@@ -541,6 +549,7 @@ class TestOrderHandlerDeepFlows:
 
         assert context.user_data["selected_address_id"] == 55
         assert methods.await_args.kwargs["delivery_address_id"] == 55
+        assert methods.await_args.kwargs["items"] == [{"product_id": 1, "quantity": 2}]
 
     async def test_checkout_survives_a_stale_selected_address(self, monkeypatch):
         """🔴 THE UNGATED REGRESSION. Do not delete this test.

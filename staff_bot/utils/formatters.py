@@ -38,6 +38,20 @@ def _escape(value: Any) -> str:
     return escape_html(value)
 
 
+def format_van(name: Any, plate: Any = None, *, html_text: bool = True) -> str:
+    """A van as every staff screen names it, "Damas 01A123BC": the backend's name and plate number, "—" when it named
+    neither; HTML-escaped for a message, raw (`html_text=False`) for a button. THE van-name formatter of the staff bot
+    (the van-stock pushes and 🚚 screen, the Load picker's van line and van list, the opened trip, the join list)."""
+    text = " ".join(str(part) for part in (name, plate) if part) or "—"
+    return escape_html(text) if html_text else text
+
+
+def format_vehicle(vehicle: Optional[Dict[str, Any]], *, html_text: bool = True) -> str:
+    """`format_van` of a published van (`{id, name, plate_number}`, a Load screen `vehicles` row)."""
+    vehicle = vehicle or {}
+    return format_van(vehicle.get("name"), vehicle.get("plate_number"), html_text=html_text)
+
+
 def format_number(value) -> str:
     """A figure grouped in thousands with no currency ("1,001", "12,500,000"): tier bounds, unit
     counts, a tier's rate, net and amount. Whole, as money is printed; '0' for a missing figure,

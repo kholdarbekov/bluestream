@@ -382,9 +382,10 @@ class TestDoneAndBelowMinimum:
         # assertion below then reads an empty `captured` — a green-looking test
         # that stopped exercising anything. `address_id` is what the Back button
         # carries so the payment picker survives a deploy
-        # (tests/telegram_bot/test_checkout_back_after_state_loss.py).
+        # (tests/telegram_bot/test_checkout_back_after_state_loss.py). `add_on` is the quote's one-tap add-on
+        # (tests/telegram_bot/test_add_on_row_journey.py).
         def _fake_order_confirmation(language, meets_minimum=True, has_reward=False,
-                                     show_reward=True, address_id=None):
+                                     show_reward=True, address_id=None, add_on=None):
             captured["meets_minimum"] = meets_minimum
             captured["address_id"] = address_id
             from keyboards import KeyboardBuilder

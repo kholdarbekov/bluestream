@@ -1,19 +1,21 @@
 {#- One product card for the shop grid, the home shop section and related products (design-system v1).
 
-    product_card(product, offer, language, url, image=None, action='add-to-cart-shop', heading_tag='h3')
+    product_card(product, offer, language, url, image=None, action='add-to-cart-shop', heading_tag='h3', sold_out=False)
     - product: the product (a model or the shop's dict); its id and translated name are read.
     - offer: the product's public offer facts (offer_by_id[product.id]); every price and size comes from it, live
       from the Product row. Without an offer the card prints no price.
     - url: the product page (the slug route when there is a slug).
     - image: the first product image URL, or None for the placeholder. A broken image falls back to it too.
     - action: the cart button's data-action (base.js handles add-to-cart-shop; cart.js handles the cart page's own).
+    - sold_out: the caller passes the published answer (`not offer.available`, the /shop accessory section: nothing
+      left to sell, spec 2026-11-18 §6.20); the card then says so (web.shop.stock_out) and disables its button.
     The size is a chip of its own (.ae-product__size): the volume, and no chip without one; no category line: every
     product shares one category, and a typed " - " joined them (site review SITE-29).
     Keeps the hooks pages and tests read: .shop-block, .lower-content > span (the size), .price with
     .old-price/.new-price or h6, .sale-tag, data-action + data-product-id. Words: landing.button.add_to_cart,
     landing.offer.* via offer_smallest_order_sentence (the SSOT sentence). -#}
 {% from 'frontend/partials/offer_facts.html' import offer_upcoming_price %}
-{% macro product_card(product, offer, language, url, image=None, action='add-to-cart-shop', heading_tag='h3') -%}
+{% macro product_card(product, offer, language, url, image=None, action='add-to-cart-shop', heading_tag='h3', sold_out=False) -%}
 {#- The name in the page's language: the offer publishes it per language; without an offer, the model's own
     translation (a plain dict has only its name). -#}
 {%- if offer and offer.name -%}{%- set name = offer.name[language] -%}
@@ -45,8 +47,11 @@
         {{ offer_upcoming_price(offer, language) }}
         <p class="ae-product__note">{{ offer_smallest_order_sentence(offer, language) }}</p>
         {%- endif %}
+        {%- if sold_out %}
+        <span class="ae-status ae-status--danger">{{ 'web.shop.stock_out'|t }}</span>
+        {%- endif %}
         <div class="ae-product__actions">
-            <button type="button" class="ae-btn ae-btn--primary ae-btn--block" data-action="{{ action }}" data-product-id="{{ product.id }}"{% if offer %} data-qty="{{ offer.smallest_order_quantity }}"{% endif %}>
+            <button type="button" class="ae-btn ae-btn--primary ae-btn--block" data-action="{{ action }}" data-product-id="{{ product.id }}"{% if offer %} data-qty="{{ offer.smallest_order_quantity }}"{% endif %}{% if sold_out %} disabled{% endif %}>
                 <i class="far fa-shopping-cart" aria-hidden="true"></i>{{ 'landing.button.add_to_cart'|t }}
             </button>
         </div>

@@ -3,10 +3,11 @@ Loyalty service for the Water Business Platform
 Handles loyalty points, rewards, referrals, and customer retention programs
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Dict, Any, Optional, Union
+from typing import Iterable, List, Dict, Any, Optional, Union
 from flask import current_app, g, has_app_context
 from sqlalchemy import func, and_, or_, event
 
@@ -22,6 +23,8 @@ from business_app.models.loyalty import (
 )
 from business_app.models.user import User
 from business_app.models.order import Order
+from business_app.models.product import Product
+from business_app.services.basket_rules import paid_lines_with_products
 from business_app.utils.exceptions import ValidationError, NotFoundError, ConflictError
 from business_app.utils.order_totals import compute_order_total
 from business_app.utils.timezone_utils import ensure_utc
@@ -93,16 +96,18 @@ def clamp_tier_discount(
 def tier_discount_for_rail(
     order,
     *,
+    basis: Decimal,
     subtotal: Decimal,
     discount_amount: Decimal,
     loyalty_discount: Decimal,
     payment_method: Union[str, PaymentMethod, None],
 ) -> Decimal:
-    """What the loyalty tier takes off ``order``'s ``subtotal`` on ``payment_method``. A quote; writes nothing.
+    """What the loyalty tier takes off ``order`` on ``payment_method``. A quote; writes nothing.
 
-    `quote_tier_discount` decides it with the order's own channel (``order_source``,
-    ``is_subscription_order``), so a staff-entered or subscription order moved onto cash stays
-    without it; clamped by `clamp_tier_discount`. The one expression behind every stored tier
+    ``basis`` is `LoyaltyService.tier_discount_basis` of the order's lines as re-priced for the rail;
+    ``subtotal`` bounds the clamp. `quote_tier_discount` decides it with the order's own channel
+    (``order_source``, ``is_subscription_order``), so a staff-entered or subscription order moved onto
+    cash stays without it; clamped by `clamp_tier_discount`. The one expression behind every stored tier
     discount on an EXISTING order: `rail_pricing.quote_order_for_rail` (and through it every
     payment-method change) calls it. Import it; never re-type it.
     """
@@ -112,7 +117,7 @@ def tier_discount_for_rail(
         LoyaltyService()
         .quote_tier_discount(
             order.user,
-            Decimal(str(subtotal)),
+            Decimal(str(basis)),
             payment_method,
             order_source=order.order_source,
             is_subscription_order=bool(order.is_subscription_order),
@@ -122,6 +127,12 @@ def tier_discount_for_rail(
         discount_amount=Decimal(str(discount_amount)),
         loyalty_discount=Decimal(str(loyalty_discount)),
     )
+
+
+def _line_total(line: Any) -> Decimal:
+    """A priced line's money: the dict's ``total_price``, or the row's."""
+    total = line["total_price"] if isinstance(line, Mapping) else line.total_price
+    return Decimal(str(total or 0))
 
 
 def _request_memo(key: str) -> Optional[dict]:
@@ -291,6 +302,20 @@ class LoyaltyService:
             return True
         return any(c.is_currently_active and c.is_loyalty_points_eligible for c in user.corporate_contracts)
 
+    @staticmethod
+    def tier_discount_basis(lines: Iterable[Any]) -> Decimal:
+        """The money the tier discount is taken off: the paid lines that are not accessories (spec 2026-11-18 §6.7).
+
+        ``lines`` are priced line dicts (``total_price`` and ``product`` or ``product_id``, as
+        `OrderService.price_order`, the cart estimate and `StaffService.price_phone_order` build them) or ``OrderItem``
+        rows. Free reward lines are left out by `basket_rules.paid_lines_with_products`, accessories by
+        `Product.is_accessory`. Every `quote_tier_discount` caller passes this; none passes a subtotal.
+        """
+        return sum(
+            (_line_total(line) for line, product in paid_lines_with_products(lines) if not product.is_accessory),
+            Decimal("0.00"),
+        )
+
     def quote_tier_discount(
         self,
         user,
@@ -325,13 +350,18 @@ class LoyaltyService:
         No percentage is ever hardcoded here, in copy, or in a test — dev,
         production and an older migration all hold different numbers.
 
-        ``basis`` is the order SUBTOTAL (see design §4.3). The result is NOT
-        clamped against the other discounts; that is ``clamp_tier_discount``'s
-        job, applied last by the caller.
+        ``basis`` is `tier_discount_basis` of the order's lines: the paid lines
+        that are not accessories (spec 2026-11-18 §6.7). A basis of 0 (an
+        accessory-only basket) gets no discount at all, so no rate is published
+        for it either. The result is NOT clamped against the other discounts;
+        that is ``clamp_tier_discount``'s job, applied last by the caller.
         """
         if order_source not in SELF_SERVICE_ORDER_SOURCES or is_subscription_order:
             return NO_TIER_DISCOUNT
         if not is_cod_rail(payment_method):
+            return NO_TIER_DISCOUNT
+        safe_basis = max(Decimal("0.00"), Decimal(str(basis or 0)))
+        if safe_basis <= 0:
             return NO_TIER_DISCOUNT
         if not self.is_user_loyalty_eligible(user):
             return NO_TIER_DISCOUNT
@@ -352,7 +382,6 @@ class LoyaltyService:
         if percentage <= 0:
             return NO_TIER_DISCOUNT
 
-        safe_basis = max(Decimal("0.00"), Decimal(str(basis or 0)))
         amount = (safe_basis * percentage / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         return TierDiscountQuote(amount=amount, percentage=percentage, tier_name=tier.name)
 
@@ -2718,6 +2747,37 @@ class LoyaltyService:
         # Removed/legacy reward types (free_delivery, voucher) are not redeemable.
         return False
 
+    @staticmethod
+    def validate_reward_product(product_id) -> None:
+        """A free-product reward cannot name an accessory (spec 2026-11-18 §6.8 [C22]).
+
+        Raises REWARD_PRODUCT_NOT_ELIGIBLE; the admin reward create and update routes call it. The other end of the
+        rule is `product_named_by_live_reward`, read by `ProductService.check_product_save`. A missing or unknown id is
+        left to the routes' own checks; an id that is no number is refused here as a validation error (400).
+        """
+        try:
+            product = db.session.get(Product, int(product_id)) if product_id else None
+        except (TypeError, ValueError):
+            raise ValidationError("free_product_id must be a product id", details={"free_product_id": product_id})
+        if product is not None and product.is_accessory:
+            raise ValidationError(
+                "A free-product reward cannot name an accessory.", error_code="REWARD_PRODUCT_NOT_ELIGIBLE"
+            )
+
+    @staticmethod
+    def product_named_by_live_reward(product_id: int) -> bool:
+        """Does an active free-product reward name this product as its free product?"""
+        return (
+            db.session.query(LoyaltyReward.id)
+            .filter(
+                LoyaltyReward.reward_type == "free_product",
+                LoyaltyReward.free_product_id == product_id,
+                LoyaltyReward.is_active.is_(True),
+            )
+            .first()
+            is not None
+        )
+
     def can_redeem_reward(self, user_id, reward_id):
         from business_app.models.loyalty import RewardRedemption
 
@@ -2917,6 +2977,8 @@ class LoyaltyService:
 
     def process_pending_referrals(self) -> Dict[str, Any]:
         """Process eligible pending referrals and award bonuses."""
+        from business_app.services.order_service import OrderService
+
         pending_referrals = ReferralProgram.query.filter_by(status="pending").all()
         processed_count = 0
         total_points_awarded = 0
@@ -2931,9 +2993,11 @@ class LoyaltyService:
             # so a delivered-but-unpaid order (e.g. COD with collection still
             # pending) must NOT pay out. Do NOT pin first_order_id to a
             # non-qualifying order — that would freeze the referral forever and a
-            # later delivered+paid order would never pay out.
+            # later delivered+paid order would never pay out. An order with no water (a pump bought on its own)
+            # never qualifies either (spec 2026-11-18 §6.3): the first one that holds water does.
             first_qualifying = (
                 Order.query.filter_by(user_id=referral.referee_id, status=OrderStatus.DELIVERED, is_paid=True)
+                .filter(OrderService.order_holds_water_clause())
                 .order_by(Order.created_at.asc())
                 .first()
             )

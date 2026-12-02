@@ -25,6 +25,7 @@ from utils import user_middleware, format_price, format_money, get_auth_token
 from price_change_lines import courtesy_thanks, price_line_sub_lines, upcoming_price_line
 from handlers.base import BaseHandler
 from shared.business_config import MAX_QUANTITY_PER_ITEM, MIN_ORDER_AMOUNT
+from shared.enums import ProductCategoryKind
 from handlers.quick_order import quick_order_handlers
 from handlers.quantity_screen import live_quantity_screen
 from quantity_input import TypedQuantity, parse_typed_quantity
@@ -46,6 +47,25 @@ def min_order_shortfall(subtotal: float) -> float:
     Nothing is posted from the returned figure; it is gate + copy only.
     """
     return max(0.0, float(MIN_ORDER_AMOUNT) - float(subtotal))
+
+
+def is_accessory_category(category: Optional[dict]) -> bool:
+    """Whether the backend publishes this category (a category row, or a product's `category`) as an accessory one.
+
+    The bot reads `kind`; it never works it out. A missing `kind` (an answer cached before the backend published it)
+    reads as water, which is what every category was until accessories.
+    """
+    return (category or {}).get("kind") == ProductCategoryKind.ACCESSORY.value
+
+
+def _categories_payload(data: Any) -> List[Dict[str, Any]]:
+    """The rows of a `GET /api/v1/products/categories` answer."""
+    if isinstance(data, dict) and "data" in data:
+        return (data["data"] or {}).get("categories", [])
+    if isinstance(data, dict):
+        return data.get("categories", [])
+    logger.error(f"Unexpected response.data structure: {data}")
+    return []
 
 
 def cart_is_empty(cart: dict) -> bool:
@@ -196,6 +216,21 @@ class ProductHandlers(BaseHandler):
         min_order_qty, upper = cls._purchase_bounds(product)
         return upper >= min_order_qty
 
+    @classmethod
+    def _orderable_by_id(cls, products: List[Dict[str, Any]]) -> Dict[int, bool]:
+        """`_is_orderable` for each listed product, by id: what `ProductKeyboards.product_list` draws ❌ from."""
+        return {product["id"]: cls._is_orderable(product) for product in products}
+
+    @staticmethod
+    def _accessory_categories_under(category_id: Any, categories: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The categories the accessories row opens under the list of `category_id` (spec 2026-11-18 §6.9): every
+        accessory category the backend publishes with `has_active_products`, under a water list only. The same for
+        every customer, whatever they owe [C27]."""
+        shown = next((c for c in categories if str(c.get("id")) == str(category_id)), None)
+        if is_accessory_category(shown):
+            return []
+        return [c for c in categories if is_accessory_category(c) and c.get("has_active_products")]
+
     async def _purchase_bounds_or_refuse(self, update: Update, product: Dict[str, Any],
                                language: str) -> Optional[tuple[int, int]]:
         """``(floor, ceiling)`` quantities for one product, or None when it
@@ -333,31 +368,31 @@ class ProductHandlers(BaseHandler):
                     await self._handle_api_error(update, response.error, language)
                     return
 
-                if isinstance(response.data, dict) and 'data' in response.data:
-                    categories = response.data['data'].get('categories', [])
-                elif isinstance(response.data, dict):
-                    categories = response.data.get('categories', [])
-                else:
-                    logger.error(f"Unexpected response.data structure: {response.data}")
-                    categories = []
+                categories = _categories_payload(response.data)
 
                 # Build Quick Order suggestions inside the same client session.
                 quick_suggestions = await quick_order_handlers.build_quick_suggestions(
                     update, context, client, user_token,
                 )
 
+            # Only water categories are counted and listed (spec 2026-11-18 §6.9): accessories are reached
+            # through the accessories row under every water list.
+            water_categories = [category for category in categories if not is_accessory_category(category)]
             logger.info(
-                "Products menu for user %s: %s categories, %s quick suggestions",
-                user_id, len(categories), len(quick_suggestions),
+                "Products menu for user %s: %s water categories, %s quick suggestions",
+                user_id,
+                len(water_categories),
+                len(quick_suggestions),
             )
 
             # Single-category short-circuit
-            if len(categories) == 1:
+            if len(water_categories) == 1:
                 await self._render_products_in_category(
                     update, context,
-                    category_id=str(categories[0]['id']),
+                    category_id=str(water_categories[0]['id']),
                     single_category=True,
                     quick_suggestions=quick_suggestions,
+                    categories=categories,
                 )
                 return
 
@@ -365,7 +400,9 @@ class ProductHandlers(BaseHandler):
             # Quick Order section on top.
             menu_text = i18n.get('telegram.menu.products', language)
             keyboard = ProductKeyboards.product_categories(
-                categories, language, quick_suggestions=quick_suggestions,
+                water_categories,
+                language,
+                quick_suggestions=quick_suggestions,
             )
 
             # Breadcrumb back to the cart edit screen when the user reached the
@@ -408,8 +445,14 @@ class ProductHandlers(BaseHandler):
         single_category: bool = False,
         quick_suggestions: Optional[List[Dict[str, Any]]] = None,
         page: int = 1,
+        categories: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Fetch and render the product list for a category.
+
+        `categories` is the category list when the caller already has it (the
+        Products menu); otherwise it is read here. A water list gets one accessories
+        row per accessory category the backend says holds an active
+        product (`_accessory_categories_under`).
 
         Shared by `category_handler` (user tapped a category), `products_menu`
         (single-category short-circuit) and `product_page_handler` (Previous /
@@ -446,6 +489,15 @@ class ProductHandlers(BaseHandler):
             else:
                 products = response.data.get('products', [])
                 total_pages = response.data.get('total_pages', 1)
+
+            if products and categories is None:
+                categories_response = await client.get_product_categories(user_token, language=language)
+                if categories_response.success:
+                    categories = _categories_payload(categories_response.data)
+                else:
+                    # The list itself still answers; only the accessories row is missing this time.
+                    logger.warning("Category list unavailable for the accessories row: %s", categories_response.error)
+                    categories = []
 
             category_img_url = None
             try:
@@ -484,6 +536,8 @@ class ProductHandlers(BaseHandler):
             quick_suggestions=quick_suggestions if single_category else None,
             single_category=single_category,
             category_id=category_id,
+            orderable=self._orderable_by_id(products),
+            accessory_categories=self._accessory_categories_under(category_id, categories),
         )
 
         query = update.callback_query
@@ -632,6 +686,15 @@ class ProductHandlers(BaseHandler):
         except Exception as e:
             await self._handle_error(update, exc=e, operation="open_quantity_screen")
 
+    @staticmethod
+    def _accessory_description_line(product: Dict[str, Any]) -> Optional[str]:
+        """An accessory's quantity screen says what it is, in one line (spec 2026-11-18 §6.9): its short
+        description, else the first line of its description. Water screens carry none."""
+        if not is_accessory_category(product.get("category")):
+            return None
+        text = product.get("short_description") or product.get("description") or ""
+        return next((line.strip() for line in text.splitlines() if line.strip()), None)
+
     def _format_quantity_step_text(
         self, product: Dict[str, Any], quantity: int, language: str,
     ) -> str:
@@ -648,6 +711,9 @@ class ProductHandlers(BaseHandler):
             f"🛒 {product['name']}",
             f"💰 {i18n.get('telegram.products.unit_price_label', language, price=format_price(unit_price))}",
         ]
+        description = self._accessory_description_line(product)
+        if description:
+            lines.append(description)
         coming = upcoming_price_line((product.get('pricing') or {}).get('upcoming_price'), language)
         if coming:
             lines.append(coming)
@@ -724,6 +790,8 @@ class ProductHandlers(BaseHandler):
             max_quantity=max_quantity,
             orderable=self._is_orderable(product),
             back_callback=f'category_{category_id}' if category_id else 'menu_products',
+            # An accessory is bought one or two at a time: the stepper alone (spec 2026-11-18 §6.9).
+            presets=not is_accessory_category(product.get("category")),
         )
         # Private chat: the customer's id IS the chat id (the send target this
         # screen has always used).
@@ -1174,7 +1242,13 @@ class ProductHandlers(BaseHandler):
                 search_term=search_term
             )
             search_text = f"{search_title}\n\n{self._format_products_list(products, language)}"
-            keyboard = ProductKeyboards.product_list(products, 1, 1, language)
+            keyboard = ProductKeyboards.product_list(
+                products,
+                1,
+                1,
+                language,
+                orderable=self._orderable_by_id(products),
+            )
 
             await update.message.reply_text(
                 text=search_text,
@@ -1204,10 +1278,14 @@ class ProductHandlers(BaseHandler):
             # which says nothing about the product's own minimum.
             stock_indicator = "✅" if self._is_orderable(product) else "❌"
 
-            formatted_lines.append(
-                f"{stock_indicator} *{escape_markdown(product['name'], version=2)}*\n"
-                f"   💰 {price_str} \\| 📦 {escape_markdown(str(product['specifications'].get('volume', 'N/A')), version=2)}{escape_markdown(product['specifications'].get('volume_unit', ''), version=2)}"
-            )
+            line = f"{stock_indicator} *{escape_markdown(product['name'], version=2)}*\n   💰 {price_str}"
+            specifications = product.get("specifications") or {}
+            volume = specifications.get("volume")
+            if volume is not None:
+                # An accessory has no volume: no "📦 NoneL" (spec 2026-11-18 §6.9).
+                unit = specifications.get("volume_unit", "")
+                line += f" \\| 📦 {escape_markdown(str(volume), version=2)}{escape_markdown(unit, version=2)}"
+            formatted_lines.append(line)
             coming = upcoming_price_line((product.get('pricing') or {}).get('upcoming_price'), language)
             if coming:
                 formatted_lines[-1] += "\n   " + escape_markdown(coming, version=2)

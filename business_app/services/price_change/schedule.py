@@ -50,6 +50,7 @@ REFUSAL_MESSAGES: Dict[str, str] = {
     "PRICE_CHANGE_ITEMS_REQUIRED": "A price change needs at least one product.",
     "PRICE_CHANGE_DUPLICATE_PRODUCT": "{product} is listed more than once.",
     "PRICE_CHANGE_PRODUCT_NOT_FOUND": "{product} is not a known product.",
+    "PRICE_CHANGE_PRODUCT_NOT_ELIGIBLE": "{product} is not a water product; a price change takes water only.",
     "PRICE_CHANGE_ANNOUNCE_IN_PAST": "The announcement day cannot be in the past.",
     "PRICE_CHANGE_DATES_INVALID": "The price change day must be after the announcement day.",
     "PRICE_CHANGE_REMINDER_INVALID": (
@@ -290,6 +291,14 @@ class PriceChangeService:
             if product_id not in products:
                 raise _refusal(
                     NotFoundError, "PRICE_CHANGE_PRODUCT_NOT_FOUND", product=f"#{product_id}", product_id=product_id
+                )
+        for product_id in product_ids:
+            if not products[product_id].price_change_eligible:
+                raise _refusal(
+                    ValidationError,
+                    "PRICE_CHANGE_PRODUCT_NOT_ELIGIBLE",
+                    product=products[product_id].name,
+                    product_id=product_id,
                 )
 
         announce_on: date = data["announce_on"]

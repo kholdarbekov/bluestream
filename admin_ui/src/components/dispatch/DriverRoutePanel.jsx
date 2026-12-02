@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import {
   moveBy, reorder, driverColor, formatStopItems, formatLeg,
 } from './dispatchLogic';
+import VanShortfallLines from '../vanStock/VanShortfallLines';
 
 const { Text } = Typography;
 
@@ -246,6 +247,9 @@ const DriverRoutePanel = ({
                   {itemsLine}
                 </Text>
               )}
+              {/* What the driver's van lacks for this stop's accessories (spec 2026-11-18 §6.14), one published
+                  `van_shortfall` line each. Informational: it never hides or changes a button. */}
+              <VanShortfallLines lines={stop.van_shortfall} testIdPrefix={`stop-van-shortfall-${stop.delivery_id}`} />
             </div>
             {/* `flexShrink: 0`: without it the flex algorithm satisfies this
                 row's width by collapsing the text column above to near-zero

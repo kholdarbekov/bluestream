@@ -22,17 +22,22 @@ def stop_detail_view(row: Mapping, language: str, *, joinable: bool = True) -> T
     screen shows (R10), so a redraw after an address change is a fresh screen.
 
     A row whose `progress_block_code` names a refusal the bot has copy for (the trip guard's
-    BOTTLE_SESSION_REQUIRED or BOTTLE_SESSION_CAPACITY_EXCEEDED) reads why under the card, and that
-    refusal's own way out replaces the forward step (B-21): ▶️ Open trip, with 🤝 Join only when
-    ``joinable`` (the payload's `joinable`, B-18; True when it is missing), or 📊 My trip. A stop with
-    no destination coordinates draws no 📍 Navigate (B-22).
+    BOTTLE_SESSION_REQUIRED or BOTTLE_SESSION_CAPACITY_EXCEEDED, the van-stock booking's
+    STOCK_NOT_ON_BOARD) reads why under the card, in the words a refused tap would get (with the row's
+    `progress_block_details`), and that refusal's own way out replaces the forward step (B-21): ▶️ Open
+    trip, with 🤝 Join only when ``joinable`` (the payload's `joinable`, B-18; True when it is missing),
+    📊 My trip, or 🚚 Van stock. A stop with no destination coordinates draws no 📍 Navigate (B-22).
     """
     text = format_active_delivery_summary(row, language, include_money=True)
     block_code = row.get('progress_block_code')
-    reason_key = BaseHandler.API_ERROR_CODE_KEY_MAP.get(block_code) if block_code else None
+    reason = (
+        BaseHandler.refusal_copy(language, block_code, row.get("progress_block_details"), html=True)
+        if block_code
+        else None
+    )
     forward_remedy = None
-    if reason_key:
-        text += f"\n\n⚠️ {i18n.get(reason_key, language)}"
+    if reason:
+        text += f"\n\n⚠️ {reason}"
         forward_remedy = (
             BaseHandler.remedy_keyboard(language, block_code, {'joinable': joinable}) or InlineKeyboardMarkup([])
         )

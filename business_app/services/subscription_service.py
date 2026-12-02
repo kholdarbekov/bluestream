@@ -61,6 +61,8 @@ _REFUSED = {
 }
 _LAST_ITEM = "api.subscriptions.action.remove_item.last_item"
 _METHOD_NOT_OFFERED = "api.subscriptions.payment.method_not_offered"
+# W6 (spec 2026-11-18 §6.8, §6.27 row 2): a product a subscription may not hold, in perk tone, never naming a reason.
+_NOT_SUBSCRIBABLE = "api.subscriptions.error.product_not_subscribable"
 # An address change whose new address does not offer the method asks for one (spec 2026-10-27 §7, B8 re-pick).
 _METHOD_REQUIRED = "api.subscriptions.address.payment_method_required"
 # The card's warning that the subscription's method is no longer offered at its address (B8).
@@ -1101,13 +1103,15 @@ class SubscriptionService:
     @classmethod
     def product_catalog(cls) -> List[Dict[str, Any]]:
         """Every subscription product picker (spec 2026-10-26 B7, B10; UX brief "PRODUCT PICKER"): /my-subscriptions,
-        the homepage builder and the customer bot. Every product a subscription may take, the active ones the
-        items save accepts, unpaged, each with its name, minimum quantity and unit price label at the one price
-        rule (`line_labels`). Not the products API's checkout price, which is a different rule (its `base_price`
-        and bulk rules, a contract). Not personalised: nothing here reads the customer."""
+        the homepage builder and the customer bot. Every product a subscription may take (`Product.is_subscribable`,
+        spec 2026-11-18 §6.8), the active ones the items save accepts, unpaged, each with its name, minimum quantity
+        and unit price label at the one price rule (`line_labels`). Not the products API's checkout price, which is a
+        different rule (its `base_price` and bulk rules, a contract). Not personalised: nothing here reads the
+        customer."""
         products = Product.query.filter(Product.is_active.is_(True)).order_by(Product.name, Product.id).all()
         catalog = []
-        for product in products:
+        # Subscriptions are water only (W6): the picker offers what `_ensure_subscribable` lets every item path save.
+        for product in (product for product in products if product.is_subscribable):
             labels = cls.line_labels(product, 1)
             catalog.append(
                 {
@@ -2226,6 +2230,7 @@ class SubscriptionService:
             product = db.session.get(Product, product_id)
             if product is None or not (product.is_active or product_id in kept):
                 raise NotFoundError("api.subscriptions.error.product_not_found")
+            self._ensure_subscribable(product)
             self._ensure_meets_min_order_quantity(product, quantity)
             lines.append((product, quantity))
         return lines
@@ -3031,6 +3036,7 @@ class SubscriptionService:
         product = Product.query.filter_by(id=product_id, is_active=True).first()
         if not product:
             raise NotFoundError("Product not found or inactive")
+        self._ensure_subscribable(product)
         self._ensure_meets_min_order_quantity(product, quantity)
         if len(subscription.subscription_items) >= self.max_items:
             raise self._too_many_items()
@@ -3080,6 +3086,7 @@ class SubscriptionService:
         if not item:
             raise NotFoundError("Subscription item not found")
         if item.product is not None:
+            self._ensure_subscribable(item.product)
             self._ensure_meets_min_order_quantity(item.product, quantity)
 
         old_quantity = item.quantity
@@ -3201,7 +3208,23 @@ class SubscriptionService:
             if item["quantity"] <= 0:
                 raise ValidationError("Item quantity must be positive")
 
+            self._ensure_subscribable(product)
             self._ensure_meets_min_order_quantity(product, item["quantity"])
+
+    @staticmethod
+    def _ensure_subscribable(product: Product) -> None:
+        """W6 (spec 2026-11-18 §6.8): subscriptions are water only. Refuse a product that `Product.is_subscribable`
+        refuses (an accessory, or a cash-only product), on every item write path (customer and bot create, preview,
+        items save and its preview; admin create, add and quantity edit) before anything changes. The pickers
+        (`product_catalog`) read the same property. The customer reads the seeded perk-toned sentence, which never
+        names the reason."""
+        if product.is_subscribable:
+            return
+        raise ValidationError(
+            get_translation(_NOT_SUBSCRIBABLE),
+            details={"product_id": product.id},
+            error_code="SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE",
+        )
 
     @staticmethod
     def _ensure_meets_min_order_quantity(product: Product, quantity: int) -> None:
@@ -3312,6 +3335,7 @@ class SubscriptionService:
         # Calculate base amount
         subtotal = 0
         item_details = []
+        priced_lines = []  # the tier quote's basis lines (`LoyaltyService.tier_discount_basis`)
 
         for item in items:
             product = Product.query.get(item["product_id"])
@@ -3322,6 +3346,7 @@ class SubscriptionService:
             unit_price = self.customer_unit_price(product)
             item_total = unit_price * quantity
             subtotal += item_total
+            priced_lines.append({"product": product, "total_price": item_total})
 
             labels = self.line_labels(product, quantity)
             item_details.append(
@@ -3358,7 +3383,7 @@ class SubscriptionService:
             tier_discount=LoyaltyService()
             .quote_tier_discount(
                 user,
-                Decimal(str(subtotal)),
+                LoyaltyService.tier_discount_basis(priced_lines),
                 None,
                 order_source="web",
                 is_subscription_order=True,

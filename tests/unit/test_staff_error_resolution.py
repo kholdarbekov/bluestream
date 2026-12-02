@@ -135,6 +135,8 @@ def test_error_copy_keys_cover_every_target():
     assert set(BaseHandler.API_ERROR_CODE_KEY_MAP.values()) <= keys
     for specs in BaseHandler.API_ERROR_DETAIL_COPY.values():
         assert {spec.key for spec in specs} <= keys
+        # A copy that lists the backend's items (`DetailLines`) draws each with a key of its own.
+        assert {spec.lines.key for spec in specs if spec.lines is not None} <= keys
     for _emoji, label, _callback in BaseHandler.API_ERROR_REMEDY_BUTTONS.values():
         assert label in keys
     for build, label_keys in BaseHandler.API_ERROR_REMEDY_KEYBOARDS.values():

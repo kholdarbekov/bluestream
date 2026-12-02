@@ -200,6 +200,7 @@
            "icon_url": null,
            "id": 1,
            "is_active": true,
+           "kind": "water",
            "name": "Water",
            "sort_order": 0,
            "updated_at": "<wall-clock>"
@@ -224,7 +225,6 @@
           "meta_description": null,
           "meta_title": null,
           "min_order_quantity": 1,
-          "min_stock_level": 10,
           "name": "Pure Water 19L",
           "nutrition_facts": {},
           "requires_prescription": false,
@@ -1050,6 +1050,7 @@
            "icon_url": null,
            "id": 1,
            "is_active": true,
+           "kind": "water",
            "name": "Water",
            "sort_order": 0,
            "updated_at": "<wall-clock>"
@@ -1074,7 +1075,6 @@
           "meta_description": null,
           "meta_title": null,
           "min_order_quantity": 1,
-          "min_stock_level": 10,
           "name": "Pure Water 19L",
           "nutrition_facts": {},
           "requires_prescription": false,

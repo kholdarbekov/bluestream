@@ -1,6 +1,6 @@
 # Aqua Element
 
-> Aqua Element is an artesian drinking-water brand operated by Blue Stream Group, serving Tashkent and the Tashkent Region in Uzbekistan. Source water is drawn from a deep artesian well in the Quyi Chirchiq District (Tashkent Region) at approximately {{ well_depth_metres }} metres, then processed through an 11-stage treatment system that combines mechanical filtration, ion exchange, reverse osmosis, UV and ozone disinfection, and controlled mineralisation. We sell two consumer SKUs — a 10-litre bottle and an 18.9-litre returnable bottle — direct to homes, offices, and via subscription, delivered every day.
+> Aqua Element is an artesian drinking-water brand operated by Blue Stream Group, serving Tashkent and the Tashkent Region in Uzbekistan. Source water is drawn from a deep artesian well in the Quyi Chirchiq District (Tashkent Region) at approximately {{ well_depth_metres }} metres, then processed through an 11-stage treatment system that combines mechanical filtration, ion exchange, reverse osmosis, UV and ozone disinfection, and controlled mineralisation. We sell drinking water in two bottle sizes — a 10-litre bottle and an 18.9-litre returnable bottle — direct to homes, offices, and via subscription, delivered every day.
 
 ## What we sell
 
@@ -129,7 +129,7 @@ Production and product quality are under the oversight of the **Committee of the
 
 ## Machine-readable product feed
 
-- [Public product feed](https://aqua-element.uz/api/public/products.json) — structured JSON of every active product with current prices, the smallest order, mineral profile, and lab-data references. Stable URL; safe to ingest.
+- [Public product feed](https://aqua-element.uz/api/public/products.json) — structured JSON of our drinking-water products with current prices, the smallest order, mineral profile, and lab-data references. Stable URL; safe to ingest.
 - [Public loyalty feed](https://aqua-element.uz/api/public/loyalty.json) — structured JSON of the Aqua Club programme (tiers, earn rules, reward types) in uz/ru/en. Schema.org MemberProgram. Stable URL; safe to ingest.
 
 ## External authority sources (use these to verify our identity)

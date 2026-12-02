@@ -39,6 +39,21 @@ _EXPENSE_CLAIM_BODY = (
 )
 _EXPENSE_DECISION = f"{_NOT_ON_ROUTE} (driver_expense/decision.py: admin /admin/driver-expenses/<id>/*)"
 _EXPENSE_RECEIPT = f"{_NOT_ON_ROUTE} (driver_expense/receipt.py: admin /admin/driver-expenses/<id>/receipt)"
+_VEHICLE = f"{_NOT_ON_ROUTE} (vehicle_service.py: admin /admin/vehicles*)"
+_PRODUCT_SAVE = f"{_NOT_ON_ROUTE} (product_service.py: admin /admin/products*, /admin/categories*)"
+_STOCK_OWNER = (
+    f"{_NOT_ON_ROUTE} (stock_ownership.py refuse_van_stock_write: admin /admin/products*, /admin/inventory/*, "
+    "/admin/bulk-actions)"
+)
+# The stock ledger: the admin warehouse doors now; staff routes reach it from Tasks 15, 20 and 22.
+_STOCK_LEDGER_ROUTES = (
+    "van_stock/ledger.py StockLedger.move: admin /admin/van-stock/receipts and /admin/van-stock/write-offs, "
+    "staff transfer/handover/Delivered routes (Tasks 15, 20, 22)"
+)
+# A manager's or admin's decision on a stock case (spec 2026-11-18 §6.16): the admin Cases tab only.
+_STOCK_CASE_DECISION = f"{_NOT_ON_ROUTE} (van_stock/cases.py: admin /admin/van-stock/cases/<id>/decide)"
+# The admin "Mark delivered anyway" (spec 2026-11-18 §6.14): the flag is sent by the two admin routes only.
+_STOCK_OVERRIDE = f"{_NOT_ON_ROUTE} (van_stock/booking.py: admin /admin/orders/<id>/status, /admin/deliveries/<id>)"
 # The customer pin rules: the admin edit runs with customer_rules=False and the operator create has no pin rules.
 _ADDRESS_PIN_RULE = (
     f"{_NOT_ON_ROUTE} (address_guard_service.py assert_pin_movable: customer /auth/addresses and legacy "
@@ -128,6 +143,9 @@ NOT_STAFF_FACING: dict[str, str] = {
     "SUBSCRIPTION_SCHEDULE_INVALID": f"{_NOT_ON_ROUTE} (subscription_service.py _ensure_schedule_valid: customer "
     "POST /subscriptions/ and PUT /subscriptions/<id>, admin POST /admin/subscriptions and PUT "
     "/admin/subscriptions/<id>)",
+    # W6, subscriptions are water only (spec 2026-11-18 §6.8): the customer and admin subscription item paths only.
+    "SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE": f"{_NOT_ON_ROUTE} (subscription_service.py _ensure_subscribable: "
+    "customer /subscriptions/*, admin /admin/subscriptions/*)",
     "SUBSCRIPTION_PAYMENT_METHOD_NOT_OFFERED": f"{_NOT_ON_ROUTE} (subscription_service.py "
     "_ensure_payment_method_offered: customer /subscriptions/*, admin /admin/subscriptions/*)",
     # The customer's subscription address change (spec 2026-10-27 §7, §17 Q6).
@@ -216,6 +234,27 @@ NOT_STAFF_FACING: dict[str, str] = {
     "SHARED_PLACE_NOT_VERIFIED": f"{_NOT_ON_ROUTE} (admin shared-place resolve)",
     "SHARED_PLACE_RESOLUTION_CONFLICT": f"{_NOT_ON_ROUTE} (admin shared-place resolve)",
     # Admin decisions on driver expense claims (spec 2026-11-17 §6.4): the admin Driver expenses page only.
+    "VEHICLE_NOT_FOUND": _VEHICLE,
+    "VEHICLE_NAME_TAKEN": _VEHICLE,
+    "VEHICLE_PLATE_TAKEN": _VEHICLE,
+    "VEHICLE_HOLDS_STOCK": _VEHICLE,
+    "STAFF_DRIVER_HOLDS_STOCK": f"{_NOT_ON_ROUTE} (staff_service.assert_driver_can_be_deactivated: admin staff, "
+    "user-status and bulk-action routes)",
+    "BULK_ACTION_UNSUPPORTED": f"{_NOT_ON_ROUTE} (admin_bulk_action_service: admin POST /admin/bulk-actions, "
+    "user delete)",
+    "STOCK_PRODUCT_NOT_FOUND": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; StockLedger.lock_products: the bot sends "
+    f"only product ids the backend published){_FALLBACK}",
+    "STOCK_PRODUCT_NOT_ACCESSORY": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; the bot builds its lines from "
+    f"published accessory rows, and move is the one place that refuses a non-accessory product){_FALLBACK}",
+    "STOCK_ACTION_BLOCKED": f"{_RACE_ONLY} ({_STOCK_LEDGER_ROUTES}; balance_below_zero sits behind transfer_block / "
+    f"free_units, and on the Delivered behind VanStockBooking.book_block (STOCK_NOT_ON_BOARD, mapped), under the same "
+    f"product locks; idempotency_key_reused needs a retry key reused for another movement: the bot mints one key per "
+    f"action, and a Delivered's deliver:<order>:<product> key is written by the one transition its claim lets "
+    f"through; the count_block refusals are admin /admin/van-stock/counts only){_FALLBACK}",
+    "STOCK_OVERRIDE_FORBIDDEN": _STOCK_OVERRIDE,
+    "STOCK_CASE_DECISION_BLOCKED": _STOCK_CASE_DECISION,
+    "STOCK_CASE_SELF_DECISION": _STOCK_CASE_DECISION,
+    "STOCK_CHARGE_EVIDENCE_REQUIRED": _STOCK_CASE_DECISION,
     "DRIVER_EXPENSE_DECISION_BLOCKED": _EXPENSE_DECISION,
     "DRIVER_EXPENSE_SELF_DECISION": _EXPENSE_DECISION,
     "DRIVER_EXPENSE_REASON_REQUIRED": _EXPENSE_DECISION,
@@ -338,6 +377,22 @@ NOT_STAFF_FACING: dict[str, str] = {
     # The product's bottle-trip setting.
     "TRIP_UNIT_ON_RETURNABLE": f"{_NOT_ON_ROUTE} (product_service.py check_product_save: admin /admin/products)",
     "TRIP_UNIT_SETTING_BLOCKED": f"{_NOT_ON_ROUTE} (product_service.py check_product_save: admin /admin/products)",
+    "PRODUCT_ACCESSORY_RETURNABLE": _PRODUCT_SAVE,
+    "PRODUCT_COUNTED_TWICE": _PRODUCT_SAVE,
+    "PRODUCT_ACCESSORY_TRYOUT": _PRODUCT_SAVE,
+    "PRODUCT_STOCK_NOT_ZERO": _PRODUCT_SAVE,
+    "PRODUCT_STOCK_MANAGED_BY_VAN_STOCK": _STOCK_OWNER,
+    "PRODUCT_FACT_CHANGE_BLOCKED": _PRODUCT_SAVE,
+    "PRODUCT_CATEGORY_KIND_LOCKED": _PRODUCT_SAVE,
+    "PRODUCT_NAMED_BY_REWARD": _PRODUCT_SAVE,
+    # The accessories' money rules (spec 2026-11-18 §6.8): admin pages only.
+    "REWARD_PRODUCT_NOT_ELIGIBLE": f"{_NOT_ON_ROUTE} (loyalty_service.py validate_reward_product: admin "
+    "/admin/loyalty/rewards*)",
+    "CONTRACT_BANK_PRICE_CASH_ONLY": f"{_NOT_ON_ROUTE} (corporate_contract_service.py upsert_contract_prices: admin "
+    "/admin/corporate/contracts/<id>/prices)",
+    # The menus' basket query (spec 2026-11-18 §6.4).
+    "BASKET_ITEMS_INVALID": f"{_BOT_NEVER_SENDS} (basket_serializers.parse_basket_items_query: the bot builds items "
+    f"from its own lines){_FALLBACK}",
     # The receiver's count of a transfer.
     "BOTTLE_TRANSFER_COUNT_INCOMPLETE": f"{_BOT_NEVER_SENDS}: the bot answers every line the backend publishes in "
     f"lines{_FALLBACK}",

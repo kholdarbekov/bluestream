@@ -17,7 +17,7 @@ from business_app.utils.error_handlers import handle_api_exception
 from business_app.utils.api_responses import success_response
 from business_app.utils.address_helpers import get_address_line
 from business_app.utils.translations import get_translation
-from business_app.utils.exceptions import ValidationError, NotFoundError
+from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
 from business_app.utils.validation_helpers import validate_list_request_params, FilterValidator
 from business_app.utils.query_optimization import get_deliveries_optimized, PaginationOptimizer
 from business_app.serializers.delivery_serializers import (
@@ -533,7 +533,9 @@ def mark_arrived(delivery_id):
 def complete_delivery(delivery_id):
     """Complete a delivery with optional photos and signature.
 
-    A bottle-trip refusal answers 400 `{"error", "error_code", "details"}`, `details` as in the start route.
+    A bottle-trip refusal answers 400 `{"error", "error_code", "details"}`, `details` as in the start route. So does an
+    order whose accessories the driver's van does not hold (`STOCK_NOT_ON_BOARD`, spec 2026-11-18 §6.14), before
+    anything is queued; this route never overrides it.
     """
     try:
         current_user_id = get_jwt_identity()
@@ -558,10 +560,16 @@ def complete_delivery(delivery_id):
         # it via a delayed Celery task. The same guard runs again inside
         # the task and the service layer as a safety net.
         from business_app.services.bottle_tracking_service import BottleTrackingService
+        from business_app.services.van_stock.booking import VanStockBooking
 
         try:
             BottleTrackingService().assert_driver_can_progress_delivery(delivery, to_status=DeliveryStatus.DELIVERED)
-        except ValidationError as ve:
+            # The van check the task's own transition repeats under the locks (`VanStockBooking.book_delivered`).
+            VanStockBooking.refuse_if_blocked(delivery.order, actor_user_id=current_user_id)
+        # Intended: every refusal of either check answers 400 with its code, a ConflictError included (the van's
+        # STOCK_NOT_ON_BOARD, and a bottle-check conflict such as BOTTLE_SCOPE_LOCK_TIMEOUT, which used to fall to the
+        # 500 below). Nothing is queued on either.
+        except (ValidationError, ConflictError) as ve:
             return (
                 jsonify({"error": str(ve), "error_code": getattr(ve, "error_code", None), "details": ve.details or {}}),
                 400,

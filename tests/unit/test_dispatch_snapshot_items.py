@@ -13,7 +13,7 @@ Two things this pins:
    showing its contents on one panel and not the other.
 """
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from business_app.models.delivery import Delivery, DeliveryRoute
@@ -42,7 +42,7 @@ def make_order(db, sample_user, sample_order, *, lat=41.31, lng=69.25, number="O
         status=OrderStatus.CONFIRMED,
         payment_method=sample_order.payment_method,
         delivery_address_id=address.id,
-        delivery_date=datetime.now(timezone.utc),
+        delivery_date=DispatchService.today(),
     )
     db.session.add(order)
     db.session.flush()
@@ -117,7 +117,7 @@ class TestRouteStopIdentity:
         put_on_route(db, order, delivery_driver)
         db.session.commit()
 
-        stop = DispatchService.get_snapshot(date.today())["routes"][0]["stops"][0]
+        stop = DispatchService.get_snapshot(DispatchService.today())["routes"][0]["stops"][0]
 
         assert stop["order_number"] == "TG_000381_26"
         assert stop["customer_name"] == sample_user.full_name
@@ -133,7 +133,7 @@ class TestItemsOnRouteStops:
         put_on_route(db, order, delivery_driver)
         db.session.commit()
 
-        stop = DispatchService.get_snapshot(date.today())["routes"][0]["stops"][0]
+        stop = DispatchService.get_snapshot(DispatchService.today())["routes"][0]["stops"][0]
 
         assert stop["items"] == [
             {
@@ -156,7 +156,7 @@ class TestItemsOnRouteStops:
         put_on_route(db, order, delivery_driver)
         db.session.commit()
 
-        stop = DispatchService.get_snapshot(date.today())["routes"][0]["stops"][0]
+        stop = DispatchService.get_snapshot(DispatchService.today())["routes"][0]["stops"][0]
 
         assert len(stop["items"]) == ORDER_ITEMS_SUMMARY_LIMIT
         assert stop["items_total_count"] == 6
@@ -171,7 +171,7 @@ class TestItemsOnRouteStops:
         put_on_route(db, order, delivery_driver)
         db.session.commit()
 
-        stop = DispatchService.get_snapshot(date.today())["routes"][0]["stops"][0]
+        stop = DispatchService.get_snapshot(DispatchService.today())["routes"][0]["stops"][0]
 
         assert stop["items"] == []
         assert stop["items_total_count"] == 0
@@ -184,7 +184,7 @@ class TestItemsOnPoolAndOrders:
         pool_delivery(db, order)
         db.session.commit()
 
-        snapshot = DispatchService.get_snapshot(date.today())
+        snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert len(snapshot["pool"]) == 1
         assert snapshot["pool"][0]["items"][0]["quantity"] == 3
@@ -196,7 +196,8 @@ class TestItemsOnPoolAndOrders:
         db.session.commit()
 
         entry = next(
-            o for o in DispatchService.get_snapshot(date.today())["orders"]
+            o
+            for o in DispatchService.get_snapshot(DispatchService.today())["orders"]
             if o["order_number"] == "ORD-ITEMS-1"
         )
 
@@ -218,7 +219,7 @@ class TestItemsDoNotCostAQueryPerOrder:
         db.session.commit()
 
         with count_queries() as counter:
-            snapshot = DispatchService.get_snapshot(date.today())
+            snapshot = DispatchService.get_snapshot(DispatchService.today())
 
         assert all(len(o["items"]) == 2 for o in snapshot["orders"])
         # 3 base queries (orders, drivers, routes) + 2 for the items/products

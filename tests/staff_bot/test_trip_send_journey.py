@@ -22,6 +22,7 @@ from staff_bot.handlers.delivery.bottle_collection import (
 from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import staff_backend_failure
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
+    tap_hand_over,
     SESSION_CURRENT,
     TRANSFER_RECIPIENTS,
     TRANSFERS,
@@ -81,7 +82,7 @@ async def uz_sender(monkeypatch, *sessions):
 
 async def the_send_screen(harness, driver_updates):
     """Hand over → Ahmad: the send screen."""
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     await harness.send(driver_updates.tap(f"staff_transfer_driver_{AHMAD}"))
     assert harness.conversation_state(CONVERSATION) == BOTTLE_TRANSFER_SEND_CHOICE
     return harness.telegram.last_shown()

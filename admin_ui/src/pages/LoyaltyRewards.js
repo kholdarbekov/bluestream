@@ -37,6 +37,7 @@ import adminService from '../services/adminService';
 import exportUtils from '../utils/exportUtils';
 import { formatDate, formatDateTime } from '../utils/dateUtils';
 import AsyncButton from '../components/common/AsyncButton';
+import { apiErrorCode } from '../utils/apiError';
 import DataView from '../components/common/DataView';
 import EmptyState from '../components/common/EmptyState';
 
@@ -79,9 +80,11 @@ const LoyaltyRewards = () => {
     placeholderData: keepPreviousData,
   });
 
+  // A free-product reward gives away water only (spec 2026-11-18 §6.8 [C22]): the backend leaves accessories out in
+  // SQL (`accessory=false`), the rule `validate_reward_product` checks on save.
   const productsQuery = useQuery({
     queryKey: ['loyalty-product-options'],
-    queryFn: () => adminService.getProducts({ page: 1, per_page: 100, is_active: true }),
+    queryFn: () => adminService.getProducts({ page: 1, per_page: 100, is_active: true, accessory: false }),
     placeholderData: keepPreviousData,
   });
 
@@ -100,6 +103,15 @@ const LoyaltyRewards = () => {
     });
   };
 
+  // REWARD_PRODUCT_NOT_ELIGIBLE in the admin's words (adminService keeps api.js from toasting it too); every other
+  // failure keeps api.js's toast, as before.
+  const explainRewardRefusal = (error) => {
+    if (apiErrorCode(error) !== 'REWARD_PRODUCT_NOT_ELIGIBLE') return;
+    message.error(t('ui.loyalty.error.reward_product_not_eligible', {
+      defaultValue: 'A free-product reward cannot give away an accessory. Choose a water product.',
+    }));
+  };
+
   const createRewardMutation = useMutation({
     mutationFn: (values) => adminService.createLoyaltyReward(values),
 
@@ -109,6 +121,8 @@ const LoyaltyRewards = () => {
       rewardForm.resetFields();
       invalidateRewardQueries();
     },
+
+    onError: explainRewardRefusal,
   });
 
   const updateRewardMutation = useMutation({
@@ -120,6 +134,8 @@ const LoyaltyRewards = () => {
       rewardForm.resetFields();
       invalidateRewardQueries();
     },
+
+    onError: explainRewardRefusal,
   });
 
   const deleteRewardMutation = useMutation({

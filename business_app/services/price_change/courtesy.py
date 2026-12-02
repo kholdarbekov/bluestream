@@ -4,8 +4,9 @@ A person is a linked-phone cluster (`customer_key_sql`); a business account is i
 never linked. With A the instant the announcement started and C the instant the switch applied, a person is on the
 list when they have a DELIVERED order placed before A, no order placed in [A, C) that is still alive (every source,
 subscription auto-orders included), and no corporate contract in force at C (contract accounts are outside the
-courtesy). "Placed" is `Order.created_at`; "delivered" is the order's status, so a legacy delivered order without a
-history row counts.
+courtesy). Both order reads count only orders that hold water (`OrderService.order_holds_water_clause`): an
+accessory-only order is neither. "Placed" is `Order.created_at`; "delivered" is the order's status, so a legacy
+delivered order without a history row counts.
 
 The list is decided once, inside the switch's transaction: `build_courtesy_list` flushes and never commits.
 """
@@ -38,6 +39,7 @@ def build_courtesy_list(price_change: PriceChange) -> int:
     Raises ValueError for a change that was never announced or has not been applied: the rule reads both instants.
     """
     # facts.py imports OrderService, so the customer key is imported where it is used.
+    from business_app.services.order_service import OrderService
     from business_app.services.reorder_reminders.facts import customer_key_sql
 
     if price_change.announcement_started_at is None:
@@ -47,12 +49,15 @@ def build_courtesy_list(price_change: PriceChange) -> int:
     announced_at = ensure_utc(price_change.announcement_started_at)
     applied_at = ensure_utc(price_change.applied_at)
     key = customer_key_sql(User)
+    # Only orders that hold water count, either way (spec 2026-11-18 §6.3): a pump bought before the announcement
+    # puts no one on the list, and a pump-only order placed during the notice takes no one off it.
+    holds_water = OrderService.order_holds_water_clause()
 
     existing = (
         db.session.query(key, func.min(User.id))
         .select_from(User)
         .join(Order, Order.user_id == User.id)
-        .filter(Order.status == OrderStatus.DELIVERED, Order.created_at < announced_at)
+        .filter(Order.status == OrderStatus.DELIVERED, Order.created_at < announced_at, holds_water)
         .group_by(key)
         .all()
     )
@@ -65,6 +70,7 @@ def build_courtesy_list(price_change: PriceChange) -> int:
             Order.created_at >= announced_at,
             Order.created_at < applied_at,
             Order.status.notin_(DEAD_ORDER_STATUSES),
+            holds_water,
         )
         .distinct()
     }

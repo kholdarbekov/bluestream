@@ -39,6 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 RECONCILE, COD, EMPTIES = "staff_reconcile_session", "staff_cod_collect_menu", "staff_bottle_collect_menu"
 HUB_LOAD, HUB_RETURN = "staff_bottle_log_loaded", "staff_bottle_return_warehouse"
 MY_TRIP = "staff_bottle_my_accountability"
+VAN_STOCK = "staff_van_stock"
 ADD_EXPENSE, MY_EXPENSES, MAIN = "staff_expense_start", "staff_expense_list", "staff_back_to_main"
 # My trip's rows.
 LOAD, RETURN, HAND_OVER = "staff_bottle_session_load", "staff_bottle_session_return", "staff_bottle_transfer_start"
@@ -222,8 +223,14 @@ async def test_the_cash_hub_shows_exactly_one_of_load_and_return(monkeypatch, fi
 
 async def test_every_trip_answer_redraws_from_the_hub(monkeypatch):
     """B-12, V5: the answer to a close is drawn from a hub read made after it: the trip is gone, so Load is offered
-    and Return and Hand over are not."""
-    harness, driver_updates, labels = await uz_driver(monkeypatch, hub("driver_hub_owner"), hub("driver_hub_none"))
+    and Return and Hand over are not. 🏢 Return reads the hub too, before its picker, for a published close block
+    (spec 2026-11-18 §6.18); it publishes none here."""
+    harness, driver_updates, labels = await uz_driver(
+        monkeypatch,
+        hub("driver_hub_owner"),
+        hub("driver_hub_owner"),
+        hub("driver_hub_none"),
+    )
     harness.backend.route("GET", SESSION_CURRENT, lambda _call: recorded("session_open_mixed"))
     harness.backend.route("POST", SESSION_CLOSE, lambda _call: recorded("close_answer_mixed"))
     await cash_hub(harness, driver_updates, labels)
@@ -243,7 +250,7 @@ async def test_every_trip_answer_redraws_from_the_hub(monkeypatch):
     ])
     assert answer.callback_data() == [LOAD, BACK]
     order = [call.endpoint for call in harness.backend.calls if call.endpoint in (HUB, SESSION_CLOSE)]
-    assert order == [HUB, SESSION_CLOSE, HUB], "the answer was not drawn from a read made after the close"
+    assert order == [HUB, HUB, SESSION_CLOSE, HUB], "the answer was not drawn from a read made after the close"
 
 
 async def test_a_stale_load_tap_gets_the_refusal_under_the_state_aware_menu(monkeypatch):
@@ -284,7 +291,16 @@ async def test_a_failed_hub_read_draws_the_full_menus(monkeypatch, failure):
 
     shown = await cash_hub(harness, driver_updates, labels)
     assert shown.callback_data() == [
-        RECONCILE, COD, EMPTIES, HUB_LOAD, HUB_RETURN, MY_TRIP, ADD_EXPENSE, MY_EXPENSES, MAIN,
+        RECONCILE,
+        COD,
+        EMPTIES,
+        HUB_LOAD,
+        HUB_RETURN,
+        MY_TRIP,
+        VAN_STOCK,
+        ADD_EXPENSE,
+        MY_EXPENSES,
+        MAIN,
     ]
     assert shown.button_labels()[4] == "🏢 Omborga qaytarish"
 

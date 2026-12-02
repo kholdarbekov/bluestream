@@ -14,6 +14,7 @@ from pydantic.alias_generators import to_camel
 from business_app.models.product import Product, ProductCategory
 from business_app.models.order import Order
 from business_app.models.user import User
+from business_app.services.stock_ownership import stock_owner, stock_status
 from business_app.utils.user_types import normalize_user_type
 from business_app.utils.constants import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from business_app.utils.delivery_window import format_delivery_window
@@ -805,6 +806,18 @@ def _price_change_pending(product: Product) -> Optional[Dict[str, Any]]:
     return {"price_change_id": price_change.id, "change_on": price_change.change_on.isoformat()}
 
 
+def _admin_available_quantity(product: Product, owner: str, published_stock: Optional[int]) -> Optional[int]:
+    """The stock number the admin list shows in its Stock tag (spec 2026-11-18 §6.22): an accessory's is what can still
+    be sold (`VanStockService.sellable`, below 0 when over-promised), the number its `stock_status` judges; any other
+    product's is exactly the row's own `stock_quantity` (`_admin_stock_quantity`: the live code pool for a marking-code
+    product, the column for tracked water, None when untracked), as the list showed before van stock."""
+    if owner == "van_stock":
+        from business_app.services.van_stock_service import VanStockService
+
+        return VanStockService.sellable(product.id)
+    return published_stock
+
+
 def _admin_stock_quantity(product: Product, marking_code_counts: Dict[str, int]) -> Optional[int]:
     """The stock value to publish for the admin listing/edit views.
 
@@ -844,6 +857,7 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
         from business_app.services.sales.replenishment_service import ReplenishmentService
 
         fiscal_snapshot = ProductFiscalService().build_product_fiscal_snapshot(product)
+        owner = stock_owner(product)
 
         data = {
             "id": product.id,
@@ -868,7 +882,21 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
             # projection that goes stale between marking-code events and that no
             # admin can correct by hand. Publish the fact instead.
             "stock_quantity": _admin_stock_quantity(product, fiscal_snapshot["marking_code_counts"]),
+            # The one answer to "may an admin type this number": only a manual product's stock is theirs
+            # (`stock_ownership`); the form never re-derives it from the category or the marking-code flag.
+            "stock_editable": owner == "manual",
+            # Who owns the number (`van_stock`, `marking_codes`, `manual`): the form locks a van-stock number for good
+            # and a marking-code one only while the form's own switch is on (`_stock_is_derived` reads the payload).
+            "stock_owner": owner,
             "min_stock_level": product.min_stock_level,
+            # The settings no customer payload carries (`Product.to_dict` strips them), and the model's answers the
+            # admin screens read instead of re-deriving them from the category or the flags.
+            "cash_only": bool(product.cash_only),
+            "suggest_at_checkout": bool(product.suggest_at_checkout),
+            "is_accessory": product.is_accessory,
+            "is_subscribable": product.is_subscribable,
+            "price_change_eligible": product.price_change_eligible,
+            "click_receipt_risk": product.click_receipt_risk,
             "min_order_quantity": int(getattr(product, "min_order_quantity", 1) or 1),
             "is_active": product.is_active,
             "status": "active" if product.is_active else "inactive",  # Frontend expects 'status'
@@ -920,15 +948,11 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
         data["average_rating"] = float(getattr(product, "average_rating", 0))
         data["review_count"] = getattr(product, "review_count", 0)
 
-        # Determine stock status
-        if not product.track_inventory:
-            data["stock_status"] = "not_tracked"
-        elif product.stock_quantity == 0:
-            data["stock_status"] = "out_of_stock"
-        elif product.stock_quantity <= (product.min_stock_level or 0):
-            data["stock_status"] = "low_stock"
-        else:
-            data["stock_status"] = "in_stock"
+        # The Stock tag's number, read ONCE: an accessory's sellable (also handed to `stock_status`, so it is not
+        # queried twice), any other product's own published `stock_quantity`.
+        available = _admin_available_quantity(product, owner, data["stock_quantity"])
+        data["available_quantity"] = available
+        data["stock_status"] = stock_status(product, sellable=available if owner == "van_stock" else None)
 
         # Calculate days of stock (placeholder calculation)
         if product.track_inventory and product.stock_quantity:
@@ -1025,6 +1049,8 @@ def serialize_category_admin(category: ProductCategory) -> Dict[str, Any]:
     Returns:
         Serialized category data for admin
     """
+    from business_app.services.product_service import ProductService
+
     try:
         data = {
             "id": category.id,
@@ -1033,6 +1059,10 @@ def serialize_category_admin(category: ProductCategory) -> Dict[str, Any]:
             "is_active": category.is_active,
             "sort_order": category.sort_order,
             "icon_url": category.icon_url,
+            "kind": category.kind,
+            # Fixed once the category holds any product (`ProductService.category_kind_locked`, the rule
+            # `apply_category_kind` refuses on): the page locks its kind select from this, never from a count.
+            "kind_locked": ProductService.category_kind_locked(category),
             "created_at": category.created_at.isoformat() if category.created_at else None,
             "updated_at": category.updated_at.isoformat() if category.updated_at else None,
             # Translations

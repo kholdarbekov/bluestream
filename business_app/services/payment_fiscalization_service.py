@@ -14,6 +14,7 @@ from business_app.models.audit import AuditEventType, AuditSeverity
 from business_app.models.order import Order, OrderItem, OrderItemMarkingCodeAllocation
 from business_app.models.payment import Payment, PaymentFiscalization
 from business_app.models.product import Product, ProductMarkingCode
+from business_app.services.basket_rules import cash_only_products, paid_products
 from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.utils.audit_logger import audit_logger
 from shared.enums import (
@@ -342,6 +343,18 @@ class PaymentFiscalizationService:
             for item in (order.order_items or [])
         )
 
+    @staticmethod
+    def click_receipt_filed(fiscalization: Optional[PaymentFiscalization]) -> bool:
+        """Whether this record is a FILED Click receipt: the one definition (spec 2026-11-18 §6.5 W5, W9). Read by
+        `queue_click_fiscalization` (a filed Click receipt is never queued again) and by
+        `order_edit_service.door_cash_addition_allowed`. A business-account marking-code consumption
+        (`provider_name = "business_account"`) is COMPLETED too, but it is not a Click receipt."""
+        return (
+            fiscalization is not None
+            and fiscalization.provider_name == PaymentMethod.CLICK.value
+            and fiscalization.status == FiscalizationStatus.COMPLETED
+        )
+
     def queue_click_fiscalization(
         self,
         payment_id: int,
@@ -354,13 +367,11 @@ class PaymentFiscalizationService:
 
         if not self.payment_requires_click_fiscalization(payment):
             if fiscalization.status == FiscalizationStatus.COMPLETED:
-                # A receipt has been FILED. It cannot be un-filed, so its record
-                # is not rewritten either. This closes the hazard
-                # `OrderEditService` documents the absence of ("queue_click_fiscalization
-                # ... has no completed-guard and would rewrite an issued
-                # receipt's status — erasing the fiscal record of the card-paid
-                # portion"), and it is what makes the B4 cancel cascade safe to
-                # call this method unconditionally.
+                # A receipt has been FILED, by any provider. It cannot be un-filed,
+                # so its record is not rewritten to NOT_REQUIRED either: that would
+                # erase the record of the card-paid portion. This is what makes the
+                # B4 cancel cascade and `_unwind_to_cash` safe to call this method
+                # unconditionally.
                 self._log_fiscal_step(
                     "queue_click_fiscalization_completed_receipt_preserved",
                     payment=payment,
@@ -381,6 +392,23 @@ class PaymentFiscalizationService:
                 event_type=AuditEventType.PAYMENT_PROCESSED,
                 severity=AuditSeverity.LOW,
                 actor_user_id=actor_user_id,
+                fiscalization=fiscalization,
+            )
+            return fiscalization
+
+        if self.click_receipt_filed(fiscalization):
+            # A Click receipt is FILED and the payment needs one (spec 2026-11-18 §6.5 W9),
+            # e.g. a cash-only line added at the door was collected in cash and the
+            # Click payment is COMPLETED again. PENDING would let the next
+            # `process_click_fiscalization` file a second receipt, now holding the
+            # cash-paid line that is never fiscalized. A deliberate re-file is the
+            # admin's forced retry, which refuses an order holding a cash-only line.
+            # Any other COMPLETED record (a business-account marking-code
+            # consumption on an order since moved to Click) is not a Click receipt:
+            # it is queued below, and the Click money gets its receipt.
+            self._log_fiscal_step(
+                "queue_click_fiscalization_completed_receipt_preserved",
+                payment=payment,
                 fiscalization=fiscalization,
             )
             return fiscalization
@@ -410,6 +438,8 @@ class PaymentFiscalizationService:
             "process_click_fiscalization_started", payment=None, target_payment_id=payment_id, force=force
         )
         payment = self._get_payment(payment_id)
+        if force:
+            self._refuse_forced_refile_of_cash_only_order(payment)
         if payment.status != PaymentStatus.COMPLETED:
             self._log_fiscal_step(
                 "process_click_fiscalization_invalid_payment_status",
@@ -664,6 +694,25 @@ class PaymentFiscalizationService:
             },
         )
         return fiscalization
+
+    def _refuse_forced_refile_of_cash_only_order(self, payment: Payment) -> None:
+        """A forced re-file (the admin's Retry fiscalization) of an order whose paid lines hold a cash-only product is
+        refused before anything is written (spec 2026-11-18 §6.5 W9). Such a line was added at the door after the
+        Click receipt was filed and paid in cash (W5); it is never fiscalized, and the filed receipt stands."""
+        cash_only = cash_only_products(paid_products(payment.order.order_items if payment.order else []))
+        if not cash_only:
+            return
+        self._log_fiscal_step(
+            "process_click_fiscalization_forced_refile_refused_cash_only",
+            level="warning",
+            payment=payment,
+            cash_only_products=[product.id for product in cash_only],
+        )
+        raise ValidationError(
+            "This order's Click receipt cannot be re-filed: it holds cash-only products "
+            f"({', '.join(product.name for product in cash_only)}), paid in cash and never fiscalized. "
+            "The filed receipt stands."
+        )
 
     def _refresh_ofd_receipt_data(
         self,

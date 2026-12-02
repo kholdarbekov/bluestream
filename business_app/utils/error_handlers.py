@@ -41,6 +41,7 @@ from .exceptions import (
     RateLimitError,
     ConfigurationError,
     InvalidStateTransition,
+    UnprocessableError,
 )
 from .error_messages import ErrorCode, get_error_message
 from .helpers import get_current_language
@@ -99,6 +100,7 @@ class ExceptionMapper:
         InvalidStateTransition: (409, "INVALID_STATE_TRANSITION"),
         PaymentError: (402, "PAYMENT_REQUIRED"),
         DeliveryError: (422, "DELIVERY_ERROR"),
+        UnprocessableError: (422, "UNPROCESSABLE"),
         SubscriptionError: (402, "SUBSCRIPTION_ERROR"),
         NotificationError: (500, "NOTIFICATION_ERROR"),
         FileStorageError: (500, "FILE_STORAGE_ERROR"),
@@ -281,6 +283,15 @@ def handle_api_exception(f):
             raise
 
         except Exception as e:
+            # A refusal that leaves the route (409 PRODUCT_STOCK_MANAGED_BY_VAN_STOCK, a 400) leaves nothing
+            # half-written: the one rollback, so routes need not repeat it.
+            try:
+                from business_app import db
+
+                db.session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
             # Get user ID if available
             user_id = None
             try:
@@ -308,7 +319,7 @@ def handle_api_exception(f):
             # "Start visit") and `InvalidStateTransition` are both refusals the caller is
             # expected to meet and retry, and grading them ERROR buried the real 500s.
             if (
-                isinstance(e, (ValidationError, NotFoundError, UnauthorizedError, ForbiddenError))
+                isinstance(e, (ValidationError, NotFoundError, UnauthorizedError, ForbiddenError, UnprocessableError))
                 or ExceptionMapper.unreadable_body(e)
                 or status_code == 409
             ):

@@ -1,13 +1,26 @@
 import api, { getCookie } from './api';
+import { PRODUCT_SAVE_REFUSAL_CODES } from '../utils/productRefusals';
+import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 
 // A customer's video (up to Telegram's 20 MB) comes through the Pi and Telegram; the instance-wide
 // 10 s cut an 11 MB one off mid-download in production.
 const SUPPORT_ATTACHMENT_TIMEOUT_MS = 60000;
 // The duplicate-address guard's 409 is explained by a dialog on the Users page, so api.js stays silent for it.
 const ADDRESS_DUPLICATE_CONFIG = { handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE'] };
-// The bottle-trip setting's two refusals of a product save: the Products page says them in the admin's language
-// (with the open trips that block the change), so api.js does not toast the backend's English sentence too.
-const PRODUCT_SAVE_CONFIG = { handledErrorCodes: ['TRIP_UNIT_ON_RETURNABLE', 'TRIP_UNIT_SETTING_BLOCKED'] };
+// The coded refusals of a product save: the Products page says them in the admin's language (the bottle-trip
+// setting's two with the open trips that block the change, the accessory and van-stock ones from productRefusals.js),
+// so api.js does not toast the backend's English sentence too.
+const PRODUCT_SAVE_CONFIG = {
+  handledErrorCodes: ['TRIP_UNIT_ON_RETURNABLE', 'TRIP_UNIT_SETTING_BLOCKED', ...PRODUCT_SAVE_REFUSAL_CODES],
+};
+// The refusals the other water-only pickers' pages word themselves (spec 2026-11-18 §6.8, §6.23).
+const CATEGORY_SAVE_CONFIG = { handledErrorCodes: ['PRODUCT_CATEGORY_KIND_LOCKED'] };
+const SUBSCRIPTION_ITEMS_CONFIG = { handledErrorCodes: ['SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE'] };
+const REWARD_SAVE_CONFIG = { handledErrorCodes: ['REWARD_PRODUCT_NOT_ELIGIBLE'] };
+const CONTRACT_PRICES_CONFIG = { handledErrorCodes: ['CONTRACT_BANK_PRICE_CASH_ONLY'] };
+// A status change that deactivates a driver who still has van stock business is refused (STAFF_DRIVER_HOLDS_STOCK);
+// the Users page words it itself (`holdsStockRefusalText`).
+const USER_STATUS_CONFIG = { handledErrorCodes: STAFF_HOLDS_STOCK_CODES };
 
 // The `error_code`s the basket quote refuses with, read off `_admin_order_request` and `OrderService.price_order`: the
 // order's lines and minimums. The quote panel prints their sentence itself, so api.js does not toast them too.
@@ -327,8 +340,14 @@ class AdminService {
     return response.data;
   }
 
-  async getUserPaymentMethods(userId) {
-    const response = await api.get(`/admin/users/${userId}/payment-methods`);
+  // The customer's order menu. `items` is the basket being built (`[{product_id, quantity}]`, the paid lines the create
+  // will post): sent as the `items` query (`product_id:quantity`, comma-joined, spec 2026-11-18 §6.4), so the menu is
+  // the one the create accepts for that basket. No complete line yet asks the menu with no basket.
+  async getUserPaymentMethods(userId, { items } = {}) {
+    const basket = (items || []).map((line) => `${line.product_id}:${line.quantity}`).join(',');
+    const response = basket
+      ? await api.get(`/admin/users/${userId}/payment-methods`, { params: { items: basket } })
+      : await api.get(`/admin/users/${userId}/payment-methods`);
     return response.data;
   }
 
@@ -382,7 +401,7 @@ class AdminService {
   }
 
   async updateUserStatus(userId, status, reason) {
-    const response = await api.put(`/admin/users/${userId}/status`, { status, reason });
+    const response = await api.put(`/admin/users/${userId}/status`, { status, reason }, USER_STATUS_CONFIG);
     return response.data;
   }
 
@@ -650,11 +669,14 @@ class AdminService {
   // `notes` is customer-visible: the customer's order timeline prints it. `reason` is the internal
   // reason every admin cancel or return must give (F6). It is stored for admins only, and sent
   // only when given. `handledErrorCodes`: refusal codes the caller explains itself (see
-  // rescheduleOrder).
-  async updateOrderStatus(orderId, status, notes, { bottles_returned, reason, handledErrorCodes } = {}) {
+  // rescheduleOrder). `override_missing_units`: "Mark delivered anyway" (spec 2026-11-18 §6.14), sent only when true.
+  async updateOrderStatus(orderId, status, notes, {
+    bottles_returned, reason, override_missing_units, handledErrorCodes,
+  } = {}) {
     const body = { status, notes };
     if (bottles_returned != null) body.bottles_returned = bottles_returned;
     if (reason != null) body.reason = reason;
+    if (override_missing_units === true) body.override_missing_units = true;
     const response = await api.put(`/admin/orders/${orderId}/status`, body, { handledErrorCodes });
     return response.data;
   }
@@ -740,7 +762,7 @@ class AdminService {
   }
 
   async updateCorporateContractPrices(contractId, prices) {
-    const response = await api.put(`/admin/corporate/contracts/${contractId}/prices`, { prices });
+    const response = await api.put(`/admin/corporate/contracts/${contractId}/prices`, { prices }, CONTRACT_PRICES_CONFIG);
     return response.data;
   }
 
@@ -899,12 +921,12 @@ class AdminService {
   }
 
   async createCategory(categoryData) {
-    const response = await api.post('/admin/categories', categoryData);
+    const response = await api.post('/admin/categories', categoryData, CATEGORY_SAVE_CONFIG);
     return response.data;
   }
 
   async updateCategory(categoryId, categoryData) {
-    const response = await api.put(`/admin/categories/${categoryId}`, categoryData);
+    const response = await api.put(`/admin/categories/${categoryId}`, categoryData, CATEGORY_SAVE_CONFIG);
     return response.data;
   }
 
@@ -927,12 +949,12 @@ class AdminService {
   }
 
   async createSubscription(payload) {
-    const response = await api.post('/admin/subscriptions', payload);
+    const response = await api.post('/admin/subscriptions', payload, SUBSCRIPTION_ITEMS_CONFIG);
     return response.data?.data?.subscription || response.data;
   }
 
   async updateSubscription(subscriptionId, payload) {
-    const response = await api.put(`/admin/subscriptions/${subscriptionId}`, payload);
+    const response = await api.put(`/admin/subscriptions/${subscriptionId}`, payload, SUBSCRIPTION_ITEMS_CONFIG);
     return response.data?.data?.subscription || response.data;
   }
 
@@ -957,12 +979,12 @@ class AdminService {
   }
 
   async addSubscriptionItem(subscriptionId, payload) {
-    const response = await api.post(`/admin/subscriptions/${subscriptionId}/items`, payload);
+    const response = await api.post(`/admin/subscriptions/${subscriptionId}/items`, payload, SUBSCRIPTION_ITEMS_CONFIG);
     return response.data;
   }
 
   async updateSubscriptionItem(subscriptionId, itemId, payload) {
-    const response = await api.put(`/admin/subscriptions/${subscriptionId}/items/${itemId}`, payload);
+    const response = await api.put(`/admin/subscriptions/${subscriptionId}/items/${itemId}`, payload, SUBSCRIPTION_ITEMS_CONFIG);
     return response.data;
   }
 
@@ -1140,12 +1162,12 @@ class AdminService {
   }
 
   async createLoyaltyReward(rewardData) {
-    const response = await api.post('/admin/loyalty/rewards', rewardData);
+    const response = await api.post('/admin/loyalty/rewards', rewardData, REWARD_SAVE_CONFIG);
     return response.data?.data?.reward || response.data;
   }
 
   async updateLoyaltyReward(rewardId, rewardData) {
-    const response = await api.put(`/admin/loyalty/rewards/${rewardId}`, rewardData);
+    const response = await api.put(`/admin/loyalty/rewards/${rewardId}`, rewardData, REWARD_SAVE_CONFIG);
     return response.data?.data?.reward || response.data;
   }
 

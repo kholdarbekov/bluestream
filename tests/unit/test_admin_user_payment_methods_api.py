@@ -73,7 +73,7 @@ def test_admin_get_user_payment_methods_route_delegates_to_staff_service(
     # Phase 2b: the route forwards the optional destination address so the COD
     # cap's PLACE arm is evaluated too. With no query param it is None, i.e. the
     # person-arm-only behaviour this test originally pinned.
-    mocked_method.assert_called_once_with(sample_user.id, delivery_address_id=None)
+    mocked_method.assert_called_once_with(sample_user.id, delivery_address_id=None, items=None)
 
 
 def test_admin_get_user_payment_methods_route_forwards_delivery_address_id(
@@ -102,7 +102,7 @@ def test_admin_get_user_payment_methods_route_forwards_delivery_address_id(
     )
 
     assert response.status_code == 200
-    mocked_method.assert_called_once_with(sample_user.id, delivery_address_id=4242)
+    mocked_method.assert_called_once_with(sample_user.id, delivery_address_id=4242, items=None)
 
 
 def test_non_manager_cannot_get_user_payment_methods(

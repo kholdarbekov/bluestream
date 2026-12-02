@@ -2,7 +2,10 @@
 {#- /shop (website redesign step 3, group "shop"). Products from the shared product card, priced live from the offer
     facts; "Add to cart" adds the smallest order the card publishes (data-qty, base.js add-to-cart-shop). No sort or price filter:
     there are two products (owner decision 2026-11-13). Category chips show only when there is more than one
-    category. Words: web.shop.* (scripts/seed_web_ui_shop_translations.py) and the landing.* rows. -#}
+    category. The water comes first; the accessories follow the last page of water under their own heading
+    (`accessory_cards`, from `public_accessory_facts`, spec 2026-11-18 §6.11), each card marked out of stock from its
+    published `available`. The ItemList JSON-LD lists the water grid only. Words: web.shop.*
+    (scripts/seed_web_ui_shop_translations.py) and the landing.* rows. -#}
 {% from 'frontend/partials/page_hero.html' import page_hero with context %}
 {% from 'frontend/partials/product_card.html' import product_card with context %}
 {% from 'frontend/partials/offer_facts.html' import offer_facts_block %}
@@ -118,8 +121,8 @@
             {% if search_query %}
             <div class="shop-catalog__search" role="status">
                 <p class="shop-catalog__search-title">{{ 'web.shop.search_results'|t(query=search_query) }}</p>
-                <p class="shop-catalog__search-count">{{ 'web.shop.search_count'|t(n=products.total) }}</p>
-                {% if products.items %}
+                <p class="shop-catalog__search-count">{{ 'web.shop.search_count'|t(n=search_count) }}</p>
+                {% if search_count %}
                 <a class="ae-link" href="{{ url_for('frontend.shop') }}">{{ 'web.shop.search_clear'|t }}</a>
                 {% endif %}
             </div>
@@ -136,8 +139,26 @@
             </nav>
             {% endif %}
 
-            {% if products.items %}
-            {{ product_grid(products.items) }}
+            {% if products.items or accessory_cards %}
+            {% if products.items %}{{ product_grid(products.items) }}{% endif %}
+            {% if accessory_cards %}
+            <section class="shop-catalog__accessories" aria-labelledby="shop-accessories-title">
+                <h2 class="ae-section-head__title shop-catalog__accessories-title" id="shop-accessories-title">{{ 'web.shop.accessories_heading'|t }}</h2>
+                <div class="product-grid shop-grid{% if accessory_cards|length <= 2 %} shop-grid--pair{% endif %}">
+                    {% for card in accessory_cards %}
+                    {{ product_card(
+                        card.offer,
+                        card.offer,
+                        current_language,
+                        card.offer.path,
+                        image=card.image,
+                        heading_tag='h3',
+                        sold_out=not card.offer.available
+                    ) }}
+                    {% endfor %}
+                </div>
+            </section>
+            {% endif %}
             {% elif search_query %}
             {#- Nothing matched: say so plainly and show what there is right under it. -#}
             {{ empty_state('far fa-search', 'web.shop.no_products'|t, 'web.shop.search_empty_text'|t, heading_tag='h3') }}

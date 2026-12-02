@@ -24,6 +24,7 @@ from business_app.models.user import User, UserAddress
 from business_app.services.auth_service import AuthService
 from business_app.services.inventory_service import InventoryService
 from business_app.services.maps_service import MapsService
+from business_app.services.stock_ownership import is_van_stock_owned
 from business_app.services.sales.replenishment_service import effective_line_qty_max
 from shared.enums import (
     TryoutBottleLedgerEventType,
@@ -330,7 +331,8 @@ class TryoutService:
                 raise NotFoundError(f"Product {item_payload['product_id']} not found")
             if not product.is_active:
                 raise ValidationError(f"Product {product.name} is not active", error_code="TRYOUT_PRODUCT_UNAVAILABLE")
-            if not getattr(product, "is_tryout_eligible", True):
+            # `Product.tryout_eligible`: the flag, but never an accessory (spec 2026-11-18 §6.8).
+            if not product.tryout_eligible:
                 raise ValidationError(
                     f"Product {product.name} is not eligible for try-outs",
                     error_code="TRYOUT_PRODUCT_UNAVAILABLE",
@@ -775,7 +777,7 @@ class TryoutService:
             InventoryService.lock_product_rows(item.product_id for item in tryout.items)
             for item in tryout.items:
                 product = item.product
-                if product.track_inventory:
+                if product.track_inventory and not is_van_stock_owned(product):
                     product.stock_quantity = max(0, int(product.stock_quantity or 0) - int(item.quantity))
                     product.updated_at = datetime.now(UTC)
 

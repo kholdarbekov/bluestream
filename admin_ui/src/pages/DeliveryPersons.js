@@ -11,6 +11,7 @@ import {
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
+import { holdsStockRefusalText } from '../components/vanStock/refusalText';
 import DeliveryMap from '../components/DeliveryMap';
 
 const { Title, Text } = Typography;
@@ -96,7 +97,9 @@ const DeliveryPersons = () => {
         },
 
         onError: (err) => {
-            const backendMessage = err?.response?.data?.message;
+            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
+            // staffService named the code in the request, so api.js stayed silent and this is its one message.
+            const backendMessage = holdsStockRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });

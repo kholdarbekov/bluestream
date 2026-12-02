@@ -27,6 +27,7 @@ from business_app.services.public_offer_service import (
     get_public_offer_facts,
     home_meta_description,
     price_sentence,
+    public_accessory_facts,
     public_price_range,
     size_search_terms,
     smallest_order_sentence,
@@ -296,6 +297,12 @@ def _render_product_detail_page(product, language):
     if isinstance(product_images, list):
         product_payload["images"] = [(_as_absolute_url(image) or image) for image in product_images]
     offer = _offer_context(product)
+    if product.is_accessory:
+        # An accessory is never in the water facts: its page and its related cards (the other accessories) print the
+        # one accessory list's facts (`public_accessory_facts`, spec 2026-11-18 §6.11).
+        accessory_facts = {facts["id"]: facts for facts in public_accessory_facts()}
+        offer["offer_product"] = accessory_facts.get(product.id)
+        offer["offer_by_id"] = {**offer["offer_by_id"], **accessory_facts}
     # The stock answers the products API publishes (inventory.is_in_stock / is_low_stock, which /cart reads), so the
     # page never re-derives them; stock_quantity stays the stepper's cap only.
     from business_app.serializers.product_serializers import is_product_in_stock, is_product_low_stock
@@ -446,8 +453,9 @@ def index():
         # In the order the offer facts publish (get_public_offer_facts decides it; the hero and the shop print the
         # same): the 19 L bottle leads. A featured product without facts goes last.
         position = {product_id: index for index, product_id in enumerate(offer["offer_by_id"])}
+        # Water only (spec 2026-11-18 §6.11 [C6]): an accessory is listed on /shop, never on the home page.
         featured_products = sorted(
-            Product.query.filter_by(is_featured=True, is_active=True).all(),
+            Product.query.filter_by(is_featured=True, is_active=True).filter(~Product.is_accessory).all(),
             key=lambda product: (position.get(product.id, len(position)), product.id),
         )[:8]
         featured_products = [p.to_dict(language=language) for p in featured_products]
@@ -513,16 +521,22 @@ def shop():
     category_id = request.args.get("category", type=int)
     search = request.args.get("search", "").strip()
     offer = _offer_context()
+    # The water first, then the accessories under their own heading: the one accessory list a public surface prints
+    # (`public_accessory_facts`, spec 2026-11-18 §6.11). The category chips and the search narrow both.
+    accessories = public_accessory_facts()
+    listed = {**offer["offer_by_id"], **{facts["id"]: facts for facts in accessories}}
+    rows = {row.id: row for row in _offer_rows(listed)}
 
     active_categories = ProductCategory.query.filter_by(is_active=True).all()
 
-    # Build query
-    query = Product.query.filter_by(is_active=True)
+    # Build query: the water grid (the accessories are their own section after it)
+    query = Product.query.filter_by(is_active=True).filter(~Product.is_accessory)
 
     if category_id:
         # A category that is not listed is not a page: 404, never an indexable empty listing.
         ProductCategory.query.filter_by(id=category_id, is_active=True).first_or_404()
         query = query.filter_by(category_id=category_id)
+        accessories = [facts for facts in accessories if rows[facts["id"]].category_id == category_id]
 
     if search:
         # The words a buyer types for a product, in every language, ignoring case and spacing: its name, its size
@@ -536,22 +550,22 @@ def shop():
             category.id: [category.get_translated("name", lang) for lang in current_app.config["LANGUAGES"]]
             for category in active_categories
         }
-        category_of = {row.id: row.category_id for row in _offer_rows(offer["offer_by_id"])}
         needles = words(search).split()
         matching_ids = []
-        for product_id, facts in offer["offer_by_id"].items():
+        for product_id, facts in listed.items():
             texts = [
                 words(text)
                 for text in [
                     *facts["name"].values(),
                     *size_search_terms(facts),
-                    *category_names.get(category_of.get(product_id), []),
+                    *category_names.get(rows[product_id].category_id, []),
                 ]
                 if text
             ]
             if all(any(needle in text for text in texts) for needle in needles):
                 matching_ids.append(product_id)
         query = query.filter(Product.id.in_(matching_ids))
+        accessories = [facts for facts in accessories if facts["id"] in matching_ids]
 
     # Paginate products, in the offer facts' order (dearest first, get_public_offer_facts): the 19 L bottle leads.
     # A page past the last one answers 404 (error_out), never an indexable empty "Page 5".
@@ -561,11 +575,17 @@ def shop():
     # Convert products to multilingual dict
     products_pagination.items = [p.to_dict(language=language) for p in products_pagination.items]
 
-    # A search that matched nothing still shows what there is, under the empty state.
+    # The accessories follow the last page of water, each card with its first picture.
+    accessory_cards = []
+    if not products_pagination.has_next:
+        accessory_cards = [{"offer": facts, "image": (rows[facts["id"]].images or [None])[0]} for facts in accessories]
+
+    # A search that matched nothing still shows what there is (the water), under the empty state.
     search_fallback = []
-    if search and not products_pagination.total:
+    if search and not products_pagination.total and not accessory_cards:
         search_fallback = [
-            p.to_dict(language=language) for p in Product.query.filter_by(is_active=True).order_by(*order).limit(12)
+            p.to_dict(language=language)
+            for p in Product.query.filter_by(is_active=True).filter(~Product.is_accessory).order_by(*order).limit(12)
         ]
 
     # Get categories for filter
@@ -601,7 +621,10 @@ def shop():
         categories=categories,
         current_category=category_id,
         search_query=search,
+        # "Found: N": every hit the search lists, the water and the accessories alike.
+        search_count=products_pagination.total + len(accessories) if search else None,
         search_fallback=search_fallback,
+        accessory_cards=accessory_cards,
         canonical_url=_build_external_url("frontend.shop", **canonical_params),
         meta_robots=meta_robots,
         prev_page_url=prev_page_url,
@@ -2929,7 +2952,8 @@ def blog_detail(slug):
         .all()
     )
 
-    # Add contextual product recommendations for stronger blog-to-product linking.
+    # Add contextual product recommendations for stronger blog-to-product linking: water only (spec 2026-11-18 §6.11
+    # [C6]); the cards print the water offer facts.
     recommended_products = []
     raw_tags = post.tags.split(",") if post.tags else []
     normalized_tags = [tag.strip() for tag in raw_tags if tag.strip()]
@@ -2947,7 +2971,7 @@ def blog_detail(slug):
             )
         if tag_conditions:
             recommended_products = (
-                Product.query.filter(Product.is_active == True, or_(*tag_conditions))
+                Product.query.filter(Product.is_active == True, ~Product.is_accessory, or_(*tag_conditions))
                 .order_by(desc(Product.is_featured), desc(Product.created_at))
                 .limit(4)
                 .all()
@@ -2955,7 +2979,7 @@ def blog_detail(slug):
 
     if len(recommended_products) < 4:
         existing_ids = {product.id for product in recommended_products}
-        fallback_query = Product.query.filter(Product.is_active == True)
+        fallback_query = Product.query.filter(Product.is_active == True, ~Product.is_accessory)
         if existing_ids:
             fallback_query = fallback_query.filter(~Product.id.in_(existing_ids))
         fallback_products = (

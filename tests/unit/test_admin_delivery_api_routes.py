@@ -62,6 +62,8 @@ def test_update_admin_delivery_route_delegates_to_service(client, app, admin_use
         7,
         {'status': 'in_transit', 'notes': 'Left warehouse'},
         admin_user.id,
+        # The role claim, for a refused Delivered's `can_override` (spec 2026-11-18 §6.14).
+        actor_role="admin",
     )
     body = response.get_json()
     assert body['data']['delivery']['status'] == 'in_transit'

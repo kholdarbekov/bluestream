@@ -1,0 +1,70 @@
+{
+ "case": "open_answer_on_van_empty",
+ "request": {
+  "body": {
+   "lines": [],
+   "vehicle_id": 1
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/open"
+ },
+ "response": {
+  "bottles_collected_from_customers": 0,
+  "bottles_delivered": 0,
+  "bottles_loaded": 0,
+  "bottles_returned_to_warehouse": null,
+  "bottles_transferred_in": 0,
+  "bottles_transferred_out": 0,
+  "closed_at": null,
+  "created_at": "<wall-clock>",
+  "current_inventory": 0,
+  "discrepancy": null,
+  "driver_name": "Aziz",
+  "driver_phone": "+998900000001",
+  "driver_user_id": 1,
+  "empties_on_board": 0,
+  "empties_transferred_in": 0,
+  "empties_transferred_out": 0,
+  "force_close_reason": null,
+  "force_closed": false,
+  "free_full_bottles": 0,
+  "full_bottles_on_board": 0,
+  "has_discrepancy": false,
+  "id": 1,
+  "lines": [],
+  "notes": null,
+  "reopen_count": 0,
+  "reopened_at": null,
+  "reopened_by_user_id": null,
+  "reopened_reason": null,
+  "session_metadata": {},
+  "session_ref": "TRP-0412-0000",
+  "started_at": "<wall-clock>",
+  "status": "open",
+  "transferable_any": false,
+  "transferable_empties": 0,
+  "transferable_full": 0,
+  "units": [
+   {
+    "delivered": 0,
+    "discrepancy": null,
+    "free": 0,
+    "loaded": 0,
+    "on_board": 0,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returned": null,
+    "transferable": 0,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "updated_at": "<wall-clock>",
+  "vehicle": {
+   "id": 1,
+   "name": "Damas",
+   "plate_number": "01A123BC"
+  }
+ },
+ "status": 201
+}

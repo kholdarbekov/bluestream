@@ -41,6 +41,7 @@ import adminService from '../services/adminService';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
 import { apiErrorCode } from '../utils/apiError';
+import { vanLabel } from '../components/vanStock/vanLabel';
 
 const { Text } = Typography;
 
@@ -1268,6 +1269,9 @@ const BottleTracking = () => {
           <Table
             columns={[
               { title: t('driver', { defaultValue: 'Driver' }), dataIndex: 'driver_name', key: 'driver_name', render: (v, r) => v || r.driver_user_id },
+              // The trip's van (`vehicle`, spec 2026-11-18 §6.18), named as the Van stock page names it; a trip opened
+              // with no van shows a dash.
+              { title: t('staff:van_stock_col_van', 'Van'), dataIndex: 'vehicle', key: 'vehicle', render: (v) => (v ? vanLabel(v) : '—') },
               { title: t('started', { defaultValue: 'Started' }), dataIndex: 'started_at', key: 'started_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
               { title: t('closed', { defaultValue: 'Closed' }), dataIndex: 'closed_at', key: 'closed_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
               ...tripLineColumns(sessions, t),

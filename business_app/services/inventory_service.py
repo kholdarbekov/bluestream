@@ -13,7 +13,8 @@ from enum import Enum
 from business_app import db
 from business_app.models.product import Product
 from business_app.models.order import Order, OrderItem
-from business_app.utils.exceptions import NotFoundError
+from business_app.services.stock_ownership import is_van_stock_owned, refuse_van_stock_write, stock_owner, stock_status
+from business_app.utils.exceptions import ConflictError, NotFoundError
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
 from shared.enums import PaymentMethod
 from shared.redis_keyspace import RedisKeyspace
@@ -26,6 +27,13 @@ logger = logging.getLogger(__name__)
 # (its foreign-key check), and that never waits on this lock. FOR UPDATE would deadlock the setting save (product row,
 # then the trips table) against a trip open (trips table, then a trip line's foreign-key check on the product).
 PRODUCT_ROW_LOCK = {"key_share": True}
+
+
+def _as_id(value) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class InventoryOperationType(Enum):
@@ -138,6 +146,9 @@ class InventoryService:
                 reason="Product is not active",
             )
 
+        if is_van_stock_owned(product):
+            return self._accessory_availability(product_id, requested_quantity, exclude_order_id)
+
         # track_inventory=False means "this product is not counted". Every other
         # layer already honours it -- serialize_product, Product.stock_caps_purchase,
         # CartService._check_product_quantity_availability -- so answering from the
@@ -204,6 +215,46 @@ class InventoryService:
             reason=reason,
         )
 
+    @staticmethod
+    def _accessory_availability(
+        product_id: int, requested_quantity: int, exclude_order_id: Optional[int]
+    ) -> InventoryCheckResult:
+        """An accessory's answer (spec 2026-11-18 §6.20): what is left to sell is `VanStockService.sellable`, and the
+        units on open orders are its only reservations. No Redis hold and no "Alert at" (`min_stock_level`) reserve:
+        Alert at only alerts. Asked before `track_inventory`, which an accessory never turns off."""
+        from business_app.services.van_stock.ledger import StockBalances
+        from business_app.services.van_stock_service import VanStockService
+
+        available = VanStockService.sellable(product_id, exclude_order_id)
+        is_available = requested_quantity <= available
+        return InventoryCheckResult(
+            product_id=product_id,
+            requested_quantity=requested_quantity,
+            available_quantity=max(0, available),
+            reserved_quantity=StockBalances.on_open_orders([product_id], exclude_order_id)[product_id],
+            is_available=is_available,
+            reason="Available" if is_available else "Insufficient stock",
+        )
+
+    @staticmethod
+    def accessory_ids(product_ids: Iterable[Any]) -> List[int]:
+        """The accessories among `product_ids` (`stock_ownership.is_van_stock_owned`), in id order. An id that is not
+        a number names no product, so it names no accessory either."""
+        ids = {_as_id(value) for value in product_ids} - {None}
+        if not ids:
+            return []
+        products = Product.query.filter(Product.id.in_(ids)).order_by(Product.id).all()
+        return [product.id for product in products if is_van_stock_owned(product)]
+
+    @classmethod
+    def lock_accessory_rows(cls, items: List[Dict[str, Any]]) -> List[int]:
+        """Lock the accessory rows of a basket being ordered (spec §6.20, lock order step 2): one `lock_product_rows`
+        statement, so the availability check the order makes before its commit is decisive. Water takes no lock here.
+        Returns the accessory ids (empty, and nothing locked, for a water-only basket)."""
+        accessory_ids = cls.accessory_ids(item.get("product_id") for item in items)
+        cls.lock_product_rows(accessory_ids)
+        return accessory_ids
+
     def check_multiple_products_availability(
         self, items: List[Dict[str, Any]], exclude_order_id: Optional[int] = None
     ) -> List[InventoryCheckResult]:
@@ -266,12 +317,16 @@ class InventoryService:
             reasons = [f"Product {r.product_id}: {r.reason}" for r in unavailable_items]
             return {"success": False, "reason": "Insufficient inventory", "details": reasons}
 
-        # Reserve all items
+        # Reserve all items. An accessory holds no Redis key: its open order is its reservation (spec §6.20), and a
+        # key would lapse while a future-dated order still holds the unit.
+        accessory_ids = set(self.accessory_ids(item["product_id"] for item in items))
         reservations = []
         try:
             for item in items:
                 product_id = item["product_id"]
                 quantity = item["quantity"]
+                if product_id in accessory_ids:
+                    continue
 
                 reservation_key = RedisKeyspace.inventory_reservation(order_id, product_id)
                 details_key = RedisKeyspace.reservation_details(order_id, product_id)
@@ -453,18 +508,26 @@ class InventoryService:
 
     @staticmethod
     def lock_rows_for_delivered(order: Order) -> None:
-        """Lock the product rows a Delivered takes the stock from, before it books any bottle.
+        """A Delivered's one product-lock pass (spec 2026-11-18 §6.20, lock order step 2), in one id-ordered
+        `lock_product_rows` statement:
 
-        Only a cash order's stock is taken at Delivered (`confirm_reservations`, after the trip tally); any other
-        order's was taken at CONFIRMED, so nothing is locked for it. Called right after the Order-row claim, so a
-        Delivered goes Order -> product -> trip, as an order edit does. The lines are read from the database, not from
-        the loaded order: an edit may have committed after it was loaded, and these must be the rows
-        `confirm_reservations` reaches once the Delivered has re-read the lines.
+        * the order's accessory rows, whatever its payment method: the driver's hand-over books them;
+        * a `PaymentMethod.CASH` order's water rows: its stock is taken at Delivered (`confirm_reservations`, after the
+          trip tally). Any other order's water stock was taken at CONFIRMED, so its water rows are not locked.
+
+        Called by `OrderService.lock_for_delivered`, right after the Delivery and Order rows and before any Payment
+        row, credit event, DeliveryPerson write or trip row, so a Delivered goes Delivery -> Order -> product -> the
+        rest, and every later product lock of the transaction re-requests a row held here. The lines are read from the
+        database under the Order lock, not from the loaded order: an edit may have committed after it was loaded.
         """
-        if order.payment_method != PaymentMethod.CASH:
-            return
-        line_products = db.session.query(OrderItem.product_id).filter(OrderItem.order_id == order.id)
-        InventoryService.lock_product_rows(product_id for (product_id,) in line_products)
+        line_products = [
+            product_id
+            for (product_id,) in db.session.query(OrderItem.product_id).filter(OrderItem.order_id == order.id)
+        ]
+        if order.payment_method == PaymentMethod.CASH:
+            InventoryService.lock_product_rows(line_products)
+        else:
+            InventoryService.lock_product_rows(InventoryService.accessory_ids(line_products))
 
     def confirm_reservations(self, order_id: int) -> Dict[str, Any]:
         """
@@ -486,28 +549,35 @@ class InventoryService:
             # Every row the order takes stock from, locked before any is written: one statement in product-id order
             # (`lock_product_rows`), so two confirmations whose orders list the same products in opposite order cannot
             # each hold one row and wait for the other's. In the trip paths' mode: a cash Delivered locked these rows
-            # before its trip tally (`lock_rows_for_delivered`), and FOR UPDATE here would upgrade that lock after
-            # the trip row. Re-read under the lock, so each decrement starts from the last committed stock.
-            products = self.lock_product_rows(item.product_id for item in order.order_items)
+            # before anything else it writes (`lock_rows_for_delivered`), so this re-requests rows already held, and
+            # FOR UPDATE here would upgrade that lock after the trip row. Re-read under the lock, so each decrement
+            # starts from the last committed stock. An accessory's row is not asked for: no order moves its number
+            # (below), and a confirmation at CONFIRMED must not take an accessory lock its order does not hold.
+            accessory_lines = {
+                item.product_id
+                for item in order.order_items
+                if item.product is not None and is_van_stock_owned(item.product)
+            }
+            products = self.lock_product_rows(
+                item.product_id for item in order.order_items if item.product_id not in accessory_lines
+            )
 
             # Process inventory updates without explicit transaction management
             # The calling code (payment processing) manages the transaction
             for item in order.order_items:
-                product = products.get(item.product_id)
+                product = item.product if item.product_id in accessory_lines else products.get(item.product_id)
 
                 if not product:
                     logger.error(f"Product {item.product_id} not found during confirmation")
                     continue
 
-                # A marking-code product's stock_quantity IS the available-code
-                # pool (ProductFiscalService.sync_stock_from_marking_codes owns
-                # it). An order-driven decrement here would either double-count
-                # a card order's reserved code or invent a depletion a cash
-                # order never caused -- and the next pool sync erases it either
-                # way. Release the Redis reservation, record the skip, move on.
-                from business_app.services.product_fiscal_service import ProductFiscalService
-
-                if ProductFiscalService.is_stock_derived(product):
+                # Only a manual product's stock_quantity is an order's to decrement (`stock_ownership`). An accessory's
+                # is the van-stock ledger's projection, which moves when the driver hands the unit over; a
+                # marking-code product's IS the available-code pool (ProductFiscalService.sync_stock_from_marking_codes
+                # owns it), and an order-driven decrement would double-count a card order's reserved code or invent a
+                # depletion a cash order never caused. Record the skip, move on.
+                owner = stock_owner(product)
+                if owner != "manual":
                     confirmed_items.append(
                         {
                             "product_id": product.id,
@@ -515,7 +585,7 @@ class InventoryService:
                             "quantity_reduced": 0,
                             "old_stock": product.stock_quantity,
                             "new_stock": product.stock_quantity,
-                            "skipped_derived": True,
+                            "skipped_owner": owner,
                         }
                     )
                     continue
@@ -543,7 +613,7 @@ class InventoryService:
                     )
 
                     # Check for low stock
-                    if product.min_stock_level and new_stock <= product.min_stock_level:
+                    if stock_status(product) in ("low_stock", "out_of_stock") and product.min_stock_level:
                         self._send_low_stock_alert(product)
 
             # Release Redis reservations (this doesn't affect DB transaction)
@@ -554,17 +624,22 @@ class InventoryService:
             # Log inventory confirmation after all items processed
             # Note: audit_logger.log_event does its own commit, so we call it outside the main flow
             for item_info in confirmed_items:
+                skipped_owner = item_info.get("skipped_owner")
                 audit_logger.log_event(
                     event_type=AuditEventType.INVENTORY_UPDATED,
                     action=(
-                        "inventory_skipped_derived_stock"
-                        if item_info.get("skipped_derived")
-                        else "inventory_confirmed_and_reduced"
+                        "inventory_confirmed_and_reduced"
+                        if skipped_owner is None
+                        else f"inventory_skipped_{skipped_owner}"
                     ),
-                    severity=AuditSeverity.HIGH,
+                    severity=AuditSeverity.HIGH if skipped_owner is None else AuditSeverity.LOW,
                     resource_type="product_inventory",
                     resource_id=str(item_info["product_id"]),
-                    description=f"Confirmed reservation and reduced stock for order {order_id}",
+                    description=(
+                        f"Confirmed reservation and reduced stock for order {order_id}"
+                        if skipped_owner is None
+                        else f"Confirmed reservation for order {order_id}; stock left to {skipped_owner}"
+                    ),
                     old_values={"stock_quantity": item_info["old_stock"]},
                     new_values={"stock_quantity": item_info["new_stock"]},
                     additional_data={
@@ -607,6 +682,7 @@ class InventoryService:
             if not product:
                 raise NotFoundError(f"Product {product_id} not found")
 
+            refuse_van_stock_write(product, "adjust_inventory")
             old_stock = product.stock_quantity or 0
             new_stock = max(0, old_stock + quantity_change)
 
@@ -644,6 +720,9 @@ class InventoryService:
                 "quantity_change": quantity_change,
             }
 
+        except ConflictError:
+            db.session.rollback()
+            raise
         except Exception as e:
             db.session.rollback()
             logger.exception("Failed to adjust inventory for product %s", product_id)
@@ -663,14 +742,25 @@ class InventoryService:
         if not product:
             raise NotFoundError(f"Product {product_id} not found")
 
-        current_stock = product.stock_quantity or 0
-        reserved_quantity = self._get_reserved_quantity(product_id)
-        available_quantity = max(0, current_stock - reserved_quantity)
+        if stock_owner(product) == "van_stock":
+            # An accessory's units are on vans and the warehouse; what is left to sell is the van-stock answer, and
+            # units on open orders are its reservations (no Redis hold).
+            from business_app.services.van_stock.ledger import StockBalances
+            from business_app.services.van_stock_service import VanStockService
 
-        # Calculate stock status
-        is_in_stock = available_quantity > 0
-        is_low_stock = product.min_stock_level and available_quantity <= product.min_stock_level
-        is_out_of_stock = available_quantity == 0
+            current_stock = StockBalances.on_hand([product_id])[product_id]
+            reserved_quantity = StockBalances.on_open_orders([product_id])[product_id]
+            available_quantity = max(0, VanStockService.sellable(product_id))
+        else:
+            current_stock = product.stock_quantity or 0
+            reserved_quantity = self._get_reserved_quantity(product_id)
+            available_quantity = max(0, current_stock - reserved_quantity)
+
+        # Low / out is `stock_status`'s answer, never a second copy of the rule.
+        status = stock_status(product)
+        is_in_stock = status != "out_of_stock"
+        is_low_stock = status == "low_stock"
+        is_out_of_stock = status == "out_of_stock"
 
         return {
             "product_id": product_id,

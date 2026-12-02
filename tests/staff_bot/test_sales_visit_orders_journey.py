@@ -103,7 +103,7 @@ def _freeze_today(monkeypatch):
 
 
 def _suggestions():
-    """What `POST /stock-check` answered with: eleven-key rows (ruling 4).
+    """What `POST /stock-check` answered with: thirteen-key rows (ruling 4).
 
     One line the backend measured a rate for, one it did not — the second is
     why "same as last time" exists at all.
@@ -117,7 +117,7 @@ def _suggestions():
 
 
 def _resumed_checks():
-    """`serialize_visit.stock_checks` — the TEN-key rows a resume reads.
+    """`serialize_visit.stock_checks` — the TWELVE-key rows a resume reads.
 
     `last_order_qty` rides only on the stock-check reply, so a resumed visit
     legitimately cannot offer "same as last time".

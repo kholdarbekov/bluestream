@@ -11,8 +11,9 @@
 // coming price is dated under its line: the server line's signed in (none on a contract-priced line), the card's
 // (pricing.upcoming_price) signed out.
 //
-// Each line's stepper stops at the product's published minimum (inventory.min_order_quantity) and at its stock when
-// stock caps the purchase (else MAX_QUANTITY_PER_ITEM); a line held below its minimum elsewhere (an older cart, the
+// Each line's stepper stops at the product's published minimum (inventory.min_order_quantity) and at the published
+// stock (inventory.stock_quantity, an accessory's sellable figure) when the API publishes one (else
+// MAX_QUANTITY_PER_ITEM); a line held below its minimum elsewhere (an older cart, the
 // bot) says so and its "+" goes straight to the minimum. The order floor (MIN_ORDER_AMOUNT) is a notice. Checkout
 // validates all of it again. Signed in, every change is saved to the database cart (PUT / DELETE /cart/items/<id>,
 // POST /cart/clear, POST /cart/items for an undo); a change the server refuses is rolled back and said so. A line whose product /products/bulk no longer returns
@@ -178,8 +179,10 @@
     function limits(product) {
         var inventory = product.inventory || {};
         var minQty = Math.max(1, parseInt(inventory.min_order_quantity || product.min_order_quantity, 10) || 1);
-        var tracked = inventory.track_inventory && inventory.stock_quantity !== null && inventory.stock_quantity !== undefined;
-        var stock = tracked ? Number(inventory.stock_quantity) : null;
+        // The published number left caps the line exactly when the API publishes one (`stock_quantity`, null when stock
+        // caps nothing; an accessory's is what is left to sell): never re-derived from `track_inventory`.
+        var caps = inventory.stock_quantity !== null && inventory.stock_quantity !== undefined;
+        var stock = caps ? Number(inventory.stock_quantity) : null;
         return { min: minQty, max: stock === null ? MAX_QTY : Math.min(stock, MAX_QTY), stock: stock };
     }
 

@@ -72,6 +72,11 @@
 
 .shop-page .shop-catalog__filters { margin: 0 0 var(--ae-s5); }
 
+/* The accessories, after the water (spec 2026-11-18 §6.11). */
+.shop-page .shop-catalog__accessories { margin-top: var(--ae-s7); }
+.shop-page .shop-catalog__products .product-grid + .shop-catalog__accessories { margin-top: var(--ae-s8); }
+.shop-page .shop-catalog__accessories-title { margin: 0 0 var(--ae-s5); }
+
 .shop-page .shop-catalog__pages .ae-pagination i { font-size: 16px; }
 
 /* Offer facts beside the FAQ: two columns from 992px, DOM order unchanged (the facts block, then the FAQ). */

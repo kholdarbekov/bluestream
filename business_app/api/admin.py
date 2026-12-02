@@ -7,17 +7,17 @@ from typing import List
 
 from flask import Blueprint, request, current_app, g, Response
 from werkzeug.exceptions import HTTPException
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from sqlalchemy import and_, or_, desc, func, text
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime, UTC, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from shared.constants import DISPLAY_TIMEZONE, STAFF_INVITE_START_PREFIX
 from shared.redis_keyspace import RedisKeyspace
 
 from business_app.models.user import User, UserAddress
 from business_app.models.order import Order, OrderItem, OrderItemMarkingCodeAllocation
-from business_app.models.product import Product, ProductCategory, ProductSizeEnum
+from business_app.models.product import Product, ProductCategory
 from business_app.models.payment import (
     CashCollectionEvent,
     Payment,
@@ -54,12 +54,13 @@ from business_app.services.admin_delivery_service import AdminDeliveryService
 from business_app.services.admin_loyalty_service import AdminLoyaltyService
 from business_app.services.loyalty_service import LoyaltyService
 from business_app.services.product_fiscal_service import ProductFiscalService
-from business_app.services.product_service import ProductService
+from business_app.services.product_service import ProductFieldError, ProductService
 from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
 from business_app.services.customer_map_service import CustomerMapService
 from business_app.services.customer_link_service import _KEEP, CustomerLinkService
 from business_app.services.delivery_time_slot_service import DeliveryTimeSlotService
 from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
+from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.serializers.admin_serializers import (
     serialize_user_admin,
     serialize_order_admin,
@@ -115,6 +116,7 @@ from business_app.utils.user_types import normalize_user_type
 from business_app.utils.user_search import build_user_search_filter
 from business_app.utils.translations import get_translation
 from business_app.utils.error_handlers import handle_api_exception
+from business_app.services.stock_ownership import refuse_van_stock_write, stock_status_clause
 from business_app.services.address_guard_service import take_confirm_flag
 from business_app.services.admin_user_address_service import AdminUserAddressService
 from business_app.utils.exceptions import (
@@ -346,7 +348,8 @@ def upsert_corporate_contract_prices(contract_id):
         )
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(str(e))
+        # `details.product_id` names the refused row (CONTRACT_BANK_PRICE_CASH_ONLY), so the page can point at it.
+        return validation_error_response(str(e), error_code=e.error_code, details=e.details)
     except NotFoundError as e:
         _rollback_db_session()
         return not_found_response(message=str(e))
@@ -631,12 +634,8 @@ def get_admin_dashboard():
 
         # Product metrics
         total_products = Product.query.filter_by(is_active=True).count()
-        low_stock_products = Product.query.filter(
-            and_(Product.stock_quantity <= Product.min_stock_level, Product.track_inventory == True)  # noqa: E712
-        ).count()
-        out_of_stock = Product.query.filter(
-            and_(Product.stock_quantity == 0, Product.track_inventory == True)  # noqa: E712
-        ).count()  # noqa: E501,E712
+        low_stock_products = Product.query.filter(stock_status_clause("low_stock")).count()
+        out_of_stock = Product.query.filter(stock_status_clause("out_of_stock")).count()
 
         # Delivery metrics
         active_deliveries = Delivery.query.filter(
@@ -1258,17 +1257,21 @@ def get_user_payment_methods_admin(user_id):
             context = PaymentContext(request.args.get("context", PaymentContext.ORDER.value))
         except ValueError:
             return validation_error_response(get_translation("api.payments.error.invalid_context"))
+        # The basket the create modal holds (spec 2026-11-18 §6.4); a subscription ignores it.
+        items = parse_basket_items_query(request.args.get("items"))
         if context == PaymentContext.SUBSCRIPTION:
             # The customer's subscription menu, the list the subscription write guard checks (spec 2026-10-26
             # §8.1, B8), so the form offers what an admin create or update accepts for this customer.
             payload = SubscriptionService.admin_payment_menu(user_id, delivery_address_id)
         else:
-            payload = StaffService.get_client_payment_methods(user_id, delivery_address_id=delivery_address_id)
+            payload = StaffService.get_client_payment_methods(
+                user_id, delivery_address_id=delivery_address_id, items=items
+            )
         return success_response(data=payload)
     except NotFoundError as e:
         return not_found_response(e.message)  # "User not found", or the subscription menu's foreign address
     except ValidationError as e:
-        return validation_error_response(e.message)
+        return validation_error_response(e.message, error_code=e.error_code)
     except Exception as e:
         current_app.logger.error(f"Get admin user payment methods error: {e}")
         return internal_error_response("Failed to get user payment methods")
@@ -1353,14 +1356,20 @@ def update_user_status(user_id):
         ]:
             return forbidden_response("Insufficient permissions to modify this user")
 
-        # Prevent self-modification of critical status
-        if current_user_id == user_id and new_status in ["banned", "suspended"]:
+        # No one takes their own account out of service: any status but active (inactive, banned, ...) would lock
+        # them out of signing in.
+        if str(current_user_id) == str(user_id) and new_status != UserStatus.ACTIVE.value:
             return validation_error_response("Cannot suspend or ban your own account")
 
         try:
             user_status = UserStatus(new_status)
         except ValueError:
             return validation_error_response("Invalid status value")
+
+        if user_status != UserStatus.ACTIVE:
+            from business_app.services.staff_service import StaffService
+
+            StaffService.assert_driver_can_be_deactivated(user_id)  # a driver holding van stock stays; before any write
 
         user.status
         user.status = user_status.value
@@ -1385,6 +1394,8 @@ def update_user_status(user_id):
 
         return success_response(data={"user": serialize_user_admin(user)}, message="User status updated successfully")
 
+    except ConflictError as e:
+        return conflict_response(e.message, error_code=e.error_code)
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Update user status error: {e}")
@@ -1409,8 +1420,9 @@ def unlock_user_account(user_id):
     try:
         current_user_id = get_jwt_identity()
 
-        # Prevent self-unlock (though this shouldn't normally happen)
-        if current_user_id == user_id:
+        # Prevent self-unlock (though this shouldn't normally happen). The JWT identity is a string, the route's id an
+        # int.
+        if str(current_user_id) == str(user_id):
             return validation_error_response("Cannot unlock your own account")
 
         from business_app.services.auth_service import AuthService
@@ -2113,6 +2125,8 @@ def update_order_status(order_id):
                     notes=notes,
                     bottles_returned=bottles_returned,
                     history_reason=history_reason,
+                    actor_role=get_jwt().get("role"),
+                    override_missing_units=data.get("override_missing_units") is True,
                 )
 
             return success_response(
@@ -2122,14 +2136,19 @@ def update_order_status(order_id):
             return validation_error_response(e.message, error_code=e.error_code)
         except ConflictError as e:
             # C14: a held order is confirmed only in the order-approval queue. A 409 with its code
-            # and details in this route's envelope (`data.error_code`, what Orders.js reads).
+            # and details in this route's envelope (`data.error_code`, what Orders.js reads). So is a
+            # Delivered whose accessories the driver's van does not hold (spec 2026-11-18 §6.14), with
+            # `details.reason`, `details.lines` and `details.can_override`.
             # Every other conflict keeps the generic answer below, unchanged.
-            if e.error_code == "ORDER_AWAITING_STAFF_APPROVAL":
+            if e.error_code in ("ORDER_AWAITING_STAFF_APPROVAL", "STOCK_NOT_ON_BOARD", "STOCK_ACTION_BLOCKED"):
                 return error_response(
                     e.message, status_code=409, data={"error_code": e.error_code, "details": e.details}
                 )
             current_app.logger.error(f"Failed to update order status: {e}")
             return validation_error_response(str(e))
+        except ForbiddenError as e:
+            # "Mark delivered anyway" from a user who is not an admin (spec 2026-11-18 §6.14).
+            return error_response(e.message, status_code=403, data={"error_code": e.error_code, "details": e.details})
         except Exception as e:
             current_app.logger.error(f"Failed to update order status: {e}")
             return validation_error_response(str(e))
@@ -2382,8 +2401,10 @@ def preview_order_edit(order_id):
     """Dry-run an order edit: returns the cascade plan + impacts.
 
     Body: { items: [{order_item_id?, product_id, quantity}], reason: str }
-    Response: { blocking_reasons, warnings, items_before, items_after,
+    Response: { blocking_reasons, warnings, van_shortfall, items_before, items_after,
                 totals_before, totals_after, cascade_summary, is_post_delivery }
+    `van_shortfall`: [{product_id, product_name, needed, free}], what the van of the order's driver lacks for the edited
+    lines (`VanStockService.van_shortfall`, the dispatch row's shape); each line also warns `van_short: <product>`.
     `cascade_summary.trip_effect`: { session_id, bottles, units: [{product_id, product_name, delta}],
     lines: [{product_id, product_name, delta}], reopens, reopen_refusal } — what the apply books on the driver's
     trip, and the code it would refuse with. `lines` names every line it moves: the returnable one first (when
@@ -2420,6 +2441,7 @@ def preview_order_edit(order_id):
             data={
                 "blocking_reasons": plan.blocking_reasons,
                 "warnings": plan.warnings,
+                "van_shortfall": plan.van_shortfall,
                 "items_before": plan.items_before,
                 "items_after": plan.items_after,
                 "totals_before": plan.totals_before,
@@ -2542,6 +2564,7 @@ def apply_order_edit(order_id):
                 "history_id": result.history_id,
                 "cascade_summary": result.cascade_summary,
                 "warnings": result.warnings,
+                "van_shortfall": result.van_shortfall,
             },
             message="Order edit applied successfully",
         )
@@ -3019,7 +3042,11 @@ def get_products_admin():
 
     Each item carries `counted_on_bottle_trip` (the stored setting), `on_driver_trip` (bool: counted on the driver's
     trip at all, `Product.is_on_driver_trip`) and `on_driver_trip_locked` (`"returnable"` for a returnable bottle,
-    which is always on the trip, else null).
+    which is always on the trip, else null). The pickers' named filters, each in SQL before pagination and each the
+    rule of one write guard (spec 2026-11-18 §6.8): `price_change_eligible=true` keeps water only
+    (`Product.price_change_eligible`, the price-change picker); `subscribable=true` keeps `Product.is_subscribable`
+    (the Subscriptions picker); `accessory=false` drops accessories (the free-product reward picker); `cash_only=false`
+    drops cash-only products (the contract bank-transfer price). Any other value leaves the list unfiltered.
     """
     try:
         # Get query parameters
@@ -3029,6 +3056,12 @@ def get_products_admin():
         category_id = request.args.get("category_id", type=int)
         is_active = parse_bool_arg("is_active")
         low_stock_only = parse_bool_arg("low_stock_only", default=False)
+        # The price-change picker lists water only; any other value leaves the list unfiltered.
+        price_change_eligible_only = parse_bool_arg("price_change_eligible", default=False)
+        subscribable_only = parse_bool_arg("subscribable", default=False)
+        # Only the literal `false` filters these two; any other value leaves the list unfiltered.
+        without_accessories = request.args.get("accessory", "").strip().lower() == "false"
+        without_cash_only = request.args.get("cash_only", "").strip().lower() == "false"
         pricing_user_id = request.args.get("pricing_user_id", type=int)
         # The create/edit-order form re-asks whenever its payment method changes, so the price it
         # lists is the price that method charges (spec 2026-10-09 §4.3). None lists the catalogue.
@@ -3055,9 +3088,19 @@ def get_products_admin():
             query = query.filter_by(is_active=is_active)
 
         if low_stock_only:
-            query = query.filter(
-                and_(Product.track_inventory == True, Product.stock_quantity <= Product.min_stock_level)  # noqa: E712
-            )
+            query = query.filter(stock_status_clause("low_stock"))
+
+        if price_change_eligible_only:
+            query = query.filter(Product.price_change_eligible)
+
+        if subscribable_only:
+            query = query.filter(Product.is_subscribable)
+
+        if without_accessories:
+            query = query.filter(~Product.is_accessory)
+
+        if without_cash_only:
+            query = query.filter(Product.cash_only.is_(False))
 
         # Order by name
         query = query.order_by(Product.name)
@@ -3104,185 +3147,33 @@ def get_products_admin():
         return internal_error_response("Failed to get products")
 
 
-def _resolve_returnable_bottle_config(data, *, current_tracks=False, current_per_unit=0):
-    """Normalise the two returnable-bottle columns into ONE coherent pair.
-
-    They are two halves of a single fact — "is this SKU in the swap pool, and at
-    what rate" — and the routes below write them from independent `if key in
-    data` blocks, so without this every incoherent combination was storable.
-    That is not academic: a 10 L SKU carrying `tracks=True, per_unit=1.00` is
-    what booked seven bottles onto a customer for an order of three
-    (TG_000095_26), and the mirror state (`tracks=False, per_unit=1.00`) kept
-    `OrderEditService._cascade_bottle` writing ledger rows for a product an
-    admin believed they had switched off.
-
-    Returns ``(tracks, per_unit)`` to write, or raises ``ValueError`` with an
-    operator-readable message. Turning the flag off zeroes the number with it,
-    so the off switch leaves nothing live behind it.
-    """
-    tracks = data["tracks_returnable_bottles"] if "tracks_returnable_bottles" in data else current_tracks
-    tracks = tracks in (True, "true", "True", 1, "1")
-
-    if "returnable_bottles_per_unit" in data:
-        raw = data["returnable_bottles_per_unit"]
-        try:
-            per_unit = Decimal(str(raw if raw is not None else 0))
-        except (InvalidOperation, TypeError, ValueError):
-            raise ValueError("returnable_bottles_per_unit must be a number")
-    else:
-        per_unit = Decimal(str(current_per_unit or 0))
-
-    if per_unit < 0:
-        raise ValueError("returnable_bottles_per_unit cannot be negative")
-    if tracks and per_unit <= 0:
-        raise ValueError(
-            "returnable_bottles_per_unit must be greater than 0 when " "tracks_returnable_bottles is enabled"
-        )
-    if not tracks:
-        # No live number behind an off switch.
-        per_unit = Decimal("0.00")
-    return tracks, per_unit
-
-
 @admin_bp.route("/products", methods=["POST"])
 @handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def create_product():
-    """Create a new product.
+    """Create a new product (`ProductService.save_product` decides everything).
 
-    `counted_on_bottle_trip` (bool, default false) counts it on the driver's bottle trip. Refused 400
-    TRIP_UNIT_ON_RETURNABLE for a returnable bottle, and 409 TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when
-    the new product is on the driver's trip (counted, or a returnable bottle) while any trip is open
-    (ProductService.check_product_save). The response's product carries `on_driver_trip` and `on_driver_trip_locked`.
+    The category is `category_id`, or `category` as an id or a name. A product in an accessory category is created
+    cash only, with no size, no try-out and stock 0 (spec 2026-11-18 §6.19). `counted_on_bottle_trip` (bool, default
+    false) counts it on the driver's bottle trip. Refused (`ProductService.check_product_save`): 400
+    TRIP_UNIT_ON_RETURNABLE for a returnable bottle counted on the trip; 400 PRODUCT_ACCESSORY_RETURNABLE,
+    PRODUCT_COUNTED_TWICE and PRODUCT_ACCESSORY_TRYOUT for an accessory that is returnable, counted on the trip or a
+    try-out; 409 PRODUCT_STOCK_NOT_ZERO for an accessory created with stock; 409 PRODUCT_FACT_CHANGE_BLOCKED
+    (`details.reason` fiscalization_off) for an accessory without `cash_only` while fiscalization is off; and 409
+    TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when the new product is on the driver's trip while any trip is
+    open. The response's product carries `on_driver_trip` and `on_driver_trip_locked`.
     """
     try:
         data = request.get_json()
         current_app.logger.info(f"/admin/products POST data: {data}")
-        # Validate required fields
-        required_fields = ["name"]
-        missing_fields = [field for field in required_fields if not data.get(field)]
-        if missing_fields:
-            return validation_error_response(errors={"missing_fields": missing_fields})
-
-        # Map frontend field names to backend field names
-        # Frontend sends 'price', backend uses 'base_price'
-        base_price = data.get("price") or data.get("base_price")
-        if not base_price:
-            return validation_error_response(errors={"missing_fields": ["price"]})
-
-        # Handle category - frontend may send category name or id
-        category_id = data.get("category_id")
-        if not category_id:
-            return validation_error_response(errors={"missing_fields": ["category"]})
-
-        # Handle size - derive from product name or use default
-        size = data.get("size")
-        if not size:
-            # Try to extract size from product name
-            name_lower = data["name"].lower()
-            if "19" in name_lower or "19л" in name_lower:
-                size = ProductSizeEnum.SIZE_19L
-            elif "10" in name_lower or "10л" in name_lower:
-                size = ProductSizeEnum.SIZE_10L
-            elif "5" in name_lower or "5л" in name_lower:
-                size = ProductSizeEnum.SIZE_5L
-            else:
-                # Default to 1L
-                size = ProductSizeEnum.SIZE_19L
-        elif isinstance(size, str):
-            # Convert string to enum
-            try:
-                size = ProductSizeEnum(size)
-            except ValueError:
-                return validation_error_response(
-                    errors={"size": f"Size must be one of: {[e.value for e in ProductSizeEnum]}"}
-                )
-
-        # Handle status - frontend sends 'active'/'inactive', backend uses is_active boolean
-        is_active = data.get("is_active", True)
-        if "status" in data:
-            is_active = data["status"] in ["active", True, "true", 1]
-
-        # Both returnable columns resolved together, before anything is built.
-        try:
-            returnable_tracks, returnable_per_unit = _resolve_returnable_bottle_config(data)
-        except ValueError as exc:
-            return validation_error_response(errors={"returnable_bottles_per_unit": str(exc)})
-
-        current_app.logger.info(f"/admin/products POST data.volume: {data.get('volume')}")
-        # Create new product
-        product = Product(
-            name=data["name"],
-            description=data.get("description"),
-            short_description=data.get("short_description"),
-            sku=data.get("sku"),
-            base_price=base_price,
-            discount_price=data.get("discount_price"),
-            category_id=category_id,
-            size=size,
-            volume=data.get("volume"),
-            volume_unit=data.get("volume_unit", "L"),
-            weight=data.get("weight"),
-            weight_unit=data.get("weight_unit", "kg"),
-            is_active=is_active,
-            is_featured=data.get("is_featured", False),
-            requires_prescription=data.get("requires_prescription", False),
-            track_inventory=data.get("track_inventory", True),
-            is_tryout_eligible=data.get("is_tryout_eligible", True),
-            # ReplenishmentService.stock_check_products() reads this column, so it
-            # IS the sales agent's visit stock list. Off by default: a new product
-            # joins the agent's count only when an admin says so.
-            in_sales_stock_check=bool(data.get("in_sales_stock_check", False)),
-            tracks_returnable_bottles=returnable_tracks,
-            returnable_bottles_per_unit=returnable_per_unit,
-            counted_on_bottle_trip=bool(data.get("counted_on_bottle_trip", False)),
-            stock_quantity=data.get("stock_quantity", 0),
-            min_stock_level=data.get("min_stock_level", 0),
-            max_stock_level=data.get("max_stock_level", 1000),
-            min_order_quantity=max(int(data.get("min_order_quantity", 1) or 1), 1),
-            images=data.get("images", []),
-            nutrition_facts=data.get("nutrition_facts", {}),
-            ingredients=data.get("ingredients"),
-            barcode=data.get("barcode"),
-            slug=data.get("slug"),
-            meta_title=data.get("meta_title"),
-            meta_description=data.get("meta_description"),
-            expire_days=data.get("expire_days"),
-        )
-        ProductService.check_product_save(product)
-
-        db.session.add(product)
-        db.session.flush()
-
-        fiscal_payload_keys = {
-            "barcode",
-            "spic",
-            "package_code",
-            "units",
-            "vat_percent",
-            "fiscalization_enabled",
-            "requires_marking_codes",
-            "fiscal_extra_data",
-        }
-        if any(key in data for key in fiscal_payload_keys):
-            ProductFiscalService().update_product_fiscal_profile(
-                product,
-                data,
-                actor_user_id=get_jwt_identity(),
-            )
-
-        db.session.commit()
-
-        # Handle translations if provided
-        if "translations" in data:
-            product.set_translations(data["translations"])
-            db.session.commit()
-
+        product = ProductService.save_product(data, product=None, actor_user_id=get_jwt_identity())
         return success_response(
             data={"product": serialize_product_admin(product)}, message="Product created successfully"
         )
 
+    except ProductFieldError as e:
+        return validation_error_response(errors=e.field_errors, error_code=e.error_code)
     except (ValidationError, ConflictError):
         db.session.rollback()
         raise
@@ -3297,14 +3188,20 @@ def create_product():
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def update_product(product_id):
-    """Update an existing product.
+    """Update an existing product (`ProductService.save_product` decides everything).
 
-    `counted_on_bottle_trip` (bool) counts it on the driver's bottle trip. Refused 400 TRIP_UNIT_ON_RETURNABLE when the
-    saved product would be a returnable bottle counted on the trip, and 409 TRIP_UNIT_SETTING_BLOCKED
-    (`details.open_trips`) when, while any trip is open, the save takes the product on or off the driver's trip, or
-    switches it between the returnable line and a one-way line (`Product.driver_trip_line_kind`), through
-    `counted_on_bottle_trip`, `tracks_returnable_bottles` or `returnable_bottles_per_unit`
-    (ProductService.check_product_save). The response's product carries `on_driver_trip` and `on_driver_trip_locked`.
+    `counted_on_bottle_trip` (bool) counts it on the driver's bottle trip. Refused (`ProductService.check_product_save`,
+    which judges the product as it will be saved): 400 TRIP_UNIT_ON_RETURNABLE when it would be a returnable bottle
+    counted on the trip; 400 PRODUCT_ACCESSORY_RETURNABLE, PRODUCT_COUNTED_TWICE and PRODUCT_ACCESSORY_TRYOUT for an
+    accessory that is returnable, counted on the trip or a try-out (also by a move into Accessories); 409
+    PRODUCT_STOCK_NOT_ZERO for a move into Accessories with stock or a line on an open order; 409
+    PRODUCT_FACT_CHANGE_BLOCKED (`details.reason`: live_subscription, open_non_cash_order, pending_price_change,
+    fiscalization_off) for `cash_only` turned on or a move into Accessories while the product is held, and `cash_only`
+    turned off while fiscalization is off; and 409 TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when, while any
+    trip is open, the save takes the product on or off the driver's trip, or switches it between the returnable line
+    and a one-way line (`Product.driver_trip_line_kind`). The response's product carries `on_driver_trip` and
+    `on_driver_trip_locked`. A move into Accessories that sends no `is_tryout_eligible` writes False; it never sets
+    `cash_only` (the form sends it), so a move without `cash_only: true` is refused while fiscalization is off.
     """
     try:
         data = request.get_json()
@@ -3313,204 +3210,13 @@ def update_product(product_id):
         if not product:
             return not_found_response(resource_type="Product")
 
-        # stock_quantity is DERIVED from the available marking-code pool for products
-        # that require marking codes: the pool OWNS the column, so this endpoint
-        # never writes it, and a hand-typed change is refused up front instead of
-        # being dropped behind a 200 "Product updated successfully".
-        #
-        # Computed ONCE and reused by the assignment further down, so the refusal
-        # and the write can never disagree about which products the rule covers.
-        # The fiscal flags in this same payload decide whether the rule applies, so
-        # it reads the value the request is establishing, not the one it is
-        # replacing -- a payload that turns marking codes off frees the stock field
-        # in that same submit.
-        # A product held by a pending price change takes its price from that change only
-        # (spec 2026-11-16 §5.2). The modal echoes `price` on every save, so only an ACTUAL
-        # change is refused; a rename with the price echoed back still saves.
-        from business_app.services.price_change.schedule import (
-            PRICE_LOCKED_MESSAGE,
-            PRODUCT_PRICE_LOCKED_BY_PRICE_CHANGE,
-            PriceChangeService,
-            price_fields_changed,
-        )
-
-        if price_fields_changed(product, data) and PriceChangeService().blocks_direct_price_edit(product.id):
-            return validation_error_response(
-                errors={"price": PRICE_LOCKED_MESSAGE}, error_code=PRODUCT_PRICE_LOCKED_BY_PRICE_CHANGE
-            )
-
-        stock_is_derived = ProductFiscalService.is_stock_derived(
-            product, requires_marking_codes=data.get("requires_marking_codes")
-        )
-
-        # Only an ACTUAL change is refused: the admin edit modal always echoes the
-        # current value back (antd submits disabled fields), and rejecting on the
-        # mere presence of the key would make marking-code products entirely
-        # uneditable. "Current" means the value we PUBLISH -- the pool count from
-        # ProductFiscalService.published_stock_quantity, which is what the modal
-        # prefills -- NOT the stored column, which is stale by design here and
-        # whose use in this comparison 400'd every edit of a marking-code product.
-        # The column is tolerated as well: it is what older payloads and cached
-        # modal state still carry, and it is never written for a derived product
-        # anyway, so refusing it would buy nothing. Anything else is a hand-typed
-        # number and is refused loudly.
-        if stock_is_derived and "stock_quantity" in data:
-            unchanged_values = (
-                ProductFiscalService.published_stock_quantity(product),
-                product.stock_quantity,
-            )
-            if data["stock_quantity"] not in unchanged_values:
-                return validation_error_response(ProductFiscalService.STOCK_DERIVED_MESSAGE)
-
-        # Update fields
-        if "name" in data:
-            product.name = data["name"]
-        if "description" in data:
-            product.description = data["description"]
-        if "short_description" in data:
-            product.short_description = data["short_description"]
-        if "sku" in data:
-            product.sku = data["sku"]
-
-        # Handle price field mapping (frontend sends 'price', backend uses 'base_price')
-        if "price" in data:
-            product.base_price = data["price"]
-        elif "base_price" in data:
-            product.base_price = data["base_price"]
-
-        if "discount_price" in data:
-            product.discount_price = data["discount_price"]
-
-        # Handle category field mapping (frontend may send category name)
-        if "category" in data and not "category_id" in data:  # noqa: E713
-            category = ProductCategory.query.filter(
-                (ProductCategory.name.ilike(data["category"])) | (ProductCategory.id == data["category"])
-                if isinstance(data["category"], int)
-                else False
-            ).first()
-            if category:
-                product.category_id = category.id
-        elif "category_id" in data:
-            product.category_id = data["category_id"]
-
-        # Handle size field
-        if "size" in data:
-            if isinstance(data["size"], str):
-                try:
-                    product.size = ProductSizeEnum(data["size"])
-                except ValueError:
-                    pass  # Keep existing size if invalid
-            else:
-                product.size = data["size"]
-
-        if "volume" in data:
-            product.volume = data["volume"]
-        if "volume_unit" in data:
-            product.volume_unit = data["volume_unit"]
-        if "weight" in data:
-            product.weight = data["weight"]
-        if "weight_unit" in data:
-            product.weight_unit = data["weight_unit"]
-
-        # Handle status field mapping (frontend sends 'status': 'active'/'inactive')
-        if "status" in data:
-            product.is_active = data["status"] in ["active", True, "true", 1]
-        elif "is_active" in data:
-            product.is_active = data["is_active"]
-
-        if "is_featured" in data:
-            product.is_featured = data["is_featured"]
-        if "requires_prescription" in data:
-            product.requires_prescription = data["requires_prescription"]
-        if "track_inventory" in data:
-            product.track_inventory = data["track_inventory"]
-        if "is_tryout_eligible" in data:
-            product.is_tryout_eligible = data["is_tryout_eligible"]
-        # Presence test, not truthiness: False is a real value the admin saves, and
-        # `data.get(...)` would make the switch one-way. bool() because the edit
-        # modal echoes the listing row back verbatim and older payloads may carry
-        # 0/1 or null for a column that is NOT NULL.
-        if "in_sales_stock_check" in data:
-            product.in_sales_stock_check = bool(data["in_sales_stock_check"])
-        # Resolved as a PAIR even when only one key was sent: clearing the flag
-        # has to zero the number with it, and raising the number on a product
-        # whose flag is off must not quietly re-arm the bottle cascade.
-        if "tracks_returnable_bottles" in data or "returnable_bottles_per_unit" in data:
-            try:
-                product.tracks_returnable_bottles, product.returnable_bottles_per_unit = (
-                    _resolve_returnable_bottle_config(
-                        data,
-                        current_tracks=product.tracks_returnable_bottles,
-                        current_per_unit=product.returnable_bottles_per_unit,
-                    )
-                )
-            except ValueError as exc:
-                return validation_error_response(errors={"returnable_bottles_per_unit": str(exc)})
-        # The marking-code pool owns the column for a derived product; this
-        # endpoint must not write it even with an echoed value. Same
-        # `stock_is_derived` the guard above used, so the two cannot disagree.
-        if "stock_quantity" in data and not stock_is_derived:
-            product.stock_quantity = data["stock_quantity"]
-        if "expire_days" in data:
-            product.expire_days = data["expire_days"]
-        if "min_stock_level" in data:
-            product.min_stock_level = data["min_stock_level"]
-        if "max_stock_level" in data:
-            product.max_stock_level = data["max_stock_level"]
-        if "min_order_quantity" in data and data["min_order_quantity"] is not None:
-            min_qty = int(data["min_order_quantity"])
-            if min_qty < 1:
-                return validation_error_response(errors={"min_order_quantity": "Must be at least 1"})
-            product.min_order_quantity = min_qty
-        if "images" in data:
-            product.images = data["images"]
-        if "nutrition_facts" in data:
-            product.nutrition_facts = data["nutrition_facts"]
-        if "ingredients" in data:
-            product.ingredients = data["ingredients"]
-        if "barcode" in data:
-            product.barcode = data["barcode"]
-        if "slug" in data:
-            product.slug = data["slug"]
-        if "meta_title" in data:
-            product.meta_title = data["meta_title"]
-        if "meta_description" in data:
-            product.meta_description = data["meta_description"]
-
-        # Handle translations if provided
-        if "translations" in data:
-            product.set_translations(data["translations"])
-
-        # check_product_save compares with the product's at-load snapshot, so the set_translations autoflush above
-        # cannot hide a flip.
-        if "counted_on_bottle_trip" in data:
-            product.counted_on_bottle_trip = bool(data["counted_on_bottle_trip"])
-        ProductService.check_product_save(product)
-
-        fiscal_payload_keys = {
-            "barcode",
-            "spic",
-            "package_code",
-            "units",
-            "vat_percent",
-            "fiscalization_enabled",
-            "requires_marking_codes",
-            "fiscal_extra_data",
-        }
-        if any(key in data for key in fiscal_payload_keys):
-            ProductFiscalService().update_product_fiscal_profile(
-                product,
-                data,
-                actor_user_id=get_jwt_identity(),
-            )
-
-        product.updated_at = datetime.now(UTC)
-        db.session.commit()
-
+        product = ProductService.save_product(data, product=product, actor_user_id=get_jwt_identity())
         return success_response(
             data={"product": serialize_product_admin(product)}, message="Product updated successfully"
         )
 
+    except ProductFieldError as e:
+        return validation_error_response(errors=e.field_errors, error_code=e.error_code)
     except (ValidationError, ConflictError):
         db.session.rollback()
         raise
@@ -3567,6 +3273,7 @@ def list_product_marking_codes(product_id):
 
 
 @admin_bp.route("/products/<int:product_id>/marking-codes", methods=["POST"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def create_product_marking_codes(product_id):
@@ -3590,6 +3297,8 @@ def create_product_marking_codes(product_id):
     except NotFoundError as e:
         db.session.rollback()
         return not_found_response(message=str(e))
+    except ConflictError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Create product marking codes error: {e}")
@@ -3597,6 +3306,7 @@ def create_product_marking_codes(product_id):
 
 
 @admin_bp.route("/products/<int:product_id>/marking-codes/import", methods=["POST"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def import_product_marking_codes(product_id):
@@ -3622,6 +3332,8 @@ def import_product_marking_codes(product_id):
     except NotFoundError as e:
         db.session.rollback()
         return not_found_response(message=str(e))
+    except ConflictError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Import product marking codes error: {e}")
@@ -3683,6 +3395,7 @@ def update_product_marking_code(product_id, marking_code_id):
 
 
 @admin_bp.route("/products/<int:product_id>/stock", methods=["PUT"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 @validate_json(["stock_quantity"])
@@ -3702,10 +3415,10 @@ def update_product_stock(product_id):
         if not isinstance(new_stock, int) or new_stock < 0:
             return validation_error_response("Invalid stock quantity")
 
+        refuse_van_stock_write(product, "stock_quantity")
         if ProductFiscalService.is_stock_derived(product):
             return validation_error_response(ProductFiscalService.STOCK_DERIVED_MESSAGE)
 
-        product.stock_quantity
         product.stock_quantity = new_stock
         product.updated_at = datetime.now(UTC)
 
@@ -3724,6 +3437,8 @@ def update_product_stock(product_id):
             data={"product": serialize_product_admin(product)}, message="Product stock updated successfully"
         )
 
+    except ConflictError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Update product stock error: {e}")
@@ -3827,10 +3542,14 @@ def get_category(category_id):
 
 
 @admin_bp.route("/categories", methods=["POST"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def create_category():
-    """Create a new product category"""
+    """Create a new product category.
+
+    `kind` (water, the default, or accessory) is what it sells; an unknown one is 400.
+    """
     try:
         data = request.get_json()
 
@@ -3851,6 +3570,7 @@ def create_category():
             sort_order=data.get("sort_order", 0),
             icon_url=data.get("icon_url"),
         )
+        ProductService.apply_category_kind(category, data.get("kind", "water"))
 
         db.session.add(category)
         db.session.commit()
@@ -3868,6 +3588,8 @@ def create_category():
             status_code=201,
         )
 
+    except (ValidationError, ConflictError):
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Create category error: {e}")
@@ -3875,10 +3597,12 @@ def create_category():
 
 
 @admin_bp.route("/categories/<int:category_id>", methods=["PUT"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 def update_category(category_id):
-    """Update a product category"""
+    """Update a product category. `kind` (water or accessory) is fixed once the category holds products: 409
+    PRODUCT_CATEGORY_KIND_LOCKED (`ProductService.apply_category_kind`); an unknown kind is 400."""
     try:
         category = ProductCategory.query.get(category_id)
 
@@ -3904,6 +3628,8 @@ def update_category(category_id):
             category.sort_order = data["sort_order"]
         if "icon_url" in data:
             category.icon_url = data["icon_url"]
+        if "kind" in data:
+            ProductService.apply_category_kind(category, data["kind"])
 
         # Handle translations if provided
         if "translations" in data:
@@ -3917,6 +3643,8 @@ def update_category(category_id):
             data={"category": serialize_category_admin(category)}, message="Category updated successfully"
         )
 
+    except (ValidationError, ConflictError):
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Update category error: {e}")
@@ -4189,6 +3917,7 @@ def update_admin_delivery(delivery_id):
             delivery_id,
             request.get_json() or {},
             int(get_jwt_identity()),
+            actor_role=get_jwt().get("role"),
         )
         return success_response(
             data={"delivery": delivery},
@@ -4198,6 +3927,13 @@ def update_admin_delivery(delivery_id):
         return not_found_response(str(e))
     except ValidationError as e:
         return validation_error_response(e.message, error_code=e.error_code)
+    except ConflictError as e:
+        # A refusal the page renders by its code (e.g. STOCK_NOT_ON_BOARD, spec 2026-11-18 §6.14), in the
+        # Orders page's envelope (`data.error_code`, `data.details`), never the generic 500 below.
+        return error_response(e.message, status_code=409, data={"error_code": e.error_code, "details": e.details})
+    except ForbiddenError as e:
+        # "Mark delivered anyway" from a user who is not an admin (spec 2026-11-18 §6.14), in the same envelope.
+        return error_response(e.message, status_code=403, data={"error_code": e.error_code, "details": e.details})
     except Exception as e:
         current_app.logger.error(f"Update admin delivery error: {e}")
         return internal_error_response("Failed to update delivery")
@@ -4979,7 +4715,8 @@ def create_subscription_admin():
         return conflict_response(getattr(e, "message", str(e)))
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(get_translation(e.message))
+        # The code and its details (SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE, `details.product_id`) reach the admin page.
+        return validation_error_response(get_translation(e.message), error_code=e.error_code, details=e.details)
     except Exception as e:
         _rollback_db_session()
         current_app.logger.error(f"Create subscription (admin) error: {e}")
@@ -5034,7 +4771,8 @@ def update_subscription_admin(subscription_id):
         return not_found_response(getattr(e, "message", str(e)))
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(get_translation(e.message))
+        # The code and its details (SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE, `details.product_id`) reach the admin page.
+        return validation_error_response(get_translation(e.message), error_code=e.error_code, details=e.details)
     except Exception as e:
         _rollback_db_session()
         current_app.logger.error(f"Update subscription (admin) error: {e}")
@@ -5079,7 +4817,8 @@ def add_subscription_item_admin(subscription_id):
         return conflict_response(getattr(e, "message", str(e)))
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(get_translation(e.message))
+        # The code and its details (SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE, `details.product_id`) reach the admin page.
+        return validation_error_response(get_translation(e.message), error_code=e.error_code, details=e.details)
     except Exception as e:
         _rollback_db_session()
         current_app.logger.error(f"Add subscription item (admin) error: {e}")
@@ -5121,7 +4860,8 @@ def update_subscription_item_admin(subscription_id, item_id):
         return not_found_response(getattr(e, "message", str(e)))
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(get_translation(e.message))
+        # The code and its details (SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE, `details.product_id`) reach the admin page.
+        return validation_error_response(get_translation(e.message), error_code=e.error_code, details=e.details)
     except Exception as e:
         _rollback_db_session()
         current_app.logger.error(f"Update subscription item (admin) error: {e}")
@@ -7127,6 +6867,7 @@ def generate_report():
 
 
 @admin_bp.route("/bulk-actions", methods=["POST"])
+@handle_api_exception
 @jwt_required()
 @rate_limit(max_requests=10, window_seconds=600, per="user")  # 10 bulk actions per 10 minutes per user
 @validate_admin_action(["manage_users", "manage_orders", "manage_products"])
@@ -7203,6 +6944,8 @@ def perform_bulk_action():
             message=f'Bulk action completed: {result["success_count"]} succeeded, {result["failed_count"]} failed',
         )
 
+    except ConflictError:
+        raise
     except Exception as e:
         current_app.logger.error(f"Perform bulk action error: {e}")
         import traceback
@@ -7402,6 +7145,10 @@ def create_loyalty_reward():
                 return validation_error_response("free_product_id required for free_product rewards")
             if int(data.get("free_product_quantity", 1)) < 1:
                 return validation_error_response("free_product_quantity must be at least 1")
+            try:
+                LoyaltyService.validate_reward_product(data.get("free_product_id"))
+            except ValidationError as e:
+                return validation_error_response(e.message, error_code=e.error_code)
 
         # Create reward
         reward = LoyaltyReward(
@@ -7467,6 +7214,16 @@ def update_loyalty_reward(reward_id):
             return not_found_response("Loyalty reward not found")
 
         data = request.get_json()
+
+        # Before any field moves: the product a free-product reward names, when the form sends it or switches the
+        # reward on (spec 2026-11-18 §6.8).
+        if reward.reward_type == "free_product" and (
+            "free_product_id" in data or ("is_active" in data and data["is_active"])
+        ):
+            try:
+                LoyaltyService.validate_reward_product(data.get("free_product_id", reward.free_product_id))
+            except ValidationError as e:
+                return validation_error_response(e.message, error_code=e.error_code)
 
         # Update basic fields
         if "name" in data:
@@ -10077,6 +9834,7 @@ def get_inventory_status(product_id):
 
 
 @admin_bp.route("/inventory/<int:product_id>/adjust", methods=["POST"])
+@handle_api_exception
 @jwt_required()
 @validate_admin_action(["manage_products"])
 @validate_json(["quantity_change", "operation_type", "reason"])
@@ -10119,6 +9877,8 @@ def adjust_inventory(product_id):
         else:
             return error_response(message=result.get("reason", "Adjustment failed"), status_code=400)
 
+    except ConflictError:
+        raise
     except Exception as e:
         current_app.logger.error(f"Adjust inventory error: {e}")
         return internal_error_response("Failed to adjust inventory")
@@ -12158,6 +11918,14 @@ def upload_file():
 # ============================================================================
 
 
+def _staff_conflict_response(e):
+    """The one answer of the admin staff routes to a `ConflictError`: a driver who holds van stock is 409 with its
+    code; every other conflict (a phone or email already used) keeps the 400 these routes always gave."""
+    if e.error_code == "STAFF_DRIVER_HOLDS_STOCK":
+        return conflict_response(e.message, error_code=e.error_code)
+    return error_response(str(e), status_code=400)
+
+
 def _serialize_staff_delivery_person_data(dp: DeliveryPerson, active_delivery_count=None) -> dict:
     """Serialize delivery person with extra staff/admin fields."""
     from business_app.services.staff_service import StaffService
@@ -12349,7 +12117,9 @@ def update_staff_delivery_person(person_id):
             data={"delivery_person": _serialize_staff_delivery_person_data(delivery_person)},
             message="Delivery person updated successfully",
         )
-    except (ValidationError, ConflictError, NotFoundError) as e:
+    except ConflictError as e:
+        return _staff_conflict_response(e)
+    except (ValidationError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:
         current_app.logger.error(f"Update staff delivery person error: {e}")
@@ -12482,7 +12252,9 @@ def create_staff_operator():
             data={"operator": user.to_dict()},
             message="Operator created successfully",
         )
-    except (ValidationError, ConflictError, NotFoundError) as e:
+    except ConflictError as e:
+        return _staff_conflict_response(e)
+    except (ValidationError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:
         current_app.logger.error(f"Create staff operator error: {e}")
@@ -12505,7 +12277,9 @@ def update_staff_operator(user_id):
             data={"operator": user.to_dict()},
             message="Operator updated successfully",
         )
-    except (ValidationError, ConflictError, NotFoundError) as e:
+    except ConflictError as e:
+        return _staff_conflict_response(e)
+    except (ValidationError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:
         current_app.logger.error(f"Update staff operator error: {e}")
@@ -12533,6 +12307,8 @@ def update_staff_user_roles(user_id):
             data={"user": user.to_dict()},
             message="Staff roles updated successfully",
         )
+    except ConflictError as e:
+        return _staff_conflict_response(e)
     except (ValidationError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:

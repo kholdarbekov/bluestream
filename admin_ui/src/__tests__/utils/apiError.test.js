@@ -1,4 +1,4 @@
-import { apiErrorCode } from '../../utils/apiError';
+import { apiErrorCode, apiErrorDetails } from '../../utils/apiError';
 
 // §6.5 (review ruling T13-R1): ONE reader of a refusal's `error_code`. The interceptor decides
 // "the request named this code, so no toast" with it, and every caller that explains a refusal
@@ -30,6 +30,30 @@ describe('apiErrorCode', () => {
     ['nothing at all', undefined],
   ])('is undefined for %s', (_label, error) => {
     expect(apiErrorCode(error)).toBeUndefined();
+  });
+});
+
+// The refusal's `details` (a block code, a reason) sits beside its `error_code`, so it is read from the same two
+// envelopes, preferring `data` the same way: a page words the code from both or from neither.
+describe('apiErrorDetails', () => {
+  const failure = (status, data) => ({ response: { status, data } });
+
+  it('reads the details beside a top-level code', () => {
+    expect(apiErrorDetails(failure(409, { error_code: 'VEHICLE_HOLDS_STOCK', details: { reason: 'open_case' } })))
+      .toEqual({ reason: 'open_case' });
+  });
+
+  it('reads the details under `data`, and prefers them there', () => {
+    expect(apiErrorDetails(failure(409, { details: { reason: 'x' }, data: { error_code: 'STOCK_ACTION_BLOCKED', details: { block_code: 'self_record' } } })))
+      .toEqual({ block_code: 'self_record' });
+  });
+
+  it.each([
+    ['a network failure (no response)', { message: 'Network Error' }],
+    ['a body with no details', failure(409, { error_code: 'VEHICLE_NAME_TAKEN' })],
+    ['nothing at all', undefined],
+  ])('is undefined for %s', (_label, error) => {
+    expect(apiErrorDetails(error)).toBeUndefined();
   });
 });
 

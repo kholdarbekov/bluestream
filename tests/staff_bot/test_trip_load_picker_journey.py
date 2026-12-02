@@ -23,6 +23,7 @@ from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import staff_backend_failure
 from tests.staff_bot.staff_copy import curated
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
+    tap_hand_over,
     HUB,
     LOAD_SCREEN,
     RECEIVER_DRIVER_ID,
@@ -269,33 +270,27 @@ async def test_a_ten_litre_only_load_never_mentions_nineteen_in_the_body(monkeyp
     assert harness.telegram.last_shown().text == "✅ Reys ochildi (#TRP-0412)\n💧 10 Litr suv: 12"
 
 
-async def test_an_all_zero_load_is_refused_and_the_picker_returns(monkeypatch):
-    """✅ does not show before a number is typed; a ✅ tapped on an older message of the picker still reaches the
-    backend with no line, and its refusal comes first, then the picker in a fresh message, still without ✅."""
+async def test_a_confirm_on_a_picker_that_cannot_be_submitted_posts_nothing(monkeypatch):
+    """✅ does not show before a number is typed, and a ✅ tapped anyway (left on the message by an earlier draw) submits
+    nothing: ✅ submits only a picker that can be submitted (owner ruling; accessories Task 37 fix round 1). The picker
+    is drawn again as it is, still without ✅, and the next number and ✅ open the trip. The backend's own refusal of an
+    empty load, and the picker coming back under it, is `test_a_refused_empty_load_on_a_van_brings_the_picker_back`
+    (`test_load_flow_with_van_journey.py`)."""
     harness, driver_updates, _labels = await uz_driver(monkeypatch)
-    harness.backend.route(
-        "POST", SESSION_OPEN, answer_in_turn(refusal("open_refused_empty"), recorded("open_answer_mixed"))
-    )
+    harness.backend.route("POST", SESSION_OPEN, lambda _call: recorded("open_answer_mixed"))
     message_id = await open_the_picker(harness, driver_updates)
     harness.telegram.reset()
 
     await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=message_id))
 
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [{"lines": []}]
-    refused, fresh = harness.telegram.shown[-2:]
-    assert refused.text == "❌ Qancha yuklaganingizni kiriting: kamida bitta son 0 dan katta bo'lishi kerak."
-    assert (fresh.method, fresh.text, fresh.button_labels()) == ("sendMessage", TITLE, UNTYPED)
-    assert stripped(harness) == [message_id], "the old picker message kept its buttons"
+    assert not backend_calls(harness, "POST", SESSION_OPEN), "an untyped load reached the backend"
+    shown = harness.telegram.last_shown()
+    assert (int(shown.params["message_id"]), shown.text, shown.button_labels()) == (message_id, TITLE, UNTYPED)
     assert harness.conversation_state(CONVERSATION) == TRIP_PICKER_TAP
 
-    # The fresh message is the picker now: the next number edits it.
-    fresh_id = int(user_data(harness)[DRAFT]["message"][1])
-    assert fresh_id != message_id
-    harness.telegram.reset()
-    await type_line(harness, driver_updates, fresh_id, 0, "40")
-    assert {int(call.params["message_id"]) for call in harness.telegram.shown} == {fresh_id}
-    await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=fresh_id))
-    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)][1:] == [
+    await type_line(harness, driver_updates, message_id, 0, "40")
+    await harness.send(driver_updates.tap("staff_pick_load_ok", message_id=message_id))
+    assert [call.data for call in backend_calls(harness, "POST", SESSION_OPEN)] == [
         {"lines": [{"product_id": 2, "quantity": 40}]}
     ]
 
@@ -539,7 +534,7 @@ def a_trip_to_hand_over(harness):
 
 async def enter_the_send(harness, driver_updates) -> int:
     """Hand over → the colleague → Choose amounts: the send picker's buttons; return its message id."""
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     await harness.send(driver_updates.tap(f"staff_transfer_driver_{RECEIVER_DRIVER_ID}"))
     await harness.send(driver_updates.tap("staff_transfer_choose"))
     assert harness.conversation_state("staff_bottle_transfer") == TRIP_PICKER_TAP
@@ -664,7 +659,7 @@ async def test_a_load_displaced_with_no_live_picker_answers_a_number_or_an_edit_
     harness.application.add_error_handler(record)
     message_id = await open_the_picker(harness, driver_updates)
     await harness.send(driver_updates.tap("staff_pick_load_0", message_id=message_id))
-    await harness.send(driver_updates.tap("staff_bottle_transfer_start"))
+    await tap_hand_over(harness, driver_updates)
     assert DRAFT not in user_data(harness)
     harness.telegram.reset()
 

@@ -1,0 +1,73 @@
+{
+ "case": "join_request_on_van",
+ "request": {
+  "body": {
+   "session_id": 1
+  },
+  "method": "POST",
+  "path": "/api/v1/staff/bottles/session/join-request"
+ },
+ "response": {
+  "active_members_count": 0,
+  "bottles_delivered": 0,
+  "bottles_loaded": 40,
+  "current_inventory": 40,
+  "empties_on_board": 0,
+  "free_full_bottles": 40,
+  "full_bottles_on_board": 40,
+  "lines": [
+   {
+    "asked_at_close": true,
+    "delivered": 0,
+    "discrepancy": null,
+    "empties": {
+     "collected": 0,
+     "on_board": 0,
+     "transferable": 0,
+     "transferred_in": 0,
+     "transferred_out": 0
+    },
+    "free": 40,
+    "loaded": 40,
+    "on_board": 40,
+    "product_id": 2,
+    "product_name": "19 litrlik suv",
+    "returnable": true,
+    "returned": null,
+    "transferable": 40,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "owner_name": "Ahmad",
+  "owner_phone": "+998900000002",
+  "owner_user_id": 2,
+  "session_id": 1,
+  "session_ref": "TRP-0412-0000",
+  "started_at": "<wall-clock>",
+  "transferable_any": true,
+  "transferable_empties": 0,
+  "transferable_full": 40,
+  "units": [
+   {
+    "delivered": 0,
+    "discrepancy": null,
+    "free": 0,
+    "loaded": 0,
+    "on_board": 0,
+    "product_id": 3,
+    "product_name": "10 Litr suv",
+    "returned": null,
+    "transferable": 0,
+    "transferred_in": 0,
+    "transferred_out": 0
+   }
+  ],
+  "vehicle": {
+   "id": 1,
+   "name": "Damas",
+   "plate_number": "01A123BC"
+  }
+ },
+ "status": 200
+}

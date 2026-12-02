@@ -24,6 +24,8 @@ from shared.staff_constants import (
     SALES_PAY_PIPELINE_WAITING,
     SALES_PAY_REVERSAL_CAUSES,
     STAFF_BOT_ROLES,
+    STOCK_COPY_FAMILIES,
+    STOCK_EVENTS,
 )
 from shared.i18n_rendering import humanise_key, render_translation
 from shared.enums import (
@@ -232,6 +234,15 @@ class Translation:
         # f'staff.expense.notify.{event}' from the same shared tuple that decides which events it accepts.
         for event in DRIVER_EXPENSE_EVENTS:
             keys.add(f"staff.expense.notify.{event}")
+
+        # Van-stock pushes (`handlers/delivery/van_stock.render_stock_event`): one message per event the
+        # `/internal/stock-event` door accepts, and one word per backend value a push carries, each family from the
+        # shared tuple or enum the backend writes (twin of the seed script's `_add_dynamic_keys`).
+        for event in STOCK_EVENTS:
+            keys.add(f"staff.stock.notify.{event}")
+        for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
+            for member in enum_cls:
+                keys.add(f"{prefix}.{member.value}")
 
         # The outlet card and its lists build these three families with
         # f-strings from BACKEND-supplied values: `keyboards/sales.py`

@@ -12,6 +12,20 @@ BACKEND_REASON_MAX_CHARS = 300
 
 
 @dataclass(frozen=True)
+class DetailLines:
+    """A ``details`` list rendered one line per item, for an ``ErrorDetailCopy`` whose copy has a ``{lines}``.
+
+    ``field`` names the list in ``details``; each item is rendered with ``key``, ``placeholders`` mapping each
+    ``{placeholder}`` of that copy to the item's field (as ``ErrorDetailCopy.placeholders`` does for ``details``).
+    The lines are joined with newlines. An empty or missing list, or an item missing a field, means the copy does not
+    apply."""
+
+    field: str
+    key: str
+    placeholders: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class ErrorDetailCopy:
     """Copy for one error code that names the backend's numbers.
 
@@ -26,12 +40,16 @@ class ErrorDetailCopy:
     apply, for one code whose sentence depends on what the backend names (a
     transfer refused for its full bottles or for its empties). A refusal that
     lacks the field, or holds another value, falls through to the next spec.
+
+    ``lines`` renders a list the backend publishes (``DetailLines``) into the
+    copy's ``{lines}``.
     """
 
     key: str
     placeholders: Mapping[str, str]
     formats: Mapping[str, str] = field(default_factory=dict)
     when: Mapping[str, Any] = field(default_factory=dict)
+    lines: Optional[DetailLines] = None
 
 
 def _format_value(value: Any, fmt: Optional[str], language: str) -> str:
@@ -46,18 +64,46 @@ def _format_value(value: Any, fmt: Optional[str], language: str) -> str:
     return str(value)
 
 
+def _fill(
+    placeholders: Mapping[str, str], source: Mapping, formats: Mapping[str, str], language: str, html: bool
+) -> Optional[dict]:
+    """``{placeholder: rendered value}`` from ``source``, or None when a field is missing."""
+    values = {}
+    for placeholder, source_field in placeholders.items():
+        if source.get(source_field) is None:
+            return None
+        rendered = _format_value(source[source_field], formats.get(placeholder), language)
+        values[placeholder] = escape(rendered, quote=False) if html else rendered
+    return values
+
+
+def _render_lines(spec: DetailLines, details: Mapping, language: str, html: bool) -> Optional[str]:
+    items = details.get(spec.field)
+    if not isinstance(items, list) or not items:
+        return None
+    rendered = []
+    for item in items:
+        values = _fill(spec.placeholders, item, {}, language, html) if isinstance(item, Mapping) else None
+        if values is None:
+            return None
+        rendered.append(i18n.get(spec.key, language, **values))
+    return "\n".join(rendered)
+
+
 def render_detail_copy(spec: ErrorDetailCopy, details: Any, language: str, *, html: bool = False) -> Optional[str]:
     """``spec``'s copy filled from ``details``, or None when a field is missing."""
     if not isinstance(details, Mapping):
         return None
     if any(details.get(detail_field) != expected for detail_field, expected in spec.when.items()):
         return None
-    values = {}
-    for placeholder, detail_field in spec.placeholders.items():
-        if details.get(detail_field) is None:
+    values = _fill(spec.placeholders, details, spec.formats, language, html)
+    if values is None:
+        return None
+    if spec.lines is not None:
+        lines = _render_lines(spec.lines, details, language, html)
+        if lines is None:
             return None
-        rendered = _format_value(details[detail_field], spec.formats.get(placeholder), language)
-        values[placeholder] = escape(rendered, quote=False) if html else rendered
+        values["lines"] = lines
     return i18n.get(spec.key, language, **values)
 
 

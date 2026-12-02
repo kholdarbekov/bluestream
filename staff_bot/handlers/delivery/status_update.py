@@ -45,6 +45,11 @@ ONE_TAP_STATUSES = frozenset({'picked_up', 'in_transit', 'arrived'})
 class StatusUpdateHandler(BaseHandler):
     """Handle delivery status transitions"""
 
+    # Delivered refusals that no repeat of the at-door flow can get past: the van does not hold the order's
+    # accessories, or the driver is on no van (spec 2026-11-18 §6.14). The office has to record a load first, and the
+    # refusal shows the 🚚 screen (`API_ERROR_REMEDY_BUTTONS`); the money step is asked again on the next Delivered.
+    DELIVERED_DEAD_END_CODES = frozenset({"STOCK_NOT_ON_BOARD"})
+
     @require_auth
     @require_delivery_driver
     async def show_cash_hub(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -390,6 +395,10 @@ class StatusUpdateHandler(BaseHandler):
             )
             already_recorded = self._status_already_applied(response) or legacy_no_details
             if not already_recorded:
+                if getattr(response, "error_code", None) in self.DELIVERED_DEAD_END_CODES:
+                    # Nothing was recorded and no retry of this door can pass: the at-door flow ends, and the
+                    # refusal's way out (the 🚚 screen) is a navigation landing of its own.
+                    await self._clear_delivery_cash_flow(context, update)
                 await self._handle_api_response_error(update, response, language, context=context)
                 return ConversationHandler.END
             logger.warning(

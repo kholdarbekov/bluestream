@@ -285,8 +285,8 @@ def _rendered(key, language="en", **values):
     return render_translation(key, _curated(key, language), kwargs=values)
 
 
-def _table():
-    return {(lang, key): _curated(key, lang) for key in KEYS for lang in ("en", "uz", "ru")}
+def _table(extra_keys=()):
+    return {(lang, key): _curated(key, lang) for key in (*KEYS, *extra_keys) for lang in ("en", "uz", "ru")}
 
 
 def _outlet(**over):
@@ -353,11 +353,13 @@ def _card(**over):
     return base
 
 
-async def _agent(monkeypatch, language="en"):
+async def _agent(monkeypatch, language="en", extra_keys=()):
+    """A signed-in sales agent; `extra_keys` adds the copy a journey reads beyond this module's KEYS."""
     row = {"id": 55, "telegram_id": str(DEFAULT_DRIVER_TELEGRAM_ID), "first_name": "Sardor", "last_name": "Agent",
            "phone": "+998901234577", "preferred_language": language, "role": "sales_agent", "status": "active",
            "staff_roles": json.dumps(["sales_agent"]), "staff_bot_state": "{}"}
-    harness = await build_staff_harness(monkeypatch, translations=_table(), database=FakeStaffDatabase(staff_user=row))
+    harness = await build_staff_harness(monkeypatch, translations=_table(extra_keys),
+                                        database=FakeStaffDatabase(staff_user=row))
     harness.backend.route("POST", LOGIN, lambda _c: {
         "access_token": "staff-access-token", "refresh_token": "staff-refresh-token", "expires_in": 3600,
         "user": {"id": 55, "first_name": "Sardor", "last_name": "Agent", "phone": "+998901234577",

@@ -881,7 +881,7 @@ async def test_checkout_with_several_addresses_lists_them_all_and_carries_the_pi
 
     await bot.send(user.tap("address_901"))
     (methods_query,) = backend_calls(bot, "GET", "/api/v1/payments/methods")
-    assert methods_query.params == {"context": "order", "delivery_address_id": 901}, (
+    assert methods_query.params == {"context": "order", "delivery_address_id": 901, "items": f"{BOTTLE_19L}:3"}, (
         "the address must reach /payments/methods or the COD place-cap arm "
         "cannot be evaluated and Cash is offered where it will be refused"
     )
@@ -1079,6 +1079,30 @@ async def test_the_cash_button_carries_no_suffix_when_the_tier_discount_is_zero(
 
     picker = bot.telegram.last_shown()
     assert "💰 Naqd pul" in picker.button_labels(), picker.button_labels()
+    cash_label = next(label for label in picker.button_labels() if "Naqd" in label)
+    assert cash_label == "💰 Naqd pul", cash_label
+    assert_no_swallowed_crash(bot)
+
+
+async def test_an_accessory_only_basket_gets_no_cash_button_suffix(bot, shop, user):
+    """Spec 2026-11-18 §6.7: the backend takes the tier off the paid lines that are not
+    accessories, so a basket of a pump alone has nothing to discount and is quoted a
+    `cod_savings` of 0 (tests/integration/test_accessory_money_rules_api.py pins that
+    publication). The suffix rides on that per-method saving, never on a rate alone: even
+    with a Gold rate on the quote, no "−N%" is drawn."""
+    add_address(bot, 900, "Uy", "Chilonzor 15")
+    shop.estimate_pricing = {
+        "tier_discount": 0.0,
+        "cod_savings": 0.0,
+        "tier_name": "Gold",
+        "tier_discount_percentage": 5.0,
+        "final_total": 30000.0,
+    }
+
+    await fill_cart(bot, user, PUMP, quantity=1)
+    await reach_payment_picker(bot, user, 900)
+
+    picker = bot.telegram.last_shown()
     cash_label = next(label for label in picker.button_labels() if "Naqd" in label)
     assert cash_label == "💰 Naqd pul", cash_label
     assert_no_swallowed_crash(bot)

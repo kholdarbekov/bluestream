@@ -226,7 +226,9 @@ def test_sentry_gets_no_secret_from_a_task_that_fails(
     else:
         task = notification_tasks.send_registration_otp_task
         secrets = [sign_up_by_phone(app, client), PHONE, PHONE.lstrip("+")]
-        shown = [MASKED_PHONE, '"ru"']
+        # The failure's frames hold the masked number under `phone`, personal data (spec 2026-11-23 §4.5): Sentry
+        # follows that value and hides it wherever that event shows it, the job's arguments included.
+        shown = ['"[REDACTED]"', '"ru"']
     _providers_down(monkeypatch)
 
     run_as_the_worker(only_message_of(published, task), retries=task.max_retries)

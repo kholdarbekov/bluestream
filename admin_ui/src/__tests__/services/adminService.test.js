@@ -1286,3 +1286,17 @@ describe('AdminService', () => {
     });
   });
 });
+
+describe('adminService address writes: the refusals the Users page explains itself', () => {
+  beforeEach(() => { vi.clearAllMocks(); api.put.mockResolvedValue({ data: {} }); api.post.mockResolvedValue({ data: {} }); });
+
+  it('an edit silences the duplicate question and the outlet-held pin refusal', async () => {
+    await adminService.updateUserAddress(7, 31, { latitude: 1 });
+    expect(api.put.mock.calls[0][2]).toEqual({ handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE', 'ADDRESS_PIN_OUTLET'] });
+  });
+
+  it('a create silences only the duplicate question (a new address has no outlet)', async () => {
+    await adminService.createUserAddress(7, { latitude: 1 });
+    expect(api.post.mock.calls[0][2]).toEqual({ handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE'] });
+  });
+});

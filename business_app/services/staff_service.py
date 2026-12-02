@@ -2580,7 +2580,7 @@ class StaffService:
 
         lat, lng = get_warehouse_coordinates()
         dp.update_location(lat, lng)
-        current_app.logger.info("[LOCATION] driver=%s anchored at warehouse (%s, %s)", driver_user_id, lat, lng)
+        current_app.logger.info("[LOCATION] driver=%s anchored at warehouse", driver_user_id)
         return dp
 
     @staticmethod

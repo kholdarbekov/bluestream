@@ -254,7 +254,7 @@ class LoyaltyHandlers(BaseHandler):
 
             if update.callback_query:
                 await update.callback_query.edit_message_text(text=loyalty_text, reply_markup=keyboard)
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
             else:
                 await update.message.reply_text(text=loyalty_text, reply_markup=keyboard)
 
@@ -323,7 +323,7 @@ class LoyaltyHandlers(BaseHandler):
                 )
 
             await query.edit_message_text(text=history_text, reply_markup=keyboard)
-            await query.answer()
+            await self._ack(query)
 
         except Exception as e:
             await self._handle_error(update, exc=e, operation="loyalty_history")
@@ -376,7 +376,7 @@ class LoyaltyHandlers(BaseHandler):
 
             keyboard = MenuKeyboards.back_button(language, 'menu_loyalty')
             await query.edit_message_text(text=text, reply_markup=keyboard)
-            await query.answer()
+            await self._ack(query)
 
         except Exception as e:
             await self._handle_error(update, exc=e, operation="loyalty_referral")
@@ -434,7 +434,7 @@ class LoyaltyHandlers(BaseHandler):
             from keyboards import KeyboardBuilder
             keyboard = KeyboardBuilder.build_inline_keyboard(buttons)
             await query.edit_message_text(text=text, reply_markup=keyboard)
-            await query.answer()
+            await self._ack(query)
 
         except Exception as e:
             await self._handle_error(update, exc=e, operation="loyalty_rewards")

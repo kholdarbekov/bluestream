@@ -249,15 +249,25 @@ return create_success_response(data=result, message="Operation successful")
 
 ### Request Data Sanitization
 
-The error handler automatically sanitizes sensitive data from logs:
+Every log sink asks one rule, `shared.secret_scrub.names_hidden`: a secret (`names_a_secret`) or a customer's
+personal data (`shared.personal_data.names_personal_data`: addresses and their parts, pins, phones, emails, people's
+names). There is no key list to copy or extend:
 
 ```python
-# These fields are automatically redacted in logs
-SENSITIVE_KEYS = {
-    'password', 'token', 'secret', 'key', 'authorization',
-    'credit_card', 'card_number', 'cvv', 'pin', 'ssn'
-}
+from shared.secret_scrub import hide_in_text, hide_named
+
+hide_named({"full_address": "Chilonzor 9", "password": "x", "address_id": 7, "latitude": None})
+# {"full_address": "[REDACTED]", "password": "[REDACTED]", "address_id": 7, "latitude": None}
+
+hide_in_text("saved address: Chilonzor 9, order_id: 41")
+# "saved address: [REDACTED], order_id: 41"
 ```
+
+- `sanitize_request_data` (the request body in an exception log) is `hide_named`, at any depth, a JSON array included.
+- The log filter (`SecuritySensitiveFilter`) runs `hide_in_text` on every message and `hide_named` on every `extra`.
+- Sentry's `scrub_event` uses `names_hidden` by default.
+- Ids stay readable (`user_id`, `address_id`, `telegram_id`); a `None` or `''` under a personal name stays, so a log
+  can say a field was empty.
 
 ### Error Message Security
 

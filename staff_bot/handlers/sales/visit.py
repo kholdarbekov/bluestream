@@ -140,7 +140,7 @@ class VisitHandler(SalesHubHandler):
             language, i18n.get('staff.sales.visit.checkin_button', language), include_cancel=False
         )
 
-    async def _ack(self, update: Update, state: int) -> int:
+    async def _ack_and_stay(self, update: Update, state: int) -> int:
         """Answer the tap and leave the screen exactly as it is."""
         query = update.callback_query
         if query:
@@ -162,7 +162,7 @@ class VisitHandler(SalesHubHandler):
         # grids are re-drawn constantly and Telegram keeps the old keyboards
         # live), and logging every one at warning buries the real ones.
         logger.info("Unroutable visit callback %s in state %s", query.data if query else None, state)
-        return await self._ack(update, state)
+        return await self._ack_and_stay(update, state)
 
     @staticmethod
     def _ids(update: Update, count: int) -> Optional[List[int]]:
@@ -890,7 +890,7 @@ class VisitHandler(SalesHubHandler):
                     update, context, self._resolve_response_error(language, response, html=True), language
                 )
             return V_CHECKIN
-        await self._ack(update, V_CHECKIN)
+        await self._ack_and_stay(update, V_CHECKIN)
         try:
             # The prompt message keeps its text but loses its buttons: the
             # step has moved on, and a Skip that now answers with a step
@@ -938,7 +938,7 @@ class VisitHandler(SalesHubHandler):
         if entry.get('on_hand') == value:
             # Same value twice: the redraw would be byte-identical and
             # Telegram answers "message is not modified".
-            return await self._ack(update, V_STOCK_QTY)
+            return await self._ack_and_stay(update, V_STOCK_QTY)
         entry['on_hand'] = value
         return await self._render_stock_quantity(update, flow, language, product_id)
 
@@ -964,7 +964,7 @@ class VisitHandler(SalesHubHandler):
         product_id, value = ids
         entry = self._entry(flow, product_id)
         if entry.get('empties') == value:
-            return await self._ack(update, V_STOCK_QTY)
+            return await self._ack_and_stay(update, V_STOCK_QTY)
         entry['empties'] = value
         return await self._render_stock_quantity(update, flow, language, product_id)
 
@@ -2319,7 +2319,7 @@ class VisitHandler(SalesHubHandler):
         if flow is None:
             return ConversationHandler.END
         if not flow.pop('photo_prompt', False):
-            await self._ack(update, V_STOCK)
+            await self._ack_and_stay(update, V_STOCK)
             try:
                 await update.callback_query.edit_message_reply_markup(reply_markup=None)
             except TelegramError as error:

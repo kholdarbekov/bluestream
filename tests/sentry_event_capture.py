@@ -5,12 +5,23 @@ in production (frame locals, logging breadcrumbs), hands it to the bot's `before
 Nothing is sent, and the process's global client is never touched.
 """
 
+from contextlib import contextmanager
+
 import sentry_sdk
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 
 def events_after(before_send, act, **options):
     """Every event `act()` reports, as `before_send` returns it."""
+    with reported(before_send, **options) as seen:
+        act()
+    return seen
+
+
+@contextmanager
+def reported(before_send, **options):
+    """Every event reported inside the block, as `before_send` returns it: for code that must be awaited, which
+    `events_after` cannot run."""
     seen = []
 
     def _keep(event, hint):
@@ -26,11 +37,12 @@ def events_after(before_send, act, **options):
         **options,
     )
     assert client.dsn is None and client.transport is None  # kept, never sent
-    with sentry_sdk.isolation_scope():
-        sentry_sdk.get_current_scope().set_client(client)
-        act()
-    client.close()
-    return seen
+    try:
+        with sentry_sdk.isolation_scope():
+            sentry_sdk.get_current_scope().set_client(client)
+            yield seen
+    finally:
+        client.close()  # also when the block raises
 
 
 def frames_of(event):

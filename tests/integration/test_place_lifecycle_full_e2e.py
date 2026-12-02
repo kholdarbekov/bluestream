@@ -97,6 +97,7 @@ from business_app.models.product import Product, ProductCategory
 from business_app.models.subscription import Subscription
 from business_app.models.translation import Translation
 from business_app.models.user import User, UserAddress
+from business_app.services.address_guard_service import as_point, distance_m
 from business_app.services.auth_service import AuthService
 from business_app.services.bottle_scope import BottleScope
 from business_app.services.bottle_tracking_service import (
@@ -2150,10 +2151,9 @@ class TestACustomerIsRefusedButStaffCanStillRePointAPlaceMemberAddress:
     by design, and the address KEEPS POOLING with its place group after the
     move (it stays a member across town).
 
-    Assertion 6 (no `CustomerLinkEvent` on a staff edit) is a GAP STILL BEING
-    REPORTED, not the intended outcome: a staff move of a place member leaves no
-    place-level audit row and the admin place panel shows no marker. It is
-    pinned so a later fix has to change it deliberately.
+    Assertion 6: GAP CLOSED 2026-11-23 (Q5). A staff move of a place member's
+    pin adds one `move_place_member_pin` event to the place's trail, and the
+    refused customer PUT before it added none.
 
     Asserted as one consequence set rather than several tests, because they all
     follow from the one staff write."""
@@ -2180,6 +2180,7 @@ class TestACustomerIsRefusedButStaffCanStillRePointAPlaceMemberAddress:
         group_id = a1.address_group_id
         events_before = CustomerLinkEvent.query.count()
         lat, lng = self.ELSEWHERE
+        old = as_point(a1.latitude, a1.longitude)
 
         body = {
             "title": "Home",
@@ -2195,6 +2196,7 @@ class TestACustomerIsRefusedButStaffCanStillRePointAPlaceMemberAddress:
         )
         assert refused.status_code == 400, refused.get_json()
         assert refused.get_json()["error_code"] == "ADDRESS_PIN_SHARED_PLACE"
+        assert CustomerLinkEvent.query.count() == events_before
         db.session.expire_all()
         assert float(UserAddress.query.get(a1.id).latitude) == 41.31
 
@@ -2251,11 +2253,19 @@ class TestACustomerIsRefusedButStaffCanStillRePointAPlaceMemberAddress:
         ]
         assert detail["place_balance"] == Decimal("10.00")
 
-        # 6. GAP (still reported): nothing recorded that a place member changed building.
-        assert CustomerLinkEvent.query.count() == events_before
-        assert [
-            e for e in _events(group_id) if "Chilanzar" in (e.get("reason") or "")
-        ] == []
+        # 6. The move is on the place's trail: exactly one new event.
+        assert CustomerLinkEvent.query.count() == events_before + 1
+        [event] = CustomerLinkEvent.query.filter_by(event_type="move_place_member_pin").all()
+        assert event.reason == f"[group {group_id}]"
+        assert event.acting_admin_id == admin.id
+        assert event.member_user_ids == [ua.id]
+        assert event.event_metadata == {
+            "address_id": a1.id,
+            "pin_moved_m": round(distance_m(old, as_point(lat, lng))),
+            "actor_user_id": admin.id,
+            "by": "staff",
+        }
+        assert reconcile_customer_link_invariants()["duplicate_rescoped_ledger_entries"] == []
         assert _sweep() == _CLEAN_SWEEP
 
 

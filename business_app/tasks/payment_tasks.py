@@ -13,7 +13,7 @@ from business_app.models.payment import Payment, PaymentTransaction, PaymentFisc
 from business_app.models.audit import AuditEventType, AuditSeverity
 from business_app.services.payment_service import PaymentService
 from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
-from business_app.tasks.secret_arguments import hidden, secret_arguments
+from business_app.tasks.secret_arguments import hidden, personal, secret_arguments
 from business_app.utils.audit_logger import audit_logger
 from business_app.utils.exceptions import ProviderUnavailableError, PaymentError
 from business_app.utils.payment_projection import FISCALIZED_RAILS, order_is_dead, order_is_resolved
@@ -638,7 +638,14 @@ def validate_payment_integrity(self, payment_id: int):
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=30, time_limit=300, soft_time_limit=270)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=30,
+    time_limit=300,
+    soft_time_limit=270,
+    **secret_arguments(verification_data=personal),
+)
 def process_payment_verification(self, payment_id: int, verification_data: Dict[str, Any] = None):
     """Process payment verification from external gateway"""
     try:

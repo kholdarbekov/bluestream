@@ -15,8 +15,9 @@ import pytest
 
 from business_app import db
 from business_app.models.bottle import BottleBalance
-from business_app.models.order import Order
+from business_app.models.order import Order, OrderStatusHistory
 from business_app.models.user import UserAddress
+from business_app.services import address_guard_service as guard
 from business_app.services.address_guard_service import (
     as_point,
     assert_not_duplicate,
@@ -31,13 +32,17 @@ from business_app.services.address_guard_service import (
     take_point_source,
     within_duplicate_reach,
 )
+from business_app.services.address_pin_service import AddressPinService
+from business_app.services.customer_link_service import CustomerLinkService
+from business_app.services.order_service import OrderService
 from business_app.utils.exceptions import ConflictError, ValidationError
+from business_app.utils.logging_config import SecuritySensitiveFilter
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from shared.constants import TASHKENT_COORDINATES, TASHKENT_DISTRICTS
 from shared.enums import DeliveryStatus as S
 from shared.enums import OrderStatus
 from tests.integration.address_guard_geometry import BASE, at
-from tests.integration.reorder_reminder_builders import captured_logs
+from tests.integration.reorder_reminder_builders import captured_logs, make_customer
 from tests.integration.sales_pay_builders import make_outlet
 from tests.integration.test_admin_order_reschedule import _seed, rostered_driver  # noqa: F401  fixture
 from tests.unit._scope_money_helpers import make_place_group
@@ -74,11 +79,13 @@ def _held_by_an_outlet(address, user):
 
 
 @pytest.fixture
-def world(app, db, sample_user, second_sample_user, rostered_driver, local_noon):  # noqa: F811
-    """The customer, a coworker, the rostered driver, local today and the move cap, for the pin-rule set-ups."""
+def world(app, db, sample_user, second_sample_user, admin_user, rostered_driver, local_noon):  # noqa: F811
+    """The customer, a coworker, an admin, the rostered driver, local today and the move cap, for the pin-rule
+    set-ups."""
     return SimpleNamespace(
         me=sample_user,
         other=second_sample_user,
+        admin=admin_user,
         driver=rostered_driver,
         today=local_noon.date(),
         cap=app.config["ADDRESS_MOVE_MAX_M"],
@@ -269,6 +276,25 @@ def _grouped_with_an_own_address(w):
     return address, NO_POINT
 
 
+def _link(w, user):
+    """An admin links `user`'s account to the customer's: one person, two phone accounts."""
+    CustomerLinkService().link_accounts(w.me.id, user.id, actor_admin_id=w.admin.id, reason="one person, two SIMs")
+
+
+def _grouped_with_a_linked_account(w):
+    address = _saved(w.me, BASE)
+    make_place_group(db, address, _saved(w.other, at(3)))
+    _link(w, w.other)
+    return address, NO_POINT
+
+
+def _linked_and_a_stranger(w):
+    address = _saved(w.me, BASE)
+    make_place_group(db, address, _saved(w.other, at(3)), _saved(make_customer(db), at(6)))
+    _link(w, w.other)
+    return address, NO_POINT
+
+
 def _branch(w):
     address = _saved(w.me, BASE)
     _held_by_an_outlet(address, w.me)
@@ -333,6 +359,88 @@ def _branch_past_the_cap(w):
     return address, at(w.cap + 2)
 
 
+def _delivered_by_service(w, address):
+    """A confirmed order to the address, marked Delivered through `OrderService` (every Delivered door's one path):
+    it is stamped with the address's pin of this moment. No driver holds it, so one driver can deliver many."""
+    seed = _seed(address, w.driver, None, w.today)
+    OrderService().update_order_status(
+        order_id=seed.order_id, new_status=OrderStatus.DELIVERED, updated_by=w.admin.id, actor_role="admin"
+    )
+    return seed.order_id
+
+
+def _pin_write(w, address, point, *, by_staff):
+    """A pin change through the one pin path: the customer's (under the customer rules) or a staff correction."""
+    AddressPinService.edit(
+        address,
+        {"latitude": point[0], "longitude": point[1]},
+        actor=w.admin if by_staff else w.me,
+        customer_rules=not by_staff,
+        confirm_duplicate=True,
+    )
+    db.session.commit()
+
+
+def _unstamped_delivery(w, address):
+    """A delivery from before the stamp existed (its DELIVERED history row, no stamp), newer than any other."""
+    seed = _seed(address, w.driver, S.DELIVERED, w.today, order_status=OrderStatus.DELIVERED)
+    db.session.add(
+        OrderStatusHistory(
+            order_id=seed.order_id,
+            old_status=OrderStatus.OUT_FOR_DELIVERY,
+            new_status=OrderStatus.DELIVERED,
+            changed_at=datetime.now(UTC),
+        )
+    )
+    db.session.commit()
+
+
+def _walked_from_the_delivered_pin(w):
+    """Delivered at the base pin, then moved 140 m by the customer: the walk's next step is measured from the base."""
+    address = _saved(w.me, BASE)
+    _delivered_by_service(w, address)
+    _pin_write(w, address, at(140), by_staff=False)
+    return address, at(280)
+
+
+def _corrected_by_staff(w):
+    """Delivered at the base pin, corrected by staff to 400 m north, then nudged 120 m on by the customer."""
+    address = _saved(w.me, BASE)
+    _delivered_by_service(w, address)
+    _pin_write(w, address, at(400), by_staff=True)
+    _pin_write(w, address, at(520), by_staff=False)
+    return address
+
+
+def _staff_anchor_near(w):
+    return _corrected_by_staff(w), at(300)  # 100 m from the anchor; 300 m from the delivery, 220 m from the pin
+
+
+def _staff_anchor_far(w):
+    return _corrected_by_staff(w), at(660)  # 260 m from the anchor; 140 m from the current pin
+
+
+def _newest_delivery_unstamped(w):
+    """The newest delivery has no stamp: the current pin decides, never the older stamped delivery."""
+    address, _ = _walked_from_the_delivered_pin(w)
+    _unstamped_delivery(w, address)
+    return address, at(280)  # 140 m from the current pin; 280 m from the older delivery
+
+
+def _newest_delivery_unstamped_after_a_staff_correction(w):
+    """The newest delivery has no stamp: the staff anchor decides, not the current pin nor the older delivery."""
+    address = _corrected_by_staff(w)
+    _unstamped_delivery(w, address)
+    return address, at(660)  # 260 m from the anchor; 140 m from the current pin, 660 m from the older delivery
+
+
+def _delivered_after_a_staff_correction(w):
+    """A newer real delivered pin beats an older staff anchor."""
+    address = _corrected_by_staff(w)
+    _delivered_by_service(w, address)  # stamped at the current pin, 520 m north
+    return address, at(660)  # 140 m from the newer delivery; 260 m from the older anchor
+
+
 @pytest.mark.parametrize(
     "build,expected",
     [
@@ -342,6 +450,8 @@ def _branch_past_the_cap(w):
         pytest.param(_pinless_picked_up, None, id="first pin under a picked-up order"),
         pytest.param(_shared_with_a_coworker, "SHARED_PLACE", id="place shared with another customer"),
         pytest.param(_grouped_with_an_own_address, None, id="place of own addresses only"),
+        pytest.param(_grouped_with_a_linked_account, None, id="place shared only with a linked account"),
+        pytest.param(_linked_and_a_stranger, "SHARED_PLACE", id="place with a linked account and a stranger"),
         pytest.param(_branch, "OUTLET", id="outlet-held"),
         pytest.param(_past_the_cap, "TOO_FAR", id="order history, real pin, past the cap"),
         pytest.param(_inside_the_cap, None, id="order history, real pin, inside the cap"),
@@ -352,6 +462,16 @@ def _branch_past_the_cap(w):
         pytest.param(_every_rule, "WITH_DRIVER", id="with the driver comes first"),
         pytest.param(_shared_branch_past_the_cap, "SHARED_PLACE", id="shared place before outlet and cap"),
         pytest.param(_branch_past_the_cap, "OUTLET", id="outlet before the cap"),
+        pytest.param(_walked_from_the_delivered_pin, "TOO_FAR", id="delivered at base, pin at 140, point at 280"),
+        pytest.param(_staff_anchor_near, None, id="staff anchor newer than the delivery, near it"),
+        pytest.param(_staff_anchor_far, "TOO_FAR", id="staff anchor newer than the delivery, far from it"),
+        pytest.param(_newest_delivery_unstamped, None, id="newest delivery unstamped: the current pin decides"),
+        pytest.param(
+            _newest_delivery_unstamped_after_a_staff_correction,
+            "TOO_FAR",
+            id="newest delivery unstamped: the staff anchor decides",
+        ),
+        pytest.param(_delivered_after_a_staff_correction, None, id="newer delivered pin beats an older anchor"),
     ],
 )
 def test_each_pin_rule_answers_its_reason(world, build, expected):
@@ -388,14 +508,24 @@ def test_a_refused_pin_change_raises_its_code_and_logs_it(world, caplog, reason)
         {"reason": reason, **order_number},
         BACKEND_TRANSLATIONS[key]["en"],
     )
-    assert f"[ADDRESS_PIN] refused user={world.me.id} address={address.id} reason={reason}" in caplog.messages
+    line = f"[ADDRESS_PIN] refused user={world.me.id} address_id={address.id} reason={reason}"
+    assert line in caplog.messages
+    # Through production's log filter the line keeps the id: `address=` names personal data and would be hidden.
+    [record] = [r for r in caplog.records if r.getMessage().startswith("[ADDRESS_PIN] refused")]
+    written = logging.makeLogRecord(vars(record))
+    SecuritySensitiveFilter().filter(written)
+    assert written.getMessage() == line
 
 
 @pytest.mark.parametrize("build", [_accepted, _inside_the_cap, _grouped_with_an_own_address])
-def test_a_movable_pin_change_raises_nothing(world, build):
+def test_a_movable_pin_change_raises_nothing_and_returns_its_facts(world, build):
+    """The facts come back so the pin write decides its anchor from the very answer that let it through."""
     address, point = build(world)
 
-    assert assert_pin_movable(address, *point, actor_id=world.me.id) is None
+    facts = assert_pin_movable(address, *point, actor_id=world.me.id)
+
+    assert facts == guard._pin_facts([address], with_origin=True)[address.id]
+    assert isinstance(facts, guard._PinFacts)
 
 
 def test_the_batched_answer_is_the_single_answer_for_every_address(world):
@@ -414,6 +544,10 @@ def test_the_batched_answer_is_the_single_answer_for_every_address(world):
     make_place_group(db, *own_place)
     branch = _saved(w.me, at(1200))
     _held_by_an_outlet(branch, w.me)
+    my_other_phone = make_customer(db)
+    _link(w, my_other_phone)
+    linked_place = _saved(w.me, at(1400))
+    make_place_group(db, linked_place, _saved(my_other_phone, at(1403)))
     addresses = UserAddress.query.filter_by(user_id=w.me.id).all()
 
     batched = pin_move_refusals(w.me.id)
@@ -429,10 +563,14 @@ def test_the_batched_answer_is_the_single_answer_for_every_address(world):
         own_place[0].id: None,
         own_place[1].id: None,
         branch.id: "OUTLET",
+        linked_place.id: None,
     }
 
 
 def test_the_batched_answer_reads_each_fact_once_for_any_number_of_addresses(world, count_queries):
+    """World A: one place of the customer's own addresses, nothing linked. World B adds three places shared with
+    the coworker, links the coworker to the customer, and adds a place with a third, unlinked customer: the
+    same-person resolver is one query whatever the number of places or links."""
     w = world
 
     def queries():
@@ -449,8 +587,73 @@ def test_the_batched_answer_reads_each_fact_once_for_any_number_of_addresses(wor
         more = _saved(w.me, at(metres))
         _seed(more, w.driver, S.SCHEDULED, w.today)
         make_place_group(db, more, _saved(w.other, at(metres + 3)))
+    _link(w, w.other)
+    stranger_place = _saved(w.me, at(1200))
+    make_place_group(db, stranger_place, _saved(make_customer(db), at(1203)))
 
     assert queries() == few
+
+
+def test_the_origin_is_one_query_for_any_number_of_addresses_and_the_list_never_runs_it(world, count_queries):
+    """The delivered-pin read is one batched query, asked only when a point is: `GET /auth/addresses` (the list,
+    `pin_move_refusals`) keeps today's queries."""
+    w = world
+    for metres in (0, 300, 600, 900, 1200):
+        _delivered_by_service(w, _saved(w.me, at(metres)))
+    addresses = UserAddress.query.filter_by(user_id=w.me.id).order_by(UserAddress.id).all()
+
+    def statements(call):
+        with count_queries() as counter:
+            call()
+        return counter.statements
+
+    one_with_origin = statements(lambda: guard._pin_facts(addresses[:1], with_origin=True))
+    five_with_origin = statements(lambda: guard._pin_facts(addresses, with_origin=True))
+    five_without = statements(lambda: guard._pin_facts(addresses))
+    listed = statements(lambda: pin_move_refusals(w.me.id))
+
+    assert len(one_with_origin) == len(five_with_origin) == len(five_without) + 1
+    assert len(listed) == len(five_without) + 1  # the customer's address rows, then the same facts
+    assert [s for s in listed if "order_status_history" in s] == []  # the delivered instants are never read
+
+
+def test_the_staff_check_never_reads_the_delivery_origin(world, count_queries):
+    """The staff rule needs only the holding outlet and a staff pin change anchors its own pin, so
+    `assert_pin_movable(staff=True)` skips the delivered-pin read; the customer check still runs it."""
+    w = world
+    address = _saved(w.me, BASE)
+    _delivered_by_service(w, address)
+
+    def statements(**staff):
+        with count_queries() as counter:
+            facts = assert_pin_movable(address, *at(140), actor_id=w.me.id, **staff)
+        return facts, counter.statements
+
+    staff_facts, staff_statements = statements(staff=True)
+    customer_facts, customer_statements = statements()
+
+    def origin_reads(statements):
+        return [s for s in statements if "order_status_history" in s]
+
+    assert origin_reads(staff_statements) == []
+    assert len(origin_reads(customer_statements)) == 1
+    assert (staff_facts.last_delivered_pin, staff_facts.last_delivered_at) == (None, None)
+    assert customer_facts.last_delivered_pin is not None
+
+
+def test_the_address_list_never_says_too_far(world, client, auth_headers):
+    w = world
+    address = _saved(w.me, BASE)
+    _delivered_by_service(w, address)
+    _pin_write(w, address, at(140), by_staff=False)
+
+    response = client.get("/api/v1/auth/addresses", headers=auth_headers)
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert {row["id"]: row["pin_move_refusal"] for row in response.get_json()["data"]["addresses"]} == {
+        address.id: None
+    }
+    assert pin_move_refusal(address, *at(280)) == "TOO_FAR"  # the same address refuses that point when asked
 
 
 # ---------------------------------------------------------------------------

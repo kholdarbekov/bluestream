@@ -223,9 +223,9 @@ KEYS = {
         "ru": "Расхождение, не урегулировано",  # NATIVE-READ
     },
     "ui.driver_expenses.trip_status.resolved": {
-        "en": "Written off",
-        "uz": "Hisobdan chiqarilgan",  # NATIVE-READ
-        "ru": "Списано",  # NATIVE-READ
+        "en": "Resolved",
+        "uz": "Hal qilingan",  # NATIVE-READ
+        "ru": "Урегулирован",  # NATIVE-READ
     },
     "ui.driver_expenses.trip_status.force_closed": {
         "en": "Force-closed",

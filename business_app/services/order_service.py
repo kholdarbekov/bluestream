@@ -2623,6 +2623,11 @@ class OrderService:
             order.out_for_delivery_at = now
         elif new_status == OrderStatus.DELIVERED:
             order.delivered_at = now
+            # The address pin as the driver found it, stored raw, so the customer's 150 m move cap can read where the
+            # last delivery really was. No lock: this runs after `lock_for_delivered` and the status claim.
+            address = order.delivery_address
+            order.delivered_pin_latitude = address.latitude if address else None
+            order.delivered_pin_longitude = address.longitude if address else None
         elif new_status == OrderStatus.CANCELLED:
             order.cancelled_at = now
 

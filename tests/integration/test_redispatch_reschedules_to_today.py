@@ -635,7 +635,7 @@ def test_the_operator_bot_reads_a_refused_redispatch_as_its_own_cause(
     card already shows the re-date that went through.
 
     The tap is answered bare on entry. A MagicMock tap never reads as answered
-    (`callback_already_answered` trusts only a `StaffExtBot`), so here the refusal
+    (`callback_already_answered` trusts only an `AnsweredCallbacksBot`), so here the refusal
     takes the popup branch of `_notify_user`. With the real bot it is the message
     under the card that the dispatcher journeys pin."""
     frozen = _freeze_business_clock(monkeypatch, time(12, 0))

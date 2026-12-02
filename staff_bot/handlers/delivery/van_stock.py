@@ -532,7 +532,7 @@ class VanStockHandler(_StockAnswers):
         """🚚 Mashinadagi tovar: the Cash hub's row, and the way out of a `STOCK_NOT_ON_BOARD` refusal. A navigation
         landing, so a half-finished flow (an at-door cash step, an explanation not sent) ends here."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         await flow_state.clear_pending_flows(context, update)
         token = await self._get_auth_token(update, context)
@@ -552,7 +552,7 @@ class VanStockHandler(_StockAnswers):
     async def answer(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """✅ / ❌ under a load (`stock_load_*`) or a count (`stock_count_*`)."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -594,7 +594,7 @@ class VanStockHandler(_StockAnswers):
     async def start_explanation(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """✍️ on a case: ask for the explanation, in one message. The entry point any screen listing a case uses."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         match = _EXPLAIN.match(query.data or "")
         if match is None:
@@ -744,7 +744,7 @@ class StockTransferFlow(_StockAnswers):
         if not isinstance(flow, dict) or receiver_id not in flow["receivers"]:
             await self._refuse_stale_tap(update, language, reply_markup=DeliveryKeyboards.stock_answered(language))
             return ConversationHandler.END
-        await query.answer()
+        await self._ack(query)
         # One typed number reaches one picker: every other draft goes, this Give's recipient list stays.
         self.pickers._drop(context, [key for key in self.pickers.PICKER_FLOW_KEYS if key != STOCK_GIVE_FLOW_KEY])
         picker = new_picker("stock_send", lines_for_stock_send(flow["mine"]))
@@ -794,7 +794,7 @@ class StockTransferFlow(_StockAnswers):
         """↩️ on the receipt or the sender's reminder (`stock_transfer_cancel_<id>`): the transfer is taken back
         while it waits. The message becomes the outcome; a refusal (answered already, not his) says why."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -843,7 +843,7 @@ class StockTransferFlow(_StockAnswers):
         """🔢 (`stock_receive_<id>`) on the push, the reminder or the inbox: the message becomes the blind count, one
         empty box per product the transfer's incoming row names, under the question. A lone box is asked at once."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -901,7 +901,7 @@ class StockTransferFlow(_StockAnswers):
         """❌ Olmadim (`stock_receive_reject_<id>`): asked once, naming whose van the units go back to. Nothing is
         posted yet; Back is the inbox, the transfer still waiting."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -923,7 +923,7 @@ class StockTransferFlow(_StockAnswers):
         """Yes (`stock_receive_reject_yes_<id>`): `POST .../answer` `{reject: true}`; the units go back to the sending
         van and the office is alerted. A count of this transfer he was typing goes, whatever the backend answers."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         transfer_id = _tapped_id(query)
         if transfer_id is None:

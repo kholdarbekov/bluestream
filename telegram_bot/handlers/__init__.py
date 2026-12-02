@@ -6,6 +6,8 @@ All conversation handlers and command processors
 from i18n import i18n
 from utils import user_middleware
 
+from handlers.base import BaseHandler
+
 from handlers.menu import main_menu_handler
 from handlers.language import language_handler
 from handlers.products import product_handlers
@@ -23,16 +25,7 @@ from handlers.reorder_reminders import reorder_reminder_handlers
 bottle_handlers = BottleBalanceHandler()
 
 # Simple handlers for remaining modules
-class SimpleHandlers:
-    async def _get_language(self, update) -> str:
-        """Resolve user language with safe fallback."""
-        try:
-            if update.effective_user:
-                return await i18n.get_user_language(update.effective_user.id)
-        except Exception:
-            pass
-        return 'en'
-
+class SimpleHandlers(BaseHandler):
     async def _send_response(self, update, text: str, reply_markup=None):
         """Send/edit response depending on update type.
 
@@ -42,20 +35,20 @@ class SimpleHandlers:
         """
         if update.callback_query:
             await update.callback_query.edit_message_text(text, reply_markup=reply_markup)
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
         else:
             await update.message.reply_text(text, reply_markup=reply_markup)
 
     async def admin_panel(self, update, context):
         """Admin panel - access controlled by backend API"""
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(update, i18n.get('telegram.admin.panel_coming_soon', language))
 
     async def support_menu(self, update, context):
         """The one Help screen: /help and the Help button. Tell the customer to write here, or use the buttons."""
         if not await user_middleware(update):
             return
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(
             update,
             f"{i18n.get('telegram.support.menu_intro', language)}\n\n"
@@ -63,21 +56,21 @@ class SimpleHandlers:
         )
 
     async def faq_handler(self, update, context):
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(update, i18n.get('telegram.support.faq_coming_soon', language))
 
     async def contact_support(self, update, context):
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(update, i18n.get('telegram.support.contact_message', language))
 
     async def admin_orders(self, update, context):
         """Admin orders - access controlled by backend API"""
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(update, i18n.get('telegram.admin.orders_panel_coming_soon', language))
 
     async def admin_analytics(self, update, context):
         """Admin analytics - access controlled by backend API"""
-        language = await self._get_language(update)
+        language = await self._resolve_language(update)
         await self._send_response(update, i18n.get('telegram.admin.analytics_coming_soon', language))
 
 admin_handlers = SimpleHandlers()

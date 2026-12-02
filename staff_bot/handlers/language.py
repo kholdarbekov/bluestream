@@ -5,7 +5,7 @@ import logging
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
-from staff_bot.handlers.base import BaseHandler
+from staff_bot.handlers.base import BaseHandler, ack_with_toast
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.permissions import require_any_staff_role, require_auth
@@ -44,7 +44,7 @@ class LanguageHandler(BaseHandler):
         text = i18n.get('staff.select_language', language)
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 text, reply_markup=InlineKeyboardMarkup(keyboard)
             )
@@ -63,16 +63,16 @@ class LanguageHandler(BaseHandler):
         candidate_code = raw_lang_code.split('-', 1)[0]
 
         if candidate_code not in i18n.supported_languages:
-            await query.answer()
+            await self._ack(query)
             return
         lang_code = i18n.normalize_language(candidate_code)
 
         # B-48: the ✓ language is the one already in use. Its name as a toast is the whole answer: nothing to
         # save and no menus to send again.
         if lang_code == await self._get_language(update, context):
-            await query.answer(i18n.get_language_name(lang_code, lang_code))
+            await ack_with_toast(query, i18n.get_language_name(lang_code, lang_code))
             return
-        await query.answer()
+        await self._ack(query)
 
         # Update in context and database
         context.user_data['language'] = lang_code

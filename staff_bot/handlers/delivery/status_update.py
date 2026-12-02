@@ -63,7 +63,7 @@ class StatusUpdateHandler(BaseHandler):
 
         try:
             if update.callback_query:
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
             keyboard = await self._cash_hub_keyboard(await self._get_auth_token(update, context), language)
             if update.callback_query:
                 await update.callback_query.edit_message_text(
@@ -460,7 +460,7 @@ class StatusUpdateHandler(BaseHandler):
         """A status button: Picked up, On the way and Arrived post at once (`ONE_TAP_STATUSES`, B-23);
         Failed asks the reason, Delivered the cash (or a confirm), and anything else a confirm."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -588,7 +588,7 @@ class StatusUpdateHandler(BaseHandler):
     async def execute_status_change(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Execute the confirmed status change. Also the "Confirm?" left on a message drawn before B-23."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -694,7 +694,7 @@ class StatusUpdateHandler(BaseHandler):
     async def select_fail_reason(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle failed delivery reason selection"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -754,7 +754,7 @@ class StatusUpdateHandler(BaseHandler):
     async def confirm_full_cash_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Complete delivery and record the full cash amount."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
 
         try:
             delivery_id = int(query.data.split('_')[-1])
@@ -780,7 +780,7 @@ class StatusUpdateHandler(BaseHandler):
     async def start_partial_cash_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prompt for a partial cash amount before delivery completion."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -830,7 +830,7 @@ class StatusUpdateHandler(BaseHandler):
     async def start_no_cash_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prompt for the required note when no cash was collected."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -1015,7 +1015,7 @@ class StatusUpdateHandler(BaseHandler):
 
             query = update.callback_query
             if query:
-                await query.answer()
+                await self._ack(query)
             if query and as_new_message:
                 # The tapped message stays as it is (it may be too old to reach); the screen is a new message.
                 await update.effective_chat.send_message(text, reply_markup=keyboard, parse_mode='HTML')
@@ -1033,7 +1033,7 @@ class StatusUpdateHandler(BaseHandler):
     async def start_reconciliation_submit(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prompt the driver to enter the counted cash for reconciliation."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         context.user_data['pending_reconciliation_flow'] = {'action': 'submit'}
@@ -1079,7 +1079,7 @@ class StatusUpdateHandler(BaseHandler):
         driver can read before tapping.
         """
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         tap = DeliveryKeyboards.parse_handoff_callback(getattr(query, 'data', None))
@@ -1192,7 +1192,7 @@ class StatusUpdateHandler(BaseHandler):
     async def mark_preparing(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Mark an order as preparing"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -1343,7 +1343,7 @@ class StatusUpdateHandler(BaseHandler):
     async def confirm_full_bottle_return(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """All expected bottles returned — proceed to delivery completion."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         try:
             flow = context.user_data.get('pending_delivery_cash_flow') or {}
             # The anchor submitted here IS the place balance read off the
@@ -1373,7 +1373,7 @@ class StatusUpdateHandler(BaseHandler):
     async def start_custom_bottle_return(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prompt driver to enter custom bottle count."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         flow = context.user_data.get('pending_delivery_cash_flow') or {}
@@ -1440,7 +1440,7 @@ class StatusUpdateHandler(BaseHandler):
     async def skip_bottle_return(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """No bottles returned — proceed to delivery completion."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         try:
             flow = context.user_data.get('pending_delivery_cash_flow') or {}
             delivery_id = self._tapped_delivery_id(update, flow.get('delivery_id'))

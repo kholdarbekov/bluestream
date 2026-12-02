@@ -16,6 +16,9 @@ What it provides:
 * :class:`TelegramCall` — one recorded Bot API call, with helpers that answer
   the question tests actually ask: what did the user SEE, and which buttons
   could they tap?
+* :class:`Rejection` / :func:`reject` / :func:`delivered` — one endpoint
+  refused the way Telegram refuses it, for some or all calls, and what the user
+  received despite it.
 * :func:`telegram_entity_error` — a port of tdlib's two Markdown parsers, so
   a transport built with ``strict_entities=True`` refuses a message Telegram
   would refuse (``Can't parse entities``) instead of accepting any text.
@@ -405,22 +408,71 @@ class FakeTelegramTransport(BaseRequest):
 
     @property
     def visible_answers(self) -> list[TelegramCall]:
-        """The answerCallbackQuery calls a user could SEE: the first per tap.
+        """The answerCallbackQuery calls a user could SEE: the first per tap, when Telegram accepted it.
 
         Telegram accepts a second answer to the same callback query (HTTP 200,
         ``True``) and displays nothing — measured in the staff bot's prod logs on
         2026-09-10. Counting every recorded answer as "shown" is how popups that
-        production drops stayed green here.
+        production drops stayed green here. A refused first answer ("query is too
+        old") shows nothing and still spends the tap: no later answer to that id
+        is visible either.
         """
-        seen: set = set()
+        spent: set = set()
         visible: list[TelegramCall] = []
         for call in self.of("answerCallbackQuery"):
             query_id = call.params.get("callback_query_id")
-            if query_id in seen:
+            if query_id in spent:
                 continue
-            seen.add(query_id)
-            visible.append(call)
+            spent.add(query_id)
+            if call.refused is None:
+                visible.append(call)
         return visible
+
+    @property
+    def late_text_answers(self) -> list[TelegramCall]:
+        """answerCallbackQuery calls carrying text for a tap that already had an answer, refused or not.
+
+        Nobody reads them: the text a bot meant to show went nowhere.
+        """
+        spent: set = set()
+        late: list[TelegramCall] = []
+        for call in self.of("answerCallbackQuery"):
+            query_id = call.params.get("callback_query_id")
+            if query_id in spent and call.params.get("text"):
+                late.append(call)
+            spent.add(query_id)
+        return late
+
+    @property
+    def attempted_texts(self) -> list[str]:
+        """Every text the bot TRIED to show, in order, refused or not: answer texts plus message texts and captions.
+
+        For a negative guard on a transport that refuses sends: `seen_texts` omits a refused message, so "the
+        error was never shown" would hold even when the bot tried to show it.
+        """
+        texts: list[str] = []
+        for call in self.of("answerCallbackQuery", "sendMessage", "sendPhoto", "editMessageText"):
+            text = call.params.get("text") or call.params.get("caption")
+            if text:
+                texts.append(text)
+        return texts
+
+    @property
+    def seen_texts(self) -> list[str]:
+        """Every text the user actually saw, in order: visible answer texts plus delivered message texts."""
+        visible = {id(call) for call in self.visible_answers}
+        delivered = {id(call) for call in self.delivered}
+        texts: list[str] = []
+        for call in self.calls:
+            if id(call) in visible:
+                text = call.params.get("text")
+            elif id(call) in delivered:
+                text = call.params.get("text") or call.params.get("caption")
+            else:
+                continue
+            if text:
+                texts.append(text)
+        return texts
 
     def last_shown(self) -> TelegramCall:
         shown = self.shown
@@ -433,6 +485,62 @@ class FakeTelegramTransport(BaseRequest):
     def reset(self):
         self.calls.clear()
         self.downloaded.clear()
+
+
+class Rejection:
+    """Script one Bot API endpoint to answer the way Telegram really answers.
+
+    ``FakeTelegramTransport.fail()`` rejects EVERY call to an endpoint, which
+    is wrong when only some calls would be refused: ``location_received`` sends
+    two messages and only the second one carries ``parse_mode='Markdown'``, so a
+    blanket sendMessage failure would test a different bug than the one in
+    production. ``when`` narrows the rejection to the calls Telegram would
+    actually refuse.
+
+    It also records the exact params dict of each rejected call, because
+    ``transport.shown`` records what the bot ATTEMPTED to show. A message
+    Telegram refused is not a message the user saw, and every assertion about
+    "what the user got" has to tell those apart.
+
+    Shared by both bots' dispatcher tests; ``bot`` is any harness with a
+    ``telegram`` transport.
+    """
+
+    def __init__(self, transport, endpoint, description, *, when=None, status=400):
+        self.transport = transport
+        self.endpoint = endpoint
+        self.description = description
+        self.when = when
+        self.status = status
+        self.rejected: list[dict] = []
+        transport.failures[endpoint] = self._respond
+
+    def _respond(self, params):
+        if self.when is not None and not self.when(params):
+            return 200, {
+                "ok": True,
+                "result": self.transport._result_for(self.endpoint, params),
+            }
+        self.rejected.append(params)
+        return self.status, {
+            "ok": False,
+            "error_code": self.status,
+            "description": self.description,
+        }
+
+
+def reject(bot, endpoint, description, **kwargs) -> Rejection:
+    return Rejection(bot.telegram, endpoint, description, **kwargs)
+
+
+def delivered(bot, *rejections):
+    """The messages the user actually received, rejected attempts removed."""
+    refused = [params for rejection in rejections for params in rejection.rejected]
+    return [
+        call
+        for call in bot.telegram.shown
+        if not any(call.params is params for params in refused)
+    ]
 
 
 class UpdateFactory:

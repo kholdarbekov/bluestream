@@ -48,7 +48,7 @@ class ManageAddressHandler(BaseHandler):
     async def show_addresses(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show client's addresses"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -123,7 +123,7 @@ class ManageAddressHandler(BaseHandler):
     async def start_add_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start the add address conversation"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -227,7 +227,7 @@ class ManageAddressHandler(BaseHandler):
         latitude = payload.get('latitude')
         longitude = payload.get('longitude')
         if latitude is None or longitude is None:
-            logger.info("Operator address could not be geocoded: %r", address)
+            logger.info("Operator address could not be geocoded (%s characters)", len(address))
             return None, None
 
         return latitude, longitude
@@ -292,8 +292,8 @@ class ManageAddressHandler(BaseHandler):
 
             if not is_within_tashkent(latitude, longitude):
                 logger.info(
-                    "Operator address refused as out of zone: %r -> %s, %s",
-                    address, latitude, longitude,
+                    "Operator address refused as out of zone (%s characters)",
+                    len(address),
                 )
                 await update.message.reply_text(
                     i18n.get('staff.operator.outside_delivery_area', language),
@@ -350,10 +350,7 @@ class ManageAddressHandler(BaseHandler):
             return ENTER_ADDRESS
 
         if not is_within_tashkent(location.latitude, location.longitude):
-            logger.info(
-                "Operator pin refused as out of zone: %s, %s",
-                location.latitude, location.longitude,
-            )
+            logger.info("Operator pin refused as out of zone")
             await message.reply_text(
                 i18n.get('staff.operator.outside_delivery_area', language),
                 reply_markup=self._address_prompt_keyboard(language),
@@ -475,7 +472,7 @@ class ManageAddressHandler(BaseHandler):
     async def confirm_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Confirm and save the address"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -493,7 +490,7 @@ class ManageAddressHandler(BaseHandler):
             return ConversationHandler.END
 
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -511,7 +508,7 @@ class ManageAddressHandler(BaseHandler):
             return ConversationHandler.END
 
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         # The named rows belong to the screen being left; Confirm asks the backend again.
         context.user_data.pop('address_duplicate', None)
@@ -615,7 +612,7 @@ class ManageAddressHandler(BaseHandler):
 
         text = i18n.get('staff.cancelled', language)
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 text, reply_markup=CommonKeyboards.back_button(language)
             )

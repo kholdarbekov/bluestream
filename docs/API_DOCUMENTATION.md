@@ -114,9 +114,10 @@ All API responses follow a consistent format:
 | `DELIVERY_UNAVAILABLE` | Delivery not available to address |
 | `ADDRESS_POSSIBLE_DUPLICATE` | 409. A saved address of the customer is within the duplicate radius of the new point. `details`: `move_address_id` (int or null) and `candidates` (up to 3 addresses, each with `distance_m`). Resend with `confirm_duplicate: true` (JSON `true` only) to save it as a new place |
 | `ADDRESS_PIN_WITH_DRIVER` | 400. The address has an order the driver already carries, so its pin cannot move. `details`: `reason` `WITH_DRIVER`, `order_number` |
-| `ADDRESS_PIN_SHARED_PLACE` | 400. The address is grouped with another customer's, so only staff move its pin. `details`: `reason` `SHARED_PLACE` |
-| `ADDRESS_PIN_OUTLET` | 400. The address belongs to a business outlet, so only staff move its pin. `details`: `reason` `OUTLET` |
-| `ADDRESS_MOVE_TOO_FAR` | 400. An address with order history moves at most `ADDRESS_MOVE_MAX_M` (150 m by default). `details`: `reason` `TOO_FAR` |
+| `ADDRESS_PIN_SHARED_PLACE` | 400. The address is grouped with another customer's, so only staff move its pin; linked phone accounts of one person count as one customer. `details`: `reason` `SHARED_PLACE` |
+| `ADDRESS_PIN_OUTLET` | 400. The address belongs to a business outlet, so its pin moves only with the outlet. Customers: `details`: `reason` `OUTLET`. Staff (the admin Users page, `PUT /api/v1/admin/users/<id>/addresses/<id>`, any staff role; a first pin too): `details`: `reason` `OUTLET`, `outlet_id`, `outlet_name`; open the outlet and move the pin there (`PUT /api/v1/admin/sales/outlets/<id>/pin`). `GET /api/v1/admin/users/<id>/addresses` publishes it per row as `pin_move_refusal` (`OUTLET` or null) and `pin_outlet` (`{id, name}` or null) |
+| `OUTLET_ADDRESS_CHANGED` | 409. The outlet no longer holds the address whose pin was being moved with it (its address changed meanwhile; the outlet's Move pin, `PUT /api/v1/admin/sales/outlets/<id>/pin`, or the try-out conversion); nothing was written. Open the outlet again and retry |
+| `ADDRESS_MOVE_TOO_FAR` | 400. An address with history (an order, or bottles at it or its place) moves at most `ADDRESS_MOVE_MAX_M` (150 m by default), measured from the pin of its last delivery or a later staff correction, whichever is newer (else from its pin before the first such move), so short moves cannot walk it away. `details`: `reason` `TOO_FAR` |
 | `ADDRESS_MOVE_NEEDS_PIN` | 400. A move request without a placed pin |
 
 ## API Endpoints
@@ -389,6 +390,27 @@ Get user's saved addresses.
 Add a new address for the user.
 
 **Authentication:** Required
+
+### Sales Outlet Endpoints (admin)
+
+#### PUT /admin/sales/outlets/{id}/pin
+Move the outlet's pin. An outlet that holds a delivery address moves that address's pin with it, in one transaction: a driver carrying an order to the address is told the pin moved, each open order's history reads "admin moved the outlet pin", and the address's `address_pin_moved` audit carries `outlet_id`. An outlet without an address (a prospect) moves only its own pin. When the address already sits at the point, only the outlet's pin moves (no driver alert, no history, no audit).
+
+**Authentication:** Required (manager or admin role claim)
+
+**Request Body:**
+```json
+{
+  "latitude": 41.3120,
+  "longitude": 69.2797,
+  "confirm_duplicate": true
+}
+```
+`latitude` and `longitude` are required numbers. `confirm_duplicate` is optional (JSON `true` only) and answers the duplicate question.
+
+**Response:** 200 `{"outlet": <outlet>}`.
+
+**Errors:** 400 when the point is outside the delivery zone; 403 `SALES_PAY_SELF_DECISION` for a manager whose own plan holds the outlet; 409 `ADDRESS_POSSIBLE_DUPLICATE` (another of the account's addresses is within the duplicate radius; resend with `confirm_duplicate: true`); 409 `OUTLET_ADDRESS_CHANGED` (the outlet's address changed meanwhile; reopen the outlet and retry). Nothing is written on any error.
 
 ## Data Models
 

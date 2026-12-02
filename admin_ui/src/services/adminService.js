@@ -7,6 +7,9 @@ import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 const SUPPORT_ATTACHMENT_TIMEOUT_MS = 60000;
 // The duplicate-address guard's 409 is explained by a dialog on the Users page, so api.js stays silent for it.
 const ADDRESS_DUPLICATE_CONFIG = { handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE'] };
+// An edit may also be refused because an outlet holds the address's pin (ADDRESS_PIN_OUTLET); the Users page opens a dialog
+// that sends the admin to the outlet. Create never raises it (a new address has no outlet), so it keeps the config above.
+const ADDRESS_EDIT_CONFIG = { handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE', 'ADDRESS_PIN_OUTLET'] };
 // The coded refusals of a product save: the Products page says them in the admin's language (the bottle-trip
 // setting's two with the open trips that block the change, the accessory and van-stock ones from productRefusals.js),
 // so api.js does not toast the backend's English sentence too.
@@ -601,7 +604,7 @@ class AdminService {
   }
 
   async updateUserAddress(userId, addressId, addressData) {
-    const response = await api.put(`/admin/users/${userId}/addresses/${addressId}`, addressData, ADDRESS_DUPLICATE_CONFIG);
+    const response = await api.put(`/admin/users/${userId}/addresses/${addressId}`, addressData, ADDRESS_EDIT_CONFIG);
     return response.data;
   }
 

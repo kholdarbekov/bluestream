@@ -13,7 +13,7 @@ from i18n import i18n
 from api_client import api_client
 from utils import get_auth_token, format_price
 from keyboards import PaymentKeyboards, parse_pay_callback, published_cancel, published_pay
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from shared.redis_keyspace import RedisKeyspace
 
 logger = logging.getLogger('handlers.payments')
@@ -173,7 +173,7 @@ class PaymentHandlers(BaseHandler):
 
             parsed = parse_pay_callback(query.data)
             if parsed is None:
-                await self._ack(query, i18n.get('telegram.error.generic', language))
+                await reply_error(update, i18n.get('telegram.error.generic', language))
                 return
             order_id, expected_amount = parsed
 
@@ -219,7 +219,7 @@ class PaymentHandlers(BaseHandler):
             if response.status_code in _RETRY_PAYMENT_SENTENCE_STATUSES:
                 # The backend's own sentence: the refusal, "This changed", or why the payment
                 # cannot be opened. Then the order as it stands, which offers no stale Pay.
-                await self._ack(query, response.error, show_alert=True)
+                await reply_error(update, response.error, show_alert=True)
                 await order_handlers.order_details(update, context, order_id=order_id)
                 logger.info(
                     "Payment retry for order %s by user %s answered %s",
@@ -234,7 +234,7 @@ class PaymentHandlers(BaseHandler):
                 await self._handle_auth_error(update, language)
                 return
 
-            await self._ack_failed_call(query, response, language, operation="retry_payment")
+            await self._ack_failed_call(update, response, language, operation="retry_payment")
 
         except Exception as e:
             await self._handle_error(update, context, exc=e, operation="retry_payment")

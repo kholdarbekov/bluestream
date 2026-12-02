@@ -29,6 +29,8 @@ from business_app.serializers.payment_serializers import (
 from business_app.utils.decorators import validate_json, rate_limit, count_in_window
 from business_app.utils.constants import PaymeErrors, PaymentMethodType
 from shared.enums import PaymentStatus, OrderStatus
+from shared.secret_scrub import hide_named
+from shared.validators import mask_phone_number
 from business_app.services.order_service import OrderService
 from business_app.utils.validation_helpers import (
     validate_list_request_params,
@@ -707,7 +709,7 @@ def payment_webhook(provider):
     """Handle payment webhooks from providers with replay protection"""
     # Note: This endpoint must use jsonify() directly for provider-specific response formats
     # as payment providers (Payme, Click) expect specific JSON structures
-    current_app.logger.info(f"/webhook/{provider} started with payload: {request.get_json(silent=True)}")
+    current_app.logger.info(f"/webhook/{provider} started with payload: {hide_named(request.get_json(silent=True))}")
     provider_lc = provider.lower()
     idempotency_guard = None
     idempotency_request_id = None
@@ -1138,7 +1140,9 @@ def send_verification_code():
         payment_service = get_payment_service()
         result = payment_service.request_card_verification_code(token)
 
-        current_app.logger.info(f"Verification code sent for order {order_id}: {result.get('phone')}")
+        current_app.logger.info(
+            "Verification code sent for order %s: %s", order_id, mask_phone_number(result.get("phone"))
+        )
 
         return success_response(
             data={

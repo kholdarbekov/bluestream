@@ -10,6 +10,7 @@ The test frames hold their secrets under plain names (`minted`, `opaque`): Sentr
 there would hide the value everywhere by itself.
 """
 
+import logging
 import re
 import secrets
 
@@ -19,8 +20,12 @@ from flask_jwt_extended import create_access_token, create_refresh_token
 
 from business_app.services.reorder_reminders.tokens import make_undo_token, make_unsubscribe_token, unsubscribe_url
 from business_app.utils.error_handlers import sanitize_request_data
+from business_app.utils.logging_config import SecuritySensitiveFilter
 from business_app.utils.sentry import before_send
+from shared.secret_scrub import hide_named, names_hidden, scrub_event
 from tests.integration import test_sentry_keeps_secrets_out as sentry_tests
+from tests.unit.test_personal_data_names import HIDDEN, READABLE
+from tests.unit.test_secret_scrub_shapes import SECRET_NAMES
 
 pytestmark = pytest.mark.integration
 
@@ -102,7 +107,8 @@ def test_cookie_pairs_and_a_bearer_value_are_hidden_wherever_a_string_holds_them
         f"'refresh_token_cookie={REDACTED}; access_token_cookie={REDACTED}; session={REDACTED}; lang=ru'"
     )
     assert shown["auth_header"] == f"'Bearer {REDACTED}'"
-    assert shown["retry_note"] == f"'Retried with api_key={REDACTED} for order TG_000095_26'"
+    # The value of a free-text pair runs to the end of its clause (spec 2026-11-23 §4.5, Task 14 fix round)
+    assert shown["retry_note"] == f"'Retried with api_key={REDACTED}'"
     assert "('Host', 'localhost')" in shown["headers"], shown["headers"]  # the rest of the headers stays
 
 
@@ -170,11 +176,24 @@ def test_every_page_whose_url_carries_a_secret_is_traced_without_it(app):
 # ------------------------------------------------------------------------------------------- one rule, not two
 
 
-def test_every_name_the_log_rule_hides_the_sentry_rule_hides_too():
-    """`sanitize_request_data` (error_handlers.py) still keeps its own list of names for the request log. Whatever it
-    hides Sentry must never show: its list is read as compiled, and the shared rule is asked about each name."""
-    from shared.secret_scrub import names_a_secret
+# One name table: the spec's personal-data lists (spec 2026-11-23 §4.5) and the secret names.
+NAME_TABLE = sorted(set(HIDDEN + READABLE + SECRET_NAMES))
 
-    [log_names] = [const for const in sanitize_request_data.__code__.co_consts if isinstance(const, frozenset)]
-    assert "password" in log_names
-    assert [name for name in sorted(log_names) if not names_a_secret(name)] == []
+
+def _filtered_message(message: str) -> str:
+    record = logging.LogRecord("tests", logging.WARNING, __file__, 1, message, None, None)
+    SecuritySensitiveFilter().filter(record)
+    return record.getMessage()
+
+
+@pytest.mark.parametrize("name", NAME_TABLE)
+def test_every_sink_hides_exactly_what_names_hidden_names(name):
+    """The request log, Sentry's extra, `hide_named` and the log filter all ask `names_hidden`: for every name of the
+    table each hides the value exactly when the rule says so, and leaves it readable otherwise."""
+    hidden = names_hidden(name)
+    shown = REDACTED if hidden else "x"
+
+    assert sanitize_request_data({name: "x"}) == {name: shown}
+    assert scrub_event({"extra": {name: "x"}})["extra"] == {name: shown}
+    assert hide_named({name: "x"}) == {name: shown}
+    assert _filtered_message(f"{name}=x") == f"{name}={shown}"

@@ -19,6 +19,7 @@ from config import config
 from database import db_manager
 from shared.bot_token_recovery import sign_in_again
 from shared.http_retry_safety import IDEMPOTENT_METHODS, may_retry_automatically
+from shared.secret_scrub import hide_named
 
 logger = logging.getLogger('api_client')
 
@@ -297,9 +298,9 @@ class BusinessAPIClient:
 
         logger.debug(f"Request headers: {dict((k, '***' if k == 'Authorization' else v) for k, v in request_headers.items())}")
         if data:
-            logger.debug(f"Request data: {data}")
+            logger.debug(f"Request data: {hide_named(data)}")
         if params:
-            logger.debug(f"Request params: {params}")
+            logger.debug(f"Request params: {hide_named(params)}")
 
         # Signed requests (currently: login) must send exactly the bytes we
         # sign — httpx `json=` serializes internally, so we can't guarantee
@@ -354,10 +355,10 @@ class BusinessAPIClient:
                 if response.status_code < 400:
                     try:
                         response_data = response.json()
-                        logger.debug(f"Response data: {response_data}")
+                        logger.debug(f"Response data: {hide_named(response_data)}")
                     except Exception as json_error:
                         response_data = response.text
-                        logger.debug(f"Response text: {response_data}")
+                        logger.debug(f"Response text: {len(response_data)} characters")
                         logger.warning(f"Failed to parse JSON: {json_error}")
                     return APIResponse(
                         success=True,
@@ -370,10 +371,10 @@ class BusinessAPIClient:
                     try:
                         error_data = response.json()
                         error_msg = error_data.get('message', error_msg)
-                        logger.debug(f"Error response data: {error_data}")
+                        logger.debug(f"Error response data: {hide_named(error_data)}")
                     except Exception as json_error:
                         error_text = response.text
-                        logger.debug(f"Error response text: {error_text}")
+                        logger.debug(f"Error response text: {len(error_text)} characters")
 
                     logger.warning(f"HTTP {method.upper()} {endpoint} failed: {response.status_code} - {error_msg}")
 
@@ -496,7 +497,7 @@ class BusinessAPIClient:
 
             # Prepare authentication data
             auth_data = {'telegram_id': telegram_id}
-            logger.info(f"Base auth_data: {auth_data}")
+            logger.info(f"Base auth_data: {hide_named(auth_data)}")
 
             # Add user information if provided
             if user_data:
@@ -506,7 +507,7 @@ class BusinessAPIClient:
                     auth_data['first_name'] = user_data['first_name']
                 if 'last_name' in user_data:
                     auth_data['last_name'] = user_data['last_name']
-                logger.info(f"Final auth_data with user info: {auth_data}")
+                logger.info(f"Final auth_data with user info: {hide_named(auth_data)}")
             else:
                 logger.warning("No user_data provided to authenticate_user")
 
@@ -535,7 +536,7 @@ class BusinessAPIClient:
                     }
                 else:
                     logger.error("No access_token in successful response")
-                    logger.error(f"Response data: {response.data}")
+                    logger.error(f"Response data: {hide_named(response.data)}")
                     # Log authentication failure to audit system
                     await self._log_authentication_failure(
                         telegram_id=str(telegram_id),

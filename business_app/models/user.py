@@ -360,6 +360,10 @@ class UserAddress(db.Model, TimestampMixin):
     country = Column(String(100), nullable=True, default="Uzbekistan")
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
+    # the origin of the customer's 150 m move cap; written only by AddressPinService.apply_pin_change; never published
+    move_anchor_latitude = Column(Float, nullable=True)
+    move_anchor_longitude = Column(Float, nullable=True)
+    move_anchor_at = Column(DateTime(timezone=True), nullable=True)
     is_default = Column(Boolean, default=False)
     is_business = Column(Boolean, default=False)
     delivery_instructions = Column(Text, nullable=True)

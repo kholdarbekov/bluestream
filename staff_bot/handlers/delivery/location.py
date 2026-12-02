@@ -141,8 +141,8 @@ class LocationHandler(BaseHandler):
                 return
 
             logger.info(
-                "Driver %s location updated via bot: lat=%s lng=%s (one_shot=%s live=%s)",
-                update.effective_user.id, loc.latitude, loc.longitude, is_one_shot, is_live_edit,
+                "Driver %s location updated via bot (one_shot=%s live=%s)",
+                update.effective_user.id, is_one_shot, is_live_edit,
             )
 
             # ACK only on the first location of a session — on a one-shot

@@ -10,6 +10,7 @@ import logging
 
 from business_app.models.user import User
 from shared.enums import UserRole, UserStatus
+from shared.secret_scrub import hide_named
 from business_app.services.auth_service import AuthService
 
 logger = logging.getLogger(__name__)
@@ -652,7 +653,7 @@ def audit_log_action(action_type):
                         "error_message": error_message,
                     }
 
-                    logger.info(f"Audit log: {audit_data}")
+                    logger.info(f"Audit log: {hide_named(audit_data)}")
                     # In production, you'd store this in a dedicated audit log table or service
 
                 except Exception as audit_error:

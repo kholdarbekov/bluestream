@@ -377,7 +377,11 @@ def test_ui_seed_carries_no_stray_interpolation():
     The one named exception is the duplicate row's distance, which the panel fills with ``distance``.
     """
     mod = _load("seed_place_group_ui_translations")
-    interpolating = {"ui.users.place_groups.distance_apart": {"distance"}}
+    interpolating = {
+        "ui.users.place_groups.distance_apart": {"distance"},
+        "ui.users.place_groups.event.move_place_member_pin_detail": {"address_id", "meters"},
+        "ui.users.place_groups.event.move_place_member_pin_detail_first": {"address_id"},
+    }
     for key, langs in mod.KEYS.items():
         for lang, value in langs.items():
             expected = interpolating.get(key, set())

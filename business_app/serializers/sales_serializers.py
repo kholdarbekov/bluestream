@@ -120,6 +120,14 @@ class UpdateOutletPayload(_Payload):
     notes: Optional[str] = None
 
 
+class MoveOutletPinPayload(_Payload):
+    """`PUT /admin/sales/outlets/<id>/pin` (spec 2026-11-23 §4.3): the outlet's new pin, which the address it holds
+    takes too. `confirm_duplicate` is popped from the raw body before this model sees it (`take_confirm_flag`)."""
+
+    latitude: float
+    longitude: float
+
+
 class ApprovePayload(_Payload):
     contract_number: Optional[str] = Field(default=None, max_length=100)
     # D25 rule 3: the operator's explicit "this shop belongs to the account that phone already

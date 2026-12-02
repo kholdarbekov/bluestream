@@ -691,10 +691,13 @@ def test_a_reopened_trip_closes_again_with_the_asked_lines(
 # --------------------------------------------------------------------------- #
 
 
-def test_the_migration_head_is_the_ten_litre_one(app):
+def test_the_ten_litre_revision_stays_in_a_single_head_chain(app):
     """The uniform-trip build added no migration of its own: the ten-litre revision (`9c4e2a7d1b58`) is still in the
-    chain, and the only revision built on it is the accessories one (`4e7a1c9b2d63`), which is the head. The split
-    migration (`715c39fea621`) stays gone."""
+    chain, the only revision built on it is the accessories one (`4e7a1c9b2d63`), and the chain has exactly one head.
+    The split migration (`715c39fea621`) stays gone.
+
+    History: this pinned the exact head (`4e7a1c9b2d63`) and so broke on the next migration (the address-guard
+    follow-ups' `8c2d6f4a1b97`, 2026-12-02). It now checks "one head", which every later migration keeps true."""
     from alembic.script import ScriptDirectory
 
     with app.app_context():
@@ -704,5 +707,5 @@ def test_the_migration_head_is_the_ten_litre_one(app):
         assert ten_litre is not None
         children = [r.revision for r in script.walk_revisions() if r.down_revision == "9c4e2a7d1b58"]
         assert children == ["4e7a1c9b2d63"]
-        assert script.get_heads() == ["4e7a1c9b2d63"]
+        assert len(script.get_heads()) == 1
         assert "715c39fea621" not in {r.revision for r in script.walk_revisions()}

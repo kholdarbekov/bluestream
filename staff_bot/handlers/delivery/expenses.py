@@ -116,7 +116,7 @@ class ExpenseHandler(BaseHandler):
     async def start_expense(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Cash hub -> Add expense: read the trip and the cash he holds, then ask what he paid for."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -175,10 +175,10 @@ class ExpenseHandler(BaseHandler):
             return ConversationHandler.END
         category = (query.data or "")[len(DeliveryKeyboards.EXPENSE_CATEGORY_CALLBACK_PREFIX):]
         if category not in DRIVER_EXPENSE_CATEGORIES:
-            await query.answer()
+            await self._ack(query)
             await self._handle_error(update, context)
             return EXPENSE_CATEGORY
-        await query.answer()
+        await self._ack(query)
 
         draft.update(category=category, amount=None, note=None, receipt_file_id=None, idempotency_key=None)
         await query.edit_message_text(
@@ -252,7 +252,7 @@ class ExpenseHandler(BaseHandler):
         draft = await self._live_draft(update, context, language, complete=True)
         if draft is None:
             return ConversationHandler.END
-        await query.answer()
+        await self._ack(query)
         if not self._can_send(draft):
             # An old Send tapped on a draft that still lacks its required note: show the screen again.
             return await self._show_confirm(update, language, draft, new_key=False)
@@ -302,7 +302,7 @@ class ExpenseHandler(BaseHandler):
     async def cancel_expense(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Cancel: drop the draft and show the Cash hub."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         context.user_data.pop(EXPENSE_FLOW_KEY, None)
         await query.edit_message_text(
@@ -362,7 +362,7 @@ class ExpenseHandler(BaseHandler):
     @require_delivery_driver
     async def show_my_expenses(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Cash hub -> My expenses: the waiting claims (each with Withdraw) and the last decided ones."""
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
         language = await self._get_language(update, context)
         data = await self._read_list(update, context, language)
         if data is not None:
@@ -373,7 +373,7 @@ class ExpenseHandler(BaseHandler):
     async def ask_withdraw(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Withdraw on a waiting claim: ask before posting. A claim that is no longer waiting redraws the list."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         expense_id = int(query.data.rsplit('_', 1)[-1])
         data = await self._read_list(update, context, language)
@@ -398,7 +398,7 @@ class ExpenseHandler(BaseHandler):
     async def confirm_withdraw(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Yes: take the claim back; the screen then says what he hands in now."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:

@@ -699,9 +699,14 @@ class VisitService:
         visit_id = visit.id
         # C14 (I-21): the same-day rule, decided under the OUTLET's row lock, so two agents
         # ordering at one shop at the same moment cannot both see "no earlier order". Visit first,
-        # then outlet: nothing else locks an outlet row, so there is no inversion. `create_order`'s
-        # commit releases both, by which time this order is what the next placement sees. The
-        # local day is `now_local`, the one clock this method already read above.
+        # then outlet. The pin move (`AddressPinService.apply_pin_change(outlet=)`) is the only other
+        # explicit FOR UPDATE on an outlet row (`OutletService.update`/`approve`/`_adopt_or_create_address`
+        # UPDATE outlet rows without an explicit lock), and it takes the outlet FIRST too, before
+        # the open orders' Delivery/Order rows and the address; so the order insert below, whose
+        # foreign key takes FOR KEY SHARE on the address, never meets an address held by a move
+        # that waits for this outlet (spec 2026-11-23 §4.3, R-5a). `create_order`'s commit releases
+        # both, by which time this order is what the next placement sees. The local day is
+        # `now_local`, the one clock this method already read above.
         outlet = db.session.get(Outlet, visit.outlet_id, with_for_update=True, populate_existing=True)
         earlier = AgentOrderApprovalService.same_day_agent_order_ids(outlet.id, now=now_local)
         hold = StaffApprovalHold(outlet.id, tuple(earlier)) if earlier else None

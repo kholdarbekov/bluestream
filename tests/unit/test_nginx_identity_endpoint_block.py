@@ -46,9 +46,10 @@ STILL_PUBLIC = [
     "telegram-link",
 ]
 
-BLOCK_RE = re.compile(
-    r"location ~ (\^/api/v1/auth/\S+)\s*\{\s*return 404;\s*\}"
-)
+# The 404 blocks log through the query-redacting access log (2026-11-23 address-guard
+# follow-ups, spec §4.5), so an optional `access_log …;` may sit before `return 404;`.
+_BODY_404 = r"\s*\{\s*(?:access_log\s+[^;]+;\s*)?return 404;\s*\}"
+BLOCK_RE = re.compile(r"location ~ (\^/api/v1/auth/\S+)" + _BODY_404)
 
 
 def _read(name):
@@ -84,7 +85,7 @@ def test_all_three_hosts_use_the_same_regex():
 
 # Every /api/v1/bot/ route is bot-only and signed; the bots reach business_app on the internal
 # Docker network, and nothing public calls them (spec 2026-10-19 D18).
-BOT_BLOCK_RE = re.compile(r"location ~ (\^/api/v1/bot/\S*)\s*\{\s*return 404;\s*\}")
+BOT_BLOCK_RE = re.compile(r"location ~ (\^/api/v1/bot/\S*)" + _BODY_404)
 _REGEX_LOCATION = re.compile(r"location ~\*? (\S+)\s*\{")
 BOT_PATHS = (
     "web-link/preview",

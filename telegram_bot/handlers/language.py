@@ -8,7 +8,7 @@ from telegram.ext import ContextTypes
 from i18n import i18n
 from keyboards import LanguageKeyboards, MenuKeyboards
 from menu_keyboard import send_menu_keyboard
-from database import db_manager, BotUserRepository
+from handlers.base import BaseHandler, reply_error
 from utils import user_middleware, get_auth_token
 from api_client import api_client
 from config import config
@@ -16,11 +16,8 @@ from config import config
 logger = logging.getLogger(__name__)
 
 
-class LanguageHandler:
+class LanguageHandler(BaseHandler):
     """Language selection handler class"""
-
-    def __init__(self):
-        self.user_repo = BotUserRepository(db_manager)
 
     async def language_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show language selection menu"""
@@ -47,7 +44,7 @@ class LanguageHandler:
                     text=menu_text,
                     reply_markup=keyboard
                 )
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
             else:
                 await update.message.reply_text(
                     text=menu_text,
@@ -61,12 +58,7 @@ class LanguageHandler:
 
             try:
                 language = await i18n.get_user_language(update.effective_user.id)
-                error_msg = i18n.get('telegram.error_occurred', language)
-
-                if update.callback_query:
-                    await update.callback_query.answer(error_msg)
-                else:
-                    await update.message.reply_text(error_msg)
+                await reply_error(update, i18n.get('telegram.error_occurred', language))
             except Exception as e:
                 logger.warning(f"Failed to send error message in language handler fallback: {e}")
 
@@ -122,7 +114,7 @@ class LanguageHandler:
 
             # Validate language code
             if language_code not in config.localization.supported_languages:
-                await query.answer(i18n.get('telegram.language.invalid_selection', current_language))
+                await reply_error(update, i18n.get('telegram.language.invalid_selection', current_language))
                 return
 
             # Check if already using this language
@@ -130,7 +122,7 @@ class LanguageHandler:
                 flag = i18n.get_language_flag(language_code)
                 language_name = i18n.get_language_name(language_code, language_code)
                 already_using_msg = i18n.get('telegram.language.already_selected', language_code)
-                await query.answer(f"{flag} {already_using_msg}")
+                await self._ack(query, f"{flag} {already_using_msg}")
                 return
 
             # Update user language in database
@@ -154,7 +146,7 @@ class LanguageHandler:
 
             # Show popup notification
             success_msg = i18n.get('telegram.language.changed_success', language_code)
-            await query.answer(f"{flag} {success_msg}", show_alert=False)
+            await self._ack(query, f"{flag} {success_msg}", show_alert=False)
 
             # Build detailed confirmation message showing language change
             confirmation_text = f"{flag} {i18n.get('telegram.language.confirmation_title', language_code)}\n\n"
@@ -196,7 +188,7 @@ class LanguageHandler:
 
             try:
                 current_language = await i18n.get_user_language(user_id)
-                await update.callback_query.answer(i18n.get('telegram.language.error_changing', current_language))
+                await reply_error(update, i18n.get('telegram.language.error_changing', current_language))
             except Exception as e:
                 logger.warning(f"Failed to send error message in set_language fallback: {e}")
 

@@ -54,10 +54,11 @@ _STOCK_LEDGER_ROUTES = (
 _STOCK_CASE_DECISION = f"{_NOT_ON_ROUTE} (van_stock/cases.py: admin /admin/van-stock/cases/<id>/decide)"
 # The admin "Mark delivered anyway" (spec 2026-11-18 §6.14): the flag is sent by the two admin routes only.
 _STOCK_OVERRIDE = f"{_NOT_ON_ROUTE} (van_stock/booking.py: admin /admin/orders/<id>/status, /admin/deliveries/<id>)"
-# The customer pin rules: the admin edit runs with customer_rules=False and the operator create has no pin rules.
+# The pin rules: the customer rules on the customer and legacy routes; the staff OUTLET rule on the admin edit
+# (ADDRESS_PIN_OUTLET only). The operator create has no pin rules, and no staff-bot route edits a pin.
 _ADDRESS_PIN_RULE = (
     f"{_NOT_ON_ROUTE} (address_guard_service.py assert_pin_movable: customer /auth/addresses and legacy "
-    "/addresses/ routes)"
+    "/addresses/ routes; admin /admin/users/<id>/addresses, the staff OUTLET rule)"
 )
 
 # Raised only on paths no staff-bot route reaches. One reason per line.
@@ -310,7 +311,7 @@ NOT_STAFF_FACING: dict[str, str] = {
     f"/staff/sales/me/statements/<month>: the bot only echoes months the backend gave it){_FALLBACK}",
     # The admin outlet-plan routes too (final-review I1); the staff outlet PUT never carries class or cadence.
     "SALES_PAY_SELF_DECISION": f"{_NOT_ON_ROUTE} (pay_rules.check_self_decision: M2, OA2/OA3, admin outlet plan, "
-    "admin order address change)",
+    "admin outlet Move pin, admin order address change)",
     # Sales-agent pay: a retired penalty type (compensation spec §4.16).
     "SALES_PAY_PENALTY_TYPE_INACTIVE": f"{_NOT_ON_ROUTE} (api/admin_sales_pay.py: admin pay)",
     # Staff routes the bot reaches, but never with the input or timing these need.
@@ -371,6 +372,8 @@ NOT_STAFF_FACING: dict[str, str] = {
     "ADDRESS_PIN_WITH_DRIVER": _ADDRESS_PIN_RULE,
     "ADDRESS_PIN_SHARED_PLACE": _ADDRESS_PIN_RULE,
     "ADDRESS_PIN_OUTLET": _ADDRESS_PIN_RULE,
+    "OUTLET_ADDRESS_CHANGED": f"{_NOT_ON_ROUTE} (address_pin_service.py apply_pin_change with an outlet: admin "
+    "/admin/tryouts/<id>/convert, admin /admin/sales/outlets/<id>/pin)",
     "ADDRESS_MOVE_TOO_FAR": _ADDRESS_PIN_RULE,
     "ADDRESS_MOVE_NEEDS_PIN": f"{_NOT_ON_ROUTE} (auth_service.py move_user_address: customer POST "
     "/auth/addresses/<id>/move)",

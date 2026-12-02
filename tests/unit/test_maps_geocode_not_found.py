@@ -111,3 +111,18 @@ class TestGeocodeRouteStatusAndLevel:
         rec = _rec(app_logs, "Geocoding failed")
         assert rec is not None, "expected a geocode-failure log line"
         assert rec.levelno == logging.ERROR
+
+    def test_a_number_the_geocoder_cannot_place_is_still_a_404(self, app, client, auth_headers, app_logs, monkeypatch):
+        """The not-found line logs the address's length, never the address (Q9); a JSON number must not turn that
+        length into a TypeError and the 404 into a 500."""
+        monkeypatch.setattr(
+            "business_app.services.maps_service.MapsService.geocode_address",
+            MagicMock(side_effect=NotFoundError("Address not found")),
+        )
+
+        resp = client.post("/api/v1/addresses/geocode", json={"address": 12345}, headers=auth_headers)
+
+        assert resp.status_code == 404, resp.get_data(as_text=True)
+        rec = _rec(app_logs, "Geocode: address not found")
+        assert rec is not None and rec.levelno == logging.INFO
+        assert rec.getMessage().endswith("(5 characters)") and "12345" not in rec.getMessage()

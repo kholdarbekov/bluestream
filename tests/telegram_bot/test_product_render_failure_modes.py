@@ -114,7 +114,7 @@ async def test_a_deleted_bubble_still_gets_the_screen_in_a_new_message(
         f"{screen_name} never reached the customer after the edit was refused; "
         f"sent={sent} toasts={error_toasts(bot)}"
     )
-    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in error_toasts(bot), (
+    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in bot.telegram.seen_texts, (
         "a rendering problem was reported to the customer as a failure"
     )
 
@@ -131,7 +131,7 @@ async def test_an_unchanged_screen_is_not_an_error(bot, user, tap):
 
     await bot.send(user.tap(tap))
 
-    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in error_toasts(bot)
+    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in bot.telegram.seen_texts
     assert fresh_messages(bot) == [], (
         "an unchanged screen was re-sent as a duplicate message"
     )
@@ -167,4 +167,4 @@ async def test_the_category_picker_still_arrives_when_the_edit_is_refused(bot, u
     assert fresh_messages(bot) == [], (
         "the category picker was re-sent as a duplicate over a benign rejection"
     )
-    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in error_toasts(bot)
+    assert TRANSLATIONS[("uz", "telegram.error_occurred")] not in bot.telegram.seen_texts

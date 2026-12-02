@@ -981,7 +981,7 @@ def test_an_admin_edit_that_sends_a_null_pin_leaves_the_pin_and_still_writes_the
 
 
 @pytest.mark.parametrize("kind", ["shared_place", "outlet"])
-def test_an_admin_pin_edit_of_a_shared_or_outlet_address_under_a_driver_goes_through_and_tells_the_driver(
+def test_an_admin_pin_edit_under_a_driver_moves_a_shared_place_and_tells_the_driver_but_refuses_an_outlet(
     client,
     admin_claim_headers,
     admin_user,
@@ -993,6 +993,8 @@ def test_an_admin_pin_edit_of_a_shared_or_outlet_address_under_a_driver_goes_thr
     address_fanout,  # noqa: F811
     kind,
 ):
+    """A shared place's pin is the staff's to move. An outlet's is not (spec 2026-11-23 §4.3): its pin moves only
+    with the outlet, so the Users page is refused and the driver hears nothing."""
     if kind == "shared_place":
         make_place_group(db, uy, _saved(second_sample_user, at(2000)))
     else:
@@ -1008,6 +1010,13 @@ def test_an_admin_pin_edit_of_a_shared_or_outlet_address_under_a_driver_goes_thr
         headers=admin_claim_headers,
     )
 
+    if kind == "outlet":
+        assert response.status_code == 400, response.get_data(as_text=True)
+        assert response.get_json()["error_code"] == "ADDRESS_PIN_OUTLET"
+        assert _stored_pin(uy.id) == BASE
+        assert address_fanout.calls["driver"] == []
+        assert OrderEditHistory.query.filter_by(order_id=seeded.order_id).count() == 0
+        return
     assert response.status_code == 200, response.get_data(as_text=True)
     assert _stored_pin(uy.id) == pytest.approx(target)
     [call] = address_fanout.calls["driver"]

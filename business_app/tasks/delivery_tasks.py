@@ -14,6 +14,7 @@ from business_app.models.user import User
 from business_app.services.bottle_tracking_service import BottleTrackingService, TripUnits
 from business_app.services.delivery_service import DeliveryService
 from business_app.services.notification_service import NotificationService
+from business_app.tasks.secret_arguments import personal, secret_arguments
 from shared.enums import DeliveryStatus, UserRole, OrderStatus
 from business_app import db
 from business_app.utils.exceptions import ConflictError, ValidationError
@@ -602,7 +603,7 @@ def optimize_daily_delivery_routes():
         return {"error": str(e)}
 
 
-@shared_task(bind=True, max_retries=2, time_limit=600, soft_time_limit=540)
+@shared_task(bind=True, max_retries=2, time_limit=600, soft_time_limit=540, **secret_arguments(details=personal))
 def handle_delivery_exception_task(self, delivery_id: int, exception_type: str, details: Dict[str, Any]):
     """Handle delivery exceptions (delays, issues, etc.)"""
     try:
@@ -662,7 +663,13 @@ def handle_delivery_exception_task(self, delivery_id: int, exception_type: str, 
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, time_limit=600, soft_time_limit=540)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    time_limit=600,
+    soft_time_limit=540,
+    **secret_arguments(confirmation_data=personal),
+)
 def process_delivery_confirmation_task(self, delivery_id: int, confirmation_data: Dict[str, Any]):
     """Process delivery confirmation with photos and signature"""
     try:

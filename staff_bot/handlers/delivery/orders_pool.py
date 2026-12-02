@@ -131,7 +131,7 @@ class OrdersPoolHandler(BaseHandler):
     async def view_order_details(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show detailed view of a single order from the pool"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -276,7 +276,7 @@ class OrdersPoolHandler(BaseHandler):
         """Show acceptance confirmation: `staff_accept_order_<id>`, on pool cards drawn before
         the pool's Accept became one tap (B-19). Kept for those old messages."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -295,7 +295,7 @@ class OrdersPoolHandler(BaseHandler):
     async def confirm_accept(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Confirm and execute order acceptance"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -376,7 +376,7 @@ class OrdersPoolHandler(BaseHandler):
     async def pool_pagination(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle pool pagination"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
 
         try:
             # Extract page: staff_pool_page_{page}

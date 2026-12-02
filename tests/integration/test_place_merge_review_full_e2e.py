@@ -3369,7 +3369,10 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 710 -> 711: the same build's Task 32 added POST /api/v1/cart/add-on/<int:product_id>/dismiss
     # (cart.dismiss_add_on), the ✕ on the customer bot's one-tap add-on row. Unrelated to place-merge; only the
     # estate-wide count moved.
-    assert len(routes) == 711
+    # 711 -> 712: the address-guard follow-ups (2026-11-23, Task 6) added PUT
+    # /api/v1/admin/sales/outlets/<int:outlet_id>/pin (admin_sales.move_outlet_pin_admin), the outlet's Move pin,
+    # which moves the address it holds too. Unrelated to place-merge; only the estate-wide count moved.
+    assert len(routes) == 712
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

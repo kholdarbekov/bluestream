@@ -43,10 +43,18 @@ def test_a_real_jwt_is_still_hidden(text):
 
 
 def test_a_bearer_jwt_is_hidden_and_the_word_bearer_kept():
-    scrubbed = _scrubbed_message("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl")
+    scrubbed = _scrubbed_message("retried with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl")
 
     assert "eyJzdWIiOiIxIn0" not in scrubbed
     assert "Bearer" in scrubbed
+
+
+def test_an_authorization_pair_hides_its_whole_value():
+    """`Authorization: <value>` is a `name: value` pair under a secret name (spec 2026-11-23 §4.5): its whole clause,
+    the scheme word with it, goes, as in every other sink."""
+    scrubbed = _scrubbed_message("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl")
+
+    assert scrubbed == f"Authorization: {REDACTED}"
 
 
 @pytest.mark.parametrize(
@@ -76,18 +84,65 @@ def test_cookie_and_csrf_names_are_secret_names(name):
     assert names_a_secret(name)
 
 
-def test_every_name_the_log_filter_hides_sentry_hides_too():
-    """business_app/utils/logging_config.py keeps its own list for the log filter. Whatever a log line hides, an
-    event must never show: the filter's names are read from the class itself, not copied here."""
-    missing = sorted(name for name in SecuritySensitiveFilter.SENSITIVE_KEYS if not names_a_secret(name))
+# Names the shared secret rule hides: the log filter's and the request log's own lists before spec 2026-11-23 §4.5
+# moved both onto the shared rule, plus the codes and signatures only the shared rule knew.
+SECRET_NAMES = [
+    "password",
+    "token",
+    "secret",
+    "key",
+    "authorization",
+    "cookie",
+    "session",
+    "csrf",
+    "api_key",
+    "access_token",
+    "refresh_token",
+    "credit_card",
+    "card_number",
+    "cvv",
+    "pin",
+    "ssn",
+    "passport",
+    "otp_code",
+    "sms_code",
+    "signature",
+]
 
-    assert missing == []
+
+@pytest.mark.parametrize("name", SECRET_NAMES)
+@pytest.mark.parametrize(
+    "pair", ["{name}={value}", "{name}: {value}", "{name} = {value}"], ids=["equals", "colon", "spaced-equals"]
+)
+def test_the_log_filter_hides_every_secret_name_in_both_pair_forms(name, pair):
+    """The log filter asks the shared rule; a secret's value never reaches a line, whichever way it is written."""
+    import logging
+
+    assert names_a_secret(name)
+    message = pair.format(name=name, value="Zx81QwErTy")
+    record = logging.LogRecord("tests", logging.WARNING, __file__, 1, message, None, None)
+
+    SecuritySensitiveFilter().filter(record)
+
+    assert record.getMessage() == pair.format(name=name, value=REDACTED)
 
 
 def test_a_cookie_header_is_hidden_by_its_name():
     event = scrub_event({"request": {"headers": {"Cookie": "session=abc123; refresh_token_cookie=xyz789"}}})
 
     assert event["request"]["headers"]["Cookie"] == REDACTED
+
+
+def test_a_json_array_request_body_is_hidden_by_name_like_an_object_body():
+    """A top-level JSON array body (`[{...}]`) is hidden by name too, not only by the text pass, where a bare value
+    with no name beside it stays readable."""
+    body = [{"full_address": "Chilonzor 9-kvartal, 12-uy", "title": "Ofis"}]
+
+    event = scrub_event({"request": {"data": body}})
+    as_object = scrub_event({"request": {"data": dict(body[0])}})
+
+    assert event["request"]["data"] == [{"full_address": REDACTED, "title": "Ofis"}]
+    assert event["request"]["data"] == [as_object["request"]["data"]]
 
 
 @pytest.mark.parametrize(

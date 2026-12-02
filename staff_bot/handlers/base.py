@@ -22,7 +22,7 @@ from staff_bot.utils import auth_refusals, flow_state
 # handler module does — the guard below reads the backend, and a test that
 # swaps a handler module's client has to be able to swap this one too.
 from staff_bot.api_client import api_client
-from staff_bot.utils.answered_callbacks import callback_already_answered
+from shared.telegram_answered_callbacks import answer_can_carry, callback_already_answered
 from shared.staff_constants import (
     STOCK_NO_VAN_REASON_KEYS,
     STOCK_NOT_ON_BOARD_SHORT,
@@ -37,15 +37,76 @@ from staff_bot.utils.delivery_snapshot import find_active_row, snapshot_from_act
 
 logger = logging.getLogger(__name__)
 
+TELEGRAM_RETRY_ATTEMPTS = 2
+TELEGRAM_RETRY_DELAY_SECONDS = 0.5
+
+
+async def safe_callback_answer(callback_query, message: Optional[str], *, show_alert: bool) -> bool:
+    """Answer a tap, retrying only transient network failures. Never raises.
+
+    The one place in the staff bot that calls ``.answer(`` on a tap
+    (tests/unit/test_bots_answer_taps_only_through_the_ack.py). Telegram
+    refuses a late answer ("query is too old") after every redeploy, when the
+    taps that piled up while the bot was down arrive at once; a refusal that
+    escapes into a handler stops the work the driver tapped for.
+
+    Returns False when ``message`` could not be shown as an answer, so the
+    caller can fall back to a chat message. A tap that is already answered
+    needs no further acknowledgement (True for ``message=None``) and cannot
+    show text (False).
+    """
+    if callback_already_answered(callback_query):
+        return message is None
+    for attempt in range(1, TELEGRAM_RETRY_ATTEMPTS + 1):
+        try:
+            await callback_query.answer(message, show_alert=show_alert)
+            return True
+        except BadRequest as e:
+            # Deterministic ("query is too old", "message is too long").
+            # BadRequest subclasses NetworkError in PTB 22, so without this
+            # clause it was retried after a pointless 0.5 s sleep.
+            logger.warning("Telegram refused the callback answer: %s", e)
+            break
+        except (TimedOut, NetworkError) as e:
+            if attempt < TELEGRAM_RETRY_ATTEMPTS:
+                await asyncio.sleep(TELEGRAM_RETRY_DELAY_SECONDS * attempt)
+                continue
+            logger.warning("Failed to answer callback query after retries: %s", e)
+        except TelegramError as e:
+            logger.warning("Telegram error while answering callback query: %s", e)
+            break
+        except Exception as e:
+            logger.error("Unexpected error while answering callback query: %s", e, exc_info=True)
+            break
+    return False
+
+
+async def ack_tap(query) -> bool:
+    """Stop the spinner on a tap, and never let that cost the work the tap asked for.
+
+    For code outside a handler group; inside one it is ``self._ack(query)``.
+    """
+    return await safe_callback_answer(query, None, show_alert=False)
+
+
+async def ack_with_toast(query, text: str) -> bool:
+    """Ack a tap with an INFO toast while the tap can still show one, else the plain ack.
+
+    Info is never turned into a chat message (errors are: `BaseHandler._notify_user`), and text sent to a tap that
+    is already answered reaches nobody, so it is not sent. Returns `safe_callback_answer`'s result.
+    """
+    if answer_can_carry(query, text):
+        return await safe_callback_answer(query, text, show_alert=False)
+    return await ack_tap(query)
+
 
 class BaseHandler:
     """Base class for staff bot handler groups with shared error handling."""
 
     MIN_TOKEN_TTL_SECONDS = 30
-    TELEGRAM_RETRY_ATTEMPTS = 2
-    TELEGRAM_RETRY_DELAY_SECONDS = 0.5
-    # Telegram refuses answerCallbackQuery text longer than this (400).
-    TELEGRAM_ALERT_MAX_CHARS = 200
+    # Aliases of the module constants, which `safe_callback_answer` reads; the send retries below read these.
+    TELEGRAM_RETRY_ATTEMPTS = TELEGRAM_RETRY_ATTEMPTS
+    TELEGRAM_RETRY_DELAY_SECONDS = TELEGRAM_RETRY_DELAY_SECONDS
     API_ERROR_CODE_KEY_MAP = {
         'STAFF_AUTH_REQUIRED': 'staff.error.api.auth_failed',
         'STAFF_TELEGRAM_ID_REQUIRED': 'staff.error.api.validation',
@@ -971,8 +1032,13 @@ class BaseHandler:
         language = await self._get_language(update, context)
         text = i18n.get('staff.flow_timed_out', language)
         if update.callback_query:
-            await update.callback_query.answer()
-            await update.callback_query.edit_message_text(text, parse_mode='HTML')
+            await self._ack(update.callback_query)
+            try:
+                await update.callback_query.edit_message_text(text, parse_mode='HTML')
+            except Exception:
+                # Too old to edit, deleted, inaccessible: the driver must still read that the step is over.
+                logger.debug("gone-flow edit failed; sending the notice instead", exc_info=True)
+                await self._notify_user(update, text)
         elif update.effective_message:
             # An Edit of an earlier message is an `edited_message` update (`update.message` is None).
             await update.effective_message.reply_text(text, parse_mode='HTML')
@@ -1008,7 +1074,7 @@ class BaseHandler:
         `pending_bottle_collection_flow` / `pending_transfer_flow` and the
         guards below then refuse the tap.
 
-        Refusing it SILENTLY — a bare `query.answer()` with no `text=` — is what
+        Refusing it SILENTLY — a bare ack with no text — is what
         this bot used to do, and it is indistinguishable from a crashed bot: the
         spinner stops and nothing else happens, so the driver taps harder. One
         toast plus a screen that no longer offers the dead buttons is the whole
@@ -1028,10 +1094,8 @@ class BaseHandler:
         if query is None:
             return
         text = i18n.get('staff.cancelled', language)
-        try:
-            await query.answer(text=text)
-        except Exception:
-            logger.debug("stale-tap callback answer failed", exc_info=True)
+        # A toast only while the tap can still show one; the edit below says the same either way.
+        await ack_with_toast(query, text)
         try:
             await query.edit_message_text(
                 text, reply_markup=reply_markup, parse_mode='HTML'
@@ -1295,15 +1359,11 @@ class BaseHandler:
         on entry, so an error known later cannot be a popup any more — sending
         it as one is how a driver tapped a refused "Picked up" 20 times on
         2026-09-10 without ever seeing why. A popup also cannot carry buttons
-        (``reply_markup``) or exceed ``TELEGRAM_ALERT_MAX_CHARS``.
+        (``reply_markup``) or exceed ``CALLBACK_ANSWER_MAX_CHARS``.
         """
         callback_query = update.callback_query
         if callback_query:
-            popup_possible = (
-                reply_markup is None
-                and len(message) <= self.TELEGRAM_ALERT_MAX_CHARS
-                and not callback_already_answered(callback_query)
-            )
+            popup_possible = reply_markup is None and answer_can_carry(callback_query, message)
             if popup_possible and await self._safe_callback_answer(
                 callback_query, message, show_alert=show_alert
             ):
@@ -1324,38 +1384,13 @@ class BaseHandler:
         if update.message:
             await self._safe_reply_text(update.message, message, reply_markup=reply_markup)
 
-    async def _safe_callback_answer(self, callback_query, message: str, show_alert: bool) -> bool:
-        """Answer a tap, retrying only transient network failures.
+    async def _safe_callback_answer(self, callback_query, message: Optional[str], show_alert: bool) -> bool:
+        """`safe_callback_answer`, for the handlers that call it as a method."""
+        return await safe_callback_answer(callback_query, message, show_alert=show_alert)
 
-        Returns False when ``message`` could not be shown as an answer, so the
-        caller can fall back to a chat message. A tap that is already answered
-        needs no further acknowledgement (True for ``message=None``) and cannot
-        show text (False).
-        """
-        if callback_already_answered(callback_query):
-            return message is None
-        for attempt in range(1, self.TELEGRAM_RETRY_ATTEMPTS + 1):
-            try:
-                await callback_query.answer(message, show_alert=show_alert)
-                return True
-            except BadRequest as e:
-                # Deterministic ("query is too old", "message is too long").
-                # BadRequest subclasses NetworkError in PTB 22, so without this
-                # clause it was retried after a pointless 0.5 s sleep.
-                logger.warning("Telegram refused the callback answer: %s", e)
-                break
-            except (TimedOut, NetworkError) as e:
-                if attempt < self.TELEGRAM_RETRY_ATTEMPTS:
-                    await asyncio.sleep(self.TELEGRAM_RETRY_DELAY_SECONDS * attempt)
-                    continue
-                logger.warning("Failed to answer callback query after retries: %s", e)
-            except TelegramError as e:
-                logger.warning("Telegram error while answering callback query: %s", e)
-                break
-            except Exception as e:
-                logger.error("Unexpected error while answering callback query: %s", e, exc_info=True)
-                break
-        return False
+    async def _ack(self, query) -> bool:
+        """Stop the spinner on a tap; a refused answer never stops the handler (`ack_tap`)."""
+        return await ack_tap(query)
 
     async def _safe_reply_text(self, target_message, message: str, reply_markup=None):
         """Reply to ``target_message``, retrying transient network failures.

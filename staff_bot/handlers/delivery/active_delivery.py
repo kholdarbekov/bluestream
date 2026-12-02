@@ -203,7 +203,7 @@ class ActiveDeliveryHandler(BaseHandler):
     async def switch_route_view(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Flip the card between next-stop and all-stops (same message)."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         view = query.data.rsplit('_', 1)[-1]  # 'next' | 'all' (pattern-guarded)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
@@ -217,7 +217,7 @@ class ActiveDeliveryHandler(BaseHandler):
     async def view_active_delivery(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show detailed management view for a single active delivery"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -356,7 +356,7 @@ class ActiveDeliveryHandler(BaseHandler):
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
-            await query.answer()
+            await self._ack(query)
             await self._handle_auth_error(update, language)
             return
 
@@ -480,7 +480,7 @@ class ActiveDeliveryHandler(BaseHandler):
         """Driver declined a pool-insertion suggestion — just dismiss the message."""
         query = update.callback_query
         language = await self._get_language(update, context)
-        await query.answer()
+        await self._ack(query)
         try:
             await query.edit_message_text(
                 f"➖ {i18n.get('staff.delivery.suggestion_declined', language)}"
@@ -493,7 +493,7 @@ class ActiveDeliveryHandler(BaseHandler):
     async def navigate_to_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Open delivery route in Yandex Maps using coordinates."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:

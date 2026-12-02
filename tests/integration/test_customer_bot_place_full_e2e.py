@@ -1840,20 +1840,6 @@ def test_api_failure_shows_the_load_error_and_never_the_empty_state(monkeypatch)
     assert any("telegram.bottles.load_error" in ans for ans in screen.answers), screen.answers
     assert not any("no_balance" in ans for ans in screen.answers)
 
-    # PINS A DEFECT SHAPE — NOT A BLESSING. `show_bottle_balance` answers this
-    # callback query with NO text at handlers/bottles.py:349, before the API call,
-    # and `_handle_api_error` (handlers/base.py:168-175) then answers the SAME
-    # query id a SECOND time to carry the load error. Telegram's
-    # answerCallbackQuery is one-shot per query, so on a real outage the customer
-    # is left staring at the previous screen with the spinner already dismissed
-    # and no error at all — and `_reply_error` (base.py:100-108) swallows the
-    # resulting BadRequest, so nothing surfaces above the log either.
-    # `_handle_auth_error` gets this right by EDITING the message instead.
-    calls = screen.query.answer.call_args_list
-    assert len(calls) == 2, [c.args for c in calls]
-    assert calls[0].args == () and calls[0].kwargs == {}, calls[0]
-    assert "telegram.bottles.load_error" in calls[1].args[0]
-
 
 @pytest.mark.integration
 def test_an_expired_jwt_401s_at_the_route_and_surfaces_as_the_load_error(

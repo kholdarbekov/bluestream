@@ -14,6 +14,8 @@ from typing import Optional, Dict, Any
 import aiohttp
 from flask import current_app, g
 
+from shared.secret_scrub import hide_named
+
 logger = logging.getLogger(__name__)
 
 
@@ -90,7 +92,7 @@ async def _trigger_bot_webhook_async(
                     logger.info(f"Bot webhook triggered successfully: {endpoint}")
                     return response_data
                 else:
-                    logger.error(f"Bot webhook failed with status {response.status}: {response_data}")
+                    logger.error(f"Bot webhook failed with status {response.status}: {hide_named(response_data)}")
                     return {
                         "success": False,
                         "message": f'Bot webhook failed: {response_data.get("message", "Unknown error")}',

@@ -336,7 +336,7 @@ def geocode_address():
     except NotFoundError:
         # Expected bad user input (address the geocoder can't resolve) — not a
         # server fault. Log at INFO and return a clean 404, not ERROR/503.
-        current_app.logger.info(f"Geocode: address not found for user {user_id}: address={address!r}")
+        current_app.logger.info(f"Geocode: address not found for user {user_id} ({len(str(address))} characters)")
         return error_response(message=get_translation("api.addresses.error.geocode_not_found"), status_code=404)
     except Exception as e:
         current_app.logger.error(f"Geocoding failed for user {user_id}: {e}")

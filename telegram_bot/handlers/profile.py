@@ -27,7 +27,9 @@ from shared.constants import (
 )
 from shared.business_config import PHONE_OTP_EXPIRY
 from shared.enums import UserType
+from shared.secret_scrub import hide_named
 from shared.user_names import greeting_name, joined_name
+from shared.validators import mask_phone_number
 from handlers.menu import main_menu_handler
 # Conversation states live in `handlers.conversation_states`. The
 # optional-detail step table (`_ADDRESS_STEPS` / `_SKIP_TARGETS` /
@@ -68,7 +70,7 @@ from utils import (
     AWAITING_LOCATION_STALE_MINUTES,
 )
 from config import config
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 
 logger = logging.getLogger('handlers')
 
@@ -498,7 +500,8 @@ class ProfileHandlers(BaseHandler):
 
                 response = await client.update_notification_preferences(user_token, {field: enabled})
                 if not response.success:
-                    await self._ack(query,
+                    await reply_error(
+                        update,
                         i18n.get('telegram.notifications.update_failed', language),
                         show_alert=True,
                     )
@@ -516,7 +519,8 @@ class ProfileHandlers(BaseHandler):
         except Exception as e:
             logger.error(f"Error toggling notification setting {field}: {e}")
             if update.callback_query:
-                await self._ack(update.callback_query,
+                await reply_error(
+                    update,
                     i18n.get('telegram.notifications.update_failed', await self._resolve_language(update)),
                     show_alert=True,
                 )
@@ -647,7 +651,7 @@ class ProfileHandlers(BaseHandler):
                     reply_markup=ProfileKeyboards.phone_request(language, with_cancel=True)
                 )
                 return PHONE_VERIFY_PHONE
-            logger.info(f"Phone contact received for user {user_id}: {phone}")
+            logger.info(f"Phone contact received for user {user_id}: {mask_phone_number(phone)}")
 
             # Store phone in context for later
             context.user_data['pending_phone'] = phone
@@ -707,7 +711,7 @@ class ProfileHandlers(BaseHandler):
                 return PHONE_VERIFY_PHONE
 
             phone = normalize_phone_number(phone_text)
-            logger.info(f"Phone text received for user {user_id}: {phone}")
+            logger.info(f"Phone text received for user {user_id}: {mask_phone_number(phone)}")
 
             async with api_client as client:
                 user_token = await get_auth_token(update, context, client)
@@ -820,7 +824,7 @@ class ProfileHandlers(BaseHandler):
         context.user_data[PHONE_OTP_SENT_AT] = datetime.now(timezone.utc).isoformat()
 
         logger.info(
-            f"Phone verification OTP {'still valid' if still_valid else 'sent'} for {phone}, "
+            f"Phone verification OTP {'still valid' if still_valid else 'sent'} for {mask_phone_number(phone)}, "
             f"user {update.effective_user.id}"
         )
         return code_state
@@ -832,7 +836,7 @@ class ProfileHandlers(BaseHandler):
             language = await i18n.get_user_language(user_id)
             text = update.message.text.strip()
 
-            logger.info(f"Name received for user {user_id}: {text}")
+            logger.info(f"Name received for user {user_id}: {len(text)} characters")
 
             # Validate name - must have at least 2 characters and contain letters
             if len(text) < 2:
@@ -863,7 +867,7 @@ class ProfileHandlers(BaseHandler):
                     }
                     response = await client.update_user_profile(user_token, profile_data)
                     if response.success:
-                        logger.info(f"Name updated via API for user {user_id}: {first_name} {last_name}")
+                        logger.info(f"Name updated via API for user {user_id}")
                     else:
                         logger.warning(f"Failed to update name via API: {response.error}")
 
@@ -1105,7 +1109,7 @@ class ProfileHandlers(BaseHandler):
                         # The SMS just went out, so the default stamp (now) is its send time.
                         await self.arm_phone_otp(context, user_id, phone, prompted_update_id=update.update_id)
 
-                        logger.info(f"Verification SMS sent to {phone} for user {user_id}")
+                        logger.info(f"Verification SMS sent to {mask_phone_number(phone)} for user {user_id}")
                     elif _code_still_valid(response):
                         # A second tap within the code's life: the code already sent is the one to type.
                         await self._ack(update.callback_query)
@@ -1115,7 +1119,8 @@ class ProfileHandlers(BaseHandler):
                         )
                         await self.arm_phone_otp(context, user_id, phone, prompted_update_id=update.update_id)
                     else:
-                        await self._ack(update.callback_query,
+                        await reply_error(
+                            update,
                             i18n.get('telegram.phone.verification_code_send_failed_toast', language)
                         )
                         await update.callback_query.message.reply_text(
@@ -1681,11 +1686,11 @@ class ProfileHandlers(BaseHandler):
             # which is what lets a deep-link referral survive the deploy that
             # empties user_data before this row exists.
             language_code = query.data.split('_')[2]
-            logger.info(f"User {user_id} (@{user.username}) register started with language: {language_code}")
+            logger.info(f"User {user_id} register started with language: {language_code}")
 
             # Validate language code
             if language_code not in config.localization.supported_languages:
-                await self._ack(query, i18n.get('telegram.registration.invalid_language_selection', 'en'))
+                await reply_error(update, i18n.get('telegram.registration.invalid_language_selection', 'en'))
                 return SELECT_LANGUAGE  # Stay in language selection state
 
             user_repo = BotUserRepository(db_manager)
@@ -1719,7 +1724,7 @@ class ProfileHandlers(BaseHandler):
                         response = await client.register_telegram_user(user_id, registration_data)
                         if not response.success:
                             logger.error(f"Failed to register telegram user {user_id}: {response.error}")
-                            await self._ack(query, i18n.get('telegram.registration.failed_toast', language_code))
+                            await reply_error(update, i18n.get('telegram.registration.failed_toast', language_code))
                             await context.bot.send_message(
                                 chat_id=update.effective_chat.id,
                                 text=i18n.get('telegram.registration.failed_contact_support', language_code)
@@ -1750,7 +1755,7 @@ class ProfileHandlers(BaseHandler):
                     logger.error(f"Exception during telegram user registration: {e}")
                     import traceback
                     logger.error(f"Traceback: {traceback.format_exc()}")
-                    await self._ack(query, i18n.get('telegram.registration.failed_toast', language_code))
+                    await reply_error(update, i18n.get('telegram.registration.failed_toast', language_code))
                     await context.bot.send_message(
                         chat_id=update.effective_chat.id,
                         text=i18n.get('telegram.registration.failed_try_start', language_code)
@@ -2471,7 +2476,7 @@ class ProfileHandlers(BaseHandler):
                     reply_markup=ProfileKeyboards.profile_edit_menu(language)
                 )
                 await self.user_repo.clear_awaiting_input(user_id, 'edit_profile_name')
-                logger.info(f"Profile name updated for user {user_id}: {first_name} {last_name}")
+                logger.info(f"Profile name updated for user {user_id}")
             else:
                 await update.message.reply_text(
                     i18n.get('telegram.error_occurred', language)
@@ -2740,14 +2745,13 @@ class ProfileHandlers(BaseHandler):
             context.user_data.pop('address_duplicate_prompt', None)
 
             location = update.message.location
-            logger.info(f"Location received: lat={location.latitude}, lng={location.longitude}")
+            logger.info(f"Location received from user {user_id}")
 
             # Enforce the delivery-zone SSOT (TASHKENT_POLYGON) before accepting.
             # The backend re-validates authoritatively; this gives instant, localized UX.
             if not is_within_tashkent(location.latitude, location.longitude):
                 logger.info(
-                    f"User {user_id} shared out-of-zone location: "
-                    f"{location.latitude}, {location.longitude}"
+                    f"User {user_id} shared an out-of-zone location"
                 )
                 await arm_location_request(context, update.effective_user.id)
                 await update.message.reply_text(
@@ -2776,7 +2780,7 @@ class ProfileHandlers(BaseHandler):
                     if response.success and response.data.get('data'):
                         reverse_geocoded_address = response.data['data'].get('formatted_address')
                         context.user_data['temp_address_data']['full_address'] = reverse_geocoded_address
-                        logger.info(f"Reverse geocoded address: {reverse_geocoded_address}")
+                        logger.info(f"Reverse geocoded address: {len(reverse_geocoded_address or '')} characters")
 
             await self._persist_address_draft(update, context, 'title')
 
@@ -2824,7 +2828,7 @@ class ProfileHandlers(BaseHandler):
             language = await i18n.get_user_language(user_id)
             title = update.message.text.strip()
 
-            logger.info(f"User {user_id} entered title: {title}")
+            logger.info(f"User {user_id} entered title: {len(title)} characters")
 
             if 'temp_address_data' not in context.user_data:
                 context.user_data['temp_address_data'] = {}
@@ -3511,7 +3515,7 @@ class ProfileHandlers(BaseHandler):
             language = await i18n.get_user_language(user_id)
             street = update.message.text.strip()
 
-            logger.info(f"User {user_id} entered street: {street}")
+            logger.info(f"User {user_id} entered street: {len(street)} characters")
             next_field = handle_input('street', street, context.user_data['temp_address_data'])
 
             return await self._prompt_address_step(update, context, language, next_field)
@@ -3527,7 +3531,7 @@ class ProfileHandlers(BaseHandler):
             language = await i18n.get_user_language(user_id)
             building = update.message.text.strip()
 
-            logger.info(f"User {user_id} entered building: {building}")
+            logger.info(f"User {user_id} entered building: {len(building)} characters")
             next_field = handle_input('building', building, context.user_data['temp_address_data'])
 
             return await self._prompt_address_step(update, context, language, next_field)
@@ -3547,7 +3551,7 @@ class ProfileHandlers(BaseHandler):
                 logger.info(f"User {user_id} gave an over-long apartment ({len(apartment)} chars)")
                 return await self._reject_overlong_detail(update, language, 'apartment')
 
-            logger.info(f"User {user_id} entered apartment: {apartment}")
+            logger.info(f"User {user_id} entered apartment: {len(apartment)} characters")
             next_field = handle_input('apartment', apartment, context.user_data['temp_address_data'])
 
             await self._sync_address_details(update, context)
@@ -3568,7 +3572,7 @@ class ProfileHandlers(BaseHandler):
                 logger.info(f"User {user_id} gave an over-long floor ({len(floor)} chars)")
                 return await self._reject_overlong_detail(update, language, 'floor')
 
-            logger.info(f"User {user_id} entered floor: {floor}")
+            logger.info(f"User {user_id} entered floor: {len(floor)} characters")
             next_field = handle_input('floor', floor, context.user_data['temp_address_data'])
 
             await self._sync_address_details(update, context)
@@ -3692,7 +3696,7 @@ class ProfileHandlers(BaseHandler):
             address_parts.append('Tashkent')
 
             address_string = ', '.join(address_parts)
-            logger.info(f"Geocoding address: {address_string}")
+            logger.info(f"Geocoding address: {len(address_string)} characters")
 
             # Attempt geocoding
             geocode_success = False
@@ -3712,7 +3716,7 @@ class ProfileHandlers(BaseHandler):
                         addr_data['longitude'] = geo_data.get('longitude')
                         addr_data['full_address'] = geo_data.get('formatted_address', address_string)
                         geocode_success = True
-                        logger.info(f"Geocoding successful: {addr_data['latitude']}, {addr_data['longitude']}")
+                        logger.info("Geocoding successful")
 
             # If geocoding failed, use district center as fallback
             if not geocode_success:
@@ -3747,7 +3751,7 @@ class ProfileHandlers(BaseHandler):
             final_lat = addr_data.get('latitude')
             final_lng = addr_data.get('longitude')
             if final_lat is not None and final_lng is not None and not is_within_tashkent(final_lat, final_lng):
-                logger.info(f"User {user_id} geocoded to out-of-zone point: {final_lat}, {final_lng}")
+                logger.info(f"User {user_id} geocoded to an out-of-zone point")
                 await arm_location_request(context, update.effective_user.id)
                 await self._persist_address_draft(update, context, 'location')
                 await target.reply_text(
@@ -3925,12 +3929,12 @@ class ProfileHandlers(BaseHandler):
 
             if address_id:
                 address_payload = self._detail_payload(addr_data)
-                logger.info(f"Completing address {address_id} for user {user_id}: {address_payload}")
+                logger.info(f"Completing address {address_id} for user {user_id}: {hide_named(address_payload)}")
             else:
                 address_payload = self._build_address_payload(addr_data, language)
                 if confirm_duplicate:
                     address_payload['confirm_duplicate'] = True
-                logger.info(f"Saving address for user {user_id}: {address_payload}")
+                logger.info(f"Saving address for user {user_id}: {hide_named(address_payload)}")
 
             # Save via API
             success = False
@@ -4300,7 +4304,7 @@ class ProfileHandlers(BaseHandler):
                 address = next((addr for addr in addresses if str(addr.get('id')) == address_id), None)
 
                 if not address:
-                    await self._ack(query, i18n.get('telegram.address.not_found', language))
+                    await reply_error(update, i18n.get('telegram.address.not_found', language))
                     return
 
             # Format address details. Every value below is DATA the customer or
@@ -4487,7 +4491,8 @@ class ProfileHandlers(BaseHandler):
                     # Refresh the address view to show updated status
                     await self.view_address(update, context)
                 else:
-                    await self._ack(query,
+                    await reply_error(
+                        update,
                         i18n.get('telegram.address.set_default_failed_toast', language, error=response.error)
                     )
                     logger.error(f"Failed to set address {address_id} as default: {response.error}")
@@ -4566,7 +4571,7 @@ class ProfileHandlers(BaseHandler):
                 address = next((addr for addr in addresses if str(addr.get('id')) == address_id), None)
 
                 if not address:
-                    await self._ack(query, i18n.get('telegram.address.not_found', language))
+                    await reply_error(update, i18n.get('telegram.address.not_found', language))
                     return
 
             # Show confirmation dialog
@@ -4634,8 +4639,8 @@ class ProfileHandlers(BaseHandler):
                     # Redirect back to address management
                     await self.manage_addresses(update, context)
                 else:
-                    await self._ack(
-                        query,
+                    await reply_error(
+                        update,
                         i18n.get('telegram.address.delete_failed_toast', language, error=response.error)
                     )
                     logger.error(f"Failed to delete address {address_id}: {response.error}")
@@ -4709,7 +4714,7 @@ class ProfileHandlers(BaseHandler):
 
                         return
 
-            await self._ack(query, i18n.get('telegram.address.not_found', language))
+            await reply_error(update, i18n.get('telegram.address.not_found', language))
 
         except Exception as e:
             await self._handle_error(update, exc=e, operation="edit_title_handler")
@@ -4760,7 +4765,7 @@ class ProfileHandlers(BaseHandler):
             addresses = response.data.get('data', {}).get('addresses', []) if response.success else []
             address = next((addr for addr in addresses if str(addr.get('id')) == address_id), None)
             if not address:
-                await self._ack(query, i18n.get('telegram.address.not_found', language))
+                await reply_error(update, i18n.get('telegram.address.not_found', language))
                 return
 
             label = address['display_label']
@@ -4795,9 +4800,7 @@ class ProfileHandlers(BaseHandler):
 
         except Exception as e:
             # The tap may be answered already (a refusal, or the prompt), so the error comes as a message.
-            await self._handle_error(
-                update, exc=e, operation="edit_location_handler", reply=self._reply_error_in_chat,
-            )
+            await self._handle_error(update, exc=e, operation="edit_location_handler")
 
     async def relocation_pin_received(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, state: Dict[str, Any],
@@ -5049,7 +5052,7 @@ class ProfileHandlers(BaseHandler):
 
                         return
 
-            await self._ack(query, i18n.get('telegram.address.not_found', language))
+            await reply_error(update, i18n.get('telegram.address.not_found', language))
 
         except Exception as e:
             await self._handle_error(update, exc=e, operation="edit_instructions_handler")

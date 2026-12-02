@@ -19,6 +19,7 @@ from business_app.serializers.sales_serializers import (
     CreateSalesAgentPayload,
     DateRangeQuery,
     MarkLostPayload,
+    MoveOutletPinPayload,
     RejectPayload,
     SetActivePayload,
     UpdateContactPayload,
@@ -32,6 +33,7 @@ from business_app.serializers.sales_serializers import (
     serialize_plan_vs_fact_row,
     serialize_visit_admin_row,
 )
+from business_app.services.address_guard_service import take_confirm_flag
 from business_app.services.sales.agent_account_service import SalesAgentAccountService
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
 from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
@@ -245,6 +247,35 @@ def update_outlet_admin(outlet_id):
     if not isinstance(payload, dict):
         return payload
     outlet = OutletService.update(OutletService.get(outlet_id), payload, _actor_id())
+    return success_response(data={"outlet": serialize_outlet(outlet)})
+
+
+@admin_sales_bp.route("/sales/outlets/<int:outlet_id>/pin", methods=["PUT"])
+@handle_api_exception
+@jwt_required()
+@manager_or_higher_required
+def move_outlet_pin_admin(outlet_id):
+    """Move the outlet's pin and the pin of the address it holds, together (`OutletService.move_pin`).
+
+    Body: `latitude`, `longitude` (numbers, required), and `confirm_duplicate` (JSON `true` only) to save a point
+    within the duplicate radius of another of the account's addresses. 200 `{outlet}`. 400
+    `SALES_OUTLET_OUTSIDE_ZONE` outside the delivery zone; 403 `SALES_PAY_SELF_DECISION` for a manager whose own
+    plan holds the outlet; 409 `ADDRESS_POSSIBLE_DUPLICATE` (resend with `confirm_duplicate: true`) or
+    `OUTLET_ADDRESS_CHANGED` (reopen the outlet and retry). A driver carrying an order to the address is told the
+    pin moved.
+    """
+    body = request.get_json(silent=True)
+    confirm_duplicate = take_confirm_flag(body) if isinstance(body, dict) else False
+    payload = validated_json_payload(MoveOutletPinPayload)
+    if not isinstance(payload, dict):
+        return payload
+    outlet = OutletService.move_pin(
+        OutletService.get(outlet_id),
+        payload["latitude"],
+        payload["longitude"],
+        _actor_id(),
+        confirm_duplicate=confirm_duplicate,
+    )
     return success_response(data={"outlet": serialize_outlet(outlet)})
 
 

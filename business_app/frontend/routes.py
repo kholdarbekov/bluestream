@@ -2487,7 +2487,7 @@ def public_check_delivery():
         try:
             result = MapsService().geocode_address(address, city="Tashkent")
         except Exception as exc:  # geocoder/provider failure must not 500
-            current_app.logger.warning("check-delivery geocode failed for %r: %s", address, exc)
+            current_app.logger.warning("check-delivery geocode failed (%s characters): %s", len(address), exc)
             result = None
         if result and result.get("latitude") is not None and result.get("longitude") is not None:
             latitude, longitude = float(result["latitude"]), float(result["longitude"])

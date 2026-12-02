@@ -23,7 +23,7 @@ from api_client import api_client
 from database import db_manager, BotUserRepository
 from utils import user_middleware, format_price, format_money, get_auth_token
 from price_change_lines import courtesy_thanks, price_line_sub_lines, upcoming_price_line
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from shared.business_config import MAX_QUANTITY_PER_ITEM, MIN_ORDER_AMOUNT
 from shared.enums import ProductCategoryKind
 from handlers.quick_order import quick_order_handlers
@@ -64,7 +64,7 @@ def _categories_payload(data: Any) -> List[Dict[str, Any]]:
         return (data["data"] or {}).get("categories", [])
     if isinstance(data, dict):
         return data.get("categories", [])
-    logger.error(f"Unexpected response.data structure: {data}")
+    logger.error(f"Unexpected response.data structure: {type(data).__name__}")
     return []
 
 
@@ -627,7 +627,7 @@ class ProductHandlers(BaseHandler):
                 # release: it names a page but no category, so there is nothing
                 # to re-render. Say so — an unanswered tap spins forever.
                 language = await i18n.get_user_language(update.effective_user.id)
-                await self._ack(query, i18n.get('telegram.products.invalid_action', language))
+                await reply_error(update, i18n.get('telegram.products.invalid_action', language))
                 return
 
             category_id, page, single_category = paged
@@ -913,7 +913,7 @@ class ProductHandlers(BaseHandler):
             if quantity < 1:
                 # No rendered button carries 0, and the backend reads a PUT of 0
                 # as "remove the line", which no Checkout means.
-                await self._ack(query, i18n.get('telegram.products.invalid_action', language))
+                await reply_error(update, i18n.get('telegram.products.invalid_action', language))
                 return
 
             async with api_client as client:
@@ -962,14 +962,14 @@ class ProductHandlers(BaseHandler):
             # before we hit the API.
             parts = query.data.split('_')
             if len(parts) != 4 or parts[1] not in ('inc', 'dec', 'set'):
-                await self._ack(query, i18n.get('telegram.products.invalid_action', language))
+                await reply_error(update, i18n.get('telegram.products.invalid_action', language))
                 return
             action = parts[1]
             try:
                 product_id = int(parts[2])
                 payload_qty = int(parts[3])
             except ValueError:
-                await self._ack(query, i18n.get('telegram.products.invalid_action', language))
+                await reply_error(update, i18n.get('telegram.products.invalid_action', language))
                 return
 
             # Get product for price calculation and the per-product purchase minimum.
@@ -1149,7 +1149,7 @@ class ProductHandlers(BaseHandler):
         try:
             product_id = int(parts[2])
         except (IndexError, ValueError):
-            await self._ack(query, i18n.get('telegram.products.invalid_action', language))
+            await reply_error(update, i18n.get('telegram.products.invalid_action', language))
             return
 
         async with api_client as client:

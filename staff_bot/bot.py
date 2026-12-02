@@ -56,6 +56,7 @@ from staff_bot.utils.answered_callbacks import build_staff_bot
 from webhook_server import webhook_server
 from staff_bot.token_manager import TokenManager
 from staff_bot.handlers.start import StartHandler, SELECT_LANGUAGE
+from staff_bot.handlers.base import ack_tap
 from staff_bot.handlers.menu import main_menu_handler, menu_handler
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.handlers.language import LanguageHandler
@@ -442,7 +443,7 @@ class StaffBot:
             self.application = (
                 Application.builder()
                 .application_class(TimedApplication)
-                # StaffExtBot remembers answered taps so an error that arrives
+                # AnsweredCallbacksBot remembers answered taps so an error that arrives
                 # after the handler's bare `query.answer()` becomes a message
                 # instead of a second answer Telegram never displays.
                 # (`.bot()` replaces `.token/.request/.get_updates_request`;
@@ -468,7 +469,7 @@ class StaffBot:
 
             # Test bot connection
             bot_info = await self.application.bot.get_me()
-            logger.info(f"Staff Bot connected: @{bot_info.username} ({bot_info.first_name})")
+            logger.info(f"Staff Bot connected: {bot_info.name} (id {bot_info.id})")
 
             # Store token_manager in bot_data for handler access
             self.application.bot_data['token_manager'] = self.token_manager
@@ -557,7 +558,8 @@ class StaffBot:
             language = await self._language_handler._get_language(update, context)
             message = i18n.get('staff.session_expired', language)
             if update.callback_query:
-                await update.callback_query.answer(message, show_alert=True)
+                # A popup while the tap can still show one, otherwise a chat message.
+                await self._language_handler._notify_user(update, message, show_alert=True)
             elif update.message:
                 # Silent like every other staff_bot send: only the head-change
                 # alert is allowed to make a sound (drivers are driving).
@@ -1048,7 +1050,7 @@ class StaffBot:
             CallbackQueryHandler(help_handler_instance.show_help, pattern="^staff_help$"),
 
             # Noop (pagination current page indicator)
-            CallbackQueryHandler(lambda u, c: u.callback_query.answer(), pattern="^noop$"),
+            CallbackQueryHandler(lambda u, c: ack_tap(u.callback_query), pattern="^noop$"),
         ]
 
         for handler in callback_handlers:
@@ -1753,10 +1755,7 @@ class StaffBot:
         # reply-keyboard taps — and the user has no way to escape short of
         # typing a value the parser accepts.
         async def _handle_flow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            try:
-                await update.callback_query.answer()
-            except Exception:
-                logger.debug("flow_cancel callback answer failed", exc_info=True)
+            await ack_tap(update.callback_query)
             # SSOT: clears every flow flag + the Redis mirror and drains any
             # pool-insertion suggestions deferred while the user was mid-flow.
             await self._clear_all_pending_flows(context, update)

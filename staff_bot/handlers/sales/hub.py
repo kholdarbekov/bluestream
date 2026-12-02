@@ -281,7 +281,7 @@ class SalesHubHandler(BaseHandler):
             page = 0
         if scope not in ('due', 'prospects', 'all') or page < 1:
             logger.warning("Unroutable sales list callback: %s", query.data)
-            await query.answer()
+            await self._ack(query)
             return
         token = await self._get_auth_token(update, context)
         if not token:
@@ -352,7 +352,7 @@ class SalesHubHandler(BaseHandler):
                     await self._show_card(update, context, outlet_id, language)
                 return
             outlet = (response.data or {}).get('outlet') or {}
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             text = (
                 f"⏳ {i18n.get('staff.sales.card.activation_requested', language)}\n\n"
                 f"{format_outlet_card(outlet, language)}"

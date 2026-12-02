@@ -6,6 +6,8 @@ Implements comprehensive security headers including Content Security Policy
 from typing import Dict, List, Union
 from flask import Flask, request, Response, current_app
 
+from shared.secret_scrub import hide_named
+
 
 class SecurityHeadersConfig:
     """Configuration for security headers"""
@@ -358,7 +360,7 @@ def setup_csp_reporting(app: Flask):
             app.logger.warning(
                 "CSP Violation reported",
                 extra={
-                    "csp_report": report_data,
+                    "csp_report": hide_named(report_data),
                     "user_agent": request.headers.get("User-Agent"),
                     "ip_address": request.remote_addr,
                     "referer": request.headers.get("Referer"),

@@ -13,6 +13,7 @@ from business_app.services.notification_service import NotificationService
 from business_app.utils.constants import NotificationChannel, NotificationType
 from business_app.utils.translations import get_translation
 from shared.i18n_rendering import base_language
+from shared.secret_scrub import hide_named
 
 logger = logging.getLogger(__name__)
 
@@ -57,5 +58,7 @@ def send_in_app_alert(
                 alerted += 1
         except Exception:  # noqa: BLE001 - one bad recipient must not block the rest
             db.session.rollback()
-            logger.exception("In-app alert %s did not reach user %s (%s)", subject_key, user_id, dict(template_data))
+            logger.exception(
+                "In-app alert %s did not reach user %s (%s)", subject_key, user_id, hide_named(dict(template_data))
+            )
     return alerted

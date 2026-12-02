@@ -14,7 +14,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from api_client import api_client
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from i18n import i18n
 from utils import get_auth_token
 
@@ -71,7 +71,7 @@ class AgentOrderHandlers(BaseHandler):
                     # goes with it, so a customer who re-authenticates has no buttons
                     # left to answer with and the order rides the confirmation TTL
                     # into an auto-confirm. Leave the proposal standing.
-                    await self._ack(query, i18n.get('telegram.error.auth_failed', language))
+                    await reply_error(update, i18n.get('telegram.error.auth_failed', language))
                     return
 
                 response = await client.respond_agent_order(user_token, order_id, action)
@@ -90,15 +90,12 @@ class AgentOrderHandlers(BaseHandler):
                     await self._settle_callback_message(query, note)
                     return
 
-                # `_ack`, not `_handle_api_error`: the shim answers the query
-                # bare, so a query Telegram has already expired raises here,
-                # lands in the blanket `except` below, and costs a second doomed
-                # answerCallbackQuery carrying generic copy. The three paths
-                # above already go through the guard; this is the fourth.
+                # Not `_handle_api_error`: that shows the backend's English text.
                 # The proposal keeps its buttons: nothing was answered, and the
-                # store still has to answer it. The toast is the localized
-                # generic error; the backend's text is logged (final review E2).
-                await self._ack_failed_call(query, response, language, operation=operation)
+                # store still has to answer it. The customer reads the localized
+                # generic error (a toast, or a message when Telegram has refused
+                # the tap); the backend's text is logged (final review E2).
+                await self._ack_failed_call(update, response, language, operation=operation)
 
         except Exception as exc:
             await self._handle_error(update, exc=exc, operation=operation)

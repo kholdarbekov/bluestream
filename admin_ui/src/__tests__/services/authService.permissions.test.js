@@ -103,3 +103,30 @@ describe('AuthService.checkAuthStatus', () => {
     expect(localStorage.getItem('admin_permissions')).toBeNull();
   });
 });
+
+// Only an admin or a manager is ever signed in to the admin UI: the same roles `manager_or_higher_required` admits
+// on Sales → Outlets and its Move pin. So every page, the Users page's "Open outlet" button included (address-guard
+// follow-ups final review M2), is drawn only for a role that can use what it links to. If another role is ever let
+// in, this breaks first, and that button needs its own role check.
+describe('AuthService.login: who reaches the admin UI', () => {
+  const loginAs = (role) => api.post.mockResolvedValue({
+    data: { data: { user: { id: 9, role }, permissions: { can_view_admin_panel: true } } },
+  });
+
+  it.each(['operator', 'delivery_driver', 'sales_agent', 'customer'])('refuses a %s', async (role) => {
+    loginAs(role);
+
+    await expect(authService.login({ identifier: '+998901112233', password: 'x' }))
+      .rejects.toThrow('Access denied. Administrative privileges required.');
+    expect(localStorage.getItem('admin_user')).toBeNull();
+  });
+
+  it.each(['admin', 'manager'])('lets a %s in', async (role) => {
+    loginAs(role);
+
+    await expect(authService.login({ identifier: '+998901112233', password: 'x' })).resolves.toEqual({
+      user: { id: 9, role },
+      permissions: { can_view_admin_panel: true },
+    });
+  });
+});

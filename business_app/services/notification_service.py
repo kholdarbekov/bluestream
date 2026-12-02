@@ -57,6 +57,7 @@ from business_app.utils.translations import get_translation, renderer
 from business_app.utils.helpers import scrub_bot_token
 from business_app.utils.timezone_utils import get_utc_now
 from shared import eta_copy
+from shared.secret_scrub import hide_named
 from shared.validators import is_deliverable_email, mask_phone_number
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.customer_links import tracking_url
@@ -444,7 +445,8 @@ class NotificationService:
 
         # Eskiz SMS client
         logger.info(
-            f"DEBUG: Initializing Eskiz SMS - email: {self.eskiz_email}, has_password: {bool(self.eskiz_password)}"
+            f"DEBUG: Initializing Eskiz SMS - has_email: {bool(self.eskiz_email)}, "
+            f"has_password: {bool(self.eskiz_password)}"
         )
         if self.eskiz_email and self.eskiz_password:
             try:
@@ -3905,7 +3907,7 @@ class NotificationService:
                 error_detail = e.response.json() if e.response is not None else str(e)
             except:  # noqa: E722
                 error_detail = str(e)
-            logger.error(f"Brevo API error: {error_detail}")
+            logger.error(f"Brevo API error: {hide_named(error_detail)}")
             # Brevo's HTTP status lets a caller tell a provider outage (429/5xx) from a refusal
             # (4xx); the reorder reminder records it as `email_<status>` (spec 2026-10-09 §12).
             # `getattr`, never `if e.response`: a requests Response is falsy for an error status.
@@ -3944,7 +3946,7 @@ class NotificationService:
         Returns:
             Dict with success status and message_id or error
         """
-        logger.info(f"send_sms_to_phone started: phone={phone[:4]}***{phone[-4:]}, template_key={template_key}")
+        logger.info(f"send_sms_to_phone started: to {mask_phone_number(phone)}, template_key={template_key}")
 
         # SSOT gate: SMS carries one-time passcodes and nothing else. This is
         # the only function that reaches the provider, so this check is the
@@ -3995,7 +3997,7 @@ class NotificationService:
                 # provider — only genuine error statuses are failures.
                 if response.status in ("success", "waiting", "pending"):
                     logger.info(
-                        f"SMS accepted by provider (status={response.status}) for {clean_phone[:3]}***{clean_phone[-4:]}. Message ID: {getattr(response, 'id', 'N/A')}"  # noqa: E501
+                        f"SMS accepted by provider (status={response.status}) for {mask_phone_number(clean_phone)}. Message ID: {getattr(response, 'id', 'N/A')}"  # noqa: E501
                     )
                     return {
                         "success": True,

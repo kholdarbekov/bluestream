@@ -139,8 +139,8 @@ async def test_back_without_an_address_says_so_instead_of_crashing(bot, shop, us
 
     await bot.send(user.tap("back_to_payment"))
 
-    assert "Error occurred" not in toasts(bot), (
-        f"the legacy card still produces a swallowed crash: {toasts(bot)}"
+    assert "Error occurred" not in bot.telegram.seen_texts, (
+        f"the legacy card still produces a swallowed crash: {bot.telegram.seen_texts}"
     )
     assert toasts(bot), (
         "the legacy Back button was not answered at all — the spinner runs to "

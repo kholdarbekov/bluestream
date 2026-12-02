@@ -259,3 +259,22 @@ describe('salesService order approvals (C14)', () => {
     expect(result).toEqual({ approval: { order_id: 813, status: 'rejected' } });
   });
 });
+
+describe('salesService.moveOutletPin', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('PUTs the point to the outlet pin route and names the four refusals the pin modal explains itself', async () => {
+    api.put.mockResolvedValue(envelope({ outlet: { id: 5 } }));
+    const result = await salesService.moveOutletPin(5, { latitude: 41.32, longitude: 69.25, confirm_duplicate: true });
+    expect(api.put).toHaveBeenCalledWith(
+      '/admin/sales/outlets/5/pin',
+      { latitude: 41.32, longitude: 69.25, confirm_duplicate: true },
+      {
+        handledErrorCodes: [
+          'SALES_PAY_SELF_DECISION', 'ADDRESS_POSSIBLE_DUPLICATE', 'OUTLET_ADDRESS_CHANGED', 'SALES_OUTLET_OUTSIDE_ZONE',
+        ],
+      },
+    );
+    expect(result).toEqual({ outlet: { id: 5 } });
+  });
+});

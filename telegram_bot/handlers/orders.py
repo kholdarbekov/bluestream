@@ -31,7 +31,7 @@ from shared.constants import (
     get_delivery_statement,
 )
 from shared.business_config import COD_DEBT_AMOUNT_THRESHOLD, MIN_ORDER_AMOUNT
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from handlers.products import cart_is_empty, min_order_shortfall, product_handlers
 
 logger = logging.getLogger('handlers')
@@ -822,7 +822,7 @@ class OrderHandlers(BaseHandler):
                 return
 
             if response.status_code == 409:
-                await self._ack(query, response.error, show_alert=True)
+                await reply_error(update, response.error, show_alert=True)
                 await self.order_details(update, context, order_id=order_id)
                 return
 
@@ -863,7 +863,7 @@ class OrderHandlers(BaseHandler):
         no way to tell it was broken. Re-rendering their orders replaces the dead
         card with a screen whose buttons work.
         """
-        await self._ack(update.callback_query, i18n.get('telegram.error.generic', language))
+        await reply_error(update, i18n.get('telegram.error.generic', language))
         logger.info(
             "Cancel confirmation carried no order id (card predates this release) "
             "for user %s; returning them to the orders list",
@@ -1419,18 +1419,9 @@ class OrderHandlers(BaseHandler):
 
     async def _show_picker_failure(self, update: Update, response: Any, language: str, *, operation: str) -> None:
         """A failed cart or menu read at the payment step: the seeded `telegram.error.generic`, never the client's
-        transport text ('HTTP 502', 'Connection failed …'), which goes to the log (`_ack_failed_call`)."""
-        query = update.callback_query
-        if query is not None:
-            await self._ack_failed_call(query, response, language, operation=operation)
-            return
-        logger.warning(
-            "%s: the backend call failed (status %s): %s",
-            operation,
-            getattr(response, "status_code", None),
-            getattr(response, "error", None),
-        )
-        await update.message.reply_text(i18n.get("telegram.error.generic", language))
+        transport text ('HTTP 502', 'Connection failed …'), which goes to the log (`_ack_failed_call`). A tap and a
+        message alike: `reply_error` answers both."""
+        await self._ack_failed_call(update, response, language, operation=operation)
 
     async def payment_handler(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle payment method selection"""
@@ -1491,7 +1482,7 @@ class OrderHandlers(BaseHandler):
             payment_method = context.user_data.get('selected_payment_method')
 
             if not _checkout_is_live(context.user_data):
-                await self._ack(query, i18n.get('telegram.orders.missing_info', language))
+                await reply_error(update, i18n.get('telegram.orders.missing_info', language))
                 return
 
             # Create order
@@ -1843,8 +1834,8 @@ class OrderHandlers(BaseHandler):
         if not _checkout_is_live(context.user_data):
             query = update.callback_query
             if query is not None:
-                await self._ack(
-                    query,
+                await reply_error(
+                    update,
                     i18n.get('telegram.orders.missing_info', language),
                     show_alert=True,
                 )
@@ -2085,7 +2076,7 @@ class OrderHandlers(BaseHandler):
                 return False
             response = await call(client, user_token, product_id)
         if not response.success:
-            await self._ack_failed_call(query, response, language, operation=operation)
+            await self._ack_failed_call(update, response, language, operation=operation)
             return False
         await self._show_order_confirmation(update, context, ack_text=i18n.get(done_key, language))
         return True
@@ -2202,8 +2193,8 @@ class OrderHandlers(BaseHandler):
             )
             if not address_id:
                 language = await i18n.get_user_language(update.effective_user.id)
-                await self._ack(
-                    query,
+                await reply_error(
+                    update,
                     i18n.get('telegram.orders.missing_info', language),
                     show_alert=True,
                 )

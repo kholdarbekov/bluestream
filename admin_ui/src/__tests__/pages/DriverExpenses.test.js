@@ -188,12 +188,14 @@ it('shows the duplicate and recent-trip warnings the backend publishes, each tri
   expect(dialog.getByText('Same driver, same amount, same day: #5')).toBeInTheDocument();
   expect(dialog.getByText("The driver's last closed trips")).toBeInTheDocument();
   expect(dialog.getByText(/^#121 · /)).toHaveTextContent(/ · Not checked yet$/);
-  expect(dialog.getByText(/^#120 · /)).toHaveTextContent(/ · Written off · -150,000$/);
+  expect(dialog.getByText(/^#120 · /)).toHaveTextContent(/ · Resolved · -150,000$/);
+  expect(dialog.queryByText(/Written off/)).toBeNull();
 });
 
 it.each([
   ['verified', -5000, / · Checked · -5,000$/],
   ['mismatch', -150000, / · Mismatch, not resolved · -150,000$/],
+  ['resolved', -150000, / · Resolved · -150,000$/],
   ['force_closed', 0, / · Force-closed · 0$/],
 ])('names a %s closed trip beside its variance', async (status, variance, shown) => {
   const row = expense();

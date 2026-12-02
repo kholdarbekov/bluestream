@@ -834,8 +834,9 @@ async def test_a_failing_product_lookup_tells_the_customer_why_plus_did_nothing(
     had happened.
 
     ``open_quantity_screen`` on the very same product read calls
-    ``_handle_api_error`` and toasts the reason; this handler does the same,
-    and still touches nothing.
+    ``_handle_api_error``, and this handler does the same: the tap is still
+    unanswered, so the error door (``handlers.base.reply_error``) shows the
+    reason as a toast. It still touches nothing.
     """
     await open_quantity_screen(bot, user)
     bot.backend.route(

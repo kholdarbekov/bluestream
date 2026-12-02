@@ -67,6 +67,41 @@ from tests.bot_dispatcher_harness import (  # noqa: F401  (re-exported)
 )
 
 
+# Every harness `build_bot_harness` built in the running test, so the autouse check in
+# tests/telegram_bot/conftest.py can read each one's transport after the test.
+BUILT_HARNESSES: list = []
+
+# The failure copy a customer must see. Sent as a second answer to a tap already answered, it reaches nobody;
+# `handlers.base.reply_error` is the door that never does that. `harness.error_texts` renders each in uz, ru and en.
+ERROR_TEXT_KEYS = (
+    "telegram.error_occurred",
+    "telegram.error.generic",
+    "telegram.error.auth_failed",
+    "telegram.products.invalid_action",
+    "telegram.registration.invalid_language_selection",
+    "telegram.registration.failed_toast",
+    "telegram.language.invalid_selection",
+    "telegram.language.error_changing",
+    "telegram.address.not_found",
+    "telegram.orders.missing_info",
+    "telegram.unknown_action",
+    "telegram.notifications.update_failed",
+    "telegram.phone.verification_code_send_failed_toast",
+    "telegram.address.set_default_failed_toast",
+    "telegram.address.delete_failed_toast",
+    "telegram.error.product_error",
+)
+ERROR_TEXT_LANGUAGES = ("uz", "ru", "en")
+# Copy the handler fills with the backend's error (`{error}`), so no rendering here could equal what is sent, and
+# rendering it without its value only logs a placeholder WARNING. Not rendered into `error_texts`: the static guard
+# (tests/unit/test_bots_answer_taps_only_through_the_ack.py) keeps these keys off the plain ack, and the seeded copy
+# starts with "❌", which the late-answer check in tests/telegram_bot/conftest.py catches on its own.
+TEMPLATED_ERROR_TEXT_KEYS = frozenset({
+    "telegram.address.set_default_failed_toast",
+    "telegram.address.delete_failed_toast",
+})
+
+
 # ---------------------------------------------------------------------------
 # Seam 2 — the backend
 # ---------------------------------------------------------------------------
@@ -353,6 +388,9 @@ class BotHarness:
     telegram: FakeTelegramTransport
     backend: FakeBackend
     database: FakeDatabase
+    # `ERROR_TEXT_KEYS` as this harness's i18n renders them: the seeded copy, or the humanised missing key for a
+    # test without a table, exactly as the handlers render them.
+    error_texts: frozenset = field(default_factory=frozenset)
 
     def updates(self, **kwargs) -> "UpdateFactory":
         """An update factory bound to this harness's bot.
@@ -449,6 +487,12 @@ async def build_bot_harness(
     monkeypatch.setattr(api_client_module.api_client, "aclose", _noop)
 
     _install_translations(monkeypatch, translations)
+    error_texts = frozenset(
+        i18n_module.i18n.get(key, language)
+        for key in ERROR_TEXT_KEYS
+        if key not in TEMPLATED_ERROR_TEXT_KEYS
+        for language in ERROR_TEXT_LANGUAGES
+    )
 
     # Importing `bot` runs setup_logging(); tests/telegram_bot/conftest.py's
     # autouse fixture restores log propagation so caplog keeps working.
@@ -528,7 +572,9 @@ async def build_bot_harness(
     utils_module.otp_rate_limiter._last_connect_attempt = None
 
     telegram.reset()
-    return BotHarness(application, telegram, backend, db)
+    harness = BotHarness(application, telegram, backend, db, error_texts)
+    BUILT_HARNESSES.append(harness)
+    return harness
 
 
 async def menu_already_installed(bot: BotHarness, language: str = None) -> None:

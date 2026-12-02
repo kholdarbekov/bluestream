@@ -42,6 +42,10 @@ from tests.bot_dispatcher_harness import (  # noqa: F401  (re-exported)
 DEFAULT_DRIVER_TELEGRAM_ID = 800100200
 DEFAULT_DRIVER_CHAT_ID = 800100200
 
+# Every harness `build_staff_harness` built in the running test, so the autouse check in
+# tests/staff_bot/conftest.py can read each one's transport after the test.
+BUILT_HARNESSES: list = []
+
 
 @dataclass
 class StaffBackendCall:
@@ -419,7 +423,9 @@ async def build_staff_harness(monkeypatch, *, translations=None, database=None) 
     await application.initialize()
 
     telegram.reset()
-    return StaffBotHarness(application, telegram, backend, db)
+    harness = StaffBotHarness(application, telegram, backend, db)
+    BUILT_HARNESSES.append(harness)
+    return harness
 
 
 async def _noop(*_args, **_kwargs):

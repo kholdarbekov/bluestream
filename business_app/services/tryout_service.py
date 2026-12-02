@@ -258,9 +258,15 @@ class TryoutService:
         saved addresses adopts the nearest one: its pin, title and written line stay, it becomes the default, and
         the try-out's door notes fill it only when it has none. Otherwise the address with the same written line is
         updated, and never has its pin moved by the customer rules: a pinless one takes the snapshot's pin as an
-        admin write (the zone check still applies). Otherwise a new address is added, the admin having confirmed it.
+        admin write (the zone check still applies), or, when an outlet holds it, the outlet's pin if it has one, with
+        the outlet moving too. Otherwise a new address is added, the admin having confirmed it.
         """
-        from business_app.services.address_guard_service import pin_changed, possible_duplicates
+        from business_app.services.address_guard_service import (
+            as_point,
+            outlets_holding,
+            pin_changed,
+            possible_duplicates,
+        )
         from business_app.services.address_pin_service import AddressPinService
 
         notes = snapshot.get("delivery_notes")
@@ -298,16 +304,24 @@ class TryoutService:
             .first()
         )
         if existing:
+            # An outlet holding the address moves its pin with it (spec 2026-11-23 §4.3): the first pin goes through
+            # the outlet path, so the staff OUTLET rule never blocks a conversion. An outlet with a pin keeps it and
+            # the address takes it: the try-out point may be a geocoder guess, which must not move a sales geofence.
+            holder = outlets_holding([existing.id]).get(existing.id)
+            if holder is not None and as_point(holder.latitude, holder.longitude) is not None:
+                latitude, longitude = holder.latitude, holder.longitude
             if existing.latitude is None and pin_changed(existing, {"latitude": latitude, "longitude": longitude}):
                 # A pinless address gets its first pin as a staff write, never through the customer pin rules
                 # (SHARED_PLACE / OUTLET / the duplicate question must not refuse an admin's conversion). First, so
-                # its zone check refuses (400) before anything below is written.
+                # its zone check refuses (400) before anything below is written. The holder's own pin out of the
+                # zone (a 400 here) is reachable only for an outlet row older than the zone backstop.
                 AddressPinService.change_pin(
                     existing,
                     {"latitude": float(latitude), "longitude": float(longitude)},
                     actor=db.session.get(User, actor_id),
                     customer_rules=False,
                     confirm_duplicate=True,
+                    outlet=holder,
                 )
             # The matched address keeps its pin: the plain update carries no point, so no pin rule runs on it. It
             # makes the address the default too (`is_default` in the payload).

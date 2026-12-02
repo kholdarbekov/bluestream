@@ -223,6 +223,11 @@ async def test_a_refused_ack_on_the_error_path_does_not_add_a_second_toast(bot, 
     await bot.send(user.tap(f"agent_order_confirm_{ORDER_ID}"))
 
     assert toasts(bot) == [_seeded("telegram.error.generic")]
+    # Refused, that toast still spent the tap: the generic error comes as a message instead (after the bottom
+    # menu this first tap installs).
+    last = bot.telegram.delivered[-1]
+    assert (last.method, last.text) == ("sendMessage", _seeded("telegram.error.generic"))
+    assert bot.telegram.seen_texts.count(_seeded("telegram.error.generic")) == 1
 
 
 async def test_an_expired_login_leaves_the_proposal_answerable(bot, user, monkeypatch):

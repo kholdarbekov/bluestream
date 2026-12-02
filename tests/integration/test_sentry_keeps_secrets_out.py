@@ -146,10 +146,10 @@ def test_a_logged_error_carries_no_frame_local_secret(app, sentry_sent):
     assert_carries_none_of(event, otp, reset_token, new_password, sign_string)
     frame = _frame_of(event, "_holds_secrets_and_logs")
     names = frame["vars"]
-    # What is kept: every name, and the value of whatever is not a secret
+    # What is kept: every name, and the value of whatever is neither a secret nor personal data
     assert {"otp", "otp_code", "code", "reset_token", "verification_token", "signature", "form"} <= set(names)
     assert names["status_code"] == "502"
-    assert names["form"]["phone"] == "'+998901112233'"
+    assert names["form"]["phone"] == "[REDACTED]"  # personal data (spec 2026-11-23 §4.5)
     # A plain word under a secret name (`key`) is hidden there only
     assert names["form"]["key"] == "[REDACTED]"
     assert event["logentry"]["message"] == "The SMS provider refused the phone"

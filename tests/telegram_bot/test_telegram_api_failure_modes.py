@@ -55,6 +55,7 @@ from handlers.profile import (
     ADDRESS_TITLE,
 )
 
+from tests.bot_dispatcher_harness import delivered, reject
 from tests.telegram_bot.helpers import overview_balance_row, overview_payload
 from tests.telegram_bot.ptb_harness import (
     DEFAULT_CHAT_ID,
@@ -95,58 +96,6 @@ TRANSLATIONS = {
 # ---------------------------------------------------------------------------
 # Local scaffolding — nothing here re-implements production logic
 # ---------------------------------------------------------------------------
-
-
-class Rejection:
-    """Script one Bot API endpoint to answer the way Telegram really answers.
-
-    ``FakeTelegramTransport.fail()`` rejects EVERY call to an endpoint, which
-    is wrong for the cases below: ``location_received`` sends two messages and
-    only the second one carries ``parse_mode='Markdown'``, so a blanket
-    sendMessage failure would test a different bug than the one in production.
-    ``when`` narrows the rejection to the calls Telegram would actually refuse.
-
-    It also records the exact params dict of each rejected call, because
-    ``transport.shown`` records what the bot ATTEMPTED to show. A message
-    Telegram refused is not a message the customer saw, and every assertion in
-    this file about "what the customer got" has to tell those apart.
-    """
-
-    def __init__(self, transport, endpoint, description, *, when=None, status=400):
-        self.transport = transport
-        self.endpoint = endpoint
-        self.description = description
-        self.when = when
-        self.status = status
-        self.rejected: list[dict] = []
-        transport.failures[endpoint] = self._respond
-
-    def _respond(self, params):
-        if self.when is not None and not self.when(params):
-            return 200, {
-                "ok": True,
-                "result": self.transport._result_for(self.endpoint, params),
-            }
-        self.rejected.append(params)
-        return self.status, {
-            "ok": False,
-            "error_code": self.status,
-            "description": self.description,
-        }
-
-
-def reject(bot, endpoint, description, **kwargs) -> Rejection:
-    return Rejection(bot.telegram, endpoint, description, **kwargs)
-
-
-def delivered(bot, *rejections):
-    """The messages the customer actually received, rejected attempts removed."""
-    refused = [params for rejection in rejections for params in rejection.rejected]
-    return [
-        call
-        for call in bot.telegram.shown
-        if not any(call.params is params for params in refused)
-    ]
 
 
 def is_markdown(params) -> bool:
@@ -692,17 +641,16 @@ async def test_a_stale_ack_on_bottle_history_still_renders_the_page(bot, user):
     assert delivered(bot, rejection), "the customer got no history page at all"
 
 
-async def test_a_backend_500_reaches_the_customer_as_a_toast_and_leaves_the_screen(
-    bot, user
-):
+async def test_a_backend_500_after_the_early_ack_reaches_the_customer_as_a_message(bot, user):
     """The backend is down AND Telegram would refuse an edit. The customer must
     still be told, and their screen must survive.
 
-    ``_handle_api_error`` delivers on answerCallbackQuery — a toast — and
-    deliberately never touches the message, which is precisely why a broken
-    edit cannot swallow the error. The assertion that the scripted edit
-    rejection NEVER fires is the load-bearing half: it proves the error path
-    does not depend on the call that is failing.
+    ``show_bottle_balance`` acks the tap before the fetch, so a second answer
+    carrying the load error would be dropped by Telegram (it shows only the
+    first). The error door (``handlers.base.reply_error``) sends it as a chat
+    message instead, and never through the edit that is failing: the scripted
+    edit rejection must NEVER fire, or a refused edit would start swallowing
+    backend errors.
     """
     from tests.telegram_bot.ptb_harness import backend_failure
 
@@ -715,21 +663,21 @@ async def test_a_backend_500_reaches_the_customer_as_a_toast_and_leaves_the_scre
 
     await bot.send(user.tap("my_bottles"))
 
-    toasts = [
-        call.params.get("text")
-        for call in bot.telegram.of("answerCallbackQuery")
-        if call.params.get("text")
-    ]
-    assert toasts == ["\u274c Yuklashda xatolik"], (
-        "the customer must get the localized load-error toast, not silence"
+    assert [c.params.get("text") for c in bot.telegram.visible_answers] == [None]
+    assert len(bot.telegram.of("answerCallbackQuery")) == 1, (
+        "a second answer to the tap is never shown: the error must not be spent on one"
     )
+    assert [(c.method, c.text) for c in delivered(bot, rejection)] == [
+        ("sendMessage", "\u274c Yuklashda xatolik")
+    ], "the customer must get the localized load error, not silence"
     assert rejection.rejected == [], (
         "the error path must not route through editMessageText — if it starts "
         "doing so, a refused edit will start swallowing backend errors"
     )
-    assert bot.telegram.of("sendMessage") == [], (
-        "a failed read must not also replace the screen the customer was on"
+    assert bot.telegram.of("deleteMessage") == [], (
+        "a failed read must not also take away the screen the customer was on"
     )
+    assert bot.telegram.late_text_answers == []
 
 
 # ---------------------------------------------------------------------------

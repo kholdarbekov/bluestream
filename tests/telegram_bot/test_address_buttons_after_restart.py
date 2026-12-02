@@ -31,6 +31,7 @@ happened.
 
 import pytest
 
+from tests.bot_dispatcher_harness import reject
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, build_bot_harness
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -153,3 +154,22 @@ async def test_a_live_address_flow_still_owns_its_own_buttons(bot, user):
     assert bot.conversation_state("address_conversation") is None, (
         "Cancel did not actually end the live flow"
     )
+
+
+QUERY_TOO_OLD = "Bad Request: query is too old and response timeout expired or query id is invalid"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["alert-shown", "alert-refused"])
+async def test_an_expired_address_button_loses_its_buttons_only_once_the_customer_is_told(bot, user, refused):
+    """The buttons go with the alert that explains why. A refused alert ("query is too old", routine right after a
+    deploy) leaves them, so the next tap, fresh, shows the alert and then takes them away."""
+    restart(bot)
+    if refused:
+        reject(bot, "answerCallbackQuery", QUERY_TOO_OLD)
+
+    await bot.send(user.tap("cancel_address_creation"))
+
+    (alert,) = bot.telegram.of("answerCallbackQuery")
+    assert (alert.params.get("text"), alert.params.get("show_alert")) == ("THIS-ADDRESS-FORM-EXPIRED", True)
+    strips = bot.telegram.of("editMessageReplyMarkup")
+    assert len(strips) == (0 if refused else 1)

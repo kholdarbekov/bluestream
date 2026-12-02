@@ -36,7 +36,7 @@ class HelpHandler(BaseHandler):
             keyboard = CommonKeyboards.back_button(language)
 
             if update.callback_query:
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
                 await update.callback_query.edit_message_text(
                     help_text, reply_markup=keyboard, parse_mode='HTML'
                 )

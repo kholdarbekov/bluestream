@@ -28,12 +28,12 @@ export const categoryLabel = (t, category) => new Map([
 
 // The check result of one of the driver's last closed trips (`warnings.recent_closed_trips[].status`): a trip the
 // office has not counted yet must not read as checked clean, and a shortfall still blocking the driver must not read as
-// written off.
+// resolved.
 export const tripStatusLabel = (t, status) => new Map([
   ['submitted', t('ui.driver_expenses.trip_status.submitted', 'Not checked yet')],
   ['verified', t('ui.driver_expenses.trip_status.verified', 'Checked')],
   ['mismatch', t('ui.driver_expenses.trip_status.mismatch', 'Mismatch, not resolved')],
-  ['resolved', t('ui.driver_expenses.trip_status.resolved', 'Written off')],
+  ['resolved', t('ui.driver_expenses.trip_status.resolved', 'Resolved')],
   ['force_closed', t('ui.driver_expenses.trip_status.force_closed', 'Force-closed')],
 ]).get(status) ?? status;
 

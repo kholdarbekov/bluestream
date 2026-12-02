@@ -418,7 +418,8 @@ SALES_DEDUPE_RADIUS_M = _int("SALES_DEDUPE_RADIUS_M", 150)
 # (150 m, two outlets with similar names at field onboarding).
 # ADDRESS_DUPLICATE_RADIUS_M: how near another saved pin of the same customer
 # makes a new or moved address a possible duplicate (asked, never silently refused).
-# ADDRESS_MOVE_MAX_M: how far a saved address's pin may be moved in place.
+# ADDRESS_MOVE_MAX_M: how far a customer may move a saved address's pin in place,
+# measured from the pin of the address's last delivery (or a later staff correction).
 ADDRESS_DUPLICATE_RADIUS_M = _int("ADDRESS_DUPLICATE_RADIUS_M", 50)
 ADDRESS_MOVE_MAX_M = _int("ADDRESS_MOVE_MAX_M", 150)
 

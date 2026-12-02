@@ -19,7 +19,14 @@ pytestmark = pytest.mark.unit
 REPO = Path(__file__).resolve().parents[2]
 
 # The shared/ modules the customer bot imports.
-BOT_SHARED_MODULES = ["shared.safe_paths", "shared.http_retry_safety", "shared.telegram_login"]
+BOT_SHARED_MODULES = [
+    "shared.safe_paths",
+    "shared.http_retry_safety",
+    "shared.telegram_login",
+    "shared.telegram_answered_callbacks",
+    "shared.personal_data",
+    "shared.secret_scrub",
+]
 
 _LOAD_WITHOUT_THE_BACKEND = """
 import importlib.abc

@@ -130,7 +130,7 @@ class HistoryHandler(BaseHandler):
     async def history_pagination(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle history pagination"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
 
         try:
             page = int(query.data.split('_')[-1])
@@ -192,7 +192,7 @@ class HistoryHandler(BaseHandler):
     async def change_stats_period(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Change stats period and refresh"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:

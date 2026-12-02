@@ -92,3 +92,26 @@ def _bot_tests_do_not_depend_on_the_environments_website(monkeypatch):
     between the dev .env, CI and prod. Pin it to a site that offers nothing; a test that needs the login row sets
     an https public value itself."""
     monkeypatch.setenv("COMPANY_WEBSITE", "http://localhost:5000")
+
+
+@pytest.fixture(autouse=True)
+def _no_failure_text_is_sent_as_a_late_answer():
+    """Fail any test in which the bot sent failure copy as a second answer to a tap.
+
+    Telegram shows only the first answer to a tap, so a later one is read by nobody: the customer saw the spinner
+    stop and nothing else. Failure copy goes through `handlers.base.reply_error`, which sends it as a chat message
+    once the tap is answered. Checked on every harness the test built (`ptb_harness.BUILT_HARNESSES`): an answer
+    text that starts with "❌" or is one of `harness.error_texts`. Success and info toasts are out of scope.
+    """
+    from tests.telegram_bot import ptb_harness
+
+    ptb_harness.BUILT_HARNESSES.clear()
+    yield
+    late = [
+        call.params["text"]
+        for harness in ptb_harness.BUILT_HARNESSES
+        for call in harness.telegram.late_text_answers
+        if call.params["text"].startswith("❌") or call.params["text"] in harness.error_texts
+    ]
+    ptb_harness.BUILT_HARNESSES.clear()
+    assert late == [], f"failure text sent as a late answer to a tap already answered (nobody sees it): {late}"

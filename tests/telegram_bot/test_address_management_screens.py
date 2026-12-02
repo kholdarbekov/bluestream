@@ -57,6 +57,7 @@ import utils as utils_module
 from handlers import profile as profile_module
 from menu_keyboard import MENU_KEYBOARD_STATE_KEY
 
+from tests.bot_dispatcher_harness import delivered
 from tests.integration.address_row_builders import address_row
 from tests.telegram_bot.ptb_harness import FakeDatabase, build_bot_harness
 
@@ -250,23 +251,10 @@ def telegram_parses_markdown(bot):
     return MarkdownParser(bot.telegram)
 
 
-def delivered(bot, parser):
-    """The messages the customer actually received, refused attempts removed."""
-    return [
-        call
-        for call in bot.telegram.shown
-        if not any(call.params is params for params in parser.rejected)
-    ]
-
-
 def last_delivered_text(bot, parser) -> str:
     received = delivered(bot, parser)
     assert received, "the bot showed the customer nothing at all"
     return received[-1].text
-
-
-def answered_toasts(bot) -> list[str]:
-    return [call.params.get("text", "") for call in bot.telegram.of("answerCallbackQuery")]
 
 
 def updates(bot):
@@ -322,7 +310,7 @@ async def test_an_address_with_an_underscore_can_still_be_viewed(
         "Telegram refused the screen: address data reached it unescaped"
     )
     detail = last_delivered_text(bot, telegram_parses_markdown)
-    assert UZ["telegram.error_occurred"] not in answered_toasts(bot)
+    assert UZ["telegram.error_occurred"] not in bot.telegram.seen_texts
 
     # The data is escaped...
     assert "Chilonzor 15\\_A" in detail and "\\[Yangi]" in detail
@@ -359,7 +347,7 @@ async def test_deleting_an_underscored_address_still_asks_first(
         "confirm_delete_address_901",
         "view_address_901",
     ]
-    assert UZ["telegram.error_occurred"] not in answered_toasts(bot)
+    assert UZ["telegram.error_occurred"] not in bot.telegram.seen_texts
 
 
 async def test_the_rename_prompt_quotes_a_title_that_carries_an_underscore(

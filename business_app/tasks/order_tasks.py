@@ -14,6 +14,7 @@ from business_app.models.user import User
 from business_app.models.product import Product
 from business_app.services.order_service import PAYMENT_DEADLINE_STATUSES, OrderService
 from business_app.services.notification_service import NotificationService
+from business_app.tasks.secret_arguments import personal, secret_arguments
 from business_app.utils.constants import NotificationChannel
 from business_app.utils.payment_projection import is_online_rail
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, UserRole, UserStatus
@@ -287,7 +288,7 @@ def send_low_stock_alert(self, product_id: int):
         raise self.retry(exc=exc)
 
 
-@shared_task(time_limit=600, soft_time_limit=540)
+@shared_task(time_limit=600, soft_time_limit=540, **secret_arguments(order_updates=personal))
 def process_bulk_order_updates(order_updates: List[Dict[str, Any]]):
     """Process bulk order status updates"""
     try:

@@ -386,7 +386,7 @@ class CashCollectionHandler(BaseHandler):
                 )
 
             if update.callback_query:
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
                 await update.callback_query.edit_message_text(
                     text, reply_markup=keyboard, parse_mode='HTML'
                 )
@@ -412,7 +412,7 @@ class CashCollectionHandler(BaseHandler):
     async def show_customer_statement(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show COD debt statement for a selected customer."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -461,7 +461,7 @@ class CashCollectionHandler(BaseHandler):
     async def start_full_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prepare a full outstanding-balance standalone collection."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -524,7 +524,7 @@ class CashCollectionHandler(BaseHandler):
     async def start_custom_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Prompt the driver to enter a custom standalone collection amount."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -683,7 +683,7 @@ class CashCollectionHandler(BaseHandler):
     async def confirm_overpayment_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Driver confirmed they really mean to overpay; surplus → customer prepayment."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         flow = context.user_data.get('pending_cod_collection_flow') or {}
@@ -715,7 +715,7 @@ class CashCollectionHandler(BaseHandler):
     async def cancel_overpayment_collection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Driver said no to overpayment confirmation; reset amount and re-prompt."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         # The flow has to EXIST to be reset. Falling back to `{}` re-armed an

@@ -20,7 +20,8 @@ import {
   Divider,
   Tooltip,
   DatePicker,
-  Tabs
+  Tabs,
+  Alert
 } from 'antd';
 import {
   SearchOutlined,
@@ -58,7 +59,8 @@ import api from '../services/api';
 import useResponsive from '../hooks/useResponsive';
 import AddressMapPicker from '../components/AddressMapPicker';
 import { formatLocalDate, formatLocaleDateTime } from '../utils/dateUtils';
-import { apiErrorCode } from '../utils/apiError';
+import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
+import confirmPossibleDuplicate from '../components/addressDuplicateConfirm';
 import { holdsStockRefusalText } from '../components/vanStock/refusalText';
 import { describeReminderSetting, REMINDER_SETTING_STATE } from '../utils/reorderReminderSetting';
 import exportUtils from '../utils/exportUtils';
@@ -241,42 +243,39 @@ const Users = () => {
     },
   });
 
-  // The guard's 409 (ADDRESS_POSSIBLE_DUPLICATE): list the close addresses and let the admin
-  // confirm. OK re-sends the same body with confirm_duplicate; Cancel leaves the form open.
-  // Each candidate is its display_label, plus its street line only when it has a title (without
-  // one, the label already is the street line), as the bots and the website list them.
-  // Returns true when the error was this refusal (so the caller shows no toast).
-  const confirmPossibleDuplicate = (error, variables, retry, isEdit) => {
-    if (apiErrorCode(error) !== 'ADDRESS_POSSIBLE_DUPLICATE') return false;
-    const candidates = error.response?.data?.details?.candidates || [];
+  // The duplicate guard's dialog is shared with the Outlets pin modal (components/addressDuplicateConfirm.js);
+  // OK re-sends this mutation's body with confirm_duplicate. Returns true when the error was that refusal.
+  const confirmDuplicateAddress = (error, variables, retry, isEdit) => confirmPossibleDuplicate({
+    t,
+    error,
+    okText: isEdit
+      ? t('ui.users.address_duplicate_save_anyway', 'Save anyway')
+      : t('ui.users.address_duplicate_create_anyway', 'Create anyway'),
+    onConfirm: () => retry({
+      ...variables,
+      addressData: { ...variables.addressData, confirm_duplicate: true },
+    }),
+  });
+
+  // The outlet owns this address's pin (a refused PUT, or a locked row): send the admin to the outlet's own
+  // drawer, where Move pin moves the outlet and its address together.
+  const outletPath = (outletId) => `/sales/outlets?outlet_id=${outletId}`;
+  const openOutletRefusal = (error) => {
+    const details = apiErrorDetails(error);
+    const outletId = details?.outlet_id;
     Modal.confirm({
-      title: t('ui.users.address_duplicate_title', 'Possible duplicate address'),
-      content: (
-        <div>
-          <div>{t('ui.users.address_duplicate_body', 'This customer already has an address close to this pin:')}</div>
-          <ul>
-            {candidates.map((candidate) => (
-              <li key={candidate.id}>
-                {[
-                  candidate.display_label,
-                  candidate.title ? candidate.full_address : null,
-                  `~${candidate.distance_m} m`,
-                ].filter(Boolean).join(' · ')}
-              </li>
-            ))}
-          </ul>
-        </div>
+      title: t(
+        'ui.users.address_pin_outlet_note',
+        'This address belongs to the outlet {{name}}. Its pin moves with the outlet: open the outlet and use Move pin.',
+        { name: details?.outlet_name },
       ),
-      okText: isEdit
-        ? t('ui.users.address_duplicate_save_anyway', 'Save anyway')
-        : t('ui.users.address_duplicate_create_anyway', 'Create anyway'),
+      content: error.response?.data?.message,
+      okText: t('ui.users.address_pin_outlet_open', 'Open outlet'),
+      // Without an outlet id there is nowhere to go: show the reason only.
+      okButtonProps: outletId ? undefined : { style: { display: 'none' } },
       cancelText: t('ui.common.cancel', 'Cancel'),
-      onOk: () => retry({
-        ...variables,
-        addressData: { ...variables.addressData, confirm_duplicate: true },
-      }),
+      onOk: () => { if (outletId) navigate(outletPath(outletId)); },
     });
-    return true;
   };
 
   // Create address mutation
@@ -294,7 +293,7 @@ const Users = () => {
     },
 
     onError: (error, variables) => {
-      if (confirmPossibleDuplicate(error, variables, createAddressMutation.mutate, false)) return;
+      if (confirmDuplicateAddress(error, variables, createAddressMutation.mutate, false)) return;
       const errorMessage = error.response?.data?.message || t('ui.users.address_create_failed', 'Failed to create address');
       message.error(errorMessage);
     },
@@ -316,7 +315,11 @@ const Users = () => {
     },
 
     onError: (error, variables) => {
-      if (confirmPossibleDuplicate(error, variables, updateAddressMutation.mutate, true)) return;
+      if (apiErrorCode(error) === 'ADDRESS_PIN_OUTLET') {
+        openOutletRefusal(error);
+        return;
+      }
+      if (confirmDuplicateAddress(error, variables, updateAddressMutation.mutate, true)) return;
       const errorMessage = error.response?.data?.message || t('ui.users.address_update_failed', 'Failed to update address');
       message.error(errorMessage);
     },
@@ -1972,6 +1975,11 @@ const Users = () => {
                                   {t('ui.users.is_business', 'Business')}
                                 </Tag>
                               )}
+                              {address.pin_outlet && (
+                                <Tag color="purple" size="small" style={{ marginLeft: 4 }}>
+                                  {t('ui.users.address_outlet_tag', 'Outlet: {{name}}', { name: address.pin_outlet.name })}
+                                </Tag>
+                              )}
                             </div>
                             <div style={{ color: '#666', fontSize: '13px' }}>
                               {address.full_address}
@@ -2105,19 +2113,38 @@ const Users = () => {
 
           <Divider style={{ margin: '12px 0' }}>{t('ui.users.location_details', 'Location Details')}</Divider>
 
-          {/* Map Picker for Location Selection */}
-          <div style={{ marginBottom: 16 }}>
-            <label style={{ display: 'block', marginBottom: 8, fontWeight: 500 }}>
-              {t('ui.users.select_location_on_map', 'Select Location on Map')}
-            </label>
-            <AddressMapPicker
-              value={addressCoordinates}
-              onChange={handleMapCoordinateChange}
-              onAddressFound={handleMapAddressFound}
-              height={responsive.isMobileDevice ? 260 : 450}
-              isVisible={isAddressModalVisible}
+          {/* Map Picker for Location Selection. An outlet-held address has no picker: the backend refuses
+              its pin (`pin_move_refusal`), so the pin is moved from the outlet instead. */}
+          {editingAddress?.pin_move_refusal === 'OUTLET' ? (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={t(
+                'ui.users.address_pin_outlet_note',
+                'This address belongs to the outlet {{name}}. Its pin moves with the outlet: open the outlet and use Move pin.',
+                { name: editingAddress.pin_outlet?.name },
+              )}
+              action={editingAddress.pin_outlet && (
+                <Button size="small" onClick={() => navigate(outletPath(editingAddress.pin_outlet.id))}>
+                  {t('ui.users.address_pin_outlet_open', 'Open outlet')}
+                </Button>
+              )}
             />
-          </div>
+          ) : (
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', marginBottom: 8, fontWeight: 500 }}>
+                {t('ui.users.select_location_on_map', 'Select Location on Map')}
+              </label>
+              <AddressMapPicker
+                value={addressCoordinates}
+                onChange={handleMapCoordinateChange}
+                onAddressFound={handleMapAddressFound}
+                height={responsive.isMobileDevice ? 260 : 450}
+                isVisible={isAddressModalVisible}
+              />
+            </div>
+          )}
 
           <Form.Item
             name="full_address"

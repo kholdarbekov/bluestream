@@ -2,8 +2,9 @@
 
 - `log_bot_startup_info()` runs on every start. It logged the Postgres password (round 1) and 10 characters of the
   bot token's secret half; now it shows the redacted database URL and only the bot id, which is public.
-- `sentry_scrub.before_send` scrubbed by key name only, so a credential URL in a breadcrumb's message (an INFO line
-  the LoggingIntegration recorded) or in an exception value reached Sentry.
+- The bot's Sentry hook (once `sentry_scrub.before_send`, now `shared.secret_scrub.scrub_event` itself) scrubbed by
+  key name only, so a credential URL in a breadcrumb's message (an INFO line the LoggingIntegration recorded) or in an
+  exception value reached Sentry.
 """
 
 import logging
@@ -13,7 +14,8 @@ import pytest
 # Bare names, as the bot imports them: the conftest ranks telegram_bot/ first while this module is collected, so
 # `config` here is the module `log_bot_startup_info` finds in sys.modules when it runs `from config import config`.
 from config import config as bot_config
-from sentry_scrub import before_send
+
+from shared.secret_scrub import scrub_event as before_send  # what telegram_bot/bot.py passes as `before_send`
 
 # Package-qualified: when both bot suites share a process, the staff conftest owns the bare `logging_config` name.
 from telegram_bot.logging_config import log_bot_startup_info

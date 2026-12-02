@@ -11,6 +11,8 @@ from typing import Optional
 from uuid import uuid4
 from celery import shared_task
 
+from business_app.tasks.secret_arguments import personal, secret_arguments
+
 logger = logging.getLogger(__name__)
 
 STAFF_BOT_WEBHOOK_URL = os.environ.get("STAFF_BOT_WEBHOOK_URL", "http://staff_bot:8081")
@@ -88,7 +90,13 @@ def _recipient_accept_block(delivery, user_id: int):
         return None
 
 
-@shared_task(name="staff.notify_new_order", bind=True, max_retries=2, default_retry_delay=30)
+@shared_task(
+    name="staff.notify_new_order",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=30,
+    **secret_arguments(order_info=personal),
+)
 def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude_driver_user_id: int = None):
     """
     Notify delivery persons about a new order available for pickup.
@@ -212,7 +220,7 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
         raise self.retry(exc=e)
 
 
-@shared_task(name="staff.notify_order_assigned", bind=True)
+@shared_task(name="staff.notify_order_assigned", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_assigned(self, telegram_id: str, order_info: dict):
     """Notify a delivery person that an order was assigned to them by admin."""
     _send_staff_webhook(
@@ -241,26 +249,44 @@ def _push_driver_event(task, route: str, telegram_id: int, event: str, payload: 
     return {"success": True, "event": event, "telegram_id": telegram_id}
 
 
-@shared_task(name="staff.push_bottle_event", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="staff.push_bottle_event",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def push_bottle_event(self, telegram_id: int, event: str, payload: dict):
     """Push one bottle event (transfer waiting, join request, its answer) to one driver."""
     return _push_driver_event(self, "bottle-event", telegram_id, event, payload)
 
 
-@shared_task(name="staff.push_expense_event", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="staff.push_expense_event",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def push_expense_event(self, telegram_id: int, event: str, payload: dict):
     """Push one decision on a driver's expense claim (approved, approved for less, rejected, approval undone) to him."""
     return _push_driver_event(self, "expense-event", telegram_id, event, payload)
 
 
-@shared_task(name="staff.push_stock_event", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="staff.push_stock_event",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def push_stock_event(self, telegram_id: int, event: str, payload: dict):
     """Push one van-stock event (`shared.staff_constants.STOCK_EVENTS`: a count or load to answer, a case to
     explain, a decision, a transfer) to one driver."""
     return _push_driver_event(self, "stock-event", telegram_id, event, payload)
 
 
-@shared_task(name="staff.notify_order_reassigned", bind=True)
+@shared_task(name="staff.notify_order_reassigned", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_reassigned(self, old_telegram_id: str, new_telegram_id: str, order_info: dict):
     """Notify both old and new delivery persons about a reassignment."""
     _send_staff_webhook(
@@ -274,7 +300,7 @@ def notify_staff_order_reassigned(self, old_telegram_id: str, new_telegram_id: s
     )
 
 
-@shared_task(name="staff.notify_order_cancelled", bind=True)
+@shared_task(name="staff.notify_order_cancelled", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_cancelled(self, telegram_id: str, order_info: dict):
     """Notify delivery person that an assigned order was cancelled."""
     if not telegram_id:
@@ -289,7 +315,7 @@ def notify_staff_order_cancelled(self, telegram_id: str, order_info: dict):
     )
 
 
-@shared_task(name="staff.notify_order_unassigned", bind=True)
+@shared_task(name="staff.notify_order_unassigned", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_unassigned(self, telegram_id: str, order_info: dict):
     """Tell a driver that dispatch took an order off their route.
 
@@ -437,7 +463,13 @@ def notify_delivery_failed(delivery_id: int, actor_user_id: Optional[int]):
     return {"success": True, "delivery_id": delivery_id, "recipients": queued}
 
 
-@shared_task(name="staff.push_delivery_failed", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="staff.push_delivery_failed",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def push_delivery_failed(self, delivery_id: int, attempts: int, telegram_id: int, payload: dict):
     """Send one delivery-failed alert to one staff member's chat (F7).
 
@@ -468,7 +500,13 @@ def _pin_moved_since(address, payload: dict) -> bool:
     return address is None or as_point(sent["latitude"], sent["longitude"]) is None or pin_changed(address, sent)
 
 
-@shared_task(name="staff.notify_order_address_changed", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="staff.notify_order_address_changed",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def notify_order_address_changed(self, delivery_id: int, driver_id: int, payload: dict) -> dict:
     """Tell the driver on a stop that its address changed (the only loud push of the change): an admin
     moved the order to another address, or the address's own pin moved.

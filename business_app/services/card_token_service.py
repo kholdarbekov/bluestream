@@ -32,6 +32,7 @@ from business_app.utils.exceptions import (
     ValidationError,
 )
 from business_app.utils.translations import get_translation
+from shared.validators import mask_phone_number
 
 
 class CardTokenService:
@@ -175,7 +176,7 @@ class CardTokenService:
 
         self.reset_verification_attempts(token)
 
-        current_app.logger.info(f"Verification code sent to {result.get('phone', 'unknown')}")
+        current_app.logger.info(f"Verification code sent to {mask_phone_number(result.get('phone'))}")
 
         return {"sent": result.get("sent", False), "phone": result.get("phone", ""), "wait": result.get("wait", 60000)}
 

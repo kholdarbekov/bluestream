@@ -14,6 +14,8 @@ from datetime import datetime, UTC, timedelta
 from decimal import Decimal
 from shared.constants import DISPLAY_TIMEZONE, STAFF_INVITE_START_PREFIX
 from shared.redis_keyspace import RedisKeyspace
+from shared.secret_scrub import hide_named
+from shared.validators import mask_phone_number
 
 from business_app.models.user import User, UserAddress
 from business_app.models.order import Order, OrderItem, OrderItemMarkingCodeAllocation
@@ -117,7 +119,7 @@ from business_app.utils.user_search import build_user_search_filter
 from business_app.utils.translations import get_translation
 from business_app.utils.error_handlers import handle_api_exception
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_status_clause
-from business_app.services.address_guard_service import take_confirm_flag
+from business_app.services.address_guard_service import admin_pin_fields, take_confirm_flag
 from business_app.services.admin_user_address_service import AdminUserAddressService
 from business_app.utils.exceptions import (
     ValidationError,
@@ -1024,7 +1026,7 @@ def get_admin_dashboard():
             "date_range": {"start": current_start.isoformat(), "end": now.isoformat()},
         }
 
-        current_app.logger.info(f"Get admin dashboard result: {dashboard_data}")
+        current_app.logger.info(f"Get admin dashboard result: {hide_named(dashboard_data)}")
 
         return success_response(data={"dashboard": dashboard_data, "timestamp": now.isoformat()})
 
@@ -1512,7 +1514,7 @@ def create_user():
             notes=notes,
         )
 
-        current_app.logger.info(f"Admin {current_user_id} created user {user.id} with phone {user.phone}")
+        current_app.logger.info(f"Admin {current_user_id} created user {user.id} ({mask_phone_number(user.phone)})")
 
         return created_response(data={"user": serialize_user_admin(user)}, message="User created successfully")
 
@@ -1610,9 +1612,13 @@ def get_user_addresses(user_id):
         # customer linking) alongside the base address dict. Not added to
         # UserAddress.to_dict() itself since that method also backs customer-facing
         # endpoints (auth.py/addresses.py) where this admin concept has no business.
+        # `pin_move_refusal` / `pin_outlet`: the staff pin rule, the answer the PUT below enforces.
+        pin_fields = admin_pin_fields(addresses)
+
         def _serialize_admin_address(addr):
             data = addr.to_dict()
             data["address_group_id"] = addr.address_group_id
+            data.update(pin_fields[addr.id])
             return data
 
         return success_response(
@@ -1676,7 +1682,10 @@ def update_user_address(user_id, address_id):
 
     A change of the coordinates redirects the customer's open orders and tells their driver; it is answered 409
     ADDRESS_POSSIBLE_DUPLICATE when the new point is within the duplicate radius of another saved address, unless the
-    body carries `confirm_duplicate: true`. Null coordinates never clear a pin."""
+    body carries `confirm_duplicate: true`. Null coordinates never clear a pin. An address a business outlet holds
+    keeps its pin with the outlet's: a change of its coordinates is refused, 400 ADDRESS_PIN_OUTLET with
+    `details` `reason` OUTLET, `outlet_id` and `outlet_name` (move it from the outlet instead), and nothing in the
+    body is written; the GET publishes that as `pin_move_refusal`."""
     data = request.get_json()
     confirm_duplicate = take_confirm_flag(data)
     current_user_id = get_jwt_identity()
@@ -3166,7 +3175,7 @@ def create_product():
     """
     try:
         data = request.get_json()
-        current_app.logger.info(f"/admin/products POST data: {data}")
+        current_app.logger.info(f"/admin/products POST data: {hide_named(data)}")
         product = ProductService.save_product(data, product=None, actor_user_id=get_jwt_identity())
         return success_response(
             data={"product": serialize_product_admin(product)}, message="Product created successfully"

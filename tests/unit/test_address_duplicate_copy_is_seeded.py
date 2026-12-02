@@ -32,6 +32,10 @@ KEYS: dict[str, set[str]] = {
     "api.addresses.error.pin_outlet": set(),
     "api.addresses.error.move_too_far": set(),
     "api.addresses.error.move_needs_pin": set(),
+    # The staff OUTLET rule (assert_pin_movable(staff=True)) and the outlet pin write's stale-outlet 409
+    # (AddressPinService.apply_pin_change with an outlet), spec 2026-11-23 §4.3.
+    "api.admin.addresses.error.pin_outlet": set(),
+    "api.admin.outlets.error.address_changed": set(),
     # The customer bot's duplicate prompt and its outcomes (telegram_bot/handlers/profile.py).
     "telegram.address.duplicate_prompt_header": set(),
     "telegram.address.duplicate_prompt_line": {"label", "distance"},
@@ -66,6 +70,10 @@ KEYS: dict[str, set[str]] = {
     "ui.users.address_duplicate_body": set(),
     "ui.users.address_duplicate_create_anyway": set(),
     "ui.users.address_duplicate_save_anyway": set(),
+    # The outlet-held address pin: the edit modal's note and button, and the address card's tag (Users.js).
+    "ui.users.address_pin_outlet_note": {"name"},
+    "ui.users.address_pin_outlet_open": set(),
+    "ui.users.address_outlet_tag": {"name"},
     # The admin place-group suggestion rows (PlaceGroupPanel.jsx, GroupedAddressesPanel.jsx).
     "ui.users.place_groups.kind_same_customer": set(),
     "ui.users.place_groups.distance_apart": {"distance"},
@@ -173,18 +181,63 @@ def test_the_expired_prompt_quotes_the_edit_location_button_as_seeded(language):
 
 
 _USERS_JS = Path(__file__).resolve().parents[2] / "admin_ui/src/pages/Users.js"
+# The possible-duplicate dialog is shared with the Outlets pin modal, so its copy lives in the helper.
+_DUPLICATE_CONFIRM_JS = Path(__file__).resolve().parents[2] / "admin_ui/src/components/addressDuplicateConfirm.js"
 
 
 def _users_js_fallbacks() -> dict:
-    text = _USERS_JS.read_text(encoding="utf-8")
+    text = "\n".join(path.read_text(encoding="utf-8") for path in (_USERS_JS, _DUPLICATE_CONFIRM_JS))
     return {
         key: "".join(_unquote_js(literal) for literal in re.findall(_JS_STRING, expression, re.S))
         for _, key, expression in _JS_PAIR.findall(text)
     }
 
 
-@pytest.mark.parametrize("key", sorted(key for key in KEYS if key.startswith("ui.users.address_duplicate_")))
+@pytest.mark.parametrize(
+    "key",
+    sorted(key for key in KEYS if key.startswith(("ui.users.address_duplicate_", "ui.users.address_pin_outlet_", "ui.users.address_outlet_"))),
+)
 def test_the_users_page_fallback_is_the_seeded_english(key):
     fallbacks = _users_js_fallbacks()
     assert key in fallbacks, f"Users.js does not render {key}"
     assert fallbacks[key] == _row(key)["en"]
+
+
+# The Outlets page's Move pin copy (OutletPinModal.jsx, Outlets.js) is seeded in the sales UI catalog, per language.
+_OUTLETS_PIN_KEYS = ("outlets.move_pin", "outlets.move_pin_title", "outlets.move_pin_help", "outlets.pin_moved")
+_OUTLETS_PIN_JSX = (
+    Path(__file__).resolve().parents[2] / "admin_ui/src/components/sales/OutletPinModal.jsx",
+    Path(__file__).resolve().parents[2] / "admin_ui/src/pages/Outlets.js",
+)
+
+
+@pytest.mark.parametrize("key", _OUTLETS_PIN_KEYS)
+def test_the_outlet_move_pin_copy_is_seeded_in_every_language_and_matches_the_jsx_english(key):
+    from scripts.seed_ui_sales_translations import UI_SALES_TRANSLATIONS
+
+    for language in LANGUAGES:
+        assert UI_SALES_TRANSLATIONS[language].get(key, "").strip(), f"{key} [{language}]"
+    assert _CYRILLIC.search(UI_SALES_TRANSLATIONS["ru"][key])
+    jsx = "".join(path.read_text(encoding="utf-8") for path in _OUTLETS_PIN_JSX)
+    english = UI_SALES_TRANSLATIONS["en"][key]
+    quote = '"' if "'" in english else "'"
+    assert f"t('sales_agents:{key}', {quote}{english}{quote}" in jsx
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("key", ("ui.users.address_pin_outlet_note", "ui.users.address_pin_outlet_open", "ui.users.address_outlet_tag"))
+def test_the_uz_and_ru_lines_of_the_users_outlet_pin_copy_are_marked_native_read(key):
+    lines = (_ROOT / "scripts/seed_backend_translations.py").read_text(encoding="utf-8").splitlines()
+    (start,) = [i for i, line in enumerate(lines) if line.strip() == f"'{key}': {{"]
+    for line in lines[start + 2 : start + 4]:  # the uz line, then the ru line
+        assert "NATIVE-READ" in line, line
+
+
+@pytest.mark.parametrize("key", _OUTLETS_PIN_KEYS)
+def test_the_uz_and_ru_lines_of_the_outlet_move_pin_copy_are_marked_native_read(key):
+    lines = (_ROOT / "scripts/seed_ui_sales_translations.py").read_text(encoding="utf-8").splitlines()
+    found = [line for line in lines if line.strip().startswith(f'"{key}":')]
+    assert len(found) == 3, "seeded once per language (en, uz, ru)"
+    assert all("NATIVE-READ" in line for line in found[1:]), found

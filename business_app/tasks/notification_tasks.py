@@ -13,7 +13,7 @@ from business_app.models.notification import Notification
 from business_app.models.user import User
 from business_app.models.delivery import Delivery
 from business_app.services.notification_service import NotificationService
-from business_app.tasks.secret_arguments import hidden, secret_arguments
+from business_app.tasks.secret_arguments import hidden, personal, secret_arguments
 from business_app.utils.constants import NotificationType, NotificationChannel
 from business_app import db
 from shared.validators import mask_phone_number
@@ -164,7 +164,14 @@ def send_account_locked_notification_task(self, user_id: int, lockout_until: str
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    time_limit=120,
+    soft_time_limit=100,
+    **secret_arguments(data=personal),
+)
 def send_loyalty_notification_task(
     self, user_id: int, event_type: str, data: Dict[str, Any], notification_type_str: str = None
 ):
@@ -415,7 +422,14 @@ def send_delivery_rescheduled_notification_task(self, order_id: int):
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    time_limit=120,
+    soft_time_limit=100,
+    **secret_arguments(collection_state_token=hidden),  # a `token` by name (`names_hidden`): shown masked
+)
 def send_payment_confirmation_task(
     self, payment_id: int, collection_state_token: str = None, cash_collection_event_id: int = None
 ):
@@ -558,19 +572,19 @@ def send_registration_otp_task(self, phone: str, otp_code: str, language: str = 
         language: Language code chosen during signup (uz, ru, en)
     """
     try:
-        logger.info(f"Sending registration OTP to {phone[:4]}***{phone[-4:]}")
+        logger.info(f"Sending registration OTP to {mask_phone_number(phone)}")
 
         result = _dispatch_otp_sms(phone, otp_code, language)
 
         if result.get("success"):
-            logger.info(f"Registration OTP sent successfully to {phone[:4]}***{phone[-4:]}")
+            logger.info(f"Registration OTP sent successfully to {mask_phone_number(phone)}")
         else:
             logger.warning(f"Registration OTP send returned: {result}")
 
         return result
 
     except Exception as exc:
-        logger.error(f"Failed to send registration OTP to {phone[:4]}***{phone[-4:]}: {exc}")
+        logger.error(f"Failed to send registration OTP to {mask_phone_number(phone)}: {exc}")
         raise self.retry(exc=exc)
 
 
@@ -592,7 +606,10 @@ def send_verification_sms_task(self, user_id: int, otp_code: str, phone_number: 
         phone_number: Phone number to send to (optional, uses user's phone if not provided)
     """
     try:
-        logger.info(f"Sending SMS verification for user {user_id} to {phone_number or 'user phone'}")
+        logger.info(
+            f"Sending SMS verification for user {user_id} to "
+            f"{mask_phone_number(phone_number) if phone_number else 'user phone'}"
+        )
 
         user = User.query.get(user_id)
         if not user:
@@ -613,7 +630,7 @@ def send_verification_sms_task(self, user_id: int, otp_code: str, phone_number: 
         result = _dispatch_otp_sms(target_phone, otp_code, getattr(user, "preferred_language", None) or "en")
 
         if isinstance(result, dict) and result.get("success"):
-            logger.info(f"SMS verification sent successfully for user {user_id} to {target_phone}")
+            logger.info(f"SMS verification sent successfully for user {user_id} to {mask_phone_number(target_phone)}")
         else:
             logger.warning(f"SMS verification for user {user_id} was not sent: {result}")
         return result
@@ -696,7 +713,14 @@ def send_subscription_notification_task(self, subscription_id: int, event_type: 
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=1800, soft_time_limit=1700)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    time_limit=1800,
+    soft_time_limit=1700,
+    **secret_arguments(template_data=personal),
+)
 def send_bulk_notification_task(
     self,
     notification_type: str,

@@ -51,7 +51,7 @@ class ProfileHandler(BaseHandler):
             keyboard = MenuKeyboards.profile_hub(language, staff_roles)
 
             if update.callback_query:
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
                 await update.callback_query.edit_message_text(
                     text, reply_markup=keyboard, parse_mode='HTML'
                 )

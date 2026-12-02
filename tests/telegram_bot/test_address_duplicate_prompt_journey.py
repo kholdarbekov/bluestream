@@ -15,8 +15,13 @@ Assertions are on what reached the backend (`bot.backend.calls`), with the exact
 on what the customer saw, in the real seeded copy.
 """
 
+import contextlib
+import inspect
 import json
+import logging
+import types
 
+import httpx
 import pytest
 
 # Module-level, before the seed below, so `i18n`, `keyboards` and `config` resolve as the BOT's versions
@@ -791,3 +796,101 @@ async def test_no_prompt_button_reaches_the_subscription_conversation(bot, user)
         claimed = [h for _group, h in bot.handlers_matching(user.tap(data))]
         assert claimed, f"{data} lands nowhere"
         assert all(getattr(h, "name", None) != "subscription_creation" for h in claimed), data
+
+
+# ---------------------------------------------------------------------------
+# Log lines name no personal data (spec 2026-11-23 §4.5, Q9 part 3)
+# ---------------------------------------------------------------------------
+
+# What the customer's address and name look like in a log line: the pin, the saved candidate's street, the
+# Telegram first name and username of the fake customer (tests/bot_dispatcher_harness.py).
+PERSONAL_IN_THIS_JOURNEY = ("41.32354", "69.241036", UY["full_address"], "Kamola", "kamola_test")
+TYPED_STREET = "Chilonzor 9-kvartal, 12-uy"
+
+
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def messages(self):
+        return [record.getMessage() for record in self.records]
+
+
+@contextlib.contextmanager
+def records_of(*names):
+    """Every record the named loggers write, at DEBUG, kept from the rest of the tree (`propagate=False`, as
+    tests/integration/test_agent_confirmation_api.py attaches its handler)."""
+    handler = _Records()
+    loggers = [logging.getLogger(name) for name in names]
+    saved = [(logger.level, logger.propagate) for logger in loggers]
+    for logger in loggers:
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+    try:
+        yield handler
+    finally:
+        for logger, (level, propagate) in zip(loggers, saved):
+            logger.removeHandler(handler)
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+
+@pytest.fixture
+def over_the_wire(bot, monkeypatch):
+    """The real `_make_request` (its request, response and error log lines) in front of the fake backend: each call
+    is answered by `bot.backend` and carried back as an HTTP response through httpx's MockTransport, the transport
+    being the only thing faked."""
+    client = api_client_module.api_client
+    fake = bot.backend.handle
+    real = types.MethodType(api_client_module.BusinessAPIClient._make_request, client)
+    signature = inspect.signature(api_client_module.BusinessAPIClient._make_request)
+    answers = []
+
+    def serve(_request):
+        status, body = answers.pop(0)
+        return httpx.Response(status, json=body)
+
+    async def make_request(*args, **kwargs):
+        call = signature.bind(client, *args, **kwargs)
+        call.apply_defaults()
+        arguments = {name: value for name, value in call.arguments.items() if name != "self"}
+        answer = await fake(**arguments)
+        if answer.success:
+            answers.append((answer.status_code or 200, answer.data))
+        else:
+            body = dict(answer.data) if isinstance(answer.data, dict) else {}
+            body.setdefault("message", answer.error)
+            answers.append((answer.status_code or 500, body))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(serve)))
+    monkeypatch.setattr(client, "_make_request", make_request)
+    return client
+
+
+async def test_a_duplicate_pin_journey_logs_no_pin_street_or_name(bot, user, over_the_wire):
+    guard_creates(bot)
+    with records_of("api_client", "handlers") as lines:
+        await bot.send(user.tap("add_new_address"))
+        await bot.send(user.location(PIN_LAT, PIN_LNG))
+        await bot.send(user.tap("addr_title_home"))
+
+    assert state(bot) == ADDRESS_DUPLICATE, bot.telegram.texts()
+    messages = lines.messages()
+    leaks = [(value, message) for message in messages for value in PERSONAL_IN_THIS_JOURNEY if value in message]
+    assert leaks == []
+    requests = [message for message in messages if message.startswith("Request data:")]
+    assert requests and all("'latitude': '[REDACTED]'" in message for message in requests), requests
+
+
+async def test_a_typed_street_reaching_the_text_router_is_not_logged(bot, user):
+    with records_of("bot", "api_client", "handlers", "utils") as lines:
+        await bot.send(user.text(TYPED_STREET))
+
+    assert lines.records, "the general text router logged nothing, so this test proves nothing"
+    assert [message for message in lines.messages() if TYPED_STREET in message] == []

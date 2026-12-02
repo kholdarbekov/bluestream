@@ -2,11 +2,18 @@
 
 The customer's move route (`move`), the customer's, the legacy and the admin address update (`edit`) decide "does
 the pin change?" here and nowhere else: when it does they go through `change_pin`, else through the plain write,
-which never carries a point. `change_pin` asks the zone, then (customers only) the pin rules, then the duplicate
-question, and hands over to `apply_pin_change`, which locks every open order to the address and then the address
-itself, asks the pin rules again under those locks, writes the address, and runs the admin address change's own
-destination-changed steps on each order: the driver holding the stop is told the pin moved, and the order's history
-records it. The try-out conversion's first pin is a staff `change_pin`.
+which never carries a point. `change_pin` asks the zone, then the pin rules (the customer rules, or for staff the
+OUTLET rule, spec 2026-11-23 §4.3), then the duplicate question, and hands over to `apply_pin_change`, which locks
+every open order to the address and then the address itself, asks the pin rules again under those locks, writes the
+address with its move anchor (`move_anchor_after`), and runs the admin address change's own destination-changed
+steps on each order: the driver holding the stop is told the pin moved, and the order's history records it.
+
+An outlet-held address's pin moves only with its outlet: the caller passes `outlet=` (the try-out conversion's first
+pin; the outlet's Move pin with `OUTLET_REASON`). The outlet row is then locked first, its pin is written with the
+address's in the same transaction, and an outlet that no longer holds the address is a 409 `OUTLET_ADDRESS_CHANGED`.
+
+A pin that moves on a place member's address also adds a `move_place_member_pin` event to the place's trail, in the
+same transaction (a failing write rolls the move back); the staff and the customer paths record it alike.
 """
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -15,6 +22,7 @@ from sqlalchemy.exc import InvalidRequestError
 
 from business_app import db
 from business_app.models.order import Order
+from business_app.models.sales import Outlet
 from business_app.models.user import User, UserAddress
 from business_app.services.address_guard_service import (
     ADDRESS_DETAIL_FIELDS,
@@ -23,7 +31,9 @@ from business_app.services.address_guard_service import (
     assert_not_duplicate,
     assert_pin_movable,
     distance_m,
+    move_anchor_after,
     pin_changed,
+    translated_message,
 )
 from business_app.services.order_address_change_service import (
     POST_COMMIT_FAILED_EVENT,
@@ -31,7 +41,7 @@ from business_app.services.order_address_change_service import (
 )
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.utils.address_helpers import get_address_line
-from business_app.utils.exceptions import NotFoundError
+from business_app.utils.exceptions import ConflictError, NotFoundError
 from business_app.utils.geo_validation import ensure_within_delivery_zone
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from business_app.utils.timezone_utils import get_utc_now
@@ -70,6 +80,7 @@ class AddressPinService:
     # The history row's fixed internal note, as the subscription move writes "subscription address change".
     CUSTOMER_REASON = "customer moved the address pin"
     ADMIN_REASON = "admin edited the address pin"
+    OUTLET_REASON = "admin moved the outlet pin"  # passed only by the outlet's Move pin
 
     @staticmethod
     def move_fields(address: UserAddress, body: Mapping[str, Any]) -> Dict[str, Any]:
@@ -142,13 +153,24 @@ class AddressPinService:
 
     @staticmethod
     def _lock_address(address: UserAddress) -> None:
-        """Lock the address row and read it again (the last lock a pin change takes: delivery, order, address). A move
-        that committed while this one queued is the pin this one starts from. A row deleted since the checks is a
-        404, as a missing one is at the door."""
+        """Lock the address row and read it again (the last lock a pin change takes: [outlet,] delivery, order,
+        address). A move that committed while this one queued is the pin this one starts from. A row deleted since the
+        checks is a 404, as a missing one is at the door."""
         try:
             db.session.refresh(address, with_for_update=True)
         except InvalidRequestError as gone:
             raise NotFoundError(get_translation("api.auth.address_not_found")) from gone
+
+    @staticmethod
+    def outlet_address_changed() -> ConflictError:
+        """The 409 for an outlet that no longer holds the address whose pin was being moved with it."""
+        return ConflictError(
+            translated_message(
+                "api.admin.outlets.error.address_changed",
+                "The outlet's address changed while its pin was being moved. Open the outlet again and retry.",
+            ),
+            error_code="OUTLET_ADDRESS_CHANGED",
+        )
 
     @classmethod
     def change_pin(
@@ -159,16 +181,21 @@ class AddressPinService:
         actor: User,
         customer_rules: bool,
         confirm_duplicate: bool,
+        outlet: Optional[Outlet] = None,
+        history_reason: Optional[str] = None,
     ) -> UserAddress:
         """Move the address's pin and write `fields`, after the checks in their fixed order: the delivery zone (400),
-        the customer pin rules when `customer_rules` (400), the duplicate question (409; `confirm_duplicate` answers
-        only that). Callers call it only when `pin_changed(address, fields)`. A half pair is read against the stored
-        other half."""
+        the pin rules (400: the customer rules when `customer_rules`; else, unless the outlet holding the address is
+        passed as `outlet`, the staff OUTLET rule), the duplicate question (409; `confirm_duplicate` answers only
+        that). Callers call it only when `pin_changed(address, fields)`. A half pair is read against the stored other
+        half. `outlet` and `history_reason` go to `apply_pin_change`."""
         latitude = fields.get("latitude", address.latitude)
         longitude = fields.get("longitude", address.longitude)
         ensure_within_delivery_zone(latitude, longitude)
         if customer_rules:
             assert_pin_movable(address, latitude, longitude, actor_id=actor.id)
+        elif outlet is None:
+            assert_pin_movable(address, latitude, longitude, actor_id=actor.id, staff=True)
         assert_not_duplicate(
             address.user_id,
             latitude,
@@ -177,47 +204,84 @@ class AddressPinService:
             exclude_address_id=address.id,
             confirmed=confirm_duplicate,
         )
-        return cls.apply_pin_change(address, fields, actor=actor, customer_rules=customer_rules)
+        return cls.apply_pin_change(
+            address, fields, actor=actor, customer_rules=customer_rules, outlet=outlet, history_reason=history_reason
+        )
 
     @classmethod
     def apply_pin_change(
-        cls, address: UserAddress, fields: Dict[str, Any], *, actor: User, customer_rules: bool
+        cls,
+        address: UserAddress,
+        fields: Dict[str, Any],
+        *,
+        actor: User,
+        customer_rules: bool,
+        outlet: Optional[Outlet] = None,
+        history_reason: Optional[str] = None,
     ) -> UserAddress:
         """Write `fields` and redirect every open order to the moved pin, in one transaction (§6.3 steps 1-7).
 
+        With `outlet` (the outlet holding the address), its row is locked first (spec 2026-11-23 §4.3, ruling R-5a):
+        an agent's order at the outlet locks the outlet before its insert takes FOR KEY SHARE on the address
+        (`VisitService.place_order`), so locking the address first would deadlock against it. The open orders are
+        read after that lock, so an agent order that committed first is redirected too.
         Each open order (status in `ACTIVE_ORDER_STATUSES`, scheduled future orders included) is locked delivery
         first, then order, in ascending id: the lock order of the driver's taps and of the admin move, so they queue
         instead of deadlocking. An order that closed or moved to another address meanwhile is left alone. The address
         row is locked last and read again, so two moves of one address queue even without orders, and the second
         starts from the pin the first wrote: its history, audit, `pin_moved_m` and pin rules read that pin, and a
-        second move to the same pin is a no-op. With `customer_rules` the pin rules are asked again under the locks,
-        so a pickup that committed first refuses the move (400 `ADDRESS_PIN_WITH_DRIVER`) and nothing is written.
+        second move to the same pin is a no-op. An outlet that no longer holds the address is then a 409
+        `OUTLET_ADDRESS_CHANGED`, before the no-op, so a stale outlet is never written. With `customer_rules` the
+        customer pin rules are asked again under the locks, so a pickup that committed first refuses the move (400
+        `ADDRESS_PIN_WITH_DRIVER`) and nothing is written, and a delivery that committed first is the origin the cap
+        is measured from; staff without an outlet are asked the staff OUTLET rule again. The move anchor is decided
+        from the row as it was before the move (`move_anchor_after`; a staff change anchors its own pin) and written
+        with the pin; a refused move or a no-op writes none. With `outlet`, its pin is written with the address's.
+        A move of a place member's address adds the place event in the same transaction.
+        The history rows carry `history_reason`, by default `CUSTOMER_REASON` with `customer_rules`, else
+        `ADMIN_REASON`.
         After the commit each order's outcome goes through `OrderAddressChangeService.run_post_commit`, and one audit
-        event records the address's own move: the trace of the past orders that now show the moved place.
+        event records the address's own move (with the outlet's id when an outlet moved too): the trace of the past
+        orders that now show the moved place.
         """
         from business_app.utils.transactions import atomic_transaction, best_effort_step
 
-        open_order_ids = [
-            order_id
-            for (order_id,) in db.session.query(Order.id)
-            .filter(Order.delivery_address_id == address.id, Order.status.in_(ACTIVE_ORDER_STATUSES))
-            .order_by(Order.id)
-        ]
+        if history_reason is None:
+            history_reason = cls.CUSTOMER_REASON if customer_rules else cls.ADMIN_REASON
+        with_outlet = outlet is not None
         with atomic_transaction():
+            if with_outlet:
+                outlet = db.session.get(Outlet, outlet.id, with_for_update=True, populate_existing=True)
+            open_order_ids = [
+                order_id
+                for (order_id,) in db.session.query(Order.id)
+                .filter(Order.delivery_address_id == address.id, Order.status.in_(ACTIVE_ORDER_STATUSES))
+                .order_by(Order.id)
+            ]
             locked = []
             for order_id in open_order_ids:
                 delivery, order = OrderScheduleService.lock_delivery_then_order(order_id)
                 if order.status in ACTIVE_ORDER_STATUSES and order.delivery_address_id == address.id:
                     locked.append((order, delivery))
             cls._lock_address(address)
+            if with_outlet and (outlet is None or outlet.address_id != address.id):
+                raise cls.outlet_address_changed()
             if not pin_changed(address, fields):
                 # A move to this same pin committed while this one waited: nothing moves now, so nothing is
-                # recorded, sent or audited, and the rest of `fields` is the plain write.
+                # recorded, sent or audited, and the rest of `fields` is the plain write. An outlet still holds the
+                # address (checked above), so it takes the address's pin.
                 cls._write_plain(address, fields)
+                if with_outlet:
+                    outlet.latitude, outlet.longitude = address.latitude, address.longitude
                 return address
             new = as_point(fields.get("latitude", address.latitude), fields.get("longitude", address.longitude))
+            facts = None
             if customer_rules:
-                assert_pin_movable(address, new.latitude, new.longitude, actor_id=actor.id)
+                facts = assert_pin_movable(address, new.latitude, new.longitude, actor_id=actor.id)
+            elif not with_outlet:
+                assert_pin_movable(address, new.latitude, new.longitude, actor_id=actor.id, staff=True)
+            now = get_utc_now()
+            anchor = move_anchor_after(address, facts, new, by_staff=not customer_rules, now=now)
             before = OrderAddressChangeService.snapshot(address)
             old_line = get_address_line(address)
             old = as_point(address.latitude, address.longitude)
@@ -227,8 +291,18 @@ class AddressPinService:
                 setattr(address, field, value)
             # The pin is stored as the point the rules read: a numeric string is written as the number.
             address.latitude, address.longitude = new.latitude, new.longitude
+            if anchor is not None:
+                address.move_anchor_latitude, address.move_anchor_longitude = anchor.latitude, anchor.longitude
+                address.move_anchor_at = anchor.at
+            if with_outlet:
+                outlet.latitude, outlet.longitude = new.latitude, new.longitude
+            if address.address_group_id is not None:
+                from business_app.services.customer_link_service import CustomerLinkService
 
-            now = get_utc_now()
+                CustomerLinkService().record_place_member_pin_move(
+                    address, actor=actor, pin_moved_m=pin_moved_m, by_staff=not customer_rules
+                )
+
             outcomes = [
                 OrderAddressChangeService.destination_changed(
                     order,
@@ -237,7 +311,7 @@ class AddressPinService:
                     after=address,
                     old_line=old_line,
                     actor=actor,
-                    reason=cls.CUSTOMER_REASON if customer_rules else cls.ADMIN_REASON,
+                    reason=history_reason,
                     now=now,
                     extra_diff={"pin_moved_m": pin_moved_m},
                 )
@@ -256,6 +330,7 @@ class AddressPinService:
             actor,
             pin_moved_m,
             [outcome.order_id for outcome in outcomes],
+            outlet.id if with_outlet else None,
         )
         return address
 
@@ -266,10 +341,20 @@ class AddressPinService:
         actor: User,
         pin_moved_m: Optional[int],
         order_ids: List[int],
+        outlet_id: Optional[int],
     ) -> None:
-        """After the commit, so only a move that happened is ever recorded (the logger commits)."""
+        """After the commit, so only a move that happened is ever recorded (the logger commits). `outlet_id` names
+        the outlet whose pin moved with the address."""
         from business_app.utils.audit_logger import AuditEventType, audit_logger
 
+        additional_data = {
+            "user_id": address.user_id,
+            "actor_id": actor.id,
+            "pin_moved_m": pin_moved_m,
+            "order_ids": order_ids,
+        }
+        if outlet_id is not None:
+            additional_data["outlet_id"] = outlet_id
         audit_logger.log_event(
             event_type=AuditEventType.USER_UPDATED,
             action="address_pin_moved",
@@ -277,10 +362,5 @@ class AddressPinService:
             resource_id=str(address.id),
             old_values=before,
             new_values=OrderAddressChangeService.snapshot(address),
-            additional_data={
-                "user_id": address.user_id,
-                "actor_id": actor.id,
-                "pin_moved_m": pin_moved_m,
-                "order_ids": order_ids,
-            },
+            additional_data=additional_data,
         )

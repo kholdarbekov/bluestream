@@ -21,6 +21,7 @@ from business_app.utils.api_responses import success_response, validation_error_
 from business_app.utils.decorators import require_auth, require_admin, verify_webhook_signature
 from business_app.utils.decorators import handle_exceptions, rate_limit_by_telegram_id
 from business_app.utils.exceptions import ValidationError
+from shared.secret_scrub import hide_named
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ def reload_translations():
                     200,
                 )
             else:
-                logger.error(f"Bot reload failed with status {status_code}: {response_data}")
+                logger.error(f"Bot reload failed with status {status_code}: {hide_named(response_data)}")
                 return (
                     jsonify({"success": False, "message": "Bot reload request failed", "details": response_data}),
                     500,

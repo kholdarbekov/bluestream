@@ -14,6 +14,7 @@ from flask_jwt_extended import get_jwt_identity, get_jwt
 
 from business_app import db
 from business_app.models.audit import AuditLog, AuditEventType, AuditSeverity
+from shared.secret_scrub import hide_named
 from shared.telegram_login import LOGIN_QUERY_REDACTED, loggable_json, loggable_request_url, redact_login_query
 
 
@@ -189,11 +190,12 @@ class AuditLogger:
         else:
             current_app.logger.info(log_message)
 
-        # Log additional details at debug level. Each value passes the sign-in redaction on its own before the JSON is
-        # written, and the record says so, so the log filter's pass over the whole line leaves the JSON whole
-        # (`loggable_json`; step-4 live drive D3).
+        # Log additional details at debug level, with every secret and personal value hidden by name (`hide_named`;
+        # the DB row keeps the record). Each value passes the sign-in redaction on its own before the JSON is written,
+        # and the record says so, so the log filter's pass over the whole line leaves the JSON whole (`loggable_json`;
+        # step-4 live drive D3).
         current_app.logger.debug(
-            f"AUDIT DETAILS [{audit_entry['event_id']}]: {loggable_json(audit_entry)}",
+            f"AUDIT DETAILS [{audit_entry['event_id']}]: {loggable_json(hide_named(audit_entry))}",
             extra={LOGIN_QUERY_REDACTED: True},
         )
 

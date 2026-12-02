@@ -25,6 +25,8 @@ from jwt.exceptions import DecodeError, PyJWTError
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 from datetime import datetime, timezone
 
+from shared.secret_scrub import hide_named
+
 from .exceptions import (
     WaterBusinessException,
     ValidationError,
@@ -196,7 +198,9 @@ def log_exception(
     if not isinstance(exception, WaterBusinessException):
         log_data["stack_trace"] = traceback.format_exc()
 
-    log_message = f"Exception in {log_data['endpoint']}: {log_data['exception_message']}"
+    # No colon after the endpoint: the log filter reads `name: value` as a pair, and an endpoint named for personal data
+    # (`create_user_address`) would hide the message's first word (spec 2026-11-23 §4.5).
+    log_message = f"Exception in {log_data['endpoint']} - {log_data['exception_message']}"
 
     if level == "warning":
         logger.warning(log_message, extra=log_data)
@@ -206,44 +210,10 @@ def log_exception(
         logger.error(log_message, extra=log_data)
 
 
-def sanitize_request_data(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Remove sensitive information from request data before logging"""
-
-    SENSITIVE_KEYS = {
-        "password",
-        "token",
-        "secret",
-        "key",
-        "authorization",
-        "credit_card",
-        "card_number",
-        "cvv",
-        "pin",
-        "ssn",
-        "passport",
-        "api_key",
-        "access_token",
-        "refresh_token",
-    }
-
-    if not isinstance(data, dict):
-        return data
-
-    sanitized = {}
-    for key, value in data.items():
-        key_lower = key.lower()
-
-        # Check if key contains sensitive information
-        if any(sensitive in key_lower for sensitive in SENSITIVE_KEYS):
-            sanitized[key] = "[REDACTED]"
-        elif isinstance(value, dict):
-            sanitized[key] = sanitize_request_data(value)
-        elif isinstance(value, list):
-            sanitized[key] = [sanitize_request_data(item) if isinstance(item, dict) else item for item in value]
-        else:
-            sanitized[key] = value
-
-    return sanitized
+def sanitize_request_data(data: Any) -> Any:
+    """A request body as a log may show it: every secret and every piece of personal data hidden by name, at any
+    depth, a top-level JSON array included (`shared.secret_scrub.hide_named`, the one rule every sink asks)."""
+    return hide_named(data)
 
 
 def handle_api_exception(f):

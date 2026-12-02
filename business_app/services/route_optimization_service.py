@@ -948,7 +948,7 @@ class RouteOptimizationService:
                     city=addr.city or "Tashkent",
                 )
             except (ExternalServiceError, Exception) as exc:  # noqa: BLE001
-                logger.warning("geocode failed for address=%s: %s", addr.id, exc)
+                logger.warning("geocode failed for address_id=%s: %s", addr.id, exc)
                 continue
             addr.latitude = geocoded.get("latitude")
             addr.longitude = geocoded.get("longitude")

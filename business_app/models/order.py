@@ -17,6 +17,7 @@ from sqlalchemy import (
     JSON,
     Index,
     Numeric,
+    Float,
     func,
     text,
 )
@@ -101,6 +102,9 @@ class Order(db.Model, TimestampMixin):
 
     # Delivery information
     delivery_address_id = Column(Integer, ForeignKey("addresses.id"), nullable=True)
+    # the address pin at the DELIVERED transition, stored raw; read by the address move cap
+    delivered_pin_latitude = Column(Float, nullable=True)
+    delivered_pin_longitude = Column(Float, nullable=True)
     delivery_date = Column(Date, nullable=True)
     # Open-ended delivery window; either side may be NULL.
     #   (None, None) anytime · (12:00, 18:00) between

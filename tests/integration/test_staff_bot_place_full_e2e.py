@@ -1493,8 +1493,9 @@ def test_qty_callback_is_ignored_when_the_flow_is_not_a_collect_flow(
     assert flow["fine_quantity"] == 2
 
     # The other half: the driver is told, rather than left tapping a dead button.
+    # `safe_callback_answer` passes the toast positionally: `answer(text, show_alert=False)`.
     update.callback_query.answer.assert_awaited_once()
-    assert update.callback_query.answer.await_args.kwargs.get("text"), (
+    assert update.callback_query.answer.await_args.args[0], (
         "a refusal with no text is indistinguishable from a crashed bot"
     )
     update.callback_query.edit_message_text.assert_called_once()

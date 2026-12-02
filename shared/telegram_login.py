@@ -17,6 +17,7 @@ import re
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlencode
 
+from shared.personal_data import hide_personal_query
 from shared.safe_paths import safe_next_path
 
 TELEGRAM_LOGIN_PATH = "/auth/telegram-login"
@@ -79,10 +80,11 @@ def loggable_request_url(request) -> str:
     The sign-in page is redacted by structure: its URL without the query (`base_url`) plus the Telegram id read from
     the parsed query. Never by a pattern over `request.url`, which werkzeug decodes, so a name such as O'tkir, a
     quote or a no-break space would end the match early and leave the hash behind it. Any other page keeps its URL,
-    with a sign-in URL in its query redacted (`redact_login_query`)."""
+    with a sign-in URL in its query redacted (`redact_login_query`) and the value of every personal query pair hidden
+    (`hide_personal_query`)."""
     if request.path == TELEGRAM_LOGIN_PATH:
         return loggable_login_url(request.base_url, request.args.get("id"))
-    return redact_login_query(request.url)
+    return hide_personal_query(redact_login_query(request.url))
 
 
 def redact_login_query(text: Optional[str]) -> Optional[str]:

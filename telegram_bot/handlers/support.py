@@ -33,7 +33,7 @@ class SupportHandlers(BaseHandler):
         authed fetch (fallback to the raw id), arm the capture state, and prompt."""
         query = update.callback_query
         try:
-            await query.answer()
+            await self._ack(query)
 
             user_id = update.effective_user.id
             language = await i18n.get_user_language(user_id)
@@ -165,7 +165,7 @@ class SupportHandlers(BaseHandler):
         """
         query = update.callback_query
         try:
-            await query.answer()
+            await self._ack(query)
             user_id = update.effective_user.id
             language = await i18n.get_user_language(user_id)
 

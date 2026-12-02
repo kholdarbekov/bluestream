@@ -5,7 +5,11 @@ import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import adminService from '../services/adminService';
 import PlaceGroupConfirmModal from './PlaceGroupConfirmModal';
-import { placeGroupErrorMessage, placeGroupEventText } from './placeGroupCopy';
+import {
+  placeGroupErrorMessage,
+  placeGroupEventText,
+  placeGroupPinMoveDetail,
+} from './placeGroupCopy';
 import { invalidatePlaceGroupQueries } from './placeGroupQueries';
 import { useAuthStore } from '../stores/authStore';
 
@@ -248,7 +252,8 @@ export default function PlaceGroupCard({ groupId, onChanged, onDissolved }) {
           <List.Item key={event.id}>
             <Text type="secondary" style={{ fontSize: 12 }}>
               {event.created_at ? dayjs(event.created_at).format('YYYY-MM-DD HH:mm') : ''} ·{' '}
-              {placeGroupEventText(event.event_type, t)} · {displayReason(event.reason)}
+              {placeGroupEventText(event.event_type, t)} ·{' '}
+              {placeGroupPinMoveDetail(event, t) ?? displayReason(event.reason)}
             </Text>
           </List.Item>
         )}

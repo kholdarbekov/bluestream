@@ -67,7 +67,9 @@ class AdminUserAddressService:
     ) -> UserAddress:
         """Edit a customer's address. A change of the pin goes through the one pin-change path (zone, the duplicate
         question, the open orders redirected and the driver told; the customer-only pin rules do not apply to
-        staff). Every other edit is the plain write, which never carries a point: a null one clears nothing."""
+        staff). Staff have one pin rule: an address a business outlet holds moves its pin only with the outlet, so a
+        change of its pin is refused (400 `ADDRESS_PIN_OUTLET`, naming the outlet) and nothing is written. Every other
+        edit is the plain write, which never carries a point: a null one clears nothing."""
         if not db.session.get(User, user_id):
             raise NotFoundError("User not found")
         address = UserAddress.query.filter_by(id=address_id, user_id=user_id).first()

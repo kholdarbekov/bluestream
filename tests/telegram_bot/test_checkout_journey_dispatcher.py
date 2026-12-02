@@ -543,11 +543,12 @@ def order_payloads(bot):
 
 
 def toasts(bot):
-    """Every `answerCallbackQuery` that carried text — the bot's error channel.
+    """Every `answerCallbackQuery` that carried text, seen or not.
 
-    `BaseHandler._handle_api_error` shows backend failures as a TOAST, not a
-    message, so a test that only reads `telegram.shown` cannot tell a rejected
-    checkout from a silent one.
+    The error door (`handlers.base.reply_error`) shows a backend failure as a
+    TOAST when the tap is still unanswered and the text fits, else as a message.
+    A negative guard ("no error was shown") reads `telegram.seen_texts`, which
+    covers both; this list is for asserting a toast was sent.
     """
     return [
         call.params["text"]
@@ -580,8 +581,8 @@ def assert_no_swallowed_crash(bot):
     """`BaseHandler._handle_error` catches EVERYTHING and answers a generic
     toast, so a handler that blew up mid-render still leaves a plausible-looking
     screen behind. Any happy-path journey must end with that toast absent."""
-    assert "Error occurred" not in toasts(bot), (
-        f"a handler raised and was swallowed; toasts so far: {toasts(bot)}"
+    assert "Error occurred" not in bot.telegram.seen_texts, (
+        f"a handler raised and was swallowed; seen so far: {bot.telegram.seen_texts}"
     )
 
 
@@ -1768,7 +1769,7 @@ async def test_a_failed_edit_of_the_success_screen_still_leaves_exactly_one_orde
     await bot.send(user.tap("confirm_order"))
 
     assert len(shop.orders) == 1, "the order was placed exactly once"
-    assert "Error occurred" not in toasts(bot), (
+    assert "Error occurred" not in bot.telegram.seen_texts, (
         "the order exists — reporting it as a failure sends the customer to "
         "place it a second time"
     )
@@ -1815,7 +1816,9 @@ async def test_an_order_whose_screen_cannot_be_rendered_at_all_is_still_reported
 
     assert len(shop.orders) == 1
     assert shop.cart == {}, "the order took the cart with it"
-    assert "Error occurred" not in toasts(bot)
+    assert "Error occurred" not in bot.telegram.seen_texts
+    # Every sendMessage is refused here, so `seen_texts` alone could not see an error the bot tried to send.
+    assert "Error occurred" not in bot.telegram.attempted_texts
     assert "Order placed screen not updated" in toasts(bot), (
         "the customer must be told the order stands even though the screen "
         "could not be refreshed"

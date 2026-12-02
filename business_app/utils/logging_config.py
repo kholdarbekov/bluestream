@@ -8,6 +8,7 @@ import json
 import time
 import traceback
 import threading
+import weakref
 from datetime import datetime, UTC
 from typing import Dict, Any
 from functools import wraps
@@ -17,6 +18,7 @@ import sys
 
 from flask import g, request, has_request_context
 
+from shared.secret_scrub import REDACTED, hide_in_text, hide_named
 from shared.telegram_login import LOGIN_QUERY_REDACTED, loggable_request_url, redact_login_query
 from shared.url_redaction import redact_url_credentials
 
@@ -53,13 +55,11 @@ class StructuredFormatter(logging.Formatter):
                 # Outside request context
                 pass
 
-        # Add exception info if present
+        # Add exception info if present: its text and traceback hidden like the message (an IntegrityError carries the
+        # statement's parameters and Postgres' `Key (phone)=(...)`)
         if record.exc_info:
-            log_entry["exception"] = {
-                "type": record.exc_info[0].__name__,
-                "message": str(record.exc_info[1]),
-                "traceback": traceback.format_exception(*record.exc_info),
-            }
+            message, lines = hidden_exception(record.exc_info)
+            log_entry["exception"] = {"type": record.exc_info[0].__name__, "message": message, "traceback": lines}
 
         # Add extra fields
         for key, value in record.__dict__.items():
@@ -86,78 +86,91 @@ class StructuredFormatter(logging.Formatter):
                 "exc_text",
                 "stack_info",
                 "taskName",
+                "message",  # cached raw by an earlier plain formatter; the entry's own `message` is the hidden one
+                "asctime",
             ):
                 log_entry[key] = value
 
         return json.dumps(log_entry, default=str)
 
 
-class SecuritySensitiveFilter(logging.Filter):
-    """Filter to remove sensitive information from logs"""
+# The attributes every log record has; anything else on a record is an `extra` a call site passed.
+_STANDARD_RECORD_ATTRIBUTES = frozenset(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {
+    "message",
+    "asctime",
+}
+# The records `SecuritySensitiveFilter` has hidden in place, so the next handler carrying the filter skips the work.
+# Held here, not on the record, so a call site's `extra=` can never mark a record as already hidden.
+_FILTERED_RECORDS: "weakref.WeakSet[logging.LogRecord]" = weakref.WeakSet()
 
-    SENSITIVE_KEYS = {
-        "password",
-        "token",
-        "secret",
-        "key",
-        "authorization",
-        "cookie",
-        "session",
-        "csrf",
-        "api_key",
-        "access_token",
-        "refresh_token",
-        "card_number",
-        "cvv",
-        "ssn",
-        "passport",
-    }
+
+def _hide_in_strings(value):
+    """`value` with every string in it, at any depth, through `hide_in_text`."""
+    if isinstance(value, str):
+        return hide_in_text(value)
+    if isinstance(value, dict):
+        return {key: _hide_in_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_hide_in_strings(item) for item in value]
+    return value
+
+
+def hidden_exception(exc_info):
+    """An exception's message and traceback lines (`traceback.format_exception`) through `hide_in_text`; REDACTED,
+    and no lines, for an exception whose text cannot be read."""
+    try:
+        return hide_in_text(str(exc_info[1])), [hide_in_text(line) for line in traceback.format_exception(*exc_info)]
+    except Exception:  # noqa: BLE001 - a log line never fails over what it hides
+        return REDACTED, []
+
+
+class SecuritySensitiveFilter(logging.Filter):
+    """No secret and no personal data in a log line (spec 2026-11-23 §4.5): the one rule of `shared.secret_scrub`
+    (`names_hidden`), on the formatted message as text and on every `extra` by its name."""
 
     def filter(self, record):
-        """Filter sensitive information from log records"""
+        """Hide in place, once per record (`_FILTERED_RECORDS`), whatever handler runs first. Never raises into the
+        log call: a piece that cannot be read (a cyclic extra, a value whose `==` raises) is replaced by REDACTED."""
+        if record in _FILTERED_RECORDS:
+            return True
         # Format the message fully before sanitizing so that format specifiers
-        # removed by pattern-matching (e.g. "cookie: %s" → "cookie: ***REDACTED***")
+        # removed by pattern-matching (e.g. "cookie: %s" → "cookie: [REDACTED]")
         # don't leave stale args that cause TypeError in getMessage().
         try:
-            full_message = record.getMessage()
-        except (TypeError, ValueError):
-            full_message = str(record.msg)
-        record.msg = self._sanitize_message(full_message, login_redacted=getattr(record, LOGIN_QUERY_REDACTED, False))
+            try:
+                full_message = record.getMessage()
+            except (TypeError, ValueError):
+                full_message = str(record.msg)
+            record.msg = self._sanitize_message(
+                full_message, login_redacted=getattr(record, LOGIN_QUERY_REDACTED, False)
+            )
+        except Exception:  # noqa: BLE001 - fail closed: a message that cannot be read or hidden
+            record.msg = REDACTED
         record.args = None
 
-        return True
+        for name in [name for name in vars(record) if name not in _STANDARD_RECORD_ATTRIBUTES]:
+            try:
+                hidden = _hide_in_strings(hide_named({name: getattr(record, name)})[name])
+            except Exception:  # noqa: BLE001 - fail closed: a cyclic or unreadable extra
+                hidden = REDACTED
+            setattr(record, name, hidden)
 
-    def _sanitize_value(self, value):
-        """Sanitize a single value"""
-        if isinstance(value, dict):
-            return {
-                k: (
-                    "***REDACTED***"
-                    if any(sens in k.lower() for sens in self.SENSITIVE_KEYS)
-                    else self._sanitize_value(v)
-                )
-                for k, v in value.items()
-            }
-        elif isinstance(value, str):
-            return self._sanitize_message(value)
-        return value
+        if record.exc_info:
+            # The text plain formatters write (`logging.Formatter.format` reuses `exc_text`), hidden
+            lines = hidden_exception(record.exc_info)[1]
+            record.exc_text = "".join(lines).rstrip("\n") or REDACTED
+
+        _FILTERED_RECORDS.add(record)
+        return True
 
     def _sanitize_message(self, message, *, login_redacted=False):
         """Sanitize log message content. `login_redacted`: every string in the line already passed `redact_login_query`
-        on its own (a `loggable_json` line), so the pattern pass over the whole line, which would break its JSON, is
-        skipped."""
+        on its own (a `loggable_json` line), so the sign-in pass over the whole line, which would break its JSON, is
+        skipped; `hide_in_text` keeps a JSON line JSON (a quoted value is hidden inside its quotes)."""
         if not login_redacted:
             message = redact_login_query(message)  # a sign-in link's query: its hash and the customer's names
         message = redact_url_credentials(message)  # `redis://:password@host`: a URL's password has no key to match
-        message_lower = message.lower()
-        for sensitive_key in self.SENSITIVE_KEYS:
-            if sensitive_key in message_lower:
-                # Replace patterns like "password=value" with "password=***REDACTED***"
-                import re
-
-                pattern = rf'({sensitive_key}["\']?\s*[:=]\s*["\']?)([^"\s,}}]+)(["\']?)'
-                message = re.sub(pattern, r"\1***REDACTED***\3", message, flags=re.IGNORECASE)
-        return message
+        return hide_in_text(message)
 
 
 class PerformanceLogger:
@@ -224,22 +237,6 @@ class SecurityLogger:
 
     def __init__(self):
         self.logger = logging.getLogger("security")
-
-    def log_auth_attempt(
-        self, username: str, success: bool, ip_address: str, user_agent: str = None, additional_info: Dict = None
-    ):
-        """Log authentication attempts"""
-        self.logger.info(
-            f"Auth attempt: {'SUCCESS' if success else 'FAILED'} for {username}",
-            extra={
-                "event_type": "auth_attempt",
-                "username": username,
-                "success": success,
-                "ip_address": ip_address,
-                "user_agent": user_agent,
-                "additional_info": additional_info or {},
-            },
-        )
 
     def log_permission_denied(
         self, user_id: int, resource: str, action: str, ip_address: str, additional_info: Dict = None
@@ -466,6 +463,7 @@ def setup_enhanced_logging(app):
         backupCount=app.config["LOG_BACKUP_COUNT"],
     )
     performance_handler.setFormatter(structured_formatter)
+    performance_handler.addFilter(security_filter)
     performance_handler.setLevel(logging.INFO)
     handlers["performance"] = performance_handler
 
@@ -474,6 +472,7 @@ def setup_enhanced_logging(app):
         str(log_dir / "business.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
     )
     business_handler.setFormatter(structured_formatter)
+    business_handler.addFilter(security_filter)
     business_handler.setLevel(logging.INFO)
     handlers["business"] = business_handler
 
@@ -482,6 +481,7 @@ def setup_enhanced_logging(app):
         str(log_dir / "database.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
     )
     database_handler.setFormatter(structured_formatter)
+    database_handler.addFilter(security_filter)
     database_handler.setLevel(logging.DEBUG)
     handlers["database"] = database_handler
 

@@ -84,7 +84,10 @@ from staff_bot.utils import formatters as staff_formatters  # noqa: E402
 from business_app.models.translation import Translation  # noqa: E402
 from business_app.models.user import User, UserAddress  # noqa: E402
 from business_app.services.bottle_tracking_service import BottleTrackingService  # noqa: E402
-from business_app.services.customer_link_service import CustomerLinkService  # noqa: E402
+from business_app.services.customer_link_service import (  # noqa: E402
+    PLACE_GROUP_EVENT_TYPES as _SERVICE_PLACE_GROUP_EVENT_TYPES,
+    CustomerLinkService,
+)
 from business_app.utils import translations as translations_util  # noqa: E402
 from business_app.utils.exceptions import ValidationError  # noqa: E402
 from business_app.utils.password_security import hash_password  # noqa: E402
@@ -342,12 +345,9 @@ MAPPED_FENCE_CODES = {
     "PLACE_GROUP_LABEL_INVALID": "ui.users.place_groups.error_label_invalid",
 }
 
-# CustomerLinkEvent.event_type values the place-group audit list renders.
-PLACE_GROUP_EVENT_TYPES = (
-    "create_place_group",
-    "add_to_place_group",
-    "remove_from_place_group",
-    "rename_place_group",
+# CustomerLinkEvent.event_type values the place-group audit list renders: the
+# service's own tuple, plus the four types the list renders that it does not hold.
+PLACE_GROUP_EVENT_TYPES = tuple(_SERVICE_PLACE_GROUP_EVENT_TYPES) + (
     "dismiss_place_suggestion",
     "link",
     "unlink",
@@ -1364,10 +1364,14 @@ def test_the_admin_ui_place_copy_interpolates_nowhere_except_the_member_count(pl
     """Only ``linked_member_count_label`` uses ``{{count}}``; a ``{{x}}``
     anywhere else in the admin place vocabulary is a typo that renders raw.
 
-    The one named exception is the duplicate row's distance, which the panels
-    fill with ``distance``.
+    The named exceptions are the duplicate row's distance (``distance``) and the
+    pin-move event details (``address_id``, ``meters``).
     """
-    interpolating = {"ui.users.place_groups.distance_apart": {"distance"}}
+    interpolating = {
+        "ui.users.place_groups.distance_apart": {"distance"},
+        "ui.users.place_groups.event.move_place_member_pin_detail": {"address_id", "meters"},
+        "ui.users.place_groups.event.move_place_member_pin_detail_first": {"address_id"},
+    }
     for key in sorted(_ui_place_keys() | {"ui.users.map.shared_place"}):
         for lang in LANGUAGES:
             expected = interpolating.get(key, set())
@@ -2597,7 +2601,21 @@ def test_the_place_drawer_address_and_user_fallbacks_are_untranslated_literals(p
     )
     assert "`Address #${" in page
     assert "`User #${" in page
-    assert Translation.query.filter(Translation.value.like("Address #%")).count() == 0
+    # The two pin-move audit details legitimately read "Address #{{address_id}} ..." —
+    # they interpolate through t(); only a translated *fallback literal* is a defect.
+    # Exact keys, not a prefix: a future `move_place_member_pin*` row must not slip the guard.
+    assert (
+        Translation.query.filter(
+            Translation.value.like("Address #%"),
+            ~Translation.key.in_(
+                (
+                    "ui.users.place_groups.event.move_place_member_pin_detail",
+                    "ui.users.place_groups.event.move_place_member_pin_detail_first",
+                )
+            ),
+        ).count()
+        == 0
+    )
     assert Translation.query.filter(Translation.value.like("User #%")).count() == 0
 
 

@@ -39,7 +39,7 @@ class TryoutHandler(BaseHandler):
 
         try:
             if update.callback_query:
-                await update.callback_query.answer()
+                await self._ack(update.callback_query)
                 await update.callback_query.edit_message_text(
                     title, reply_markup=keyboard, parse_mode='HTML'
                 )
@@ -60,7 +60,7 @@ class TryoutHandler(BaseHandler):
 
         prompt = i18n.get('staff.tryout.enter_phone', language)
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(prompt)
         else:
             await update.message.reply_text(prompt)
@@ -341,7 +341,7 @@ class TryoutHandler(BaseHandler):
                 reply_markup=TryoutKeyboards.product_list(language, products, selected_quantities)
             )
         else:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 text,
                 reply_markup=TryoutKeyboards.product_list(language, products, selected_quantities)
@@ -356,7 +356,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def select_create_product(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         product_id = int(query.data.split('_')[-1])
@@ -382,7 +382,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def select_create_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_tryout')
         if flow is None:
@@ -439,7 +439,7 @@ class TryoutHandler(BaseHandler):
             await self._show_product_selection(update, context)
             return
 
-        await query.answer()
+        await self._ack(query)
         await query.edit_message_text(
             self._build_create_summary(language, payload),
             parse_mode='HTML',
@@ -467,7 +467,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def finish_product_selection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         payload = context.user_data.get('new_tryout', {})
         if not payload.get('items'):
@@ -487,7 +487,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def confirm_create_tryout(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -541,7 +541,7 @@ class TryoutHandler(BaseHandler):
         context.user_data.pop('new_tryout_products', None)
         language = await self._get_language(update, context)
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 i18n.get('staff.cancelled', language),
                 reply_markup=CommonKeyboards.back_button(language),
@@ -576,7 +576,7 @@ class TryoutHandler(BaseHandler):
         header = f"🧪 <b>{i18n.get('staff.tryout.tasks_title', language)}</b>"
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(header, parse_mode='HTML')
         else:
             await update.message.reply_text(header, parse_mode='HTML')
@@ -629,7 +629,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def accept_task(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -661,7 +661,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def complete_handoff(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -684,7 +684,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def prompt_pickup(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -730,7 +730,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def show_pickup_overview(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         # The callback NAMES its subject (`staff_tryout_pickup_back_<task_id>`),
         # and it has to be honoured. `tryout_pickup_state` is ONE slot for a
@@ -762,7 +762,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def edit_pickup_product(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         _, _, _, _, task_id_raw, product_id_raw = query.data.split('_')
         task_id = int(task_id_raw)
@@ -808,7 +808,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def select_pickup_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         _, _, _, _, task_id_raw, product_id_raw, units_raw = query.data.split('_')
         task_id = int(task_id_raw)
@@ -845,7 +845,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def clear_pickup_product(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         _, _, _, _, task_id_raw, product_id_raw = query.data.split('_')
         task_id = int(task_id_raw)
@@ -873,7 +873,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def fill_pickup_all(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         task_id = int(query.data.split('_')[-1])
 
@@ -901,7 +901,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def clear_pickup_selection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         task_id = int(query.data.split('_')[-1])
 
@@ -926,7 +926,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def submit_pickup(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         task_id = int(query.data.split('_')[-1])
         state = context.user_data.get('tryout_pickup_state')
@@ -999,7 +999,7 @@ class TryoutHandler(BaseHandler):
         items = response.data.get('items', []) if isinstance(response.data, dict) else []
         target = update.callback_query.message if update.callback_query else update.message
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 f"🧪 <b>{i18n.get('staff.tryout.active_title', language)}</b>",
                 parse_mode='HTML',
@@ -1033,7 +1033,7 @@ class TryoutHandler(BaseHandler):
     @require_delivery_driver
     async def view_tryout(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:

@@ -837,3 +837,55 @@ class TestLocationStatus:
             db.session.add(person)
             db.session.commit()
             assert RouteOptimizationService().location_status(driver_user.id) == "stale"
+
+
+class TestGeocodeFailureLog:
+    def test_a_failed_geocode_logs_the_address_id_and_the_error_through_the_log_filter(self, app, monkeypatch):
+        """The line keeps the address id and the provider's error once production's log filter has read it:
+        `address=` names personal data, and an unquoted value would run to the end of the clause, hiding the error."""
+        import logging
+        from types import SimpleNamespace
+
+        from business_app.services import route_optimization_service as module
+        from business_app.utils.exceptions import ExternalServiceError
+        from business_app.utils.logging_config import SecuritySensitiveFilter
+
+        class _RefusingMaps:
+            def __init__(self):
+                self.calls = []
+
+            def geocode_address(self, address: str, city: str = "Tashkent"):
+                self.calls.append((address, city))
+                raise ExternalServiceError("geocoder unavailable")
+
+        class _Records(logging.Handler):
+            def __init__(self):
+                super().__init__(level=logging.DEBUG)
+                self.records = []
+
+            def emit(self, record):
+                self.records.append(record)
+
+        service = RouteOptimizationService()
+        maps = _RefusingMaps()
+        monkeypatch.setattr(service, "maps", maps)
+        address = SimpleNamespace(
+            id=7, latitude=None, longitude=None, full_address="Chilonzor 9", street_address=None, city=None
+        )
+        handler = _Records()
+        level, disabled = module.logger.level, module.logger.disabled
+        module.logger.addHandler(handler)
+        module.logger.setLevel(logging.DEBUG)
+        module.logger.disabled = False
+        try:
+            with app.app_context():
+                service._geocode_missing_addresses([SimpleNamespace(order=SimpleNamespace(delivery_address=address))])
+        finally:
+            module.logger.removeHandler(handler)
+            module.logger.setLevel(level)
+            module.logger.disabled = disabled
+
+        assert maps.calls == [("Chilonzor 9", "Tashkent")]
+        [record] = [r for r in handler.records if r.getMessage().startswith("geocode failed")]
+        SecuritySensitiveFilter().filter(record)
+        assert record.getMessage() == "geocode failed for address_id=7: geocoder unavailable"

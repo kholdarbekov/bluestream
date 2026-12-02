@@ -5,7 +5,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from staff_bot.handlers.base import BaseHandler
+from staff_bot.handlers.base import BaseHandler, ack_tap
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.permissions import is_delivery_driver, is_operator, require_any_staff_role, require_auth
@@ -23,9 +23,8 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         language = i18n.normalize_language(context.user_data.get('language'))
         context.user_data['language'] = language
         if update.callback_query:
-            await update.callback_query.answer(
-                i18n.get('staff.session_expired', language), show_alert=True
-            )
+            # A popup while the tap can still show one, otherwise a chat message.
+            await _handler._notify_user(update, i18n.get('staff.session_expired', language), show_alert=True)
         elif update.message:
             await update.message.reply_text(
                 i18n.get('staff.session_expired', language)
@@ -44,7 +43,7 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     menu_text = i18n.get('staff.menu.title', language)
 
     if update.callback_query:
-        await update.callback_query.answer()
+        await ack_tap(update.callback_query)
         await update.callback_query.edit_message_text(
             menu_text,
             reply_markup=MenuKeyboards.main_menu_inline(language, staff_roles)

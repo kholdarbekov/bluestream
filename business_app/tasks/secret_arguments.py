@@ -1,4 +1,4 @@
-"""What Celery and Sentry show of a task's secret arguments: never the value.
+"""What Celery and Sentry show of a task's secret and personal arguments: never the value.
 
 Celery prints a task's arguments wherever it reports the task: the worker's "Task ...[id] received" line and its failure
 line (the message's `argsrepr`/`kwargsrepr` headers), the `task-sent` event Flower keeps (built from the same `argsrepr`
@@ -12,10 +12,14 @@ A task declares its secret parameters once, each with the mask it is shown by:
 
 and then every publish (.delay, .apply_async, a signature, the retry Celery re-sends itself) shows them masked, and a
 Sentry event raised while a worker runs the task carries none of their values. Of a dict or a list (a webhook's payload
-and headers) those are the strings under a secret name (`shared.secret_scrub.names_a_secret`: Click's `sign_string`,
-Payme's `Authorization`); the rest of it (the order number, the method, the content type) is what the event is read
-for, and stays. The task itself still receives the real values. What a task returns is printed on its "succeeded"
-line, so it must not return a secret either.
+and headers, a staff push's order info) those are the strings under a hidden name (`shared.secret_scrub.names_hidden`:
+Click's `sign_string`, Payme's `Authorization`, a delivery address); the rest of it (the order number, the method, the
+content type, the ids) is what the event is read for, and stays. The task itself still receives the real values. What
+a task returns is printed on its "succeeded" line, so it must not return a secret either.
+
+A parameter that carries a customer's personal data (an address, a pin, a phone: spec 2026-11-23 §4.5) is declared
+the same way, with `personal`: a body shows its ids and hides the rest by name, a bare value shows nothing.
+tests/unit/test_task_personal_arguments_declared.py holds every registered task to it.
 """
 
 import inspect
@@ -25,7 +29,7 @@ from celery import current_task
 from celery.signals import task_prerun
 from celery.utils.saferepr import saferepr
 
-from shared.secret_scrub import names_a_secret, worth_following
+from shared.secret_scrub import REDACTED, hide_named, names_hidden, worth_following
 
 HIDDEN = "******"
 # Shorter values are not looked for in Sentry events: an empty one would match everywhere. A code has six digits.
@@ -35,6 +39,12 @@ _SHORTEST_SCRUBBED_VALUE = 4
 def hidden(_value):
     """The mask of a value no log may show at all: a code, a token."""
     return HIDDEN
+
+
+def personal(value):
+    """The mask of a value that carries personal data: a dict or a list with whatever sits under a hidden name
+    replaced, at any depth (`hide_named`), so its ids stay readable; anything else hidden whole."""
+    return hide_named(value) if isinstance(value, (dict, list)) else REDACTED
 
 
 def secret_arguments(**masks):
@@ -79,8 +89,10 @@ def _apply_async_with_secrets_masked(self, args=None, kwargs=None, *more, **opti
 
 
 def _secrets_of_running_task():
-    """(value, mask) for each secret string of the task this thread is running, longest value first. An argument
-    that is itself a string is looked for with and without its plus (a phone number: Eskiz is sent the digits)."""
+    """(value, shown) for each secret string of the task this thread is running, longest value first. An argument
+    that is itself a string is looked for with and without its plus (a phone number: Eskiz is sent the digits). Each
+    is shown as its mask's result when that is a string, else as REDACTED (`personal` masks a body into a body), so
+    `_without` always writes a string and the processor always finishes."""
     task = current_task
     masks = getattr(task, "secret_arguments", None) if task else None
     if not masks:
@@ -92,15 +104,19 @@ def _secrets_of_running_task():
         value = values.get(name)
         if isinstance(value, str):  # a declared secret: the whole string is one, whatever its letters
             written = {string for string in (value, value.lstrip("+")) if len(string) >= _SHORTEST_SCRUBBED_VALUE}
-        else:  # a payload: only what sits under a secret name, by the same rule as a frame's locals
+        else:  # a payload: only what sits under a hidden name, by the same rule as a frame's locals
             written = {string for string in _strings_under_secret_names(value) if worth_following(string)}
+        if not written:
+            continue
+        shown = mask(value)
         for string in written:
-            found[string] = mask(value)
+            found[string] = shown if isinstance(shown, str) else REDACTED
     return sorted(found.items(), key=lambda pair: -len(pair[0]))
 
 
 def _strings_under_secret_names(value, under_a_secret_name=False):
-    """The strings of a dict or list argument that sit, at any depth, under a secret name."""
+    """The strings of a dict or list argument that sit, at any depth, under a hidden name (`names_hidden`: a secret
+    or personal data)."""
     if isinstance(value, str):
         return [value] if under_a_secret_name else []
     if isinstance(value, dict):
@@ -108,7 +124,7 @@ def _strings_under_secret_names(value, under_a_secret_name=False):
             string
             for key, item in value.items()
             for string in _strings_under_secret_names(
-                item, under_a_secret_name or (isinstance(key, str) and names_a_secret(key))
+                item, under_a_secret_name or (isinstance(key, str) and names_hidden(key))
             )
         ]
     if isinstance(value, (list, tuple)):

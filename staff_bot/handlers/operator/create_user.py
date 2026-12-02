@@ -58,7 +58,7 @@ class CreateUserHandler(BaseHandler):
         text = i18n.get('staff.operator.enter_phone', language)
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(text, parse_mode='HTML')
         else:
             await update.message.reply_text(text, parse_mode='HTML')
@@ -194,7 +194,7 @@ class CreateUserHandler(BaseHandler):
     async def select_client_language(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle client language selection"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_client')
         if flow is None:
@@ -230,7 +230,7 @@ class CreateUserHandler(BaseHandler):
     async def confirm_create(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Confirm and create the client user"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -312,7 +312,7 @@ class CreateUserHandler(BaseHandler):
         language = await self._get_language(update, context)
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 i18n.get('staff.cancelled', language),
                 reply_markup=CommonKeyboards.back_button(language)

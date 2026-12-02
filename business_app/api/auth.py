@@ -37,6 +37,7 @@ from business_app.utils.exceptions import ValidationError, UnauthorizedError, Co
 from business_app.utils.translations import get_translation
 from shared.i18n_rendering import supported_language
 from shared.enums import UserRole
+from shared.validators import mask_phone_number
 from business_app.models.user import User
 from business_app import db
 from business_app.utils.api_responses import (
@@ -1005,7 +1006,10 @@ def verify_phone():
                 success=True,
             )
 
-            logger.info(f"Phone verified and updated successfully for user {user_id}: {old_phone} -> {user.phone}")
+            logger.info(
+                f"Phone verified and updated successfully for user {user_id}: "
+                f"{mask_phone_number(old_phone)} -> {mask_phone_number(user.phone)}"
+            )
             return success_response(
                 data={"phone": user.phone, "phone_verified": True},
                 message=get_translation("api.auth.phone_verified"),
@@ -1546,7 +1550,6 @@ def update_user_address(address_id):
     user_id = get_jwt_identity()
     data = request.get_json()
 
-    logger.info("TEST API update_user_address: data=%s", data)
     confirm_duplicate = take_confirm_flag(data)
     take_point_source(data)  # an edit never offers a move; the flag is only dropped, never stored
     address = get_auth_service().update_user_address(user_id, address_id, data, confirm_duplicate=confirm_duplicate)
@@ -2072,8 +2075,9 @@ def telegram_login():
 
     logger.info(f"Telegram login request for user: {telegram_id}")
     logger.info(
-        f"Request data: telegram_id={telegram_id}, username={data.get('username')}, "
-        f"first_name={data.get('first_name')}, last_name={data.get('last_name')}"
+        "Request data: telegram_id=%s, profile fields sent: %s",
+        telegram_id,
+        ", ".join(field for field in ("username", "first_name", "last_name") if data.get(field)) or "none",
     )
 
     try:
@@ -2190,7 +2194,6 @@ def telegram_register():
     telegram_id = data["telegram_id"]
 
     logger.info(f"Telegram registration request for user: {telegram_id}")
-    logger.info(f"Request data: {data}")
 
     try:
         # Check if user already exists in unified table
@@ -2384,9 +2387,9 @@ def link_phone_send_otp():
         telegram_id=str(data["telegram_id"]),
     )
     logger.info(
-        "OTP sent for account linking: telegram_user=%s, phone=%s",
+        "OTP sent for account linking: telegram_user=%s, to %s",
         data.get("telegram_id"),
-        data.get("phone"),
+        mask_phone_number(data.get("phone")),
     )
     return success_response(data=otp_result, message=get_translation("api.auth.otp_sent_success"))
 
@@ -2544,7 +2547,7 @@ def admin_create_user():
                         is_verified=True,
                     )
 
-                logger.info(f"Admin created new user: {user.email} with role {user.role}")
+                logger.info(f"Admin created new user {user.id} with role {user.role}")
 
                 return {
                     "success": True,

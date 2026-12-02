@@ -218,7 +218,7 @@ class CreateOrderHandler(BaseHandler):
         text = i18n.get('staff.operator.order_enter_phone', language)
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(text, parse_mode='HTML')
         else:
             await update.message.reply_text(text, parse_mode='HTML')
@@ -230,7 +230,7 @@ class CreateOrderHandler(BaseHandler):
     async def start_order_for_client(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start order creation for a specific client (from user_found keyboard)"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -336,7 +336,7 @@ class CreateOrderHandler(BaseHandler):
     async def select_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle address selection"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_order')
         if flow is None:
@@ -406,7 +406,7 @@ class CreateOrderHandler(BaseHandler):
     async def select_product(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle product selection - show quantity picker"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -451,7 +451,7 @@ class CreateOrderHandler(BaseHandler):
     async def select_quantity(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle quantity selection: set, replace or (0) remove the product's cart line"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -519,7 +519,7 @@ class CreateOrderHandler(BaseHandler):
         """⬅️ Back on the quantity grid: the product list again, the cart unchanged (B-38), repriced so its
         out-of-stock marks are current."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -569,7 +569,7 @@ class CreateOrderHandler(BaseHandler):
     async def products_done(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Done selecting products - move to payment selection"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_order')
         if flow is None:
@@ -658,7 +658,7 @@ class CreateOrderHandler(BaseHandler):
     async def select_payment(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle payment method selection"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_order')
         if flow is None:
@@ -730,7 +730,7 @@ class CreateOrderHandler(BaseHandler):
     async def skip_notes(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Skip delivery notes"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         flow = await self._require_flow(update, context, 'new_order')
         if flow is None:
@@ -778,7 +778,7 @@ class CreateOrderHandler(BaseHandler):
     async def confirm_order(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Confirm and create the order"""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -903,7 +903,7 @@ class CreateOrderHandler(BaseHandler):
 
         text = i18n.get('staff.cancelled', language)
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 text, reply_markup=CommonKeyboards.back_button(language)
             )

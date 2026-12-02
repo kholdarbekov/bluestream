@@ -89,7 +89,7 @@ class SearchUserHandler(BaseHandler):
         text = i18n.get('staff.operator.search_prompt', language)
 
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(text, parse_mode='HTML')
         else:
             await update.message.reply_text(text, parse_mode='HTML')
@@ -157,7 +157,7 @@ class SearchUserHandler(BaseHandler):
         """Cancel search"""
         language = await self._get_language(update, context)
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
         await (update.callback_query or update).message.reply_text(
             i18n.get('staff.cancelled', language),
             reply_markup=CommonKeyboards.back_button(language)

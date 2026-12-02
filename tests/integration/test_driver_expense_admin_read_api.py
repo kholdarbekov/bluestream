@@ -428,6 +428,32 @@ def test_the_detail_lists_the_drivers_last_two_closed_trips_newest_first(
     }
 
 
+def test_a_trip_resolved_as_cash_recovered_reads_resolved_in_every_language(
+    app, client, db, admin_claim_headers, sample_user, second_delivery_driver
+):
+    from tests.integration.test_place_i18n_render_e2e import _run_seed
+
+    driver = second_delivery_driver
+    trip = _closed_trip(db, driver, "mismatch", "-5000.00", datetime(2026, 11, 14, 4, tzinfo=UTC))
+    resolved = client.post(
+        f"/api/v1/admin/staff/cash-reconciliation/sessions/{trip}/resolve",
+        json={"reason_code": "cash_recovered_later", "resolution_notes": "Driver brought the 5,000 next morning"},
+        headers=admin_claim_headers,
+    )
+    assert resolved.status_code == 200, resolved.get_json()
+    collect_on_trip(client, admin_claim_headers, sample_user.id, driver.id, 420000)
+    expense_id = _claim_id(client, app, driver, 150000)
+
+    warnings = admin_detail(client, admin_claim_headers, expense_id)["warnings"]
+
+    assert [(row["session_id"], row["status"]) for row in warnings["recent_closed_trips"]] == [(trip, "resolved")]
+
+    _run_seed(app, "seed_driver_expense_ui_translations")
+    for lang, label in {"en": "Resolved", "uz": "Hal qilingan", "ru": "Урегулирован"}.items():
+        body = client.get(f"/api/v1/translations/{lang}/common+navigation").get_json()
+        assert body[lang]["common"]["ui.driver_expenses.trip_status.resolved"] == label
+
+
 def test_an_unknown_claim_is_not_found(app, db, admin_claim_headers):
     response = app.test_client().get(f"{ADMIN}/999999", headers=admin_claim_headers)
 

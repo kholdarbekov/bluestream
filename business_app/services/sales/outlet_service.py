@@ -82,6 +82,17 @@ _BRANCH_MODE_MIN_OUTLETS = 2
 _FACTS_BATCH = 500
 
 _SECONDS_PER_DAY = 86400.0
+# The log line of a Move pin whose outlet audit row failed after the move committed (`_audit_outlet_pin`).
+OUTLET_PIN_AUDIT_FAILED_EVENT = "outlet_pin_move_post_commit_failed"
+
+
+def _ensure_outlet_pin_in_zone(latitude, longitude) -> None:
+    """`ensure_within_delivery_zone` for an outlet's pin, refused with the outlet writes' own code (400
+    `SALES_OUTLET_OUTSIDE_ZONE`), which the staff bot and the admin UI's pin modal explain."""
+    try:
+        ensure_within_delivery_zone(latitude, longitude)
+    except ValidationError as exc:
+        raise ValidationError(exc.message, error_code="SALES_OUTLET_OUTSIDE_ZONE") from exc
 
 
 def _norm(text: Optional[str]) -> str:
@@ -494,10 +505,7 @@ class OutletService:
         # API refuses the same. `create` is the only caller -- the import builds its rows itself.
         if latitude is None or longitude is None:
             raise ValidationError("A location pin is required", error_code="SALES_OUTLET_PIN_REQUIRED")
-        try:
-            ensure_within_delivery_zone(float(latitude), float(longitude))
-        except ValidationError as exc:
-            raise ValidationError(exc.message, error_code="SALES_OUTLET_OUTSIDE_ZONE") from exc
+        _ensure_outlet_pin_in_zone(float(latitude), float(longitude))
         # Canonicalised HERE, in the one place every outlet write passes through, rather than by
         # each caller: the staff bot forwards what the reverse-geocoder said, the admin UI sends a
         # key, and an import copies an address's free text. A second copy of this rule in the bot
@@ -1311,6 +1319,112 @@ class OutletService:
             ReplenishmentService.recompute_outlet(outlet)
         db.session.commit()
         return outlet
+
+    @staticmethod
+    def move_pin(
+        outlet: Outlet, latitude: float, longitude: float, actor_id: int, *, confirm_duplicate: bool
+    ) -> Outlet:
+        """Move the outlet's pin and the pin of the address it holds, together (spec 2026-11-23 §4.3, Q4).
+
+        The pin sets the check-in geofence the agent's visits are measured against, so moving it is a
+        plan decision: a manager may not move the pin of an outlet on his own plan (403
+        `SALES_PAY_SELF_DECISION`), asked before anything else, then the delivery zone (400
+        `SALES_OUTLET_OUTSIDE_ZONE`). An outlet without an address (a prospect) moves only its own
+        pin. An outlet holding an address moves
+        it through the one locked pin write, `AddressPinService`, with `outlet=` (the outlet is written
+        with the address, in the same transaction) and `OUTLET_REASON` on the history: a real move asks
+        the zone and the duplicate question (`confirm_duplicate` answers it) and tells the driver
+        carrying an order there; when the address already sits at the target, nothing moves but the
+        outlet, which takes the address's pin (the write's no-op branch: no driver alert, no history,
+        no address audit). A move of the outlet's pin alone (the prospect, the heal) is audited on the
+        outlet (`_audit_outlet_pin`): the geofence decides verified visits and so pay. The caller has
+        loaded `outlet`; it comes back written and committed.
+        """
+        # Local: the pin write's own imports (`order_address_change_service`) import this module.
+        from business_app.services.address_guard_service import as_point, pin_changed
+        from business_app.services.address_pin_service import AddressPinService
+
+        OutletService._guard_plan_change({OutletService.due_owner_id(outlet)}, actor_id)
+        # The zone next, as `AddressPinService.change_pin` asks it first, with the outlet writes' code on every branch.
+        _ensure_outlet_pin_in_zone(latitude, longitude)
+        # Locked and read again before the branch, so an approve that adopted an address meanwhile is seen: a
+        # prospect write landing after the adoption would leave the outlet's pin apart from its new address's. The
+        # outlet is the first lock either way (R-5a); `apply_pin_change` locks the same row again.
+        outlet = db.session.get(Outlet, outlet.id, with_for_update=True, populate_existing=True)
+        outlet_before = as_point(outlet.latitude, outlet.longitude)
+        if outlet.address_id is None:
+            outlet.latitude, outlet.longitude = latitude, longitude
+            db.session.commit()
+            OutletService._audit_outlet_pin(outlet, outlet_before, actor_id)
+            return outlet
+        address = db.session.get(UserAddress, outlet.address_id)
+        if address is None:
+            raise AddressPinService.outlet_address_changed()
+        fields = {"latitude": latitude, "longitude": longitude}
+        actor = db.session.get(User, actor_id)
+        if pin_changed(address, fields):
+            AddressPinService.change_pin(
+                address,
+                fields,
+                actor=actor,
+                customer_rules=False,
+                confirm_duplicate=confirm_duplicate,
+                outlet=outlet,
+                history_reason=AddressPinService.OUTLET_REASON,
+            )
+        else:
+            # The heal: the write's no-op branch gives the outlet the address's pin. If a concurrent Move pin moved
+            # the address first, this queued heal becomes a real move to its own target without re-asking the
+            # duplicate question (the zone is still enforced by the Outlet/UserAddress zone listeners). Accepted:
+            # only a second admin pressing Move pin on the same outlet can reach it.
+            address_before = as_point(address.latitude, address.longitude)
+            AddressPinService.apply_pin_change(
+                address,
+                fields,
+                actor=actor,
+                customer_rules=False,
+                outlet=outlet,
+                history_reason=AddressPinService.OUTLET_REASON,
+            )
+            if as_point(address.latitude, address.longitude) == address_before:
+                # A real move was audited on the address, naming the outlet; the heal moved only the outlet.
+                OutletService._audit_outlet_pin(outlet, outlet_before, actor_id)
+        return outlet
+
+    @staticmethod
+    def _audit_outlet_pin(outlet: Outlet, before, actor_id: int) -> None:
+        """After the commit, one audit row for a Move pin that moved only the outlet's pin (a prospect, or the heal),
+        in the held path's `address_pin_moved` style: who, which outlet, from and to, and how far. Nothing when the
+        pin did not move. Best effort: the move is committed, so a failed audit never fails it."""
+        from business_app.services.address_guard_service import as_point, distance_m
+        from business_app.utils.audit_logger import AuditEventType, audit_logger
+        from business_app.utils.transactions import best_effort_step
+
+        after = as_point(outlet.latitude, outlet.longitude)
+        if after == before:
+            return
+        best_effort_step(
+            OUTLET_PIN_AUDIT_FAILED_EVENT,
+            None,
+            "outlet_pin_audit",
+            lambda: audit_logger.log_event(
+                event_type=AuditEventType.USER_UPDATED,
+                action="outlet_pin_moved",
+                resource_type="outlet",
+                resource_id=str(outlet.id),
+                old_values={
+                    "latitude": before.latitude if before else None,
+                    "longitude": before.longitude if before else None,
+                },
+                new_values={"latitude": after.latitude, "longitude": after.longitude},
+                additional_data={
+                    "actor_id": actor_id,
+                    "outlet_id": outlet.id,
+                    "address_id": outlet.address_id,
+                    "pin_moved_m": round(distance_m(before, after)) if before is not None else None,
+                },
+            ),
+        )
 
     # ------------------------------------------------------------------ activation
     @staticmethod

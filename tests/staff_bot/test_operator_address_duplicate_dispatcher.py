@@ -16,9 +16,15 @@ backend and the exact screen the operator would see.
 
 from __future__ import annotations
 
+import contextlib
+import logging
+import types
+
+import httpx
 import pytest
 from telegram.ext import ConversationHandler
 
+from staff_bot import api_client as staff_api_module
 from staff_bot.handlers.operator.create_order import SELECT_ADDRESS, SELECT_PRODUCTS
 from staff_bot.handlers.operator.manage_address import (
     ADDRESS_DUPLICATE,
@@ -301,4 +307,74 @@ async def test_a_candidate_name_with_markup_is_escaped(operator):
         "    Chilonzor &lt;9&gt; &amp; 14-uy",
     ])
     assert operator.conversation_state(ADD_ADDRESS) == ADDRESS_DUPLICATE
+    assert operator.errors == []
+
+
+# ---------------------------------------------------------------------------
+# Log lines name no personal data (spec 2026-11-23 §4.5, Q9 part 3)
+# ---------------------------------------------------------------------------
+
+
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+@contextlib.contextmanager
+def records_of(*names):
+    """Every record the named loggers write, at DEBUG, kept from the rest of the tree (`propagate=False`)."""
+    handler = _Records()
+    loggers = [logging.getLogger(name) for name in names]
+    saved = [(logger.level, logger.propagate) for logger in loggers]
+    for logger in loggers:
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+    try:
+        yield handler.records
+    finally:
+        for logger, (level, propagate) in zip(loggers, saved):
+            logger.removeHandler(handler)
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+
+async def test_a_409_on_save_logs_the_refusal_without_the_address(operator, monkeypatch):
+    """The save's refusal is logged by the real client (`_log_unsuccessful_response`): the body's type, never the
+    body, so neither the typed line nor the saved candidate's street reaches the log. Only the HTTP transport of that
+    one call is faked."""
+    ops, _summary = await reach_confirm_outside_an_order(operator)
+    refusal = possible_duplicate(UY | {"distance_m": 14})
+    client = staff_api_module.api_client
+    fake = client._make_request
+    real = types.MethodType(staff_api_module.StaffAPIClient._make_request, client)
+
+    async def make_request(method, endpoint, *args, **kwargs):
+        if method.upper() == "POST" and endpoint == ADDRESSES_ENDPOINT:
+            return await real(method, endpoint, *args, **kwargs)
+        return await fake(method, endpoint, *args, **kwargs)
+
+    transport = httpx.MockTransport(lambda _request: httpx.Response(409, json=refusal.body()))
+    monkeypatch.setattr(client, "_client", httpx.AsyncClient(transport=transport, base_url="http://backend.test"))
+    monkeypatch.setattr(client, "_make_request", make_request)
+
+    with records_of("api_client", "staff_bot") as records:
+        await operator.send(ops.tap("staff_op_confirm_address"))
+
+    assert operator.conversation_state(ADD_ADDRESS) == ADDRESS_DUPLICATE
+    warnings = [record.getMessage() for record in records if record.levelno == logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert f"endpoint={ADDRESSES_ENDPOINT} status=409" in warnings[0]
+    assert warnings[0].endswith("payload_type=dict"), warnings[0]
+    leaks = [
+        (value, record.getMessage())
+        for record in records
+        for value in (TYPED_LINE, UY["full_address"], str(IN_ZONE_PIN[0]), str(UY["latitude"]))
+        if value in record.getMessage()
+    ]
+    assert leaks == []
     assert operator.errors == []

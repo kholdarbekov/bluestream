@@ -15,7 +15,7 @@ import json
 # Initialize Sentry before any other imports to capture all errors
 import sentry_sdk
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
-from sentry_scrub import before_send as _sentry_before_send
+from shared.secret_scrub import scrub_event  # imports only the stdlib, sentry_sdk and shared/, safe before the rest
 
 # Initialize Sentry if DSN is configured
 _sentry_dsn = os.environ.get('SENTRY_DSN')
@@ -32,7 +32,7 @@ if _sentry_dsn:
         ],
         # Set release version if available
         release=os.environ.get('APP_VERSION', 'telegram-bot@1.0.0'),
-        before_send=_sentry_before_send,
+        before_send=scrub_event,
     )
 
 from telegram import Update, BotCommand, ReplyKeyboardRemove
@@ -67,6 +67,7 @@ from handlers import (
     support_handlers, support_flow_handlers, payment_handlers, bottle_handlers,
     quick_order_handlers, agent_order_handlers, reorder_reminder_handlers,
 )
+from handlers.base import ack_tap
 # Import conversation states directly (they are module-level constants)
 from handlers.profile import (
     SELECT_LANGUAGE, PHONE, LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, REGISTER_OTP,
@@ -443,7 +444,7 @@ class WaterBusinessBot:
             logger.info("Testing bot connection to Telegram...")
             try:
                 bot_info = await self.application.bot.get_me()
-                logger.info(f"Bot connected successfully! Bot info: @{bot_info.username} ({bot_info.first_name})")
+                logger.info(f"Bot connected successfully! Bot info: {bot_info.name} (id {bot_info.id})")
             except Exception as bot_error:
                 logger.error(f"Failed to connect to Telegram: {bot_error}")
                 raise
@@ -517,7 +518,7 @@ class WaterBusinessBot:
                         f"Telegram charge ID: {sp.telegram_payment_charge_id[:8]}..."
                     )
                 else:
-                    logger.debug(f"Message from user {user_id}, text: {update.message.text[:50] if update.message.text else 'NO TEXT'}")
+                    logger.debug(f"Message from user {user_id}, text: {len(update.message.text or '')} characters")
             if update.callback_query:
                 logger.debug(f"CALLBACK QUERY: {update.callback_query.data} from user {user_id}")
             if update.pre_checkout_query:
@@ -1616,7 +1617,7 @@ class WaterBusinessBot:
             text = update.message.text.strip()
 
             logger.info(f"=== GENERAL TEXT MESSAGE HANDLER CALLED ===")
-            logger.info(f"User: {user_id}, Message: {text}")
+            logger.info(f"User: {user_id}, Message: {len(text)} characters")
 
             # Apply rate limiting
             if not await rate_limiter.allow_request(user_id):
@@ -1931,7 +1932,7 @@ class WaterBusinessBot:
             await order_handlers.orders_menu(update, context)
         else:
             # Default response
-            logger.info(f"General text input from user {update.effective_user.id}: {text}")
+            logger.info(f"General text input from user {update.effective_user.id}: {len(text)} characters")
             await main_menu_handler(update, context)
 
     # Every button the seven address-entry screens can render, claimed at TOP
@@ -1979,11 +1980,14 @@ class WaterBusinessBot:
         query = update.callback_query
         try:
             language = await i18n.get_user_language(update.effective_user.id)
-            await query.answer(
+            # The buttons go only with the alert that says why. A refused alert ("query is too old", routine right
+            # after a deploy) leaves them, so the customer's next tap, fresh, shows it.
+            told = await ack_tap(
+                query,
                 i18n.get('telegram.registration.flow_timed_out', language),
                 show_alert=True,
             )
-            if query.message is not None:
+            if told and query.message is not None:
                 await query.edit_message_reply_markup(reply_markup=None)
         except Exception as e:
             logger.warning("Could not answer an expired signup button: %s", e)
@@ -2005,12 +2009,12 @@ class WaterBusinessBot:
         query = update.callback_query
         try:
             if profile_handlers.is_answered_duplicate_prompt_tap(update, context):
-                await query.answer()
+                await ack_tap(query)
                 return
             language = await i18n.get_user_language(update.effective_user.id)
             text = i18n.get('telegram.address.flow_timed_out', language)
-            await query.answer(text, show_alert=True)
-            if query.message is not None:
+            # As in `_signup_step_expired`: the buttons go only with the alert that says why.
+            if await ack_tap(query, text, show_alert=True) and query.message is not None:
                 await query.edit_message_reply_markup(reply_markup=None)
         except Exception as e:
             logger.warning("Could not answer an expired address button: %s", e)

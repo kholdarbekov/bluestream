@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert, Card, Table, Tag, Space, Button, Input, Select, Row, Col, Statistic, Drawer, Descriptions, Typography,
   message, Modal, Form, Tabs, InputNumber, Popconfirm,
@@ -6,6 +6,7 @@ import {
 import { SearchOutlined, ReloadOutlined, ImportOutlined, TeamOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import salesService from '../services/salesService';
 import staffService from '../services/staffService';
 import api from '../services/api';
@@ -13,6 +14,7 @@ import { fetchAllPages } from '../utils/pagination';
 import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import OutletEditModal from '../components/sales/OutletEditModal';
+import OutletPinModal from '../components/sales/OutletPinModal';
 import OutletContactsTab from '../components/sales/OutletContactsTab';
 import OutletPhotosTab from '../components/sales/OutletPhotosTab';
 import { OUTLET_CLASSES } from '../components/sales/outletVocabulary';
@@ -49,12 +51,32 @@ const Outlets = () => {
   const [unvisitedDays, setUnvisitedDays] = useState();
 
   const [selectedId, setSelectedId] = useState(null);
+  const [pinOpen, setPinOpen] = useState(false);
+
   const [rejectOpen, setRejectOpen] = useState(false);
   const [lostOpen, setLostOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState('overview');
+
+  // `?outlet_id=` deep-links to an outlet's drawer (the Users page sends an admin here to move an outlet-held pin).
+  // Only a positive integer opens it; anything else (abc, empty, 0, -3, 1.5) is ignored.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedOutletId = searchParams.get('outlet_id');
+  useEffect(() => {
+    if (linkedOutletId && /^[1-9]\d*$/.test(linkedOutletId)) setSelectedId(Number(linkedOutletId));
+  }, [linkedOutletId]);
+  const closeDrawer = () => {
+    setSelectedId(null);
+    setDrawerTab('overview');
+    // Drop the link too, or the effect above would reopen the drawer, and Back would.
+    if (searchParams.has('outlet_id')) {
+      const rest = new URLSearchParams(searchParams);
+      rest.delete('outlet_id');
+      setSearchParams(rest, { replace: true });
+    }
+  };
 
   const narrow = (setter) => (value) => { setter(value); setPagination((p) => ({ ...p, page: 1 })); };
 
@@ -76,11 +98,17 @@ const Outlets = () => {
     placeholderData: keepPreviousData,
   });
 
-  const { data: detail } = useQuery({
+  const { data: detail, isError: detailFailed } = useQuery({
     queryKey: ['outlet', selectedId],
     queryFn: () => salesService.getOutlet(selectedId),
     enabled: Boolean(selectedId),
   });
+
+  // A deep link to an outlet that cannot be loaded (unknown id) leaves no empty drawer behind; api.js already toasts why.
+  useEffect(() => {
+    if (detailFailed && selectedId) closeDrawer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailFailed, selectedId]);
 
   // The drawer's *Visits* tab and the Visits page are the SAME route, narrowed by `outlet_id`
   // (R11). 90 inclusive days is a UI choice that sits inside the backend's date-range cap
@@ -244,10 +272,11 @@ const Outlets = () => {
         />
       </Card>
 
-      <Drawer title={outlet?.name || ''} open={Boolean(selectedId)} onClose={() => { setSelectedId(null); setDrawerTab('overview'); }} width={760}
+      <Drawer title={outlet?.name || ''} open={Boolean(selectedId)} onClose={closeDrawer} width={760}
         extra={outlet ? (
           <Space>
             <Button onClick={() => setEditOpen(true)}>{t('sales_agents:outlets.edit', 'Edit')}</Button>
+            <Button onClick={() => setPinOpen(true)}>{t('sales_agents:outlets.move_pin', 'Move pin')}</Button>
             {canApprove && (
               <Button type="primary" onClick={() => setApproveOpen(true)}>
                 {accountCandidate
@@ -452,6 +481,14 @@ const Outlets = () => {
         saving={updateMutation.isPending}
         onCancel={() => setEditOpen(false)}
         onSubmit={(payload) => updateMutation.mutate({ id: outlet.id, payload })}
+      />
+
+      <OutletPinModal
+        outlet={outlet}
+        open={pinOpen}
+        onClose={() => setPinOpen(false)}
+        onMoved={() => { setPinOpen(false); refresh(); }}
+        onError={onError}
       />
     </div>
   );

@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 
 from telegram import InlineKeyboardMarkup
 from telegram.error import BadRequest
-from telegram.ext import ExtBot
+
+from shared.telegram_answered_callbacks import AnsweredCallbacksBot
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +39,8 @@ def without_login_buttons(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([row for row in rows if row])
 
 
-class LoginSafeBot(ExtBot):
-    """ExtBot that retries once, without login buttons, when Telegram refuses the bot's domain."""
+class LoginSafeBot(AnsweredCallbacksBot):
+    """Bot that records answered taps and retries once, without login buttons, when Telegram refuses the bot's domain."""
 
     async def _do_post(self, endpoint, data, **kwargs):
         try:

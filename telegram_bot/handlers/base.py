@@ -8,6 +8,8 @@ from telegram import Message, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from shared.telegram_answered_callbacks import answer_can_carry, callback_already_answered
+
 from i18n import i18n
 from menu_keyboard import assert_editable_markup, send_menu_keyboard
 from database import db_manager, BotUserRepository
@@ -21,6 +23,92 @@ from handlers.errors import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def ack_tap(query: Any, text: str | None = None, **kwargs) -> bool:
+    """Dismiss the spinner on a tap — and never let that cost the work.
+
+    Telegram discards callback queries after ~60s and refuses a late
+    ``answerCallbackQuery`` with "query is too old and response timeout
+    expired or query id is invalid". That is routine, not exceptional:
+    every redeploy ends with Telegram redelivering the taps that piled up
+    while the bot was down, so the first taps a restarted bot processes are
+    frequently already expired.
+
+    The ack only stops the spinner in the customer's client. The fetch and
+    the render that follow it are the reason they tapped. An ack allowed to
+    escape into a handler's ``except Exception`` turns a cosmetic failure
+    into a flow failure: nothing is fetched, nothing is drawn, and the
+    global error handler's one user-facing action fails for exactly the same
+    reason. From the customer's side that is a screen that never opens, with
+    no error to report.
+
+    Telegram shows only the first answer to a tap, so ``text`` on a tap that
+    is already answered (``callback_already_answered``) is never seen: it is
+    still sent, and logged as a WARNING so the call site can be found. An
+    error belongs in :func:`reply_error`, which never spends text that way.
+
+    Returns True when Telegram accepted the ack, False when there was no
+    callback query to answer or Telegram refused it. Callers that only want
+    the spinner to stop can ignore the result; the point is that they keep
+    running.
+    """
+    if query is None:
+        return False
+
+    if text is not None and callback_already_answered(query):
+        logger.warning("A text answer to tap %s, which is already answered, will not be shown", query.id)
+
+    try:
+        # Forward exactly what the caller passed, so a caller's contract
+        # with Telegram (and with the tests pinning it) is unchanged.
+        if text is None:
+            await query.answer(**kwargs)
+        else:
+            await query.answer(text, **kwargs)
+        return True
+    except Exception as exc:
+        # INFO, not WARNING: an expired callback is Telegram working as
+        # designed, and the handler carries on regardless.
+        logger.info("Callback ack refused (cosmetic; the handler continues): %s", exc)
+        return False
+
+
+async def reply_error(update: Any, text: str, *, show_alert: bool = False) -> None:
+    """Tell the customer `text` where they will see it. The one door for every error reply.
+
+    - A tap whose popup slot is free and whose text fits (``answer_can_carry``) gets the toast, as an alert with
+      `show_alert`. A refused toast still spends the tap, so the text then comes as a message.
+    - Any other tap: a quiet ack when it is still unanswered (the spinner stops), then `text` as a chat message to
+      ``update.effective_chat``, with no parse mode and no keyboard, so backend text with markup characters
+      (``<b>``, ``&``, ``*_``) arrives verbatim. An update with no chat (an inline-mode message) gets nothing,
+      and a WARNING.
+    - A message or an edited message gets a reply.
+
+    Never raises: a failure (the customer blocked the bot, say) is logged at ERROR and the handler carries on.
+    """
+    try:
+        query = getattr(update, "callback_query", None)
+        if query is not None:
+            if answer_can_carry(query, text):
+                if await ack_tap(query, text, **({"show_alert": True} if show_alert else {})):
+                    return
+            elif not callback_already_answered(query):
+                await ack_tap(query)
+            chat = getattr(update, "effective_chat", None)
+            if chat is None:
+                logger.warning("No chat to send the error reply to; the customer is not told")
+                return
+            await query.get_bot().send_message(chat_id=chat.id, text=text)
+            return
+
+        message = getattr(update, "message", None) or getattr(update, "edited_message", None)
+        if message is not None:
+            await message.reply_text(text)
+        else:
+            logger.warning("No tap or message to send the error reply to; the customer is not told")
+    except Exception as exc:
+        logger.error("Failed to deliver the error reply to the customer: %s", exc)
 
 
 class BaseHandler:
@@ -49,62 +137,21 @@ class BaseHandler:
         )
 
     async def _ack(self, query: Any, text: str | None = None, **kwargs) -> bool:
-        """Dismiss the spinner on a tap — and never let that cost the work.
+        """:func:`ack_tap`, for every handler group: dismiss the spinner, and never let that cost the work."""
+        return await ack_tap(query, text, **kwargs)
 
-        Telegram discards callback queries after ~60s and refuses a late
-        ``answerCallbackQuery`` with "query is too old and response timeout
-        expired or query id is invalid". That is routine, not exceptional:
-        every redeploy ends with Telegram redelivering the taps that piled up
-        while the bot was down, so the first taps a restarted bot processes are
-        frequently already expired.
-
-        The ack only stops the spinner in the customer's client. The fetch and
-        the render that follow it are the reason they tapped. An ack allowed to
-        escape into a handler's ``except Exception`` turns a cosmetic failure
-        into a flow failure: nothing is fetched, nothing is drawn, and the
-        global error handler's one user-facing action — answering the SAME dead
-        query — fails for exactly the same reason. From the customer's side
-        that is a screen that never opens, with no error to report.
-
-        Lives here, beside ``_edit_or_replace_callback_message`` (the same
-        shape of fix for ``editMessageText``), so every handler group inherits
-        ONE expression of the rule instead of importing a helper, borrowing a
-        sibling handler's private method, or hand-rolling a try/except per call
-        site.
-
-        Returns True when Telegram accepted the ack, False when there was no
-        callback query to answer or Telegram refused it. Callers that only want
-        the spinner to stop can ignore the result; the point is that they keep
-        running.
-        """
-        if query is None:
-            return False
-
-        try:
-            # Forward exactly what the caller passed, so a caller's contract
-            # with Telegram (and with the tests pinning it) is unchanged.
-            if text is None:
-                await query.answer(**kwargs)
-            else:
-                await query.answer(text, **kwargs)
-            return True
-        except Exception as exc:
-            # INFO, not WARNING: an expired callback is Telegram working as
-            # designed, and the handler carries on regardless.
-            logger.info("Callback ack refused (cosmetic; the handler continues): %s", exc)
-            return False
-
-    async def _ack_failed_call(self, query: Any, response: Any, language: str, *, operation: str) -> bool:
+    async def _ack_failed_call(self, update: Update, response: Any, language: str, *, operation: str) -> None:
         """Answer a tap whose backend call failed for a reason the button does not branch on.
 
         `response.error` is technical text the customer can do nothing with, and it is English:
         the API client's 'HTTP 502', 'Connection failed after 3 retries: ...', 'Request timed out
         ...', 'Service temporarily unavailable (circuit breaker open)', or the backend's own
         `message` (a 429's "Rate limit exceeded ..."). It goes to the log; the customer reads the
-        seeded `telegram.error.generic` in their own language (final review E2). The message keeps
-        its buttons, because nothing was answered: the customer can tap again. One expression for
-        every inline-button flow that answers this way (the reorder-reminder Later/Stop buttons and
-        the agent-order proposal), through `_ack`, so a refused ack never costs the flow either.
+        seeded `telegram.error.generic` in their own language (final review E2), through
+        :func:`reply_error`, so it is seen whether or not the tap was answered first. The message
+        keeps its buttons, because nothing was answered: the customer can tap again. One expression
+        for every inline-button flow that answers this way (the reorder-reminder Later/Stop buttons,
+        the agent-order proposal, the payment picker and the add-on row).
         """
         logger.warning(
             "%s: the backend call failed (status %s): %s",
@@ -112,7 +159,7 @@ class BaseHandler:
             getattr(response, "status_code", None),
             getattr(response, "error", None),
         )
-        return await self._ack(query, i18n.get('telegram.error.generic', language))
+        await reply_error(update, i18n.get('telegram.error.generic', language))
 
     async def _arm_awaiting_input(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, telegram_id: int, awaiting_input: str,
@@ -336,39 +383,20 @@ class BaseHandler:
         return 'en'
 
     async def _reply_error(self, update: Update, text: str) -> None:
-        """Deliver `text` via callback answer or message reply, whichever fits the update."""
-        try:
-            if update.callback_query:
-                await update.callback_query.answer(text)
-            elif update.message:
-                await update.message.reply_text(text)
-        except Exception as e:
-            logger.error(f"Failed to deliver error reply to user: {e}")
-
-    async def _reply_error_in_chat(self, update: Update, text: str) -> None:
-        """`_reply_error` for a tap the handler may already have answered: `text` comes as a message in the chat.
-
-        Telegram shows only the first answer to a tap, so after an early `_ack` the answer `_reply_error` sends
-        reaches no one. A message is seen either way. The quiet answer first stops a spinner nothing has stopped
-        yet; after an early ack, Telegram accepts it and shows nothing.
-        """
-        try:
-            await self._ack(update.callback_query)
-            await update.get_bot().send_message(chat_id=update.effective_chat.id, text=text)
-        except Exception as e:
-            logger.error(f"Failed to deliver error reply to user: {e}")
+        """:func:`reply_error`: `text` where the customer will see it, a toast or a message."""
+        await reply_error(update, text)
 
     async def _reply_error_on_tapped_message(self, update: Update, text: str) -> None:
         """`_reply_error` for a prompt whose tap was answered first: the tapped message is edited to `text`.
 
         Its buttons answered nothing, so they go with the edit. When Telegram refuses the edit and the replacement
-        (`_edit_or_replace_callback_message`), `text` comes as a plain message (`_reply_error_in_chat`).
+        (`_edit_or_replace_callback_message`), `text` comes through :func:`reply_error`.
         """
         try:
             await self._edit_or_replace_callback_message(update.callback_query, text)
         except Exception as e:
             logger.warning("Could not show the error on the tapped message; sending it to the chat: %s", e)
-            await self._reply_error_in_chat(update, text)
+            await reply_error(update, text)
 
     @staticmethod
     def _response_error_code(response) -> str | None:
@@ -443,9 +471,9 @@ class BaseHandler:
         raised exception via `exc=` and a short `operation=` tag so we can dispatch
         by error category and emit a structured log line.
 
-        `reply` delivers the text, `_reply_error` by default. A handler that answers
-        its tap before the work passes `_reply_error_in_chat` or
-        `_reply_error_on_tapped_message`, because a second answer is never shown.
+        `reply` delivers the text, `_reply_error` by default, which is seen whether or
+        not the tap was answered first. `reply=` exists only for
+        `_reply_error_on_tapped_message`: a prompt whose error replaces the prompt.
         """
         language = await self._resolve_language(update)
 
@@ -481,39 +509,11 @@ class BaseHandler:
         error_msg = i18n.get('telegram.error.auth_failed', language)
 
         if update.callback_query:
-            await self._edit_or_replace_callback_message(update.callback_query, error_msg)
-            await update.callback_query.answer()
+            await self._reply_error_on_tapped_message(update, error_msg)
+            await self._ack(update.callback_query)
         else:
-            await update.message.reply_text(error_msg)
+            await reply_error(update, error_msg)
 
     async def _handle_api_error(self, update: Update, error: str, language: str):
         """Back-compat shim: prefer raising `BotAPIError(error)` and letting `_handle_error` dispatch."""
-        error_msg = f"❌ {error}"
-
-        if update.callback_query:
-            await update.callback_query.answer(error_msg)
-        else:
-            await update.message.reply_text(error_msg)
-
-    async def _send_error_message(
-        self,
-        update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
-        message: str,
-    ) -> None:
-        """Send a formatted validation error. Separate from `_handle_error` because
-        validation messages are already localized by the caller and do not map to a
-        typed exception."""
-        try:
-            if update.callback_query:
-                await self._edit_or_replace_callback_message(
-                    update.callback_query,
-                    f"❌ {message}",
-                )
-                # Dismiss the spinner: the dedup middleware no longer
-                # pre-answers, so whoever ends the interaction must answer.
-                await update.callback_query.answer()
-            elif update.message:
-                await update.message.reply_text(f"❌ {message}")
-        except Exception as e:
-            logger.error(f"Error sending error message: {e}")
+        await reply_error(update, f"❌ {error}")

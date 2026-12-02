@@ -32,6 +32,7 @@ tap that never happened.
 
 import pytest
 
+from tests.bot_dispatcher_harness import reject
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, build_bot_harness, menu_already_installed
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -134,3 +135,22 @@ async def test_the_subscription_success_card_offers_a_menu_button_that_exists(bo
     assert acting_handlers(bot, user.tap("back_to_main")), (
         "'back_to_main' reaches no handler either"
     )
+
+
+QUERY_TOO_OLD = "Bad Request: query is too old and response timeout expired or query id is invalid"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["alert-shown", "alert-refused"])
+async def test_an_expired_signup_button_loses_its_buttons_only_once_the_customer_is_told(bot, user, refused):
+    """The buttons go with the alert that explains why. A refused alert ("query is too old", routine right after a
+    deploy) leaves them, so the next tap, fresh, shows the alert and then takes them away."""
+    restart(bot)
+    if refused:
+        reject(bot, "answerCallbackQuery", QUERY_TOO_OLD)
+
+    await bot.send(user.tap("link_yes"))
+
+    (alert,) = answered(bot)
+    assert (alert.params.get("text"), alert.params.get("show_alert")) == ("SIGNUP-STEP-EXPIRED", True)
+    strips = bot.telegram.of("editMessageReplyMarkup")
+    assert len(strips) == (0 if refused else 1)

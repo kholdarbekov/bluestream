@@ -11,7 +11,13 @@ import { useAuthStore } from '../stores/authStore';
 vi.mock('../services/adminService');
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key, fallback) => fallback || key }),
+  useTranslation: () => ({
+    // Interpolates `{{name}}` from the options argument, as i18next does.
+    t: (key, fallback, options) =>
+      (fallback || key).replace(/{{(\w+)}}/g, (match, name) =>
+        options && name in options ? options[name] : match,
+      ),
+  }),
 }));
 
 // PlaceGroupPanel calls message.success/error in every mutation callback;
@@ -116,6 +122,7 @@ const GROUP_EVENT_KEYS = new Set([
   'member_user_ids',
   'reason',
   'created_at',
+  'pin_move',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -479,6 +486,7 @@ describe('PlaceGroupPanel', () => {
             member_user_ids: [11, 22],
             reason: '[group 7] coworkers at one office',
             created_at: '2026-07-20T09:30:00+00:00',
+            pin_move: null,
           },
         ],
       }),
@@ -536,6 +544,7 @@ describe('PlaceGroupPanel', () => {
             member_user_ids: [],
             reason: '[group 7] new sign | "Acme office" → "Acme HQ"',
             created_at: '2026-07-21T09:30:00+00:00',
+            pin_move: null,
           },
         ],
       }),
@@ -545,6 +554,41 @@ describe('PlaceGroupPanel', () => {
 
     expect(await screen.findByText(/Place group renamed/)).toBeInTheDocument();
     expect(screen.queryByText(/rename_place_group/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [40, /Address #12 · ~40 m/],
+    [null, /Address #12 got its first pin/],
+  ])('renders a member pin move (pin_moved_m=%s)', async (pinMovedM, detail) => {
+    adminService.getPlaceGroup.mockResolvedValue({
+      data: placeGroupDetail({
+        notes: null,
+        place_group_id: 4,
+        label: 'Acme HQ',
+        place_balance: 0,
+        members: [],
+        cod: { total_outstanding_amount: 0, active_cod_debt_count: 0, items: [] },
+        removal_dissolves_group: false,
+        events: [
+          {
+            id: 53,
+            event_type: 'move_place_member_pin',
+            acting_admin_id: 3,
+            member_user_ids: [],
+            reason: '[group 4]',
+            created_at: '2026-07-21T09:30:00+00:00',
+            pin_move: { address_id: 12, pin_moved_m: pinMovedM },
+          },
+        ],
+      }),
+    });
+
+    render(<PlaceGroupPanel user={USER} />, { wrapper: createWrapper() });
+
+    expect(await screen.findByText(/Address pin moved/)).toBeInTheDocument();
+    expect(screen.getByText(detail)).toBeInTheDocument();
+    expect(screen.queryByText(/move_place_member_pin/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\[group 4\]/)).not.toBeInTheDocument();
   });
 
   // -------------------------------------------------------------------------

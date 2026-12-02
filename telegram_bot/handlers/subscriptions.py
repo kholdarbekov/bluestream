@@ -24,7 +24,7 @@ from shared.constants import SUBSCRIPTION_STATUS_ICONS
 # inside one `try` that returns ConversationHandler.END, so a late "query is too
 # old" used to end the customer's subscription flow AFTER the change had already
 # been sent to the backend.
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from handlers.products import ProductHandlers
 
 
@@ -949,7 +949,7 @@ class SubscriptionHandlers(BaseHandler):
         if response.success:
             await self._ack(query, i18n.get(success_key, language))
         elif response.status_code == 409:
-            await self._ack(query, response.error, show_alert=True)
+            await reply_error(update, response.error, show_alert=True)
         else:
             await self._handle_api_error(update, response.error, language)
             return
@@ -1033,7 +1033,7 @@ class SubscriptionHandlers(BaseHandler):
 
             match = _SKIP_CALLBACK.match(query.data or '')
             if match is None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
             sub_id, expected_date, code = int(match.group(1)), match.group(2), match.group(3)
 
@@ -1412,7 +1412,7 @@ class SubscriptionHandlers(BaseHandler):
             language = await i18n.get_user_language(update.effective_user.id)
             parsed = parse_items_save_callback(query.data)
             if parsed is None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
             op, sub_id, product_id, quantity, state = parsed
 
@@ -1576,7 +1576,7 @@ class SubscriptionHandlers(BaseHandler):
             language = await i18n.get_user_language(update.effective_user.id)
             choice = parse_schedule_callback(query.data)
             if choice is None or choice.state is not None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
 
             async with api_client as client:
@@ -1629,7 +1629,7 @@ class SubscriptionHandlers(BaseHandler):
             language = await i18n.get_user_language(update.effective_user.id)
             choice = parse_schedule_callback(query.data)
             if choice is None or choice.state is None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
 
             async with api_client as client:
@@ -1747,7 +1747,7 @@ class SubscriptionHandlers(BaseHandler):
             language = await i18n.get_user_language(update.effective_user.id)
             parsed = parse_payment_save_callback(query.data)
             if parsed is None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
             payment_method, sub_id, state = parsed
 
@@ -1897,7 +1897,7 @@ class SubscriptionHandlers(BaseHandler):
             language = await i18n.get_user_language(update.effective_user.id)
             parsed = parse_address_confirm_callback(query.data)
             if parsed is None:
-                await self._ack(query, i18n.get('telegram.unknown_action', language))
+                await reply_error(update, i18n.get('telegram.unknown_action', language))
                 return
             address_id, method, sub_id, state = parsed
 
@@ -2101,9 +2101,7 @@ class SubscriptionHandlers(BaseHandler):
 
         product = (response.data or {}).get('data', {}).get('product')
         if not product:
-            await self._ack(
-                update.callback_query, i18n.get('telegram.error.product_error', language), show_alert=True
-            )
+            await reply_error(update, i18n.get('telegram.error.product_error', language), show_alert=True)
             return None
         min_order_qty, _ceiling = ProductHandlers._purchase_bounds(product)
         return min_order_qty
@@ -2133,9 +2131,7 @@ class SubscriptionHandlers(BaseHandler):
             None,
         )
         if product_id is None:
-            await self._ack(
-                update.callback_query, i18n.get('telegram.error.product_error', language), show_alert=True
-            )
+            await reply_error(update, i18n.get('telegram.error.product_error', language), show_alert=True)
         return product_id
 
     def _build_address_keyboard(self, addresses, language):

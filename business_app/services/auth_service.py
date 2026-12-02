@@ -26,6 +26,7 @@ from shared.validators import (
     PLACEHOLDER_EMAIL_DOMAIN_BOT,
     PLACEHOLDER_EMAIL_DOMAIN_LOCAL,
     is_deliverable_email,
+    mask_phone_number,
     normalize_phone_number,
 )
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
@@ -497,7 +498,7 @@ class AuthService:
         phone_validator = PhoneValidator(target_phone, "phone")
         phone_validator.validate()
         if not phone_validator.is_valid():
-            logger.error(f"Invalid phone number for SMS verification: {target_phone}")
+            logger.error(f"Invalid phone number for SMS verification: {mask_phone_number(target_phone)}")
             return None
 
         return user, format_phone_number(target_phone)
@@ -2616,7 +2617,12 @@ class AuthService:
         """
         logger.info("=== TELEGRAM USER AUTHENTICATION START ===")
         logger.info(f"Authenticating telegram user: {telegram_id}")
-        logger.info(f"User info - username: {username}, first_name: {first_name}, last_name: {last_name}")
+        logger.info(
+            "User info sent: has_username=%s, has_first_name=%s, has_last_name=%s",
+            bool(username),
+            bool(first_name),
+            bool(last_name),
+        )
 
         # Find user by telegram_id
         logger.info(f"Searching for user with telegram_id: {telegram_id}")
@@ -2650,7 +2656,7 @@ class AuthService:
                 )
                 TelegramReachabilityService.mark_reachable(user, source="telegram_login", at=user.last_bot_interaction)
 
-                logger.info(f"Adding new user to unified database: telegram_id={telegram_id}, username={username}")
+                logger.info(f"Adding new user to unified database: telegram_id={telegram_id}")
                 db.session.add(user)
                 db.session.commit()
 
@@ -2677,7 +2683,7 @@ class AuthService:
                     is_telegram_only_user or not user.first_name or user.first_name == GENERATED_TELEGRAM_NAME
                 )
                 if can_update_first_name:
-                    logger.info(f"Updating first_name: {user.first_name} -> {first_name}")
+                    logger.info(f"Updating first_name for user {user.id}")
                     user.first_name = first_name
                     updates_made = True
                 else:
@@ -2686,7 +2692,7 @@ class AuthService:
             if last_name and last_name != user.last_name:
                 can_update_last_name = is_telegram_only_user or not user.last_name
                 if can_update_last_name:
-                    logger.info(f"Updating last_name: {user.last_name} -> {last_name}")
+                    logger.info(f"Updating last_name for user {user.id}")
                     user.last_name = last_name
                     updates_made = True
                 else:
@@ -2694,7 +2700,7 @@ class AuthService:
 
             # Update telegram-specific fields in unified table
             if username and username != user.telegram_username:
-                logger.info(f"Updating telegram_username: {user.telegram_username} -> {username}")
+                logger.info(f"Updating telegram_username for user {user.id}")
                 user.telegram_username = username
                 updates_made = True
 

@@ -157,7 +157,33 @@ export const PLACE_GROUP_EVENT_LABELS = new Map([
   ['link', ['ui.users.place_groups.event.link', 'Accounts linked']],
   ['unlink', ['ui.users.place_groups.event.unlink', 'Accounts unlinked']],
   ['dismiss', ['ui.users.place_groups.event.dismiss', 'Marked as different customers']],
+  [
+    'move_place_member_pin',
+    ['ui.users.place_groups.event.move_place_member_pin', 'Address pin moved'],
+  ],
 ]);
+
+/**
+ * The detail line of a `move_place_member_pin` event, drawn from the backend's
+ * `pin_move` fact ({address_id, pin_moved_m}); `pin_moved_m` null = the
+ * address's first pin. Null for every other event type.
+ */
+export const placeGroupPinMoveDetail = (event, t) => {
+  const move = event?.event_type === 'move_place_member_pin' ? event.pin_move : null;
+  if (!move) return null;
+  if (move.pin_moved_m == null) {
+    return t(
+      'ui.users.place_groups.event.move_place_member_pin_detail_first',
+      'Address #{{address_id}} got its first pin',
+      { address_id: move.address_id },
+    );
+  }
+  return t(
+    'ui.users.place_groups.event.move_place_member_pin_detail',
+    'Address #{{address_id}} · ~{{meters}} m',
+    { address_id: move.address_id, meters: move.pin_moved_m },
+  );
+};
 
 /** Translated audit label, degrading to the raw identifier for an unknown type. */
 export const placeGroupEventText = (eventType, t) => {

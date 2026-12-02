@@ -76,7 +76,7 @@ async def test_a_refused_markup_edit_is_retried_as_plain_text_and_nothing_is_del
     assert refused.refused == PARSE_REFUSAL
     assert shown.text == refused.text, "the same words, only the formatting dropped"
     assert shown.callback_data() == [f"order_{ORDER_ID}", "menu_orders"]
-    assert "Error occurred" not in error_toasts(bot)
+    assert "Error occurred" not in bot.telegram.seen_texts
 
 
 async def test_an_unavoidable_replace_sends_the_new_screen_before_deleting_the_old(bot, user):
@@ -91,7 +91,7 @@ async def test_an_unavoidable_replace_sends_the_new_screen_before_deleting_the_o
         ("deleteMessage", None, True),
     ]
     assert bot.telegram.delivered[-1].callback_data() == [f"order_{ORDER_ID}", "menu_orders"]
-    assert "Error occurred" not in error_toasts(bot)
+    assert "Error occurred" not in bot.telegram.seen_texts
 
 
 async def test_a_replacement_that_cannot_be_sent_leaves_the_old_screen_in_place(bot, user):
@@ -102,7 +102,7 @@ async def test_a_replacement_that_cannot_be_sent_leaves_the_old_screen_in_place(
 
     assert bot.telegram.of("deleteMessage") == [], "deleting before a replacement arrived is how the cart vanished"
     assert len(bot.telegram.of("sendMessage")) == 1, "a refusal that is not about markup is not retried as plain text"
-    assert "Error occurred" in error_toasts(bot)
+    assert "Error occurred" in bot.telegram.seen_texts, "the customer must SEE the failure, not merely be sent it"
 
 
 def test_one_plain_text_fallback_rule_lives_on_base_handler():

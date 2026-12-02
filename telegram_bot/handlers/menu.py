@@ -7,6 +7,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from database import BotUserRepository, db_manager
+from handlers.base import ack_tap, reply_error
 from i18n import i18n
 from menu_keyboard import is_menu_customer, send_menu_keyboard
 from utils import user_middleware
@@ -40,7 +41,7 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.callback_query.edit_message_reply_markup(reply_markup=None)
             except TelegramError as e:
                 logger.info(f"Back on a bubble that could not be edited: {e}")
-            await update.callback_query.answer()
+            await ack_tap(update.callback_query)
         else:
             # /menu always installs the bottom keyboard again: the customer who types it may have
             # cleared the chat, and the install marker cannot know. Only a customer with a phone
@@ -68,11 +69,6 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Try to send error message
         try:
             language = await i18n.get_user_language(update.effective_user.id)
-            error_msg = i18n.get('telegram.error_occurred', language)
-
-            if update.callback_query:
-                await update.callback_query.answer(error_msg)
-            else:
-                await update.message.reply_text(error_msg)
+            await reply_error(update, i18n.get('telegram.error_occurred', language))
         except Exception as e:
             logger.warning(f"Failed to send error message in main menu fallback: {e}")

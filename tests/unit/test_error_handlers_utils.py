@@ -141,7 +141,7 @@ class TestErrorResponseAndSanitizer:
         }
 
         sanitized = sanitize_request_data(payload)
-        assert sanitized["email"] == "user@example.com"
+        assert sanitized["email"] == "[REDACTED]"  # personal data (spec 2026-11-23 §4.5)
         assert sanitized["password"] == "[REDACTED]"
         assert sanitized["nested"]["access_token"] == "[REDACTED]"
         assert sanitized["nested"]["metadata"]["api_key"] == "[REDACTED]"

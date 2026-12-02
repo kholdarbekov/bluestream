@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { message } from 'antd';
 import dayjs from 'dayjs';
 
@@ -12,6 +12,14 @@ import api from '../../services/api';
 
 vi.mock('../../services/salesService');
 vi.mock('../../services/staffService');
+// The pin modal's map: one button that picks a fixed point through the picker's own onChange.
+vi.mock('../../components/AddressMapPicker', () => ({
+  default: ({ value, onChange }) => (
+    <div data-testid="address-map-picker" data-start={value ? `${value.latitude},${value.longitude}` : ''}>
+      <button type="button" onClick={() => onChange({ latitude: 41.32, longitude: 69.25 })}>pick point</button>
+    </div>
+  ),
+}));
 vi.mock('../../services/api', () => ({ __esModule: true, default: { get: vi.fn() } }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -626,4 +634,127 @@ it.each([
   expect(within(drawer).queryByRole('button', { name })).toBeNull();
   // Reject is not an approval: it keeps following the stage.
   expect(within(drawer).getByRole('button', { name: /^reject$/i })).toBeInTheDocument();
+});
+
+// ---- Task 7: the ?outlet_id= deep link and the Move pin modal ----
+
+const LocationProbe = () => <div data-testid="location">{useLocation().pathname + useLocation().search}</div>;
+
+const renderAt = (entry) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <QueryClientProvider client={queryClient}><Outlets /><LocationProbe /></QueryClientProvider>
+    </MemoryRouter>,
+  );
+};
+
+it('?outlet_id=5 opens the drawer for outlet 5', async () => {
+  renderAt('/outlets?outlet_id=5');
+  const drawer = await screen.findByRole('dialog');
+  await within(drawer).findByText('Overview');
+  expect(salesService.getOutlet).toHaveBeenCalledWith(5);
+});
+
+it.each([['abc'], [''], ['0'], ['-3'], ['5x'], ['1.5']])('ignores an outlet_id that is not a positive integer (%j)', async (value) => {
+  renderAt(`/outlets?outlet_id=${value}`);
+  await screen.findByText('Bahor market');
+  expect(salesService.getOutlet).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('an unknown outlet_id closes the drawer and clears outlet_id (replace), leaving the list', async () => {
+  salesService.getOutlet.mockRejectedValue(new Error('404'));
+  renderAt('/outlets?outlet_id=999');
+  await waitFor(() => expect(salesService.getOutlet).toHaveBeenCalledWith(999));
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/outlets$/));
+  await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeNull());
+  expect(await screen.findByText('Bahor market')).toBeInTheDocument();
+});
+
+it('closing a deep-linked drawer clears outlet_id, and the drawer stays closed', async () => {
+  renderAt('/outlets?outlet_id=5');
+  const drawer = await screen.findByRole('dialog');
+  await within(drawer).findByText('Overview');
+  expect(screen.getByTestId('location')).toHaveTextContent('/outlets?outlet_id=5');
+  fireEvent.click(within(drawer).getByRole('button', { name: /close/i }));
+  await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/outlets$/));
+  await waitFor(() => expect(document.querySelector('.ant-drawer-open')).toBeNull());
+  expect(salesService.getOutlet).toHaveBeenCalledTimes(1);
+});
+
+const openPinModal = async () => {
+  const drawer = await openDrawer();
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Move pin' }));
+  const modal = await waitFor(() => { expect(lastModal()).toBeTruthy(); return lastModal(); });
+  expect(within(modal).getByText('Move the outlet\'s pin')).toBeInTheDocument();
+  expect(within(modal).getByTestId('address-map-picker')).toHaveAttribute('data-start', '41.3111,69.2797');
+  return modal;
+};
+
+it('Move pin saves the picked point through moveOutletPin and refreshes the outlet', async () => {
+  salesService.moveOutletPin.mockResolvedValue({ outlet: OUTLET });
+  render(<Outlets />, { wrapper: createWrapper() });
+  const modal = await openPinModal();
+  fireEvent.click(within(modal).getByRole('button', { name: 'pick point' }));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(salesService.moveOutletPin).toHaveBeenCalledWith(5, { latitude: 41.32, longitude: 69.25 }));
+  await waitFor(() => expect(message.success).toHaveBeenCalledWith('Pin moved'));
+  await waitFor(() => expect(salesService.getOutlet).toHaveBeenCalledTimes(2));
+});
+
+it('a 409 possible-duplicate opens the confirm with "Save anyway"; OK re-sends with confirm_duplicate: true', async () => {
+  salesService.moveOutletPin
+    .mockRejectedValueOnce(Object.assign(new Error('409'), {
+      response: { status: 409, data: { message: 'x', error_code: 'ADDRESS_POSSIBLE_DUPLICATE', details: { candidates: [{ id: 3, display_label: 'Office', title: null, full_address: 'Office', distance_m: 12 }] } } },
+    }))
+    .mockResolvedValueOnce({ outlet: OUTLET });
+  render(<Outlets />, { wrapper: createWrapper() });
+  const modal = await openPinModal();
+  fireEvent.click(within(modal).getByRole('button', { name: 'pick point' }));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+
+  const confirm = (await screen.findByText('Possible duplicate address', { selector: '.ant-modal-confirm-title' })).closest('.ant-modal');
+  expect(message.error).not.toHaveBeenCalled();
+  fireEvent.click(within(confirm).getByRole('button', { name: 'Save anyway' }));
+  await waitFor(() => expect(salesService.moveOutletPin).toHaveBeenCalledTimes(2));
+  expect(salesService.moveOutletPin).toHaveBeenLastCalledWith(5, { latitude: 41.32, longitude: 69.25, confirm_duplicate: true });
+});
+
+it('SALES_PAY_SELF_DECISION shows the outlets page sentence, and OUTLET_ADDRESS_CHANGED the server message', async () => {
+  salesService.moveOutletPin
+    .mockRejectedValueOnce(Object.assign(new Error('403'), { response: { status: 403, data: { message: 'pay', error_code: 'SALES_PAY_SELF_DECISION' } } }))
+    .mockRejectedValueOnce(Object.assign(new Error('409'), { response: { status: 409, data: { message: 'The outlet address changed.', error_code: 'OUTLET_ADDRESS_CHANGED' } } }));
+  render(<Outlets />, { wrapper: createWrapper() });
+  const modal = await openPinModal();
+  fireEvent.click(within(modal).getByRole('button', { name: 'pick point' }));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(message.error).toHaveBeenCalledWith('This outlet is on your own visit plan, so another manager or an administrator has to change it.'));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(message.error).toHaveBeenCalledWith('The outlet address changed.'));
+});
+
+it('a stale-outlet 409 shows the server message exactly once', async () => {
+  salesService.moveOutletPin.mockRejectedValueOnce(Object.assign(new Error('409'), {
+    response: { status: 409, data: { message: 'The outlet address changed.', error_code: 'OUTLET_ADDRESS_CHANGED' } },
+  }));
+  render(<Outlets />, { wrapper: createWrapper() });
+  const modal = await openPinModal();
+  fireEvent.click(within(modal).getByRole('button', { name: 'pick point' }));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(message.error).toHaveBeenCalledWith('The outlet address changed.'));
+  expect(message.error).toHaveBeenCalledTimes(1);
+});
+
+it('an out-of-zone 400 shows the server message exactly once (the interceptor skips it: moveOutletPin names the code)', async () => {
+  salesService.moveOutletPin.mockRejectedValueOnce(Object.assign(new Error('400'), {
+    response: { status: 400, data: { message: 'This point is outside the delivery area.', error_code: 'SALES_OUTLET_OUTSIDE_ZONE' } },
+  }));
+  render(<Outlets />, { wrapper: createWrapper() });
+  const modal = await openPinModal();
+  fireEvent.click(within(modal).getByRole('button', { name: 'pick point' }));
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(message.error).toHaveBeenCalledWith('This point is outside the delivery area.'));
+  expect(message.error).toHaveBeenCalledTimes(1);
 });

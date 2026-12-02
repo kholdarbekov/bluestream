@@ -177,6 +177,10 @@ UI_SALES_TRANSLATIONS = {
         "outlets.error.sales_pay_self_decision": (
             "This outlet is on your own visit plan, so another manager or an administrator has to change it."
         ),
+        "outlets.move_pin": "Move pin",
+        "outlets.move_pin_title": "Move the outlet's pin",
+        "outlets.move_pin_help": "The outlet's pin and its delivery address pin move together. A driver carrying an order here is told.",
+        "outlets.pin_moved": "Pin moved",
         "outlets.fields.channel": "Channel",
         "outlets.fields.cadence_days_override": "Visit every (days)",
         "outlets.fields.cadence_help": "Leave empty to use the class default.",
@@ -417,6 +421,10 @@ UI_SALES_TRANSLATIONS = {
         "outlets.error.sales_pay_self_decision": (
             "Bu savdo nuqtasi sizning tashrif rejangizda, shuning uchun uni boshqa menejer yoki administrator o'zgartirishi kerak."
         ),
+        "outlets.move_pin": "Nuqtani ko'chirish",  # NATIVE-READ
+        "outlets.move_pin_title": "Savdo nuqtasining xaritadagi nuqtasini ko'chirish",  # NATIVE-READ
+        "outlets.move_pin_help": "Savdo nuqtasining nuqtasi va uning yetkazib berish manzili nuqtasi birga ko'chadi. Bu yerga buyurtma olib ketayotgan haydovchiga xabar beriladi.",  # NATIVE-READ
+        "outlets.pin_moved": "Nuqta ko'chirildi",  # NATIVE-READ
         "outlets.fields.channel": "Kanal",
         "outlets.fields.cadence_days_override": "Tashrif oralig'i (kun)",
         "outlets.fields.cadence_help": "Bo'sh qoldirilsa, toifa bo'yicha oraliq ishlatiladi.",
@@ -655,6 +663,10 @@ UI_SALES_TRANSLATIONS = {
         "outlets.error.sales_pay_self_decision": (
             "Эта точка в вашем плане визитов, поэтому её должен изменить другой менеджер или администратор."
         ),
+        "outlets.move_pin": "Перенести точку",  # NATIVE-READ
+        "outlets.move_pin_title": "Перенести точку торговой точки на карте",  # NATIVE-READ
+        "outlets.move_pin_help": "Точка торговой точки и точка её адреса доставки переносятся вместе. Водитель, который везёт сюда заказ, получит уведомление.",  # NATIVE-READ
+        "outlets.pin_moved": "Точка перенесена",  # NATIVE-READ
         "outlets.fields.channel": "Канал",
         "outlets.fields.cadence_days_override": "Посещать каждые (дней)",
         "outlets.fields.cadence_help": "Оставьте пустым, чтобы использовать интервал по классу.",

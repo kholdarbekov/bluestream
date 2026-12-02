@@ -19,7 +19,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from api_client import api_client
-from handlers.base import BaseHandler
+from handlers.base import BaseHandler, reply_error
 from i18n import i18n
 from shared import reorder_reminder_copy
 from utils import get_auth_token
@@ -55,7 +55,7 @@ class ReorderReminderHandlers(BaseHandler):
                 if not user_token:
                     # A toast, not a screen: `_handle_auth_error` would EDIT the reminder and
                     # take its buttons with it.
-                    await self._ack(query, i18n.get('telegram.error.auth_failed', language))
+                    await reply_error(update, i18n.get('telegram.error.auth_failed', language))
                     return
 
                 if action == 'later':
@@ -81,7 +81,7 @@ class ReorderReminderHandlers(BaseHandler):
 
                 # Nothing was answered, so the reminder keeps its buttons; the customer reads the
                 # localized generic error, never the transport or backend text (logged).
-                await self._ack_failed_call(query, response, language, operation=f'reorder_reminder_{action}')
+                await self._ack_failed_call(update, response, language, operation=f'reorder_reminder_{action}')
 
         except Exception as exc:
             await self._handle_error(update, exc=exc, operation=f'reorder_reminder_{action}')

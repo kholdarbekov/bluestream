@@ -9,7 +9,7 @@ import hashlib
 import logging
 import math
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from flask import current_app
 from sqlalchemy import and_, func, or_
@@ -51,6 +51,7 @@ PLACE_GROUP_EVENT_TYPES = (
     "add_to_place_group",
     "remove_from_place_group",
     "rename_place_group",
+    "move_place_member_pin",
 )
 
 # A place group needs at least this many addresses to exist. Create's minimum,
@@ -127,6 +128,24 @@ class CustomerLinkService:
         ids = sorted(r[0] for r in rows)
         return ids or [user_id]
 
+    def customer_keys_by_user(self, user_ids: Iterable[int]) -> Dict[int, Tuple[str, int]]:
+        """The one answer to 'is this the same person': each user id's customer key. Two ids are one customer
+        exactly when their keys are equal.
+
+        ``("canonical", cid)`` for an account linked to canonical customer ``cid``; ``("user", id)`` for an unlinked
+        account or an id with no row, which is its own customer. One plain select per ``_PLACE_BATCH`` ids, so a
+        batched read (the pin rules over a customer's place groups) asks it once whatever the number of members.
+        """
+        ids = list(dict.fromkeys(user_ids))
+        keys: Dict[int, Tuple[str, int]] = {user_id: ("user", user_id) for user_id in ids}
+        for start in range(0, len(ids), _PLACE_BATCH):
+            linked = db.session.query(User.id, User.canonical_customer_id).filter(
+                User.id.in_(ids[start : start + _PLACE_BATCH]), User.canonical_customer_id.isnot(None)
+            )
+            for user_id, canonical_id in linked:
+                keys[user_id] = ("canonical", canonical_id)
+        return keys
+
     def get_linked_accounts(self, user_id: int) -> dict:
         """The user's cluster as an admin-facing summary: members + primary.
 
@@ -191,11 +210,10 @@ class CustomerLinkService:
         return group_id is not None and group_id == self.get_address_place_group_id(address_id_b)
 
     def are_linked(self, user_id_a: int, user_id_b: int) -> bool:
-        """Two different accounts that share one canonical customer now (an unlinked account has none)."""
-        if user_id_a == user_id_b:
-            return False
-        canonical_id = self.resolve_canonical(user_id_a)
-        return canonical_id is not None and canonical_id == self.resolve_canonical(user_id_b)
+        """Two different accounts that share one canonical customer now (an unlinked account has none): equal
+        canonical keys from `customer_keys_by_user`."""
+        keys = self.customer_keys_by_user((user_id_a, user_id_b))
+        return user_id_a != user_id_b and keys[user_id_a][0] == "canonical" and keys[user_id_a] == keys[user_id_b]
 
     def can_view_address_history(self, requester_user_id: int, address_id: int) -> bool:
         """Three-arm customer authorization for per-address bottle history
@@ -641,6 +659,9 @@ class CustomerLinkService:
         would drag that group's events in. The limit is applied AFTER the
         filter, never before, so a busy system cannot render one group's trail
         empty. ``created_at`` ties break on id so paging is deterministic.
+
+        Each row carries ``pin_move`` (``{"address_id", "pin_moved_m"}`` from the event's metadata) for a
+        ``move_place_member_pin`` event, and ``None`` for every other type; ``pin_moved_m`` is None for a first pin.
         """
         if group_id is None:
             return []
@@ -661,9 +682,41 @@ class CustomerLinkService:
                 "member_user_ids": event.member_user_ids,
                 "reason": event.reason,
                 "created_at": event.created_at.isoformat() if event.created_at else None,
+                "pin_move": self._pin_move_of(event),
             }
             for event in events
         ]
+
+    @staticmethod
+    def _pin_move_of(event: CustomerLinkEvent) -> Optional[dict]:
+        if event.event_type != "move_place_member_pin":
+            return None
+        metadata = event.event_metadata or {}
+        return {"address_id": metadata.get("address_id"), "pin_moved_m": metadata.get("pin_moved_m")}
+
+    def record_place_member_pin_move(
+        self, address: UserAddress, *, actor: User, pin_moved_m: Optional[int], by_staff: bool
+    ) -> CustomerLinkEvent:
+        """Add the place event for a member address whose pin moved; the caller's transaction commits it.
+
+        Never commits and takes no `address_groups` lock: the insert only takes FOR KEY SHARE on the actor.
+        `acting_admin_id` is the staff actor, None for a customer's own move.
+        """
+        event = CustomerLinkEvent(
+            event_type="move_place_member_pin",
+            canonical_customer_id=None,
+            acting_admin_id=actor.id if by_staff else None,
+            member_user_ids=[address.user_id],
+            reason=f"[group {int(address.address_group_id)}]",
+            event_metadata={
+                "address_id": address.id,
+                "pin_moved_m": pin_moved_m,
+                "actor_user_id": actor.id,
+                "by": "staff" if by_staff else "customer",
+            },
+        )
+        db.session.add(event)
+        return event
 
     def get_place_group_detail(self, group_id: int) -> Optional[dict]:
         """Admin-facing place-group detail: members, owners, bottles, audit.

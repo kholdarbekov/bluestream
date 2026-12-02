@@ -31,7 +31,6 @@ from business_app.models.user import User, UserSession
 from business_app.services import telegram_login_service
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
 from business_app.services.telegram_login_service import MAX_AGE_SECONDS
-from business_app.utils.logging_config import SecuritySensitiveFilter, StructuredFormatter
 from business_app.utils.password_security import hash_password
 from business_app.utils.sentry import before_send, before_send_transaction
 from scripts.seed_backend_translations import TELEGRAM_LOGIN_PAGE_TRANSLATIONS
@@ -39,6 +38,7 @@ from shared.enums import UserRole, UserStatus, UserType
 from shared.telegram_login import TELEGRAM_LOGIN_PATH
 from shared.validators import merge_tombstone_email
 from tests.integration.redis_fakes import DownRedis
+from tests.integration.log_capture import _Lines, log_lines  # noqa: F401 - log_lines: a fixture
 from tests.integration.reorder_reminder_builders import seed_translations
 from tests.integration.telegram_login_builders import telegram_signed
 from tests.integration.test_customer_page_auth import (  # noqa: F401 - production_cookie_setting: autouse
@@ -476,35 +476,6 @@ def test_a_breach_of_the_per_ip_limit_answers_the_busy_page_and_spends_nothing(
 # --------------------------------------------------------------------------- what is never written down
 
 
-class _Lines(logging.Handler):
-    """The lines a production handler writes: the security filter, then the structured formatter."""
-
-    def __init__(self):
-        super().__init__(level=logging.DEBUG)
-        self.addFilter(SecuritySensitiveFilter())
-        self.setFormatter(StructuredFormatter())
-        self.lines = []
-
-    def emit(self, record):
-        self.lines.append(self.format(record))
-
-
-@pytest.fixture
-def log_lines(app):
-    handler = _Lines()
-    loggers = [logging.getLogger(), app.logger]
-    levels = [logger.level for logger in loggers]
-    for logger in loggers:
-        logger.addHandler(handler)
-        logger.setLevel(logging.DEBUG)
-    try:
-        yield handler.lines
-    finally:
-        for logger, level in zip(loggers, levels):
-            logger.removeHandler(handler)
-            logger.setLevel(level)
-
-
 # Names werkzeug decodes into `request.url` that would end a pattern early: an apostrophe (Uzbek Latin: O'tkir), a
 # double quote, angle brackets, a no-break space. `marker` is the part that must never be written down.
 AWKWARD_NAMES = [
@@ -517,7 +488,7 @@ AWKWARD_NAMES = [
 
 @pytest.mark.parametrize("first_name,marker", AWKWARD_NAMES)
 def test_the_query_string_never_reaches_a_log_an_audit_row_or_sentry(
-    app, db, sample_user_with_telegram, log_lines, first_name, marker
+    app, db, sample_user_with_telegram, log_lines, first_name, marker  # noqa: F811 - a fixture
 ):
     photo = "https://t.me/i/userpic/320/otkir.jpg"
     signed = _signed(
@@ -552,7 +523,7 @@ AUDIT_DETAILS = "AUDIT DETAILS ["
 
 
 def test_a_sign_ins_audit_details_line_is_json_that_keeps_the_id_and_nothing_else(
-    app, db, sample_user_with_telegram, log_lines
+    app, db, sample_user_with_telegram, log_lines  # noqa: F811 - a fixture
 ):
     """Live drive D3: the DEBUG "AUDIT DETAILS" line writes the audit entry as JSON, its `url` and `referer` already cut
     down to the Telegram id. The security filter's pattern pass over the whole line read the JSON's closing quote and

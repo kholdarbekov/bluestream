@@ -10352,6 +10352,22 @@ ADDRESS_DUPLICATE_GUARD_TRANSLATIONS = {
         'uz': 'Baribir saqlash',
         'ru': 'Всё равно сохранить',
     },
+    # The outlet-held address pin (admin_ui/src/pages/Users.js): the edit modal's note, its button and the card tag.
+    'ui.users.address_pin_outlet_note': {
+        'en': 'This address belongs to the outlet {{name}}. Its pin moves with the outlet: open the outlet and use Move pin.',
+        'uz': "Bu manzil {{name}} savdo nuqtasiga tegishli. Uning xaritadagi nuqtasi savdo nuqtasi bilan birga ko‘chadi: savdo nuqtasini oching va «Nuqtani ko'chirish» tugmasini bosing.",  # NATIVE-READ
+        'ru': 'Этот адрес принадлежит торговой точке {{name}}. Его точка на карте переносится вместе с ней: откройте торговую точку и нажмите «Перенести точку».',  # NATIVE-READ
+    },
+    'ui.users.address_pin_outlet_open': {
+        'en': 'Open outlet',
+        'uz': 'Savdo nuqtasini ochish',  # NATIVE-READ
+        'ru': 'Открыть торговую точку',  # NATIVE-READ
+    },
+    'ui.users.address_outlet_tag': {
+        'en': 'Outlet: {{name}}',
+        'uz': 'Savdo nuqtasi: {{name}}',  # NATIVE-READ
+        'ru': 'Торговая точка: {{name}}',  # NATIVE-READ
+    },
     'api.addresses.error.possible_duplicate': {
         'en': 'You already have an address saved at this spot.',
         'uz': 'Bu joyda saqlangan manzilingiz allaqachon bor.',
@@ -10388,6 +10404,36 @@ ADDRESS_DUPLICATE_GUARD_TRANSLATIONS = {
         'ru': (
             'Этот адрес принадлежит филиалу, поэтому его точкой занимается наша команда. '
             'Напишите нам в поддержку — мы перенесём её сами.'
+        ),
+    },
+    # The staff OUTLET rule (address_guard_service.py assert_pin_movable(staff=True): the admin Users page) and the
+    # outlet pin write's stale-outlet 409 (address_pin_service.py apply_pin_change with an outlet), spec 2026-11-23
+    # §4.3. Admin copy: an outlet-held pin moves only with the outlet.
+    'api.admin.addresses.error.pin_outlet': {
+        'en': (
+            'This address belongs to a business outlet, so its pin moves with the outlet. '
+            'Open the outlet in Sales → Outlets and move the pin there.'
+        ),
+        'uz': (
+            'Bu manzil savdo nuqtasiga tegishli, shuning uchun uning xaritadagi nuqtasi '  # NATIVE-READ
+            'savdo nuqtasi bilan birga ko‘chadi. Savdo → Savdo nuqtalari bo‘limida '  # NATIVE-READ
+            'savdo nuqtasini oching va nuqtani o‘sha yerda ko‘chiring.'  # NATIVE-READ
+        ),
+        'ru': (
+            'Этот адрес принадлежит торговой точке, поэтому его точка на карте переносится '  # NATIVE-READ
+            'вместе с ней. Откройте торговую точку в разделе Продажи → Торговые точки '  # NATIVE-READ
+            'и перенесите точку там.'  # NATIVE-READ
+        ),
+    },
+    'api.admin.outlets.error.address_changed': {
+        'en': "The outlet's address changed while its pin was being moved. Open the outlet again and retry.",
+        'uz': (
+            'Nuqta ko‘chirilayotganda savdo nuqtasining manzili o‘zgardi. '  # NATIVE-READ
+            'Savdo nuqtasini qaytadan oching va yana urinib ko‘ring.'  # NATIVE-READ
+        ),
+        'ru': (
+            'Пока переносилась точка, у торговой точки сменился адрес. '  # NATIVE-READ
+            'Откройте торговую точку заново и повторите.'  # NATIVE-READ
         ),
     },
     'api.addresses.error.move_too_far': {

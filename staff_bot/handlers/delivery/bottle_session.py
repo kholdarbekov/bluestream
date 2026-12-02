@@ -64,7 +64,7 @@ class BottleSessionMembershipHandler(BaseHandler):
         """Show list of open sessions the driver can join."""
         query = update.callback_query
         if query:
-            await query.answer()
+            await self._ack(query)
 
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
@@ -129,7 +129,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def confirm_join_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show confirmation prompt before joining a session."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -194,7 +194,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def send_join_request(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Ask the session owner to let this driver join; the owner answers in their own chat."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -233,7 +233,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def answer_join_request(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """The session owner taps Approve / Decline on a colleague's pushed join request."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -294,7 +294,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def leave_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Leave the current co-driver session membership."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -329,7 +329,7 @@ class BottleSessionMembershipHandler(BaseHandler):
         """Show the driver's current co-driver membership status."""
         query = update.callback_query
         if query:
-            await query.answer()
+            await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -386,7 +386,7 @@ class BottleSessionMembershipHandler(BaseHandler):
         """Show drivers the session owner can invite to their open session."""
         query = update.callback_query
         if query:
-            await query.answer()
+            await self._ack(query)
 
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
@@ -452,7 +452,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def confirm_invite_driver(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show confirmation before inviting a driver."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -512,7 +512,7 @@ class BottleSessionMembershipHandler(BaseHandler):
     async def execute_invite_driver(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Execute the invite — add driver to current session."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:

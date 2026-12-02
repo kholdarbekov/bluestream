@@ -52,6 +52,17 @@ class SalesService {
     return unwrap(response);
   }
 
+  // Moves the outlet's pin and its address's pin together. The 409 duplicate question, the 409 stale-outlet refusal, the 403 self-decision refusal and
+  // the 400 out-of-zone refusal are explained by the pin modal itself, so api.js does not toast them.
+  async moveOutletPin(outletId, payload) {
+    const response = await api.put(`/admin/sales/outlets/${outletId}/pin`, payload, {
+      handledErrorCodes: [
+        ...OUTLET_PLAN_HANDLED_CODES, 'ADDRESS_POSSIBLE_DUPLICATE', 'OUTLET_ADDRESS_CHANGED', 'SALES_OUTLET_OUTSIDE_ZONE',
+      ],
+    });
+    return unwrap(response);
+  }
+
   async addOutletContact(outletId, payload) {
     const response = await api.post(`/admin/sales/outlets/${outletId}/contacts`, payload);
     return unwrap(response);

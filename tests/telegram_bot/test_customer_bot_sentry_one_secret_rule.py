@@ -1,17 +1,16 @@
-"""The customer bot's Sentry events hide secrets by the one rule the backend and the staff bot apply
-(shared/secret_scrub.py), and still hide the customer's personal data (phone, Telegram id, username).
+"""The customer bot's Sentry events hide secrets and the customer's personal data by the one rule the backend and the
+staff bot apply: telegram_bot/bot.py hands Sentry `shared.secret_scrub.scrub_event` itself.
 
-`sentry_scrub.before_send` is driven with events the real SDK builds from a failing handler: its frame locals, an
-SMS text holding a code, a `Bearer` header, a cookie line, a reset link. Nothing is sent
-(tests/sentry_event_capture.py).
+`scrub_event` is driven with events the real SDK builds from a failing handler: its frame locals, an SMS text holding a
+code, a `Bearer` header, a cookie line, a reset link. Nothing is sent (tests/sentry_event_capture.py).
+tests/telegram_bot/test_customer_bot_sentry_hides_personal_data.py holds bot.py to that hook.
 """
 
 import secrets
 
 import sentry_sdk
 
-# The bare name, as telegram_bot/bot.py imports it (tests/telegram_bot/conftest.py ranks telegram_bot/ first)
-from sentry_scrub import before_send
+from shared.secret_scrub import scrub_event as before_send  # what telegram_bot/bot.py passes as `before_send`
 from tests.sentry_event_capture import events_after, vars_of
 
 REDACTED = "[REDACTED]"

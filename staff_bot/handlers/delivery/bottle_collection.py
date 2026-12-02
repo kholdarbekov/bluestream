@@ -22,7 +22,7 @@ from shared.staff_constants import (
     VehicleOpenBlock,
 )
 from staff_bot.api_client import TRANSPORT_AMBIGUOUS_ERROR_CODE, api_client
-from staff_bot.handlers.base import BaseHandler
+from staff_bot.handlers.base import BaseHandler, ack_with_toast
 from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler, membership_screen_text
 from staff_bot.handlers.delivery.van_stock import StockTransferFlow
 from staff_bot.i18n import i18n
@@ -466,7 +466,7 @@ class BottleCollectionHandler(BaseHandler):
         text = i18n.get('staff.delivery.bottle_collection_search_prompt', language)
         cancel_keyboard = CommonKeyboards.back_button(language, "staff_cash_hub")
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack(update.callback_query)
             await update.callback_query.edit_message_text(
                 text, reply_markup=cancel_keyboard, parse_mode='HTML'
             )
@@ -544,7 +544,7 @@ class BottleCollectionHandler(BaseHandler):
     async def show_customer_bottle_statement(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show bottle balance for selected customer + their addresses."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -638,7 +638,7 @@ class BottleCollectionHandler(BaseHandler):
         offering Collect only dead-ends the driver on the quantity guard.
         """
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -680,7 +680,7 @@ class BottleCollectionHandler(BaseHandler):
         :meth:`pick_collection_qty` (callback ``staff_bottle_qty_*``).
         """
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -797,7 +797,7 @@ class BottleCollectionHandler(BaseHandler):
                 reply_markup=CommonKeyboards.back_button(language, "staff_cash_hub"),
             )
             return
-        await query.answer()
+        await self._ack(query)
 
         try:
             # Parse: staff_bottle_qty_{customer_id}_{address_id}_{qty}
@@ -950,7 +950,7 @@ class BottleCollectionHandler(BaseHandler):
     async def start_fine(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start fine creation from customer statement."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -1140,7 +1140,7 @@ class BottleCollectionHandler(BaseHandler):
         read as before, under every trip button (audit §0 rule 4) but 🤝 Join when that read shows their own open
         trip (a driver with a trip of their own cannot join another)."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -1215,7 +1215,7 @@ class BottleCollectionHandler(BaseHandler):
     async def start_log_loaded(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start opening a trip: ONE read (the load screen) names the picker's lines, or why they may not open one."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -1409,7 +1409,7 @@ class BottleCollectionHandler(BaseHandler):
         picker = await self._picker_for_tap(update, context, language, "load")
         if not isinstance(picker, dict):
             return picker
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
         change_vehicle(picker)
         set_awaiting(picker, None)
         await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
@@ -1435,9 +1435,9 @@ class BottleCollectionHandler(BaseHandler):
                 await self._point_to_the_live_picker(update, language, strip_tapped=False)
                 await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
                 return TRIP_PICKER_TAP
-            await query.answer(text=self._van_block_text(language, row.get("block_code")), show_alert=True)
+            await self._notify_user(update, self._van_block_text(language, row.get("block_code")), show_alert=True)
             return TRIP_PICKER_TAP
-        await query.answer()
+        await self._ack(query)
         choose_vehicle(picker, vehicle_id)
         set_awaiting(picker, None)
         return await self._open_picker(update, context, picker)
@@ -1610,10 +1610,7 @@ class BottleCollectionHandler(BaseHandler):
         never "Cancelled" (nothing was). `strip_tapped`: the tap came from an earlier message, whose buttons go (its
         text, such as the trip screen above Close, stays); the live picker is left alone."""
         query = update.callback_query
-        try:
-            await query.answer(text=i18n.get('staff.trip.use_latest_message', language))
-        except Exception:
-            logger.debug("older-picker tap answer failed", exc_info=True)
+        await ack_with_toast(query, i18n.get('staff.trip.use_latest_message', language))
         if not strip_tapped:
             return
         try:
@@ -1755,7 +1752,7 @@ class BottleCollectionHandler(BaseHandler):
             set_awaiting(picker, None)
             await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
             return TRIP_PICKER_TAP
-        await query.answer()
+        await self._ack(query)
         return await self._ask_line(update, context, picker, index)
 
     @require_auth
@@ -1865,7 +1862,7 @@ class BottleCollectionHandler(BaseHandler):
         picker = await self._picker_for_tap(update, context, language, kind)
         if not isinstance(picker, dict):
             return picker
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
         set_awaiting(picker, None)
         await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
         return TRIP_PICKER_TAP
@@ -1881,7 +1878,7 @@ class BottleCollectionHandler(BaseHandler):
         picker = await self._picker_for_tap(update, context, language, kind)
         if not isinstance(picker, dict):
             return picker
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
         if kind not in self.OWN_NOT_READY_REFUSAL and not ready(picker):
             set_awaiting(picker, None)
             await self._show_picker(update, context, picker, title=self._picker_title(language, picker))
@@ -1925,7 +1922,7 @@ class BottleCollectionHandler(BaseHandler):
         trip buttons instead, and no picker opens. A hub that cannot be read opens the picker as before; the close
         still refuses with the same copy."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -2167,7 +2164,7 @@ class BottleCollectionHandler(BaseHandler):
         picked or typed carries over, and its screens stay dead even if this one stops early; a load, a return or a
         count being typed is abandoned too, so a number meant for this hand-over never reaches it,
         `PICKER_FLOW_KEYS`). Returns `(language, token)`, token None once the sign-in failure is answered."""
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -2294,7 +2291,7 @@ class BottleCollectionHandler(BaseHandler):
         flow = await self._live_transfer_flow(update, context, language, receiver_required=False)
         if flow is None:
             return ConversationHandler.END
-        await query.answer()
+        await self._ack(query)
 
         data = query.data  # e.g. "staff_transfer_driver_42"
         try:
@@ -2315,7 +2312,7 @@ class BottleCollectionHandler(BaseHandler):
         language = await self._get_language(update, context)
         if await self._live_transfer_flow(update, context, language, receiver_required=True) is None:
             return ConversationHandler.END
-        await query.answer()
+        await self._ack(query)
         return await self._submit_transfer(update, context, language, send_all=True)
 
     @require_auth
@@ -2328,7 +2325,7 @@ class BottleCollectionHandler(BaseHandler):
         flow = await self._live_transfer_flow(update, context, language, receiver_required=True)
         if flow is None:
             return ConversationHandler.END
-        await update.callback_query.answer()
+        await self._ack(update.callback_query)
 
         # A fresh picker, and the other pickers' drafts go: one typed number reaches one picker.
         self._drop(
@@ -2432,7 +2429,7 @@ class BottleCollectionHandler(BaseHandler):
         failed read of one half keeps the other half's rows and adds the resolver's line for the failed half; with
         nothing to list, a failed read is not "nothing waiting": the resolver says why."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -2548,7 +2545,7 @@ class BottleCollectionHandler(BaseHandler):
         lines the backend says the sender asked about (`asked`), each pre-filled with the sent number and showing it
         (spec 2026-11-25 §7.1, B23); ✅ posts them all at once."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         # callback_data: staff_transfer_custom_<transfer_id>
@@ -2586,7 +2583,7 @@ class BottleCollectionHandler(BaseHandler):
         the old button's quantity.
         """
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
 
         try:
@@ -2617,7 +2614,7 @@ class BottleCollectionHandler(BaseHandler):
         """The receiver taps Reject: ask once, naming whose trip the bottles go back to. Nothing is posted yet,
         and Back (the inbox) leaves the transfer pending. No reason is asked."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         transfer_id = self._tapped_transfer_id(query)
         if transfer_id is None:
@@ -2647,7 +2644,7 @@ class BottleCollectionHandler(BaseHandler):
         A count of this transfer that they were typing ("Enter other numbers") is dropped, whatever the backend answers:
         they chose to reject it, and its next number would post a count of it. A count of another transfer goes on."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         transfer_id = self._tapped_transfer_id(query)
         if transfer_id is None:

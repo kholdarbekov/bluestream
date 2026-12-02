@@ -464,6 +464,21 @@ KEYS = {
         "uz": "Har xil mijoz sifatida belgilandi",
         "ru": "Отмечены как разные клиенты",
     },
+    "ui.users.place_groups.event.move_place_member_pin": {
+        "en": "Address pin moved",
+        "uz": "Manzil nuqtasi ko'chirildi",  # NATIVE-READ
+        "ru": "Точка адреса перенесена",  # NATIVE-READ
+    },
+    "ui.users.place_groups.event.move_place_member_pin_detail": {
+        "en": "Address #{{address_id}} · ~{{meters}} m",
+        "uz": "Manzil #{{address_id}} · ~{{meters}} m",  # NATIVE-READ
+        "ru": "Адрес #{{address_id}} · ~{{meters}} м",  # NATIVE-READ
+    },
+    "ui.users.place_groups.event.move_place_member_pin_detail_first": {
+        "en": "Address #{{address_id}} got its first pin",
+        "uz": "Manzil #{{address_id}} birinchi nuqtasini oldi",  # NATIVE-READ
+        "ru": "У адреса #{{address_id}} появилась первая точка",  # NATIVE-READ
+    },
 
     # ---- Orders: cash-collection scope tags (utils/cashScopeDisplay.js) ----
     "ui.orders.scope_place": {

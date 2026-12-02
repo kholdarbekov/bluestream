@@ -414,6 +414,17 @@ def _insert_user(db, **columns):
     return user_id
 
 
+def _insert_address(db, **columns):
+    """An `addresses` row written with Core, and its id, for the same reason as `_insert_user`: the
+    table gained `move_anchor_latitude/longitude/at` (migration 8c2d6f4a1b97), so an ORM `UserAddress`
+    fails at every older revision."""
+    from business_app.models.user import UserAddress
+
+    address_id = db.session.execute(UserAddress.__table__.insert().values(**columns)).inserted_primary_key[0]
+    db.session.commit()
+    return address_id
+
+
 def _insert_order(db, **columns):
     """An `orders` row written with Core, and its id, for the same reason as `_insert_user`: fixtures
     staged BEFORE 3f8b2d6a9c41, which predates `orders.online_payable_since`. Core skips the model's
@@ -805,20 +816,20 @@ def _subscription_columns(conn):
 
 def _old_subscription_world(db):
     """Six rows at b4f1c7e9a2d3, one per case the backfill must get right. Subscriptions go in as SQL
-    (the model is already head-shaped); users and orders with Core (`_insert_user`, `_insert_order`); the
-    rest with the ORM, whose tables are the same at both revisions. Tashkent is UTC+5, so a 19:00Z-or-later
-    instant is the NEXT local day: the cases put instants there to fail a UTC-date implementation."""
+    (the model is already head-shaped); users, addresses and orders with Core (`_insert_user`,
+    `_insert_address`, `_insert_order`); the rest with the ORM, whose tables are the same at both revisions.
+    Tashkent is UTC+5, so a 19:00Z-or-later instant is the NEXT local day: the cases put instants there to fail a
+    UTC-date implementation."""
     from business_app.models.delivery import DeliveryTimeSlot
-    from business_app.models.user import UserAddress
 
     user_id = _insert_user(db, phone="+998900000601", password_hash="not-a-real-hash", first_name="Sub")
-    address = UserAddress(
-        user_id=user_id, full_address="Amir Temur 1", city="Tashkent", latitude=41.31, longitude=69.27
+    address_id = _insert_address(
+        db, user_id=user_id, full_address="Amir Temur 1", city="Tashkent", latitude=41.31, longitude=69.27
     )
     slot = DeliveryTimeSlot(name="MWF", start_time="10:00", end_time="12:00", is_active=True, available_days=[0, 2, 4])
-    db.session.add_all([address, slot])
+    db.session.add(slot)
     db.session.commit()
-    w = SimpleNamespace(user=user_id, address=address.id, slot=slot.id)
+    w = SimpleNamespace(user=user_id, address=address_id, slot=slot.id)
     db.session.remove()
 
     rows = {
@@ -1062,18 +1073,15 @@ def test_online_payable_since_backfills_live_unpaid_online_orders_and_rolls_back
     from alembic import command
 
     from business_app import db
-    from business_app.models.user import UserAddress
 
     app = _migration_app(ephemeral_pg_database)
     with app.app_context():
         config = app.extensions["migrate"].migrate.get_config()
         command.upgrade(config, SUBSCRIPTION_CONTRACT_REVISION)
         user_id = _insert_user(db, phone="+998900000701", password_hash="not-a-real-hash", first_name="Pay")
-        # The same table at both revisions, so the ORM is safe; an order past pending needs an address.
-        address = UserAddress(user_id=user_id, full_address="Amir Temur 1", city="Tashkent", latitude=41.31,
-                              longitude=69.27)
-        _add(db, address)
-        address_id = _rows(db.engine, "SELECT id FROM addresses")[0][0]
+        # An order past pending needs an address; Core, because `addresses` has since gained columns.
+        address_id = _insert_address(db, user_id=user_id, full_address="Amir Temur 1", city="Tashkent",
+                                     latitude=41.31, longitude=69.27)
 
         def order(number, status, method, paid=False):
             params = {"number": f"OPS-{number}", "user_id": user_id, "status": status, "method": method,

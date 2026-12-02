@@ -143,7 +143,7 @@ class SharedPlaceHandler(BaseHandler):
     @require_delivery_driver
     async def on_tap(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         try:
             match = _TAP.match(query.data or "")
             if match is None:

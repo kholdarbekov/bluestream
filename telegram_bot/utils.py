@@ -477,7 +477,9 @@ async def user_middleware(update: Update) -> Optional[Dict[str, Any]]:
                     await update.callback_query.edit_message_text(
                         f"{welcome_msg}\n\n{start_prompt}"
                     )
-                    await update.callback_query.answer()
+                    # Lazy: `handlers` imports this module.
+                    from handlers.base import ack_tap
+                    await ack_tap(update.callback_query)
                 else:
                     await update.message.reply_text(
                         f"{welcome_msg}\n\n{start_prompt}",
@@ -596,31 +598,27 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     # Try to get user information
     user_id = None
     language = 'en'
-    username = None
 
     try:
         if isinstance(update, Update) and update.effective_user:
             user_id = update.effective_user.id
-            username = update.effective_user.username
             language = await i18n.get_user_language(user_id)
     except Exception as e:
         logger.warning(f"Failed to get user info in error handler: {e}")
 
-    # Capture exception with Sentry
+    # Capture exception with Sentry. The customer's personal data stays out (spec 2026-11-23 §4.5, Q9): the user is
+    # their id only (no username), and their typed text is its length (it can be a street, a phone or a code).
     try:
         with sentry_sdk.push_scope() as scope:
             # Add user context
             if user_id:
-                scope.set_user({
-                    "id": str(user_id),
-                    "username": username,
-                })
+                scope.set_user({"id": str(user_id)})
 
             # Add extra context about the update
             if isinstance(update, Update):
                 scope.set_extra("update_id", update.update_id)
                 if update.message:
-                    scope.set_extra("message_text", update.message.text[:100] if update.message.text else None)
+                    scope.set_extra("message_text_length", len(update.message.text or ""))
                     scope.set_extra("chat_id", update.message.chat_id)
                 if update.callback_query:
                     scope.set_extra("callback_data", update.callback_query.data)
@@ -637,17 +635,16 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     # Prepare error message
     error_msg = i18n.get('telegram.error_occurred', language)
 
-    # Try to send error message to user
-    try:
-        if isinstance(update, Update):
-            if update.callback_query:
-                await update.callback_query.answer(error_msg)
-            elif update.message:
-                await update.message.reply_text(error_msg)
-            elif update.edited_message:
-                await update.edited_message.reply_text(error_msg)
-    except Exception as send_error:
-        logger.error(f"Failed to send error message to user: {send_error}")
+    # Tell the user, where they will see it (a toast, or a message when the tap was already answered).
+    # Lazy: `handlers` imports this module. `reply_error` never raises; the import is guarded so a failure there
+    # cannot cost the analytics below.
+    if isinstance(update, Update):
+        try:
+            from handlers.base import reply_error
+        except Exception as import_error:
+            logger.error(f"Failed to load the error reply: {import_error}")
+        else:
+            await reply_error(update, error_msg)
 
     # Log error to analytics
     try:

@@ -101,7 +101,7 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
     async def view_order_details(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Show detailed view for an order from the pool."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -221,7 +221,7 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
     async def mark_preparing(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Mark order as preparing from operator read-only pool."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         language = await self._get_language(update, context)
         token = await self._get_auth_token(update, context)
         if not token:
@@ -251,7 +251,7 @@ class OperatorOrdersPoolViewHandler(BaseHandler):
     async def pool_pagination(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle operator pool pagination."""
         query = update.callback_query
-        await query.answer()
+        await self._ack(query)
         try:
             page = int(query.data.split('_')[-1])
             context.user_data['op_pool_page'] = page

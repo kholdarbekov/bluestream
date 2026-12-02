@@ -1680,6 +1680,13 @@
     "rule": "/api/v1/admin/sales/outlets/<int:outlet_id>/photos"
   },
   {
+    "endpoint": "admin_sales.move_outlet_pin_admin",
+    "methods": [
+      "PUT"
+    ],
+    "rule": "/api/v1/admin/sales/outlets/<int:outlet_id>/pin"
+  },
+  {
     "endpoint": "admin_sales.reject_outlet_admin",
     "methods": [
       "POST"

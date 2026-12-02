@@ -9,6 +9,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from celery import shared_task
 
+from business_app.tasks.secret_arguments import personal, secret_arguments
 from business_app.tasks.staff_tasks import _send_staff_webhook
 from business_app.utils.bot_webhook import trigger_bot_webhook
 from shared.staff_constants import SALES_EVENT_MORNING_DIGEST
@@ -16,7 +17,13 @@ from shared.staff_constants import SALES_EVENT_MORNING_DIGEST
 logger = logging.getLogger(__name__)
 
 
-@shared_task(name="sales.push_sales_event", bind=True, max_retries=3, default_retry_delay=60)
+@shared_task(
+    name="sales.push_sales_event",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    **secret_arguments(payload=personal),
+)
 def push_sales_event(self, telegram_id: int, event: str, payload: dict, event_id: Optional[str] = None):
     """Push one sales event to one staff member's Telegram chat.
 

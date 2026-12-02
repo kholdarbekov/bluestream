@@ -23,6 +23,7 @@ from shared.constants import get_delivery_statement
 from shared.i18n_rendering import SUPPORTED_LANGUAGES
 from shared.redis_failure import report_redis_failure
 from shared.redis_keyspace import REORDER_REMINDER_CLAIM_TTL_SECONDS, RedisKeyspace
+from shared.secret_scrub import hide_named
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,7 @@ async def reload_translations_handler(request):
         except Exception:
             data = {}
 
-        logger.info(f"Received translation reload request: {data}")
+        logger.info(f"Received translation reload request: {hide_named(data)}")
 
         # Reload translations
         await i18n.reload_translations()

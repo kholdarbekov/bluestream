@@ -38,7 +38,8 @@ def test_recompute_totals_rederives_payment_idempotency_key(app, db, sample_orde
         items_after=[],
         item_changes=[],
         totals_before={},
-        totals_after={},
+        # A real plan always carries the projected tier discount, which _recompute_totals writes (B6).
+        totals_after={"tier_discount": float(order.tier_discount or 0)},
     )
     svc = OrderEditService()
     svc._recompute_totals(order, plan, actor_user_id=order.user_id)

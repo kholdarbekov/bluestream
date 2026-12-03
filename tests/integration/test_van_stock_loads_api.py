@@ -2,8 +2,9 @@
 
 Driven through the routes the apps call: `GET /admin/van-stock/vehicles/<id>/load-form?count_id=` (Load step 2, after
 the step-1 count), `POST /admin/van-stock/vehicles/<id>/loads`, `POST /admin/van-stock/vehicles/<id>/returns` and the
-staff bot's `POST /staff/stock/loads/<id>/answer`. Celery publishes are read from the `enqueued` recorder; the case's
-Slack post comes from `van_stock.alert_case_opened`, run here by hand against the `slack` recorder. The clock is the
+staff bot's `POST /staff/stock/loads/<id>/answer`. Celery publishes are read from the `enqueued` recorder; a disputed
+load's one Slack post and one ✍️ request come from `van_stock.alert_load_disputed`, run here by hand against the
+`slack` recorder. The clock is the
 one clock (`timezone_utils.get_utc_now`), pinned by `van_stock_clock` at 12:00 on 19 Nov 2026 in Tashkent.
 """
 
@@ -14,13 +15,13 @@ import pytest
 from business_app.models.van_stock import StockCase, StockCount, StockLoad, StockMovement, StockTransfer
 from business_app.serializers.sales_serializers import _iso
 from business_app.services.inventory_service import InventoryService
-from business_app.tasks.van_stock_tasks import alert_case_opened
+from business_app.tasks.van_stock_tasks import alert_load_disputed
 from business_app.utils import timezone_utils
 from business_app.utils.local_windows import local_date
 from shared.enums import DeliveryStatus, OrderStatus, StockCaseKind, StockCaseStatus, StockTransferStatus, UserStatus
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `slack`, `van_stock_clock`, ...)
     A_TG,
-    ALERT,
+    ALERT_LOAD,
     COUNTS,
     PUSH,
     answer_load,
@@ -308,19 +309,19 @@ def test_not_correct_opens_a_disputed_case_and_blocks_loads(
     assert balance(client, manager_claim_headers, van, pump) == 2
     db.session.expire_all()
     assert (StockLoad.query.one().answer, case.load_id) == ("not_correct", stock_load.id)
-    assert enqueued == [(ALERT, (case.id,), {})]
+    assert enqueued == [(ALERT_LOAD, (stock_load.id,), {})]
     assert slack == []  # the post is the task's, after the commit
 
     enqueued.clear()
-    assert alert_case_opened.run(case.id) is True
+    assert alert_load_disputed.run(stock_load.id) is True
     assert slack == [
         (
             (
-                f"🚨 *Van stock case* — #{case.id} Load disputed\n"
+                f"🚨 *Van stock case* — Load disputed, load #{stock_load.id}\n"
                 "Van: Damas 01A123BC | Driver: Aziz\n"
-                "Qo'l nasosi: 2 | Discovered: 2026-11-19 12:00\n"
-                "Time: 2026-11-19 12:00:00 +0500 | Env: testing\n"
-                f"Action: {ADMIN_SITE}/delivery/van-stock?case={case.id}",
+                "Discovered: 2026-11-19 12:00\n"
+                f"Qo'l nasosi: 2 — #{case.id} {ADMIN_SITE}/delivery/van-stock?case={case.id}\n"
+                "Time: 2026-11-19 12:00:00 +0500 | Env: testing",
             ),
             {},
         )
@@ -373,7 +374,8 @@ def test_not_correct_on_a_two_line_load_opens_a_case_per_line_and_loads_wait_for
         ("load_disputed", pump.id, 2, stock_load.id, aziz.id, "open"),
     ]
     assert r.get_json()["data"]["disputed_case_ids"] == [c.id for c in cases]
-    assert enqueued == [(ALERT, (cases[0].id,), {}), (ALERT, (cases[1].id,), {})]
+    # One alert for the load, never one per case (B22): one Slack post and one ✍️ for both.
+    assert enqueued == [(ALERT_LOAD, (stock_load.id,), {})]
 
     # Loads wait while any of the load's cases is open. SETUP ONLY (until Task 12's decide route): decided in place.
     van_stock_clock.advance(minutes=10)
@@ -385,6 +387,63 @@ def test_not_correct_on_a_two_line_load_opens_a_case_per_line_and_loads_wait_for
     db.session.commit()
     assert load_form(client, manager_claim_headers, van.id, fresh)["block_code"] is None
     assert load(client, manager_claim_headers, van.id, fresh, [(pump, 1)]).status_code == 201
+
+
+def test_a_disputed_load_posts_once_and_asks_once(
+    client, app, db, monkeypatch, van_stock_clock, enqueued, slack, aziz, pump, handle, van, manager_claim_headers
+):
+    monkeypatch.setenv("FLASK_ENV", "testing")
+    receipt(client, manager_claim_headers, pump.id, 5)
+    receipt(client, manager_claim_headers, handle.id, 5)
+    trip_on_van(db, aziz, van)
+    count_id = counted(client, manager_claim_headers, van, [(pump, 0), (handle, 0)])
+    load(client, manager_claim_headers, van.id, count_id, [(pump, 2), (handle, 3)])
+    stock_load = StockLoad.query.one()
+    assert answer_load(client, app, aziz, stock_load.id, "not_correct").status_code == 200
+    handle_case, pump_case = StockCase.query.order_by(StockCase.id).all()
+    enqueued.clear()
+
+    assert alert_load_disputed.run(stock_load.id) is True
+
+    assert len(slack) == 1
+    (text,), kwargs = slack[0]
+    assert kwargs == {}
+    lines = text.split("\n")
+    assert lines[0] == f"🚨 *Van stock case* — Load disputed, load #{stock_load.id}"
+    assert lines[1] == "Van: Damas 01A123BC | Driver: Aziz"
+    assert lines[2] == "Discovered: 2026-11-19 12:00"
+    assert lines[3] == f"Ko'tarish dastagi: 3 — #{handle_case.id} {ADMIN_SITE}/delivery/van-stock?case={handle_case.id}"
+    assert lines[4] == f"Qo'l nasosi: 2 — #{pump_case.id} {ADMIN_SITE}/delivery/van-stock?case={pump_case.id}"
+    assert lines[5] == "Time: 2026-11-19 12:00:00 +0500 | Env: testing"
+    assert len(lines) == 6
+    # One ✍️ request for the whole load: its first case is the one the button names, every product a line.
+    assert enqueued == [
+        (
+            PUSH,
+            (
+                A_TG,
+                "case_opened",
+                {
+                    "case_id": handle_case.id,
+                    "kind": "load_disputed",
+                    "vehicle_names": ["Damas"],
+                    "product_name": "Ko'tarish dastagi",
+                    "quantity": 3,
+                    "discovered_at": _iso(van_stock_clock.value),
+                    "lines": [
+                        {"case_id": handle_case.id, "product_name": "Ko'tarish dastagi", "quantity": 3},
+                        {"case_id": pump_case.id, "product_name": "Qo'l nasosi", "quantity": 2},
+                    ],
+                },
+            ),
+            {},
+        )
+    ]
+    # A load that is gone posts nothing.
+    slack.clear()
+    enqueued.clear()
+    assert alert_load_disputed.run(987654) is False
+    assert (slack, enqueued) == ([], [])
 
 
 def test_the_answer_locks_every_accessory_row(

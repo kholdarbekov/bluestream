@@ -1005,6 +1005,7 @@ def test_the_named_driver_explains_once_and_his_screen_stops_asking(
 
     assert explained(client, app, aziz, case_id, "  Yo'lda yo'qotib qo'ydim  ") == {
         "case_id": case_id,
+        "case_ids": [case_id],
         "explained_at": _iso(van_stock_clock.value),
     }
 
@@ -1021,6 +1022,116 @@ def test_the_named_driver_explains_once_and_his_screen_stops_asking(
         assert (r.status_code, r.get_json()["error_code"]) == (404, "STOCK_CASE_NOT_FOUND")
     assert explain(client, app, aziz, case_id, "   ").status_code == 400
     assert enqueued == []
+
+
+def disputed_load(client, app, db, headers, driver, van, lines) -> list:
+    """The office (`headers`) counts the empty van and loads `lines` `[(product, n)]`; `driver` answers ❌: the load's
+    `load_disputed` case ids, one per product, in the page's order."""
+    for product, n in lines:
+        receipt(client, headers, product.id, n + 2)
+    trip_on_van(db, driver, van)
+    count_id = counted(client, headers, van, [(product, 0) for product, _n in lines])["id"]
+    assert load(client, headers, van.id, count_id, lines).status_code == 201
+    r = answer_load(client, app, driver, StockLoad.query.one().id, "not_correct")
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["data"]["disputed_case_ids"]
+
+
+def test_one_explanation_of_a_disputed_load_reaches_every_case_of_it(
+    client, app, db, van_stock_clock, enqueued, aziz, pump, handle, van, manager_claim_headers, admin_claim_headers
+):
+    c1, c2 = disputed_load(client, app, db, admin_claim_headers, aziz, van, [(pump, 2), (handle, 3)])
+    # The 🚚 screen asks once for the load: one brief, every product a line, ✍️ on its first case.
+    assert mine(client, app, aziz)["cases_needing_explanation"] == [
+        {
+            "case_id": c1,
+            "kind": "load_disputed",
+            "vehicle_names": ["Damas"],
+            "product_name": "Ko'tarish dastagi",
+            "quantity": 3,
+            "discovered_at": _iso(van_stock_clock.value),
+            "lines": [
+                {"case_id": c1, "product_name": "Ko'tarish dastagi", "quantity": 3},
+                {"case_id": c2, "product_name": "Qo'l nasosi", "quantity": 2},
+            ],
+        }
+    ]
+    van_stock_clock.advance(minutes=30)
+    enqueued.clear()
+
+    assert explained(client, app, aziz, c1, "Yuklamada ikkalasi ham kam edi") == {
+        "case_id": c1,
+        "case_ids": [c1, c2],
+        "explained_at": _iso(van_stock_clock.value),
+    }
+
+    # Both cases carry the one explanation and its one time: what each decision dialog reads.
+    for case_id in (c1, c2):
+        row = case_json(client, manager_claim_headers, case_id)
+        assert (row["explanation"], row["explained_at"]) == (
+            "Yuklamada ikkalasi ham kam edi",
+            _iso(van_stock_clock.value),
+        )
+    # The other case's ✍️ (a prompt sent before the deploy) is already answered.
+    r = explain(client, app, aziz, c2, "Boshqa gap")
+    assert (r.status_code, r.get_json()["error_code"]) == (409, "STOCK_ANSWER_STALE")
+    assert decided(c2).explanation == "Yuklamada ikkalasi ham kam edi"
+    assert mine(client, app, aziz)["cases_needing_explanation"] == []
+    # Decisions stay per product.
+    assert decide(client, manager_claim_headers, c2, "recorded_right").status_code == 200
+    assert (decided(c1).status, decided(c2).status) == ("open", "decided")
+    assert enqueued == [
+        (PUSH, (A_TG, "case_decided", decided_push(c2, "load_disputed", "recorded_right", quantity=2)), {})
+    ]
+
+
+def test_an_explanation_after_one_case_was_decided_fills_only_the_open_siblings(
+    client, app, db, van_stock_clock, enqueued, aziz, pump, handle, van, manager_claim_headers, admin_claim_headers
+):
+    filter_ = make_accessory(db, name="Filtr", price=30000)
+    c1, c2, c3 = disputed_load(client, app, db, admin_claim_headers, aziz, van, [(pump, 2), (handle, 3), (filter_, 1)])
+    van_stock_clock.advance(minutes=10)
+    assert decide(client, manager_claim_headers, c1, "recorded_right").status_code == 200
+    before = decided(c1)
+    decided_at, decided_by = before.decided_at, before.decided_by_user_id
+    # The screen's one brief now names the first open case and lists only the open ones.
+    assert mine(client, app, aziz)["cases_needing_explanation"] == [
+        {
+            "case_id": c2,
+            "kind": "load_disputed",
+            "vehicle_names": ["Damas"],
+            "product_name": "Ko'tarish dastagi",
+            "quantity": 3,
+            "discovered_at": _iso(decided(c2).discovered_at),
+            "lines": [
+                {"case_id": c2, "product_name": "Ko'tarish dastagi", "quantity": 3},
+                {"case_id": c3, "product_name": "Qo'l nasosi", "quantity": 2},
+            ],
+        }
+    ]
+    van_stock_clock.advance(minutes=10)
+
+    # The push's ✍️ named the first case, decided meanwhile: the prompt was for the load, so its open cases take it.
+    assert explained(client, app, aziz, c1, "Filtr bor edi, qolgani kam") == {
+        "case_id": c1,
+        "case_ids": [c2, c3],
+        "explained_at": _iso(van_stock_clock.value),
+    }
+
+    first, second, third = decided(c1), decided(c2), decided(c3)
+    assert (first.explanation, first.explained_at, first.status, first.decision) == (
+        None,
+        None,
+        "decided",
+        "recorded_right",
+    )
+    assert (ensure_utc(first.decided_at), first.decided_by_user_id) == (ensure_utc(decided_at), decided_by)
+    assert [(c.explanation, ensure_utc(c.explained_at)) for c in (second, third)] == [
+        ("Filtr bor edi, qolgani kam", van_stock_clock.value)
+    ] * 2
+    # Nothing open is left to explain: a second one is stale.
+    r = explain(client, app, aziz, c1, "Yana")
+    assert (r.status_code, r.get_json()["error_code"]) == (409, "STOCK_ANSWER_STALE")
 
 
 def test_a_decided_case_takes_no_explanation(

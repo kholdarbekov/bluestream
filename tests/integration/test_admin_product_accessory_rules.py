@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 
+from business_app.models.corporate import CorporateContractStatus
 from business_app.models.product import Product, ProductCategory, ProductFiscalProfile
 from business_app.models.subscription import Subscription, SubscriptionItem
 from shared.enums import (
@@ -20,6 +21,7 @@ from shared.enums import (
     SubscriptionStatus,
 )
 from tests.integration._van_stock_helpers import make_accessory
+from tests.integration.contract_pricing_factory import BANK as CONTRACT_BANK, make_contract, make_workplace
 from tests.integration.price_change_builders import make_admin, make_price_change
 from tests.integration.reorder_reminder_builders import (
     add_order_lines,
@@ -314,6 +316,39 @@ def test_create_with_a_blank_minimum_order_gives_one(client, db, admin_claim_hea
     assert Product.query.filter_by(name="Water B").one().min_order_quantity == 1
 
 
+@pytest.mark.parametrize("minimum", [0, -3, "0"])
+def test_create_refuses_a_minimum_order_below_one(client, db, admin_claim_headers, minimum):
+    """Spec 2026-12-02 §7 (B9): an explicit minimum under 1 is refused on create as on update, never coerced."""
+    accessories = _accessory_category(db)
+    before = Product.query.count()
+
+    r = client.post(
+        PRODUCTS,
+        json={
+            "name": "Pump C",
+            "price": 15000,
+            "category_id": accessories.id,
+            "cash_only": True,
+            "min_order_quantity": minimum,
+        },
+        headers=admin_claim_headers,
+    )
+
+    assert r.status_code == 400, r.get_data(as_text=True)
+    assert r.get_json()["errors"] == ["min_order_quantity: Must be at least 1"]
+    assert Product.query.count() == before
+
+
+def test_update_refuses_a_minimum_order_below_one(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category, min_order_quantity=3)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"min_order_quantity": 0}, headers=admin_claim_headers)
+
+    assert r.status_code == 400, r.get_data(as_text=True)
+    assert r.get_json()["errors"] == ["min_order_quantity: Must be at least 1"]
+    assert _stored(db, product.id).min_order_quantity == 3
+
+
 def test_an_unknown_category_id_is_a_400(client, db, admin_claim_headers, sample_product):
     r = client.put(f"{PRODUCTS}/{sample_product.id}", json={"category_id": 99999}, headers=admin_claim_headers)
 
@@ -498,6 +533,135 @@ def test_a_cancelled_subscription_does_not_block(client, db, admin_claim_headers
     r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
 
     assert r.status_code == 200, r.get_data(as_text=True)
+
+
+# --- A contract holding bank money for the product (spec 2026-12-02 §5, B7) ------------------------------------------
+
+
+def _contract(db, product, *, bank=CONTRACT_BANK, prepayment=False):
+    """A corporate contract row for `product`: its bank-transfer price `bank` (None = the catalogue price), and
+    prepayment ticked or not (the contracts page's checkbox)."""
+    workplace, _address = make_workplace(db)
+    contract, row = make_contract(db, workplace, product, bank=bank)
+    row.is_prepayment_eligible = prepayment
+    db.session.commit()
+    return contract
+
+
+def _assert_held_by_contracts(response, reason, contracts):
+    _assert_refused(response, 409, "PRODUCT_FACT_CHANGE_BLOCKED")
+    details = response.get_json()["details"]
+    assert details == {
+        "reason": reason,
+        "contracts": [{"id": c.id, "contract_number": c.contract_number} for c in contracts],
+    }
+
+
+def test_a_contract_bank_price_blocks_the_cash_only_flip(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category)
+    contract = _contract(db, product)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_bank_price", [contract])
+    assert _stored(db, product.id).cash_only is False
+
+
+def test_a_contract_bank_price_blocks_the_move_into_accessories(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category, stock=0)
+    contract = _contract(db, product)
+    accessories = _accessory_category(db)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"category_id": accessories.id}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_bank_price", [contract])
+    assert _stored(db, product.id).category_id == sample_category.id
+
+
+def test_every_contract_with_a_bank_price_is_named_in_contract_order(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category)
+    first, second = _contract(db, product), _contract(db, product, bank=Decimal("11000.00"))
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_bank_price", sorted([first, second], key=lambda c: c.id))
+
+
+def test_a_cash_price_only_row_without_prepayment_lets_the_flip_save(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category)
+    _contract(db, product, bank=None, prepayment=False)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert _stored(db, product.id).cash_only is True
+
+
+def test_clearing_the_bank_price_on_the_contract_unblocks_the_flip(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category)
+    contract = _contract(db, product)
+    blocked = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+    _assert_held_by_contracts(blocked, "contract_bank_price", [contract])
+
+    # The body the contracts page's Manage Prices drawer sends with the bank price cleared and prepayment unticked.
+    cleared = client.put(
+        f"/api/v1/admin/corporate/contracts/{contract.id}/prices",
+        json={
+            "prices": [
+                {
+                    "product_id": product.id,
+                    "business_account_unit_price": None,
+                    "cash_unit_price": 13500,
+                    "is_prepayment_eligible": False,
+                    "is_active": True,
+                    "notes": "",
+                }
+            ]
+        },
+        headers=admin_claim_headers,
+    )
+    assert cleared.status_code == 200, cleared.get_data(as_text=True)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert _stored(db, product.id).cash_only is True
+
+
+def test_a_terminated_contract_still_blocks(client, db, admin_claim_headers, sample_category):
+    """Any row, whatever the contract's status: the exact mirror of CONTRACT_BANK_PRICE_CASH_ONLY on the contract."""
+    product = _water(db, sample_category)
+    contract = _contract(db, product)
+    contract.status = CorporateContractStatus.TERMINATED
+    contract.is_active = False
+    db.session.commit()
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_bank_price", [contract])
+
+
+def test_a_live_subscription_is_named_before_a_contract_bank_price(client, db, admin_claim_headers, sample_category):
+    product = _water(db, sample_category)
+    _contract(db, product)
+    _subscription(db, make_customer(db), product, SubscriptionStatus.ACTIVE)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_refused(r, 409, "PRODUCT_FACT_CHANGE_BLOCKED")
+    assert r.get_json()["details"] == {"reason": "live_subscription"}
+
+
+def test_a_prepayment_eligible_contract_row_blocks_the_flip(client, db, admin_claim_headers, sample_category):
+    """Owner default Q-B7 (approved 2026-12-02): a row paid from the contract's prepayment holds bank money too.
+    The column defaults to true, so any product listed on a contract is held until prepayment is unticked."""
+    product = _water(db, sample_category)
+    contract = _contract(db, product, bank=None, prepayment=True)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_prepayment_line", [contract])
+    assert _stored(db, product.id).cash_only is False
 
 
 # --- Turning cash only off -------------------------------------------------------------------------------------------

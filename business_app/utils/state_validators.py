@@ -282,7 +282,11 @@ def assert_cash_payment_collector(
     *,
     collected_by: Optional[int] = None,
 ) -> None:
-    """Reject completing a cash payment without recording who collected it."""
+    """Reject completing a cash payment without recording who collected it.
+
+    A payment settled from the customer's balance (``settled_from_balance``, owner rule 7) has no collector by
+    design and passes — the same disjunct as ``ck_payments_cash_completed_requires_collector``.
+    """
     target = _coerce_payment_status(target_status)
     if target != PaymentStatus.COMPLETED:
         return
@@ -292,7 +296,7 @@ def assert_cash_payment_collector(
         return
 
     collector_id = collected_by if collected_by is not None else getattr(payment, "collected_by", None)
-    if collector_id is None:
+    if collector_id is None and not getattr(payment, "settled_from_balance", False):
         current = _coerce_payment_status(getattr(payment, "status", None))
         raise InvalidStateTransition(
             "Cash payment cannot be marked COMPLETED without a collector",

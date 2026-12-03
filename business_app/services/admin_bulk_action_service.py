@@ -42,14 +42,14 @@ def _log_conflict(kind: str, action: str, target_id, conflict: ConflictError) ->
 ASSIGNABLE_ROLES = (UserRole.CUSTOMER.value, UserRole.ADMIN.value, UserRole.MANAGER.value, UserRole.OPERATOR.value)
 
 # The user actions that take an account out of service, so a driver holding van stock is refused before they run.
-DRIVER_LEAVING_ACTIONS = ("deactivate", "suspend", "delete")
+DRIVER_LEAVING_ACTIONS = ("deactivate",)
 
 
 class AdminBulkActionService:
     """Service for admin bulk actions."""
 
     VALID_ACTIONS = {
-        "user": ["activate", "deactivate", "suspend", "delete", "send_email", "assign_role"],
+        "user": ["activate", "deactivate", "send_email", "assign_role"],
         "order": ["cancel", "confirm", "process", "mark_delivered"],
         "product": ["activate", "deactivate", "delete", "update_stock"],
         "review": ["approve", "reject", "delete", "feature"],
@@ -113,16 +113,8 @@ class AdminBulkActionService:
 
                 if action == "activate":
                     user.status = UserStatus.ACTIVE
-                elif action in ("deactivate", "suspend"):
-                    # `UserStatus` has no suspended state: suspend is the reversible INACTIVE (owner item O1,
-                    # pending confirmation).
+                elif action == "deactivate":
                     user.status = UserStatus.INACTIVE
-                elif action == "delete":
-                    # No deleted state exists either, and removing an account is a schema decision for the owner
-                    # (owner item O1): refused, nothing written.
-                    raise ValidationError(
-                        "Deleting users in bulk is not supported", error_code="BULK_ACTION_UNSUPPORTED"
-                    )
                 elif action == "assign_role":
                     new_role = parameters.get("role")
                     if new_role in ASSIGNABLE_ROLES:
@@ -143,9 +135,9 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
-            except (ConflictError, ValidationError) as e:
-                # An expected refusal (a driver who holds van stock, an unsupported action): this user is
-                # untouched, the rest go on, and the code reaches the page.
+            except (ConflictError,) as e:
+                # An expected refusal (a driver who holds van stock): this user is untouched, the rest go on, and
+                # the code reaches the page.
                 db.session.rollback()
                 failed_count += 1
                 errors.append({"user_id": user_id, "error": e.message, "error_code": e.error_code})

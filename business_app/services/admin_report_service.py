@@ -16,7 +16,7 @@ from business_app.models.subscription import Subscription
 from business_app.models.user import User
 from business_app.services.cash_collection_service import customer_credit_rebook_event_clause
 from business_app.services.prepayment_payout_service import PrepaymentPayoutService
-from business_app.services.stock_ownership import stock_status
+from business_app.services.stock_ownership import available_stock, stock_status
 from business_app.utils.payment_projection import open_receivable_clause
 from business_app.utils.api_responses import success_response
 from shared.enums import (
@@ -714,8 +714,11 @@ class AdminReportService:
         out_of_stock_count = 0
 
         for product in products:
-            stock_level = product.stock_quantity or 0
-            status = stock_status(product)
+            # The number the rule judges (`available_stock`: an accessory's sellable, a marking-code product's live
+            # pool, B17); an untracked product has none, so its column is reported as it stands.
+            available = available_stock(product)
+            status = stock_status(product, available=available)
+            stock_level = (product.stock_quantity or 0) if available is None else available
 
             item_data = {
                 "product_id": product.id,

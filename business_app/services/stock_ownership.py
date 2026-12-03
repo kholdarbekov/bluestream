@@ -10,11 +10,11 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
 from business_app.models.order import Order, OrderItem
-from business_app.models.product import Product
+from business_app.models.product import Product, ProductFiscalProfile, ProductMarkingCode
 from business_app.models.van_stock import StockHolding, StockTransfer, StockTransferLine
 from business_app.utils.exceptions import ConflictError
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
-from shared.enums import StockTransferStatus
+from shared.enums import MarkingCodeStatus, StockTransferStatus
 
 StockOwner = Literal["van_stock", "marking_codes", "manual"]
 StockStatus = Literal["not_tracked", "out_of_stock", "low_stock", "in_stock"]
@@ -85,27 +85,66 @@ def customer_stock_quantity(product: Product) -> Optional[int]:
 # --- Low or out (spec 2026-11-18 §6.22): the one rule every reader asks ----------------------------------------------
 
 
-def stock_status(product: Product, *, sellable: Optional[int] = None) -> StockStatus:
-    """The one answer to "is it low, or out of stock?".
-
-    Water with `track_inventory` off is `not_tracked`; otherwise its `stock_quantity` is out at 0 (or below), low up to
-    and including "Alert at" (`min_stock_level`), else in stock. An accessory is always tracked and is judged on what
-    can still be sold (`VanStockService.sellable`, or `sellable` when the caller already read it) against the same
-    "Alert at". Out wins over low.
-    """
-    if stock_owner(product) == "van_stock":
+def available_stock(product: Product, *, pool: Optional[int] = None) -> Optional[int]:
+    """The number `stock_status` judges, per owner (spec 2026-12-02 §11, B17): an accessory's is what can still be sold
+    (`VanStockService.sellable`, below 0 when over-promised); a marking-code product's is its live pool of AVAILABLE
+    codes (`ProductFiscalService.published_stock_quantity`, or `pool` when the caller already counted it), never the
+    stored column, a projection that goes stale between marking-code events; a tracked manual product's is its
+    `stock_quantity`; an untracked manual product has none (None)."""
+    owner = stock_owner(product)
+    if owner == "van_stock":
         from business_app.services.van_stock_service import VanStockService
 
-        available = VanStockService.sellable(product.id) if sellable is None else sellable
-    elif not product.track_inventory:
+        return VanStockService.sellable(product.id)
+    if owner == "marking_codes":
+        if pool is not None:
+            return pool
+        from business_app.services.product_fiscal_service import ProductFiscalService
+
+        return ProductFiscalService.published_stock_quantity(product)
+    if not product.track_inventory:
+        return None
+    return product.stock_quantity or 0
+
+
+def stock_status(product: Product, *, available: Optional[int] = None) -> StockStatus:
+    """The one answer to "is it low, or out of stock?".
+
+    A product that is not an accessory with `track_inventory` off is `not_tracked` (asked before any number is read);
+    otherwise its `available_stock` (or `available`, when the caller already read it) is out at 0 (or below), low up
+    to and including "Alert at" (`min_stock_level`), else in stock. An accessory is always tracked. Out wins over low.
+    """
+    if not is_van_stock_owned(product) and not product.track_inventory:
         return "not_tracked"
-    else:
-        available = product.stock_quantity or 0
+    if available is None:
+        available = available_stock(product)
     if available <= 0:
         return "out_of_stock"
     if available <= (product.min_stock_level or 0):
         return "low_stock"
     return "in_stock"
+
+
+def marking_codes_owned_clause() -> ColumnElement:
+    """SQL twin of `stock_owner(product) == "marking_codes"`: not an accessory, and a fiscal profile that requires
+    marking codes."""
+    requires_codes = (
+        select(ProductFiscalProfile.id)
+        .where(ProductFiscalProfile.product_id == Product.id, ProductFiscalProfile.requires_marking_codes.is_(True))
+        .correlate(Product)
+        .exists()
+    )
+    return and_(~Product.is_accessory, requires_codes)
+
+
+def _pool_sql() -> ColumnElement:
+    """The live pool of `Product.id` as a correlated expression: its AVAILABLE marking codes."""
+    return (
+        select(func.count(ProductMarkingCode.id))
+        .where(ProductMarkingCode.product_id == Product.id, ProductMarkingCode.status == MarkingCodeStatus.AVAILABLE)
+        .correlate(Product)
+        .scalar_subquery()
+    )
 
 
 def _sellable_sql() -> ColumnElement:
@@ -137,7 +176,11 @@ def _sellable_sql() -> ColumnElement:
 def stock_status_clause(status: StockStatus) -> ColumnElement:
     """SQL twin of `stock_status`: a filter selecting the products whose status is `status`."""
     accessory = Product.is_accessory
-    available = case((accessory, _sellable_sql()), else_=func.coalesce(Product.stock_quantity, 0))
+    available = case(
+        (accessory, _sellable_sql()),
+        (marking_codes_owned_clause(), _pool_sql()),
+        else_=func.coalesce(Product.stock_quantity, 0),
+    )
     alert = func.coalesce(Product.min_stock_level, 0)
     tracked = or_(accessory, Product.track_inventory.is_(True))
     if status == "not_tracked":

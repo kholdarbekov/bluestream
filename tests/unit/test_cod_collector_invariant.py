@@ -14,8 +14,10 @@ real DB objects and assert the actual column values.
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text as sa_text
 
 from business_app.models.delivery import DeliveryPerson
 from business_app.models.order import Order
@@ -28,6 +30,7 @@ from business_app.models.user import User
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.loyalty_service import LoyaltyService
 from business_app.utils.exceptions import InvalidStateTransition
+from business_app.utils.state_validators import assert_cash_payment_collector
 from business_app.utils.password_security import hash_password
 from shared.enums import (
     OrderStatus,
@@ -169,6 +172,60 @@ class TestSyncPaymentProjectionCollector:
 
             assert exc_info.value.missing_field == "collected_by"
             assert exc_info.value.entity == "payment"
+
+    def test_a_balance_settled_cash_payment_commits_without_a_collector(self, app, db, sample_user):
+        """Owner rule 7 (no phantom collector): a CASH payment completed by money with no banknotes behind it
+        records no collector and is marked settled from the customer's balance; the model CHECK accepts it."""
+        with app.app_context():
+            order = _make_cash_order(
+                db, sample_user, order_number="ORD-SYNC-BALANCE", total="30000.00",
+                status=OrderStatus.DELIVERED,
+            )
+            payment = Payment(
+                order_id=order.id,
+                user_id=sample_user.id,
+                amount=Decimal("30000.00"),
+                currency="UZS",
+                payment_method=PaymentMethod.CASH,
+                status=PaymentStatus.COMPLETED,
+                amount_collected=Decimal("30000.00"),
+                outstanding_amount=Decimal("0.00"),
+                collected_by=None,
+                settled_from_balance=True,
+                paid_at=datetime.now(UTC),
+            )
+            db.session.add(payment)
+            db.session.commit()
+
+            persisted = db.session.execute(
+                sa_text("SELECT status, collected_by, settled_from_balance FROM payments WHERE id = :pid"),
+                {"pid": payment.id},
+            ).one()
+            assert (persisted.status, persisted.collected_by, bool(persisted.settled_from_balance)) == (
+                PaymentStatus.COMPLETED.value,
+                None,
+                True,
+            )
+
+    def test_the_validator_accepts_balance_settlement(self):
+        settled = SimpleNamespace(
+            payment_method=PaymentMethod.CASH,
+            status=PaymentStatus.PENDING,
+            id=7,
+            collected_by=None,
+            settled_from_balance=True,
+        )
+        assert assert_cash_payment_collector(settled, PaymentStatus.COMPLETED) is None
+
+        not_settled = SimpleNamespace(
+            payment_method=PaymentMethod.CASH,
+            status=PaymentStatus.PENDING,
+            id=7,
+            collected_by=None,
+            settled_from_balance=False,
+        )
+        with pytest.raises(InvalidStateTransition, match="Cash payment cannot be marked COMPLETED without a collector"):
+            assert_cash_payment_collector(not_settled, PaymentStatus.COMPLETED)
 
     def test_completing_cash_with_collected_by_stamps_it(
         self, app, db, sample_user, delivery_driver

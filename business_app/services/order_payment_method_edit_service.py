@@ -18,6 +18,7 @@ from business_app.services.basket_rules import cash_only_products, method_allowe
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.exceptions import NotFoundError, ValidationError
+from business_app.utils.payment_projection import MONEY_HELD_PAYMENT_STATUSES
 from business_app.utils.transactions import atomic_transaction
 from shared.enums import (
     CashCollectionSource,
@@ -144,7 +145,10 @@ class OrderPaymentMethodEditService:
         if transition not in ALLOWED_TRANSITIONS:
             blocking.append(f"transition_not_allowed: {current} -> {new_norm}")
 
-        if current in _ONLINE and getattr(order.payment, "status", None) == PaymentStatus.COMPLETED:
+        # An online payment that holds money is terminal: COMPLETED, or PARTIALLY_PAID (a paid card order that grew,
+        # its card part in and its extra part-paid from the customer's balance). Every branch below treats the order
+        # as unpaid and would settle it elsewhere without handing that money back.
+        if current in _ONLINE and getattr(order.payment, "status", None) in MONEY_HELD_PAYMENT_STATUSES:
             blocking.append("completed_online_payment_terminal")
 
         target = _NORMALIZE.get(new_norm, new_norm)

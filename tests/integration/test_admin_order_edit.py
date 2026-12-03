@@ -1121,13 +1121,11 @@ def test_edit_preview_carries_the_tier_discount_the_apply_writes(
     """🔴 REGRESSION PIN, ``tier_discount`` edition.
 
     Mirrors ``test_edit_preview_carries_the_redeemed_reward_discount_the_apply_writes``:
-    Task 12 added the ``orders.tier_discount`` column and routed
-    ``Order.calculate_total()`` through it, but ``_project_totals_after``
-    still hardcoded ``tier_discount=Decimal("0.00")`` because the column did
-    not exist when that method was written. Left alone, the admin's preview
-    would understate the tier discount on every COD order that carries one,
-    and the apply would then write a lower total than the one confirmed —
-    exactly the bug already fixed once for ``loyalty_discount``.
+    the preview and the apply must be one figure. Since the decision batch of
+    2026-12-02 (B6) that figure is RE-QUOTED for the edited lines, not the
+    stored one: this order carries a 1 500 tier discount but its customer holds
+    no tier at edit time, so the preview projects 0 and the apply writes 0 (the
+    runbook's "legacy discount lost on the next edit" side effect).
     """
     tier_discount = Decimal("1500.00")
     order = _seed_order_with_item(
@@ -1160,9 +1158,12 @@ def test_edit_preview_carries_the_tier_discount_the_apply_writes(
     )
     assert applied.status_code == 200, applied.get_data(as_text=True)
 
+    assert projected["totals_before"]["tier_discount"] == float(tier_discount)
+    assert projected["totals_after"]["tier_discount"] == 0.0
+
     refreshed = Order.query.get(order.id)
-    # The edit does not touch the tier discount; it must survive unchanged.
-    assert Decimal(str(refreshed.tier_discount)) == tier_discount
+    # The edit re-quotes the tier discount; the apply writes the projected figure.
+    assert Decimal(str(refreshed.tier_discount)) == Decimal("0.00")
     # THE INVARIANT: the number the admin confirmed is the number that was written.
     assert float(refreshed.total_amount) == projected["totals_after"]["total_amount"]
 
@@ -1250,8 +1251,13 @@ def test_edit_preview_totals_dicts_publish_every_line_the_total_subtracts(
 
     # Not merely present — the published value is the one actually used in
     # the total, so a hardcoded-zero (or any other wrong constant) still fails.
+    # AFTER is re-quoted on the edited 6 bottles (decision batch 2026-12-02, B6).
     assert Decimal(str(projected["totals_before"]["tier_discount"])) == tier_discount
-    assert Decimal(str(projected["totals_after"]["tier_discount"])) == tier_discount
+    requoted = LoyaltyService().quote_tier_discount(
+        sample_user, unit_price * Decimal(6), PaymentMethod.CASH, order_source="web", is_subscription_order=False
+    ).amount
+    assert requoted > tier_discount
+    assert Decimal(str(projected["totals_after"]["tier_discount"])) == requoted
 
 
 # -------------------------------------------------------------------------

@@ -39,8 +39,10 @@ from tests.integration.reorder_reminder_builders import (  # noqa: F401
     delivered_order,
     event_rows,
     link,
+    live_order,
     make_episode,
     make_product,
+    make_pump,
     name_product,
     subscription,
     subscription_delivery,
@@ -319,6 +321,20 @@ def test_send_reminder_posts_r1_to_the_bot_under_its_stable_request_id(
     (call,) = bot_webhook.calls
     assert call["endpoint"] == "/internal/reorder-reminder"
     assert call["request_id"] == f"reorder-reminder:{telegram_customer.episode.id}:1"
+    assert call["payload"] == _r1_payload(telegram_customer)
+
+
+def test_a_pump_only_open_order_still_gets_the_first_reminder(db, app, monkeypatch, telegram_customer, bot_webhook):
+    """B8: an open order holding only a pump is not water on its way, so R1 still goes out."""
+    live_order(
+        db, telegram_customer.user, datetime(2026, 9, 12, 7, 0, tzinfo=timezone.utc),
+        lines=[(make_pump(db), 1)],
+    )
+    monkeypatch.setitem(app.config, "REORDER_REMINDERS_MODE", "on")
+
+    assert messaging.send_reminder(telegram_customer.episode.id, 1, now=NOW) == "sent"
+
+    (call,) = bot_webhook.calls
     assert call["payload"] == _r1_payload(telegram_customer)
 
 

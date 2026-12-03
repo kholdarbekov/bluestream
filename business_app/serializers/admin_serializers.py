@@ -14,7 +14,7 @@ from pydantic.alias_generators import to_camel
 from business_app.models.product import Product, ProductCategory
 from business_app.models.order import Order
 from business_app.models.user import User
-from business_app.services.stock_ownership import stock_owner, stock_status
+from business_app.services.stock_ownership import available_stock, stock_owner, stock_status
 from business_app.utils.user_types import normalize_user_type
 from business_app.utils.constants import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from business_app.utils.delivery_window import format_delivery_window
@@ -299,7 +299,7 @@ class AdminDashboardSchema(BaseModel):
 class BulkActionRequestSchema(BaseModel):
     """Bulk action request schema"""
 
-    action: str = Field(..., pattern=r"^(activate|deactivate|suspend|delete|update_stock|send_email|export)$")
+    action: str = Field(..., pattern=r"^(activate|deactivate|delete|update_stock|send_email|export)$")
     target_type: str = Field(..., pattern=r"^(user|order|product|delivery)$")
     target_ids: List[int] = Field(..., min_items=1, max_items=1000)
     parameters: Dict[str, Any] = Field(default_factory=dict)
@@ -807,15 +807,12 @@ def _price_change_pending(product: Product) -> Optional[Dict[str, Any]]:
 
 
 def _admin_available_quantity(product: Product, owner: str, published_stock: Optional[int]) -> Optional[int]:
-    """The stock number the admin list shows in its Stock tag (spec 2026-11-18 §6.22): an accessory's is what can still
-    be sold (`VanStockService.sellable`, below 0 when over-promised), the number its `stock_status` judges; any other
-    product's is exactly the row's own `stock_quantity` (`_admin_stock_quantity`: the live code pool for a marking-code
-    product, the column for tracked water, None when untracked), as the list showed before van stock."""
-    if owner == "van_stock":
-        from business_app.services.van_stock_service import VanStockService
-
-        return VanStockService.sellable(product.id)
-    return published_stock
+    """The stock number the admin list shows in its Stock tag, the number its `stock_status` judges (spec 2026-11-18
+    §6.22, 2026-12-02 §11): `stock_ownership.available_stock`. A marking-code product's live pool is the row's own
+    published `stock_quantity` (`_admin_stock_quantity`, counted once from the fiscal snapshot), reused, not re-queried.
+    An accessory's is what can still be sold (below 0 when over-promised); a tracked manual product's is its
+    `stock_quantity`; None when untracked."""
+    return available_stock(product, pool=published_stock if owner == "marking_codes" else None)
 
 
 def _admin_stock_quantity(product: Product, marking_code_counts: Dict[str, int]) -> Optional[int]:
@@ -948,17 +945,17 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
         data["average_rating"] = float(getattr(product, "average_rating", 0))
         data["review_count"] = getattr(product, "review_count", 0)
 
-        # The Stock tag's number, read ONCE: an accessory's sellable (also handed to `stock_status`, so it is not
-        # queried twice), any other product's own published `stock_quantity`.
+        # The Stock tag's number, read ONCE and handed to `stock_status`, so the colour judges exactly the number shown.
         available = _admin_available_quantity(product, owner, data["stock_quantity"])
         data["available_quantity"] = available
-        data["stock_status"] = stock_status(product, sellable=available if owner == "van_stock" else None)
+        data["stock_status"] = stock_status(product, available=available)
 
-        # Calculate days of stock (placeholder calculation)
-        if product.track_inventory and product.stock_quantity:
+        # Calculate days of stock (placeholder calculation) from the same number the Stock tag shows (B17): a
+        # marking-code product's live pool, never its stale column.
+        if product.track_inventory and available and available > 0:
             # This would typically use sales velocity data
             average_daily_sales = getattr(product, "average_daily_sales", 1) or 1
-            data["days_of_stock"] = int(product.stock_quantity / average_daily_sales)
+            data["days_of_stock"] = int(available / average_daily_sales)
 
         data["last_sold_at"] = getattr(product, "last_sold_at", None)
 

@@ -37,12 +37,16 @@ from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.services.inventory_service import PRODUCT_ROW_LOCK, InventoryService
-from business_app.services.loyalty_service import LoyaltyService
+from business_app.services.loyalty_service import LoyaltyService, tier_discount_for_rail
 from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.line_money import LineMoney, line_money
 from business_app.utils.order_totals import compute_order_total
-from business_app.utils.payment_projection import has_open_receivable
+from business_app.utils.payment_projection import (
+    extra_payable_by_other_money,
+    has_open_receivable,
+    net_open_receivable_amount,
+)
 from business_app.utils.timezone_utils import ensure_utc
 from business_app.utils.transactions import atomic_transaction
 from shared.enums import (
@@ -51,6 +55,7 @@ from shared.enums import (
     DriverBottleSessionStatus,
     OrderStatus,
     PaymentMethod,
+    PaymentStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,6 +184,48 @@ class OrderEditResult:
     # Telegram notifications are queued for dispatch by the edge. We surface
     # the queue here so the route can call .delay() *after* commit succeeds.
     post_commit_dispatch: List[Tuple[str, Tuple, Dict]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class PaidEditMoney:
+    """The money of an edit to an order whose payment already holds money (`OrderEditService._paid_edit_money`, the
+    one place this arithmetic lives; the preview and the apply both read it).
+
+    * ``card_held``: what the order keeps of the money already on it once the edit lands (the paid card part, or the
+      cash a paid cash order took), never more than the order's total before the edit.
+    * ``balance_returned``: the customer's balance (and any door cash) on a grown card order's extra that an edit
+      down hands back, each allocation to its own event.
+    * ``credit_back``: what the order no longer needs of ``card_held``, booked as an ``order_edit_refund`` credit.
+    * ``owed``: the extra the edit adds over ``card_held``, a cash amount (owner rule 3).
+    * ``covered``: the part of ``owed`` the customer's balance pays at the edit (`credit_may_pay`).
+    * ``to_pay``: the rest, collected at the door or left as a debt.
+    """
+
+    card_held: Decimal
+    balance_returned: Decimal
+    credit_back: Decimal
+    owed: Decimal
+    covered: Decimal
+    to_pay: Decimal
+
+    @property
+    def balance_spent(self) -> Decimal:
+        """What the edit takes from the customer's balance, net: what it covers minus what it first hands back. An
+        edit down of a grown order hands the extra's balance back and re-covers the smaller extra from it, so the
+        balance can go UP; then this is zero. What the customer message and the admin preview name as "from your
+        balance", so neither ever says the balance paid when it gained."""
+        return max(Decimal("0.00"), self.covered - self.balance_returned)
+
+    def summary(self) -> Dict[str, float]:
+        """The keys the preview (`cascade_summary["payment"]`) and the apply (`cascade_summary["cash"]`) both write."""
+        return {
+            "additional_charge": float(self.owed),
+            "prepayment_credit_applied": float(self.covered),
+            "additional_cash_required": float(self.to_pay),
+            "balance_returned": float(self.balance_returned),
+            "balance_spent": float(self.balance_spent),
+            "prepayment_amount": float(self.balance_returned + self.credit_back),
+        }
 
 
 class TripEffect(NamedTuple):
@@ -359,8 +406,8 @@ class OrderEditService:
         # payload so the route can do that.
         post_commit_dispatch: List[Tuple[str, Tuple, Dict]] = [
             (
-                "send_order_notification_task",
-                (result_holder["order_id"], "order_edited"),
+                "send_order_edited_notification_task",
+                (result_holder["order_id"], result_holder["history_id"]),
                 {},
             ),
         ]
@@ -539,16 +586,26 @@ class OrderEditService:
         # that receipt is filed (W5, `door_cash_addition_allowed`).
         card_settlement_pending = is_card and (bool(order.is_paid) or has_open_receivable(order.payment))
         if card_settlement_pending:
-            if total_delta_preview < 0:
+            # The figures of a paid order are the apply's (`_paid_edit_money`): what goes back as credit, and what is
+            # still to collect once the customer's balance paid its part (no warning when nothing is). An order still
+            # waiting for its gateway is only re-priced, so it quotes the change.
+            money = (
+                self._paid_edit_money(order, Decimal(str(plan.totals_after["total_amount"])))
+                if self._settled_before_edit(order)
+                else None
+            )
+            credit_back = money.credit_back if money is not None else -total_delta_preview
+            to_pay = money.to_pay if money is not None else total_delta_preview
+            if total_delta_preview < 0 and credit_back > 0:
                 plan.warnings.append(
                     "card_paid_decrease_creates_prepayment: card payment will NOT be "
-                    f"refunded; {-total_delta_preview} UZS becomes customer prepayment "
+                    f"refunded; {credit_back} UZS becomes customer prepayment "
                     "credit usable on future cash orders only."
                 )
-            elif total_delta_preview > 0:
+            elif total_delta_preview > 0 and to_pay > 0:
                 plan.warnings.append(
                     "card_paid_increase_requires_cash: the additional "
-                    f"{total_delta_preview} UZS must be collected in CASH — either by "
+                    f"{to_pay} UZS must be collected in CASH — either by "
                     "the driver at the door, or via the Record Personal Card Payment "
                     "flow on this order. The card will not be re-charged and the "
                     "existing fiscal receipt is left intact."
@@ -772,12 +829,23 @@ class OrderEditService:
             )
         return out
 
+    @staticmethod
+    def _projected_lines(changes: List[_ItemChange]) -> List[Dict[str, Any]]:
+        """The lines the order holds after the edit, as the basket rules and `tier_discount_basis` read them:
+        ``{"product", "is_reward_item", "total_price"}`` for every change that is not a removal."""
+        return [
+            {
+                "product": change.product,
+                "is_reward_item": change.existing_item is not None and is_free_reward_item(change.existing_item),
+                "total_price": change.money().total_price,
+            }
+            for change in changes
+            if change.direction != "remove"
+        ]
+
     def _project_totals_after(self, order: Order, changes: List[_ItemChange]) -> Dict[str, Any]:
-        subtotal = Decimal("0.00")
-        for change in changes:
-            if change.direction == "remove":
-                continue
-            subtotal += change.money().total_price
+        lines = self._projected_lines(changes)
+        subtotal = sum((line["total_price"] for line in lines), Decimal("0.00"))
         discount = Decimal(str(order.discount_amount or 0))
         delivery_fee = Decimal(str(order.delivery_fee or 0))
         # Loyalty POINTS are rewards-only: they are NEVER converted to a UZS
@@ -790,7 +858,18 @@ class OrderEditService:
         # used to) understated the discount on every reward order — the preview
         # the admin confirmed and the total the apply wrote were two numbers.
         loyalty_discount = Decimal(str(order.loyalty_discount or 0))
-        tier_discount = Decimal(str(order.tier_discount or 0))
+        # The tier discount is re-quoted for the edited lines (decision batch 2026-12-02, B6): the SSOT every
+        # existing-order re-price uses, with the order's own channel and the live tier, so an order edited down to an
+        # accessory loses water's discount and a staff-placed or non-cash order never gains one. `_recompute_totals`
+        # writes this figure, so preview and apply agree.
+        tier_discount = tier_discount_for_rail(
+            order,
+            basis=LoyaltyService.tier_discount_basis(lines),
+            subtotal=subtotal,
+            discount_amount=discount,
+            loyalty_discount=loyalty_discount,
+            payment_method=order.payment_method,
+        )
         total = compute_order_total(
             subtotal=subtotal,
             discount_amount=discount,
@@ -939,46 +1018,100 @@ class OrderEditService:
             "reopen_refusal": self.bottle_service.reopen_conflict(effect.session) if effect.reopens else None,
         }
 
+    @staticmethod
+    def _settled_before_edit(order: Order) -> bool:
+        """Does the order's payment already hold money the edit must account for? The order is paid, or it is a
+        non-cash order that grew after it was paid (its payment PARTIALLY_PAID: the card part in, the extra a cash
+        amount). Not `order.is_paid` alone: the first edit up of a paid card order clears it, and a second edit of
+        that order must still see the card money. Only the rails whose grown extra other money may pay
+        (`extra_payable_by_other_money`, the predicate `credit_may_pay` and the ledger read): a part-paid
+        business-account order keeps the unpaid branch exactly as before (owner Q1), and so does a part-paid CASH
+        order (Task 19's known limits)."""
+        if order.is_paid:
+            return True
+        payment = order.payment
+        return (
+            payment is not None
+            and extra_payable_by_other_money(payment.payment_method)
+            and payment.status == PaymentStatus.PARTIALLY_PAID
+        )
+
+    def _paid_edit_money(self, order: Order, new_total: Decimal) -> PaidEditMoney:
+        """THE money arithmetic of an edit to an order whose payment holds money (`_settled_before_edit`), read by
+        the preview (`_compute_cascade_preview`, the warnings) and the apply (`_cascade_cash`, `_recompute_totals`),
+        so the two agree. Read before the apply writes anything.
+
+        An edit down of a non-cash order first hands back the money on its extra (`balance_returned`: every live
+        non-reservation allocation, `money_allocations_on_payment`), so only the card part is held; any other edit
+        keeps all collected money. What is held is never more than the order's total before the edit: a paid order
+        edited down keeps its payment at what was paid (audit) while the difference was already booked back as
+        credit, so it is never counted twice.
+        """
+        payment = order.payment
+        zero = Decimal("0.00")
+        old_total = Decimal(str(order.total_amount or 0))
+        collected = Decimal(str(payment.amount_collected or 0)) if payment is not None else zero
+        returned = zero
+        if payment is not None and payment.payment_method != PaymentMethod.CASH and new_total < old_total:
+            returned = sum(
+                (
+                    Decimal(str(allocation.allocated_amount))
+                    for allocation in self.cash_service.money_allocations_on_payment(payment.id)
+                ),
+                zero,
+            )
+        card_held = min(collected - returned, old_total)
+        owed = max(zero, new_total - card_held)
+        covered = zero
+        if owed > zero and self.cash_service.credit_may_pay(payment):
+            covered = min(owed, self.cash_service.estimate_settleable_credit_for_order(order) + returned)
+        return PaidEditMoney(
+            card_held=card_held,
+            balance_returned=returned,
+            credit_back=max(zero, card_held - new_total),
+            owed=owed,
+            covered=covered,
+            to_pay=owed - covered,
+        )
+
+    @staticmethod
+    def _paid_edit_action(money: PaidEditMoney, *, preview: bool) -> Optional[str]:
+        """The action word of a paid order's edit, from its money (the existing vocabulary: the preview's words and
+        the apply's differ for the same case)."""
+        if money.owed > 0:
+            if money.covered > 0 and money.to_pay <= 0:
+                return "covered_by_prepayment_credit"
+            if money.covered > 0:
+                return "partially_covered_by_prepayment_credit"
+            return "manual_cash_collection_required" if preview else "additional_cash_collection_required"
+        if money.balance_returned + money.credit_back > 0:
+            return "create_prepayment_credit" if preview else "prepayment_created"
+        return "totals_only" if preview else "no_payment_adjustment_needed"
+
     def _compute_cascade_preview(self, order: Order, plan: OrderEditPlan) -> Dict[str, Any]:
         """Project per-cascade impacts for the preview screen — read-only."""
         total_delta = Decimal(str(plan.totals_after["total_amount"])) - Decimal(str(plan.totals_before["total_amount"]))
 
         # Payment side
-        is_paid = bool(order.is_paid)
         payment_summary: Dict[str, Any] = {
             "total_delta": float(total_delta),
             "direction": "increase" if total_delta > 0 else "decrease" if total_delta < 0 else "neutral",
             "action": None,
             "payment_method_original": (order.payment_method.value if order.payment_method else None),
         }
-        if total_delta == 0:
+        if not self._settled_before_edit(order):
+            # An unpaid order: the edit just re-prices the payment row; no cash event.
             payment_summary["action"] = "totals_only"
-        elif not is_paid:
-            # Pre-payment edits just re-price the payment row; no cash event.
-            payment_summary["action"] = "totals_only"
-        elif total_delta < 0:
-            # Any paid order with reduction → prepayment credit (cash-only-
-            # usable). Card payments are NOT refunded to the original card.
-            payment_summary["action"] = "create_prepayment_credit"
-            payment_summary["prepayment_amount"] = float(-total_delta)
         else:
-            # Any paid order with addition → settle from the customer's cash
-            # credit first (available prepayment + this order's own over-
-            # collection reserved elsewhere); only the uncovered remainder needs
-            # collecting. Credit is cash-only-usable, so card orders see zero
-            # coverage and keep the manual-collection action.
-            available_credit = self.cash_service.estimate_settleable_credit_for_order(order)
-            covered = min(available_credit, total_delta)
-            residual = total_delta - covered
-            payment_summary["additional_charge"] = float(total_delta)
-            payment_summary["prepayment_credit_applied"] = float(covered)
-            payment_summary["additional_cash_required"] = float(residual)
-            if covered > Decimal("0.00") and residual <= Decimal("0.00"):
-                payment_summary["action"] = "covered_by_prepayment_credit"
-            elif covered > Decimal("0.00"):
-                payment_summary["action"] = "partially_covered_by_prepayment_credit"
-            else:
-                payment_summary["action"] = "manual_cash_collection_required"
+            # Even when the total does not move: a grown card order may still owe its extra, and the apply pays it
+            # from balance the customer gained since (`_recompute_totals`), so the preview says so.
+            # The money already on the order (`_paid_edit_money`, the apply's own arithmetic): an edit down
+            # books credit back (a card is never refunded to the card) and hands back the balance on a grown
+            # card order's extra; an edit up is a cash amount the customer's balance pays first (owner rule 3),
+            # the rest collected at the door.
+            money = self._paid_edit_money(order, Decimal(str(plan.totals_after["total_amount"])))
+            payment_summary.update(money.summary())
+            payment_summary["action"] = self._paid_edit_action(money, preview=True)
 
         # Loyalty side (preview — recompute new earned)
         old_earned = int(order.loyalty_points_earned or 0)
@@ -1174,14 +1307,7 @@ class OrderEditService:
         raises one, and `door_cash_addition_allowed(order)` is False (spec 2026-11-18 §6.5 W5). The basket rule
         (`basket_rules`) decides which raised lines need the cash rail and whether the order's method is one; a
         line the edit lowers, removes or keeps asks for nothing."""
-        raised = [
-            {
-                "product": change.product,
-                "is_reward_item": change.existing_item is not None and is_free_reward_item(change.existing_item),
-            }
-            for change in plan.item_changes
-            if change.delta > 0
-        ]
+        raised = OrderEditService._projected_lines([change for change in plan.item_changes if change.delta > 0])
         products = paid_products(raised)
         if method_allowed_for_basket(order.payment_method, products) or door_cash_addition_allowed(order):
             return None
@@ -1503,17 +1629,18 @@ class OrderEditService:
         return OrderEditHistory.query.filter_by(order_id=order.id).count() + 1
 
     def _cascade_cash(self, order: Order, plan: OrderEditPlan, actor_user_id: int) -> None:
-        """Apply cash-side changes for a paid order whose total changed.
+        """Apply cash-side changes for an order whose payment holds money (`_settled_before_edit`) and whose total
+        changed. The figures are `_paid_edit_money`'s, the preview's own:
 
-        Policy (paid orders, any payment method):
-          - decrease → post a customer prepayment credit
-            ``CashCollectionEvent(amount=Δ, source=ADMIN_ADJUSTMENT,
-            driver_cash_session_id=None)``. Future cash orders auto-apply.
-            Card payments are NOT refunded to the original card (per the
-            Tax Committee / marking-code golden rule: we do the trick on
-            our side, not at the gateway).
-          - increase → admin must collect the delta in cash via the
-            existing Personal Card Payment flow. Card is not re-charged.
+          - an edit down of a grown card order first hands the balance (and door cash) on its extra back, each
+            allocation to its own event, newest first, and re-prices the payment to what it still holds; then
+          - what the order no longer needs of the money it holds becomes a customer prepayment credit
+            ``CashCollectionEvent(amount=credit_back, source=ADMIN_ADJUSTMENT, driver_cash_session_id=None)``,
+            flow ``order_edit_refund``. Future cash orders auto-apply it. Card payments are NOT refunded to the
+            original card (the Tax Committee / marking-code golden rule: we do the trick on our side, not at the
+            gateway);
+          - an edit up writes only the summary here: `_recompute_totals` re-prices the payment and pays the extra
+            from the customer's balance first (owner rule 3); the rest is collected at the door.
 
         For unpaid orders (PENDING / CONFIRMED pre-payment), there's no
         collected cash to reconcile against — the Payment.amount is
@@ -1521,28 +1648,49 @@ class OrderEditService:
         """
         cash_summary: Dict[str, Any] = {"action": None}
         total_delta = Decimal(str(plan.totals_after["total_amount"])) - Decimal(str(plan.totals_before["total_amount"]))
-        if total_delta == 0:
+
+        # Unpaid pre-delivery edits are handled by simply re-pricing Payment.amount in _recompute_totals.
+        if not self._settled_before_edit(order):
+            if total_delta != 0:
+                cash_summary["action"] = "no_payment_adjustment_needed"
+                cash_summary["amount"] = float(total_delta)
             plan.cascade_summary["cash"] = cash_summary
             return
+        # A settled order is accounted even when its total does not move: a grown card order may still owe its
+        # extra, which `_recompute_totals` pays from balance gained since, so the summary must carry it.
 
-        is_paid = bool(order.is_paid)
-        # We trigger the prepayment cascade for any paid order (cash post-
-        # delivery, or any paid card order). Unpaid pre-delivery edits are
-        # handled by simply re-pricing Payment.amount in _recompute_totals.
-        if not is_paid:
-            cash_summary["action"] = "no_payment_adjustment_needed"
-            cash_summary["amount"] = float(total_delta)
-            plan.cascade_summary["cash"] = cash_summary
-            return
+        new_total = Decimal(str(plan.totals_after["total_amount"]))
+        money = self._paid_edit_money(order, new_total)
+        cash_summary.update(money.summary())
+        cash_summary["action"] = self._paid_edit_action(money, preview=False)
+        cash_summary["amount"] = float(money.credit_back if total_delta < 0 else total_delta)
 
-        if total_delta < 0:
-            # Refund Δ to customer as prepayment credit. The driver's cash
-            # session is NOT touched: the original collection is settled
-            # history (reflected in existing CashCollectionAllocation rows
-            # that we leave intact). For card-paid orders we also leave the
-            # card gateway transaction alone — the customer credit lives
-            # purely on our side, usable on future CASH orders.
-            refund_amount = -total_delta
+        if money.balance_returned > 0:
+            # The Order rows are already held (`_lock_settlement_orders`); the payment, then its allocations, is the
+            # Payments/balances rung of the lock order.
+            payment = self._lock_payment_to_write(order.payment)
+            # Each reversal writes its event row (`_add_unapplied`), so they go in the order events are locked
+            # everywhere (`_lock_credit_events_by_ids`: event id ascending); every allocation is reversed, so the
+            # order changes nothing else.
+            allocations = self.cash_service.money_allocations_on_payment(payment.id)
+            for allocation in sorted(allocations, key=lambda row: (row.cash_collection_event_id, row.id)):
+                self.cash_service.reverse_allocation_to_payment(
+                    allocation.id,
+                    reversed_by_user_id=actor_user_id,
+                    reason=f"Order {order.order_number} edited down; handed back to the customer's balance",
+                    commit=False,
+                )
+            # Re-priced BEFORE the refund is posted: the refund event must find nothing owed on its own order.
+            payment.amount = max(new_total, money.card_held)
+            self.cash_service.sync_payment_projection(payment)
+            db.session.flush()
+
+        if money.credit_back > 0:
+            # The driver's cash session is NOT touched: the original collection is settled history (reflected in
+            # existing CashCollectionAllocation rows that we leave intact). For card-paid orders we also leave the
+            # card gateway transaction alone — the customer credit lives purely on our side, usable on future CASH
+            # orders.
+            refund_amount = money.credit_back
             try:
                 event = self.cash_service.post_collection(
                     customer_id=order.user_id,
@@ -1577,40 +1725,16 @@ class OrderEditService:
             except Exception as exc:
                 logger.exception("post_collection failed during order edit cash cascade")
                 raise ValidationError(f"Cash prepayment write failed: {exc}") from exc
-
-            cash_summary["action"] = "prepayment_created"
-            cash_summary["amount"] = float(refund_amount)
             cash_summary["event_id"] = getattr(event, "id", None)
+
+        if total_delta < 0:
             cash_summary["payment_method_original"] = order.payment_method.value if order.payment_method else None
-        else:
-            # Increase on a paid order. Before asking for more cash, net the
-            # increase against money the customer has ALREADY paid — available
-            # prepayment credit plus this order's own over-collection that was
-            # tentatively reserved elsewhere (e.g. a driver who over-collected
-            # at the door). Only the uncovered remainder needs collecting.
-            # Credit is cash-only-usable, so card orders see zero coverage and
-            # fall through to the manual-collection path unchanged.
-            available_credit = self.cash_service.estimate_settleable_credit_for_order(order)
-            covered = min(available_credit, total_delta)
-            residual = total_delta - covered
-            cash_summary["amount"] = float(total_delta)
-            cash_summary["prepayment_credit_applied"] = float(covered)
-            cash_summary["additional_cash_required"] = float(residual)
-            if covered > Decimal("0.00") and residual <= Decimal("0.00"):
-                cash_summary["action"] = "covered_by_prepayment_credit"
-            elif covered > Decimal("0.00"):
-                cash_summary["action"] = "partially_covered_by_prepayment_credit"
-                plan.warnings.append(
-                    f"additional_cash_collection_required: customer owes {residual} extra "
-                    f"after applying {covered} prepayment credit — settle the remainder "
-                    "via the Record Personal Card Payment / cash-collection flow."
-                )
-            else:
-                cash_summary["action"] = "additional_cash_collection_required"
-                plan.warnings.append(
-                    f"additional_cash_collection_required: customer owes {total_delta} extra — "
-                    "use the Record Personal Card Payment / cash-collection flow to settle."
-                )
+        if money.to_pay > 0:
+            plan.warnings.append(
+                f"additional_cash_collection_required: customer owes {money.to_pay} extra"
+                + (f" after applying {money.covered} prepayment credit" if money.covered > 0 else "")
+                + " — settle it at the door or via the Record Personal Card Payment / cash-collection flow."
+            )
         plan.cascade_summary["cash"] = cash_summary
 
     def _cascade_loyalty(self, order: Order, plan: OrderEditPlan) -> None:
@@ -1718,6 +1842,8 @@ class OrderEditService:
         # value and the total can go negative.
         if "loyalty_points_used" in plan.totals_after:
             order.loyalty_points_used = int(plan.totals_after["loyalty_points_used"])
+        # The re-quoted tier discount the admin confirmed (`_project_totals_after`), not the stored one.
+        order.tier_discount = Decimal(str(plan.totals_after["tier_discount"]))
 
         db.session.flush()
         order.calculate_total()
@@ -1728,11 +1854,13 @@ class OrderEditService:
             return
 
         new_total = Decimal(str(order.total_amount or 0))
-        is_paid = bool(order.is_paid)
+        # The anchor `_cascade_cash` and the preview read: the payment already holds money.
+        settled = self._settled_before_edit(order)
         # The branch that re-prices the payment below writes its row: read it again, fresh, under that write's lock.
+        unlocked_collected = Decimal(str(payment.amount_collected or 0))
         reprices = (
-            new_total > Decimal(str(payment.amount_collected or 0))
-            if is_paid
+            new_total > unlocked_collected or max(new_total, unlocked_collected) != Decimal(str(payment.amount or 0))
+            if settled
             else new_total != Decimal(str(payment.amount or 0))
         )
         if reprices:
@@ -1741,7 +1869,7 @@ class OrderEditService:
 
         # Unpaid (PENDING / CONFIRMED before payment): payment hasn't been
         # collected yet, so we can freely re-price the row to the new total.
-        if not is_paid:
+        if not settled:
             payment.amount = new_total
             payment.outstanding_amount = max(Decimal("0.00"), new_total - collected)
             # Keep the de-dup identity in sync with the new attempt scope —
@@ -1764,26 +1892,41 @@ class OrderEditService:
             db.session.flush()
             return
 
-        # Paid orders (cash post-delivery OR card-paid in any status):
-        #   - new_total > collected → customer owes the delta. Re-price the
-        #     payment, then settle the increase from the customer's own cash
-        #     credit (available prepayment + this order's own over-collection
-        #     reserved elsewhere). Any uncovered remainder stays outstanding so
-        #     the cash flow can settle it. We do NOT re-charge the card gateway.
-        #   - new_total <= collected → leave payment row at the original
-        #     collected figure (audit trail). The prepayment cushion
-        #     created in _cascade_cash carries the difference.
+        # The payment holds money (paid cash post-delivery, a card-paid order in any status, or a card order that
+        # grew after it was paid):
+        #   - the payment's amount is the new total, never below what it holds: an edit down keeps it at the
+        #     collected figure (audit trail; the credit `_cascade_cash` booked carries the difference);
+        #   - new_total > collected → the customer owes the extra, a cash amount (owner rule 3): settle it from the
+        #     customer's own credit first (available prepayment + this order's own over-collection reserved
+        #     elsewhere; `credit_may_pay` says which payments it may pay). Any uncovered remainder stays
+        #     outstanding for the door or the cash flow. We do NOT re-charge the card gateway, and the card part
+        #     and its fiscal record are untouched (an allocation raises `amount_collected` only).
+        collected_before = collected
+        payment.amount = max(new_total, collected)
+        db.session.flush()
+        # sync_payment_projection is the SSOT for outstanding/status/is_paid: re-derive them for the new amount (so a
+        # still-unpaid remainder no longer reads as a "paid" order with a positive outstanding).
+        self.cash_service.sync_payment_projection(payment)
         if new_total > collected:
-            payment.amount = new_total
-            db.session.flush()
-            # sync_payment_projection is the SSOT for outstanding/status/
-            # is_paid: re-derive them for the new amount (so a still-unpaid
-            # remainder no longer reads as a "paid" order with a positive
-            # outstanding — which otherwise mis-counts as live COD debt).
-            self.cash_service.sync_payment_projection(payment)
-            # Net the increase against cash the customer has already paid.
-            # No-op for card payments and when no credit is available.
             self.cash_service.settle_payment_from_customer_credit(payment, actor_user_id=actor_user_id)
-        # else: leave payment as-is.
+        # The apply's truth replaces the estimate `_cascade_cash` wrote from `_paid_edit_money`: what the balance
+        # really paid and what is really left to collect (they match unless the balance moved in between, or the
+        # payment cannot carry the charge: an edit up after an edit down of a paid order). The extra and the action
+        # word are re-derived from the same truth, so the row never reads "covered" with nothing applied.
+        cash_summary = plan.cascade_summary.get("cash")
+        if cash_summary and "prepayment_credit_applied" in cash_summary:
+            covered = max(Decimal("0.00"), Decimal(str(payment.amount_collected or 0)) - collected_before)
+            to_pay = net_open_receivable_amount(payment)
+            balance_returned = Decimal(str(cash_summary["balance_returned"]))
+            truth = PaidEditMoney(
+                card_held=collected_before,
+                balance_returned=balance_returned,
+                credit_back=Decimal(str(cash_summary["prepayment_amount"])) - balance_returned,
+                owed=covered + to_pay,
+                covered=covered,
+                to_pay=to_pay,
+            )
+            cash_summary.update(truth.summary())
+            cash_summary["action"] = self._paid_edit_action(truth, preview=False)
 
         db.session.flush()

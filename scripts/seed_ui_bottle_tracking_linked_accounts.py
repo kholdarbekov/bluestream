@@ -9,20 +9,14 @@ call sites: `this_account_only_label`, `combined_cluster_balance_label`,
 `fine_place_union_balance_label` (a place holds one pool, so `balance_label` IS
 the union — there is no second number to label).
 
-category='ui_bottle_tracking', BARE keys (see AdminUiTranslationService), English
-values MUST match the inline t(key, { defaultValue: '...' }) fallbacks in
-admin_ui/src/pages/BottleTracking.js. bulk_create_or_update upserts, so re-running
-is safe.
+category='ui_bottle_tracking', stored as `ui_bottle_tracking.<key>` and served under
+the bare key (AdminUiTranslationService.seed_namespace), English values MUST match the
+inline t(key, { defaultValue: '...' }) fallbacks in admin_ui/src/pages/BottleTracking.js.
+The upsert is idempotent, so re-running is safe.
 
-DO NOT add a generic bare key here that another ui_* seed already owns.
-`translations` is unique on (key, language) ONLY and bulk_create_or_update
-REASSIGNS `category`, so a bare key seeded from two scripts is ONE row with two
-claimed owners: whichever runs last wins and the loser's namespace bundle silently
-drops it. `phone` used to be seeded here and in scripts/seed_ui_tryouts_translations.py
-(identical trilingual values) — it now lives only in the latter. BottleTracking.js
-still resolves `t('phone', …)` because i18n.js sets fallbackNS: ['common'] and the
-`common` bundle is the union of every ui_* category (AdminUiTranslationService.
-get_translations).
+This script and scripts/seed_ui_bottle_tracking_translations.py feed ONE namespace and
+so write the same stored rows: a key both write must carry the same text
+(tests/unit/test_admin_ui_seed_key_ownership.py).
 
 Run inside the business_app container (scripts/ is not mounted, so pipe it in):
     docker compose exec -T business_app python - < scripts/seed_ui_bottle_tracking_linked_accounts.py
@@ -30,16 +24,17 @@ Then restart business_app so the translations API serves them:
     docker compose restart business_app
 """
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-CATEGORY = "ui_bottle_tracking"
+NAMESPACE = "bottle_tracking"
+CATEGORY = AdminUiTranslationService.category_for(NAMESPACE)
 
 # key: (en, uz, ru)   — en MUST match the BottleTracking.js defaultValue exactly
 KEYS = {
     "details_button":                 ("Details", "Batafsil", "Подробнее"),
     "customer_detail_title":          ("Customer Bottle Detail", "Mijoz idishlari tafsiloti", "Детали тары клиента"),
-    # NOTE: no "phone" here — scripts/seed_ui_tryouts_translations.py owns that
-    # bare key (see the module docstring).
+    # NOTE: no "phone" here — the drawer reads no `phone` key. Rows are page-owned
+    # (`ui_bottle_tracking.<key>`), so another page's `phone` row is never this one.
     # NOT "linked accounts" any more. The alert is triggered by
     # `placeDetailTarget.is_shared_place` (BottleTracking.js:1335), which is TRUE
     # for any shared place — two coworkers at one office whose accounts were
@@ -73,7 +68,7 @@ def run():
             data["en"][key] = en
             data["uz"][key] = uz
             data["ru"][key] = ru
-        Translation.bulk_create_or_update(data, category=CATEGORY)
+        AdminUiTranslationService.seed_namespace(NAMESPACE, data)
         print(f"Seeded {len(KEYS)} keys x3 langs into category '{CATEGORY}'.")
 
 

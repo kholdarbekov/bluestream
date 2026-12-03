@@ -2,8 +2,10 @@
 
 Every code path that opens a stock case calls `VanStockAlerts.case_opened(case_id)` after its commit. That publishes
 `van_stock.alert_case_opened`, whose run (`announce_case_opened`) posts the case to Slack and asks each driver the case
-names for his written explanation: this module is the one place that push is sent. An admin force-close of a trip
-whose co-drivers had accessory stops under way publishes `van_stock.alert_force_close_crew_stops` the same way
+names for his written explanation: this module is the one place that push is sent. A disputed load is the exception
+(B22): its cases (one per product) are announced together by `VanStockAlerts.load_disputed(load_id)`, whose run
+(`announce_load_disputed`) sends ONE Slack post and ONE explanation request for the whole load. An admin force-close
+of a trip whose co-drivers had accessory stops under way publishes `van_stock.alert_force_close_crew_stops` the same way
 (`force_close_crew_stops`, spec §6.18). A rejected van-to-van transfer publishes `van_stock.alert_transfer_rejected`
 (`transfer_rejected`); one still unanswered after `STOCK_TRANSFER_ALERT_HOURS` is posted from the
 `van_stock.transfer_alerts` run itself (`transfer_unanswered`) (spec §6.17, §6.21). A commit that lowered an
@@ -28,17 +30,17 @@ from business_app.models.bottle import DriverBottleSession
 from business_app.models.order import Order
 from business_app.models.product import Product
 from business_app.models.user import User
-from business_app.models.van_stock import StockCase, StockCount, StockTransfer, StockTransferLine
+from business_app.models.van_stock import StockCase, StockCount, StockLoad, StockTransfer, StockTransferLine
 from business_app.models.vehicle import Vehicle
 from business_app.services.bottle_notifications import _slack_text
 from business_app.services.stock_ownership import stock_status
 from business_app.services.van_stock.ledger import StockBalances
-from business_app.services.van_stock_service import VanStockService
+from business_app.services.van_stock_service import VanStockService, _names
 from business_app.utils import slack_alerts, timezone_utils
 from business_app.utils.local_windows import local_date
 from shared.business_config import STOCK_TRANSFER_ALERT_HOURS, STOCK_ZERO_ALERT_KEY_TTL_HOURS
 from shared.constants import DISPLAY_TIMEZONE
-from shared.enums import StockCaseKind, StockPlace, StockTransferStatus
+from shared.enums import StockCaseKind, StockCaseStatus, StockPlace, StockTransferStatus
 from shared.redis_keyspace import RedisKeyspace
 
 logger = logging.getLogger(__name__)
@@ -168,6 +170,63 @@ class VanStockAlerts:
         payload = VanStockService.case_brief(case)
         for driver_id in dict.fromkeys(d for d in (case.driver_id, case.second_driver_id) if d is not None):
             VanStockAlerts.push(driver_id, "case_opened", payload)
+        return posted
+
+    @staticmethod
+    def load_disputed(load_id: int) -> None:
+        """Publish a disputed load's one alert (all its cases), after the commit that opened them. Never raises."""
+        from business_app.tasks.van_stock_tasks import alert_load_disputed
+
+        try:
+            alert_load_disputed.delay(load_id)
+        except Exception:  # noqa: BLE001 -- after the commit: the cases are open; the digest lists them until decided
+            logger.warning("[VAN STOCK] Slack alert for disputed load %s was not queued", load_id, exc_info=True)
+
+    @staticmethod
+    def load_disputed_text(load: StockLoad, cases: List[StockCase]) -> str:
+        """One Slack post for a disputed load: the van, its driver, when, and one line per product with the admin
+        link that decides that product's case."""
+        products = _names(Product, (c.product_id for c in cases), lambda p: p.name)
+        vehicle = db.session.get(Vehicle, load.vehicle_id) if load.vehicle_id is not None else None
+        discovered = _local(cases[0].discovered_at).strftime("%Y-%m-%d %H:%M")
+        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        lines = [
+            f"{_slack_text(products[c.product_id])}: {c.quantity} — #{c.id} {_admin_site()}{ADMIN_CASE_PATH}{c.id}"
+            for c in cases
+        ]
+        return "\n".join(
+            [
+                f"🚨 *Van stock case* — {CASE_KIND_LABELS[StockCaseKind.LOAD_DISPUTED.value]}, load #{load.id}",
+                f"Van: {_van_text(vehicle)} | Driver: {_person_text(load.accountable_driver_id, 'driver')}",
+                f"Discovered: {discovered}",
+                *lines,
+                f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}",
+            ]
+        )
+
+    @staticmethod
+    def announce_load_disputed(load_id: int) -> bool:
+        """`van_stock.alert_load_disputed`'s run: ONE Slack post naming every product the driver disputed, then ONE
+        explanation request (✍️, `case_opened`) with the grouped brief (`VanStockService.case_brief`) for the cases
+        still open. Returns whether Slack accepted the post; a load that is gone, or has no disputed case, posts
+        nothing."""
+        load = db.session.get(StockLoad, load_id)
+        # Deliberately no status filter (unlike `explained_together`): the post lists every case the load opened, even
+        # one decided before this run; only the ✍️ request below is for the cases still open.
+        cases = (
+            StockCase.query.filter(StockCase.load_id == load_id, StockCase.kind == StockCaseKind.LOAD_DISPUTED.value)
+            .order_by(StockCase.id)
+            .all()
+            if load is not None
+            else []
+        )
+        if not cases:
+            logger.warning("van-stock disputed-load alert not sent: load %s has no disputed case", load_id)
+            return False
+        posted = slack_alerts.send_slack_alert(VanStockAlerts.load_disputed_text(load, cases))
+        still_open = next((c for c in cases if c.status == StockCaseStatus.OPEN.value), None)
+        if still_open is not None:
+            VanStockAlerts.push(still_open.driver_id, "case_opened", VanStockService.case_brief(still_open))
         return posted
 
     @staticmethod
@@ -398,7 +457,7 @@ class VanStockAlerts:
         if product is None or not product.is_accessory or not product.is_active:
             return False
         available = VanStockService.sellable(product_id)
-        if stock_status(product, sellable=available) != "out_of_stock":
+        if stock_status(product, available=available) != "out_of_stock":
             return False
         key = RedisKeyspace.van_stock_zero_alert(product_id, local_date(timezone_utils.get_utc_now()))
         try:

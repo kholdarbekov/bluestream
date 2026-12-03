@@ -1,7 +1,7 @@
 """Seed the admin-UI `staff` i18next namespace (category='ui_staff').
 
-The admin UI serves the `staff` namespace from Translation rows with
-category='ui_staff' and BARE keys (see AdminUiTranslationService). These are the
+The admin UI serves the `staff` namespace from category 'ui_staff', its rows
+stored as `ui_staff.<key>` and served under the bare key (see AdminUiTranslationService). These are the
 keys added for the cash-reconciliation session-detail modal. English values here
 MUST match the inline t(key, 'fallback') strings in
 admin_ui/src/pages/DeliveryReports.js exactly.
@@ -9,8 +9,8 @@ admin_ui/src/pages/DeliveryReports.js exactly.
 `scope` / `attribution` belong to the Phase-2c place-group work but live here,
 not in scripts/seed_place_group_ui_translations.py: DeliveryReports.js reads
 them through the `staff:` namespace (`t('staff:scope', …)`), which is served
-from category 'ui_staff' with BARE keys. Seeding them as dotted `ui.*` rows
-would leave both column headers permanently English.
+from category 'ui_staff'. Seeding them as dotted `ui.*` rows would leave both
+column headers permanently English.
 
 `sales_agent` (the Phase-1 sales-agent role label) belongs here for the same
 reason: StaffManagement.js reads every role as `t('staff:' + role)`.
@@ -20,9 +20,10 @@ Run inside the business_app container (scripts/ is not mounted, so pipe it in):
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_STAFF_CATEGORY = "ui_staff"
+UI_STAFF_NAMESPACE = "staff"
+UI_STAFF_CATEGORY = AdminUiTranslationService.category_for(UI_STAFF_NAMESPACE)
 
 UI_STAFF_TRANSLATIONS = {
     "en": {
@@ -49,6 +50,41 @@ UI_STAFF_TRANSLATIONS = {
         "driver_expenses_section": "Expenses on this trip",
         "driver_expenses_none": "No expenses on this trip",
         "driver_expenses_block_pending": "Decide the driver's waiting expenses first",
+        # B21 (decision batch 2026-12-02): the staff pages' own words (Operators, DeliveryPersons, StaffManagement,
+        # DeliveryReports, AssignDeliveryModal). They used to read another page's row through the `common` union;
+        # English = the call-site fallback, or the text the page showed when the call has none.
+        "actions": "Actions",
+        "active": "Active",
+        "approve": "Approve",
+        "assign": "Assign",
+        "copy_link": "Copy link",
+        "customer": "Customer",
+        "details": "Details",
+        "email": "Email",
+        "first_name": "First Name",
+        "force_close": "Force Close",
+        "inactive": "Inactive",
+        "invite": "Invite",
+        "invite_link": "Invite link",
+        "joined": "Joined",
+        "last_name": "Last Name",
+        "link_copied": "Link copied",
+        "name": "Name",
+        "notes": "Notes",
+        "order_number": "Order",
+        "overdue": "Overdue",
+        "phone": "Phone",
+        "reason": "Reason",
+        "reject": "Reject",
+        "resolve": "Resolve",
+        "resolve_session": "Resolve session",
+        "search_customer": "Select user with COD debt",
+        "search_placeholder": "Search...",
+        "share_invite_description": "Share this link with the new staff member so they can join.",
+        "status": "Status",
+        "total": "Total",
+        "total_orders": "Total orders",
+        "type": "Type",
     },
     "uz": {
         "customer_phone": "Telefon",
@@ -67,6 +103,38 @@ UI_STAFF_TRANSLATIONS = {
         "driver_expenses_section": "Ushbu reysdagi xarajatlar",  # NATIVE-READ
         "driver_expenses_none": "Bu reysda xarajatlar yo'q",  # NATIVE-READ
         "driver_expenses_block_pending": "Avval haydovchining kutilayotgan xarajatlari bo'yicha qaror qiling",  # NATIVE-READ
+        "actions": "Amallar",
+        "active": "Faol",
+        "approve": "Tasdiqlash",
+        "assign": "Biriktirish",
+        "copy_link": "Havolani nusxalash",
+        "customer": "Mijoz",
+        "details": "Tafsilotlar",  # NATIVE-READ
+        "email": "Email",
+        "first_name": "Ism",  # NATIVE-READ
+        "force_close": "Majburan yopish",
+        "inactive": "Nofaol",
+        "invite": "Taklif",
+        "invite_link": "Taklif havolasi",
+        "joined": "Qo'shilgan",
+        "last_name": "Familiya",  # NATIVE-READ
+        "link_copied": "Havola nusxalandi",
+        "name": "Ism",  # NATIVE-READ
+        "notes": "Izoh",
+        "order_number": "Buyurtma",  # NATIVE-READ
+        "overdue": "Muddati o'tgan",
+        "phone": "Telefon",
+        "reason": "Sabab",
+        "reject": "Rad etish",
+        "resolve": "Hal qilish",
+        "resolve_session": "Sessiyani hal qilish",  # NATIVE-READ
+        "search_customer": "COD qarzi bor foydalanuvchini tanlang",  # NATIVE-READ
+        "search_placeholder": "Qidirish...",  # NATIVE-READ
+        "share_invite_description": "Qo'shilishi uchun ushbu havolani yangi xodimga yuboring.",  # NATIVE-READ
+        "status": "Holati",
+        "total": "Jami",
+        "total_orders": "Jami buyurtmalar",  # NATIVE-READ
+        "type": "Turi",
     },
     "ru": {
         "customer_phone": "Телефон",
@@ -85,15 +153,45 @@ UI_STAFF_TRANSLATIONS = {
         "driver_expenses_section": "Расходы за этот рейс",  # NATIVE-READ
         "driver_expenses_none": "Расходов за этот рейс нет",  # NATIVE-READ
         "driver_expenses_block_pending": "Сначала примите решение по ожидающим расходам водителя",  # NATIVE-READ
+        "actions": "Действия",
+        "active": "Активен",
+        "approve": "Одобрить",
+        "assign": "Назначить",
+        "copy_link": "Скопировать ссылку",
+        "customer": "Клиент",
+        "details": "Подробности",  # NATIVE-READ
+        "email": "Email",
+        "first_name": "Имя",  # NATIVE-READ
+        "force_close": "Принудительно закрыть",
+        "inactive": "Неактивен",
+        "invite": "Пригласить",
+        "invite_link": "Ссылка-приглашение",
+        "joined": "Присоединился",
+        "last_name": "Фамилия",  # NATIVE-READ
+        "link_copied": "Ссылка скопирована",
+        "name": "Имя",  # NATIVE-READ
+        "notes": "Заметки",
+        "order_number": "Заказ",  # NATIVE-READ
+        "overdue": "Просроченные",
+        "phone": "Телефон",
+        "reason": "Причина",
+        "reject": "Отклонить",
+        "resolve": "Разрешить",
+        "resolve_session": "Урегулировать сессию",  # NATIVE-READ
+        "search_customer": "Выберите пользователя с долгом COD",  # NATIVE-READ
+        "search_placeholder": "Поиск...",  # NATIVE-READ
+        "share_invite_description": "Отправьте эту ссылку новому сотруднику, чтобы он мог присоединиться.",  # NATIVE-READ
+        "status": "Статус",
+        "total": "Итого",
+        "total_orders": "Всего заказов",  # NATIVE-READ
+        "type": "Тип",
     },
 }
 
 
 def seed_ui_staff_translations(user_id: int | None = None) -> None:
     """Upsert the ui_staff admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_STAFF_TRANSLATIONS, category=UI_STAFF_CATEGORY, user_id=user_id
-    )
+    AdminUiTranslationService.seed_namespace(UI_STAFF_NAMESPACE, UI_STAFF_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

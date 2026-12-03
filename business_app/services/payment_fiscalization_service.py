@@ -348,7 +348,9 @@ class PaymentFiscalizationService:
         """Whether this record is a FILED Click receipt: the one definition (spec 2026-11-18 §6.5 W5, W9). Read by
         `queue_click_fiscalization` (a filed Click receipt is never queued again) and by
         `order_edit_service.door_cash_addition_allowed`. A business-account marking-code consumption
-        (`provider_name = "business_account"`) is COMPLETED too, but it is not a Click receipt."""
+        (`provider_name = "business_account"`) is COMPLETED too, but it is not a Click receipt. Once a Click receipt is
+        filed on such a record (the order was moved to Click and paid), `process_click_fiscalization` sets the provider
+        to `click`, so from then on it is one (decision batch 2026-12-02, B5)."""
         return (
             fiscalization is not None
             and fiscalization.provider_name == PaymentMethod.CLICK.value
@@ -405,7 +407,9 @@ class PaymentFiscalizationService:
             # admin's forced retry, which refuses an order holding a cash-only line.
             # Any other COMPLETED record (a business-account marking-code
             # consumption on an order since moved to Click) is not a Click receipt:
-            # it is queued below, and the Click money gets its receipt.
+            # it is queued below, and the Click money gets its receipt. Filing that
+            # receipt makes the record's provider `click` (B5), so it is then kept
+            # here like any filed Click receipt and never filed a second time.
             self._log_fiscal_step(
                 "queue_click_fiscalization_completed_receipt_preserved",
                 payment=payment,
@@ -651,6 +655,10 @@ class PaymentFiscalizationService:
             or (response_payload.get("receipt") or {}).get("url")
         )
         fiscalization.provider_status = provider_status
+        # The Click receipt is filed (`submitted_no_qr` too): Click is now this record's source, even when a
+        # business-account marking-code consumption wrote it first (B5). Set before `mark_reserved_codes_used`, which
+        # stamps the provider on the ledger rows. A failed attempt never reaches here and keeps the old provider.
+        fiscalization.provider_name = PaymentMethod.CLICK.value
         fiscalization.status = FiscalizationStatus.COMPLETED
         fiscalization.failure_reason = None
         fiscalization.completed_at = datetime.now(timezone.utc)

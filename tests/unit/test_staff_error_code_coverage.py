@@ -241,8 +241,6 @@ NOT_STAFF_FACING: dict[str, str] = {
     "VEHICLE_HOLDS_STOCK": _VEHICLE,
     "STAFF_DRIVER_HOLDS_STOCK": f"{_NOT_ON_ROUTE} (staff_service.assert_driver_can_be_deactivated: admin staff, "
     "user-status and bulk-action routes)",
-    "BULK_ACTION_UNSUPPORTED": f"{_NOT_ON_ROUTE} (admin_bulk_action_service: admin POST /admin/bulk-actions, "
-    "user delete)",
     "STOCK_PRODUCT_NOT_FOUND": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; StockLedger.lock_products: the bot sends "
     f"only product ids the backend published){_FALLBACK}",
     "STOCK_PRODUCT_NOT_ACCESSORY": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; the bot builds its lines from "

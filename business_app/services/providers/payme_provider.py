@@ -292,12 +292,17 @@ class PaymeProvider:
                 db.session.commit()
                 return self._performed_answer(transaction)
 
-            if payment.payment_method != PaymentMethod.PAYME or payment.status == PaymentStatus.COMPLETED:
+            if payment.payment_method != PaymentMethod.PAYME or payment.status not in (
+                PaymentStatus.PENDING,
+                PaymentStatus.PROCESSING,
+            ):
                 # The payment left Payme while this charge waited (the customer paid it through Click: spec
-                # 2026-10-27 §4.3), or something other than this charge settled it. Capturing now would take the
-                # money twice, and on a Click row it would settle a fiscalized rail with Payme money. Cancel the
-                # charge instead, so Payme releases the payer's hold; CheckTransaction and CancelTransaction then
-                # answer "cancelled".
+                # 2026-10-27 §4.3), or something other than this charge settled it, or it is no longer waiting for
+                # Payme at all: a PARTIALLY_PAID row is a paid order that grew, its extra a cash amount the balance
+                # or the driver pays (plan 2026-12-03 Task 17), and completing it here would force
+                # `amount_collected = amount` and wipe that money. Capturing now would take the money twice, and on a
+                # Click row it would settle a fiscalized rail with Payme money. Cancel the charge instead, so Payme
+                # releases the payer's hold; CheckTransaction and CancelTransaction then answer "cancelled".
                 transaction.status = "cancelled"
                 transaction.failure_reason = "Payme perform refused: the payment is no longer open on Payme"
                 db.session.commit()

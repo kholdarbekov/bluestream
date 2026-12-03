@@ -65,6 +65,7 @@ SECRET = "stock-event-webhook-test-secret"
 LANGUAGES = ("en", "uz", "ru")
 B_TG = 910000002
 COUNT_ANSWER = "/api/v1/staff/stock/counts/{}/answer"
+LOAD_ANSWER = "/api/v1/staff/stock/loads/{}/answer"
 TRANSFERS = "/api/v1/staff/stock/transfers"
 
 # Every van-stock string the bot can draw, as the seed curates it, plus the shared words a render borrows.
@@ -205,6 +206,16 @@ def a_short_count(w) -> SimpleNamespace:
         case_id=case.id,
         count_id=count_id,
     )
+
+
+def a_disputed_load(w) -> dict:
+    """Aziz answers ❌ to the two-product load; the load's one alert run (`announce_load_disputed`, the Celery task's
+    body) asks him once for both: `case_opened` with `lines`."""
+    load_id = a_load(w)["load_id"]
+    body = {"answer": "not_correct"}
+    _ok(w.client.post(LOAD_ANSWER.format(load_id), json=body, headers=driver_headers(w.app, w.aziz)), 200)
+    VanStockAlerts.announce_load_disputed(load_id)
+    return pushed(w, "case_opened")
 
 
 def a_matching_count(w) -> dict:
@@ -491,6 +502,24 @@ async def test_a_case_asks_for_an_explanation_and_a_decision_has_no_buttons(monk
     opened, decided = _sent(door)
     assert _buttons(opened) == [("✍️ Izoh yozish", f"stock_case_explain_{told.case_id}")]
     assert _buttons(decided) == []
+
+
+async def test_a_disputed_load_asks_once_for_every_product(monkeypatch, world):
+    payload = a_disputed_load(world)
+    first = StockCase.query.order_by(StockCase.id).first().id
+
+    async with stock_door(monkeypatch, language="uz") as door:
+        assert await post(door, body_for("case_opened", payload)) == 200
+
+    [call] = _sent(door)
+    assert call.text == (
+        "⚠️ Yuklama bo'yicha e'tiroz · Damas\n"
+        "• Ko'tarish dastagi ×3\n"
+        "• Qo'l nasosi ×2\n"
+        "19.11\n"
+        "Nima bo'lganini yozing — bitta izoh butun yuk uchun."
+    )
+    assert _buttons(call) == [("✍️ Izoh yozish", f"stock_case_explain_{first}")]
 
 
 @pytest.mark.parametrize(

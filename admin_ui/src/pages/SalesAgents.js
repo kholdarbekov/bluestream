@@ -201,7 +201,7 @@ const SalesAgents = () => {
             ),
         },
         {
-            title: t('common:actions', 'Actions'),
+            title: t('ui.common.actions', 'Actions'),
             key: 'actions',
             render: (_, record) => (
                 <Space>
@@ -282,7 +282,7 @@ const SalesAgents = () => {
                     dataSource={items}
                     rowKey="user_id"
                     loading={isLoading}
-                    pagination={{ current: page, pageSize: perPage, total, onChange: setPage, showSizeChanger: false, showTotal: (n) => `${t('common:total', 'Total')}: ${n}` }}
+                    pagination={{ current: page, pageSize: perPage, total, onChange: setPage, showSizeChanger: false, showTotal: (n) => `${t('ui.common.total', 'Total')}: ${n}` }}
                     scroll={{ x: 900 }}
                 />
             </Card>

@@ -283,10 +283,10 @@ const DeliveryPersons = () => {
                             setDrawerOpen(true);
                         }}
                     >
-                        {t('common:view')}
+                        {t('ui.common.view', 'View')}
                     </Button>
                     <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>
-                        {t('common:edit')}
+                        {t('ui.common.edit', 'Edit')}
                     </Button>
                     <Button
                         size="small"
@@ -409,7 +409,7 @@ const DeliveryPersons = () => {
                     </Col>
                     <Col>
                         <Button icon={<ReloadOutlined />} onClick={() => refetch()}>
-                            {t('common:refresh')}
+                            {t('ui.common.refresh', 'Refresh')}
                         </Button>
                     </Col>
                 </Row>
@@ -427,7 +427,7 @@ const DeliveryPersons = () => {
                         total,
                         onChange: setPage,
                         showSizeChanger: false,
-                        showTotal: (totalCount) => `${t('common:total')}: ${totalCount}`,
+                        showTotal: (totalCount) => `${t('ui.common.total', 'Total')}: ${totalCount}`,
                     }}
                     scroll={{ x: 1024 }}
                 />
@@ -497,7 +497,7 @@ const DeliveryPersons = () => {
 
                         <Space>
                             <Button icon={<EditOutlined />} onClick={() => openEditModal(detail)}>
-                                {t('common:edit')}
+                                {t('ui.common.edit', 'Edit')}
                             </Button>
                             <Button icon={<LinkOutlined />} onClick={() => handleGenerateInvite(detail)}>
                                 {t('staff:invite')}
@@ -576,10 +576,10 @@ const DeliveryPersons = () => {
                     </Row>
                     <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
                         <Button onClick={() => setEditorOpen(false)}>
-                            {t('common:cancel')}
+                            {t('ui.common.cancel', 'Cancel')}
                         </Button>
                         <Button type="primary" htmlType="submit" loading={saveMutation.isPending}>
-                            {t('common:save')}
+                            {t('ui.common.save', 'Save')}
                         </Button>
                     </Space>
                 </Form>
@@ -594,7 +594,7 @@ const DeliveryPersons = () => {
                         {t('staff:copy_link')}
                     </Button>,
                     <Button key="close" onClick={() => setInviteModalOpen(false)}>
-                        {t('common:close')}
+                        {t('ui.common.close', 'Close')}
                     </Button>,
                 ]}
             >

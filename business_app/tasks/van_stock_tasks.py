@@ -1,7 +1,8 @@
 """Van stock background work (spec 2026-11-18 §6.21): the Slack post for a new stock case and the explanation request to
-the driver it names, the timeout alert of a van-to-van transfer nobody answered (beat `van-stock-transfer-alerts`),
-the "sold out" alert (published after the commit by `utils/van_stock_zero_dispatch.py`), the daily digest (beat
-`van-stock-daily-digest`, 09:00 Tashkent) and the nightly integrity check (beat `van-stock-integrity-check`, 03:30).
+the driver it names (one of each per disputed load, `alert_load_disputed`), the timeout alert of a van-to-van transfer
+nobody answered (beat `van-stock-transfer-alerts`), the "sold out" alert (published after the commit by
+`utils/van_stock_zero_dispatch.py`), the daily digest (beat `van-stock-daily-digest`, 09:00 Tashkent) and the nightly
+integrity check (beat `van-stock-integrity-check`, 03:30).
 
 Registered through the `include` list in `tasks/celery_app.py`.
 """
@@ -17,6 +18,15 @@ def alert_case_opened(case_id: int) -> bool:
     from business_app.services.van_stock.alerts import VanStockAlerts
 
     return VanStockAlerts.announce_case_opened(case_id)
+
+
+@shared_task(name="van_stock.alert_load_disputed")
+def alert_load_disputed(load_id: int) -> bool:
+    """Post ONE Slack alert for a load its driver disputed, naming every product's case, then ask him ONCE for his
+    explanation of the whole load (B22). Never retried (see `alert_case_opened`)."""
+    from business_app.services.van_stock.alerts import VanStockAlerts
+
+    return VanStockAlerts.announce_load_disputed(load_id)
 
 
 @shared_task(name="van_stock.alert_count_disputed")

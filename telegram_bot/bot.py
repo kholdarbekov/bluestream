@@ -665,6 +665,7 @@ class WaterBusinessBot:
             CallbackQueryHandler(order_handlers.select_payment_cash, pattern="^select_payment_cash$"),
             CallbackQueryHandler(order_handlers.cancel_checkout, pattern="^cancel_order$"),
             CallbackQueryHandler(order_handlers.edit_cart, pattern="^edit_order$"),
+            CallbackQueryHandler(order_handlers.edit_cart_for_payment, pattern="^edit_order_payment$"),
             CallbackQueryHandler(order_handlers.back_to_order_confirm, pattern="^back_to_order_confirm$"),
             CallbackQueryHandler(order_handlers.track_order, pattern="^track_order_"),
             CallbackQueryHandler(order_handlers.orders_menu, pattern="^back_to_orders$"),

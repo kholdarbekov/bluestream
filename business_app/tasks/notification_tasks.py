@@ -384,6 +384,31 @@ def send_order_notification_task(self, order_id: int, notification_type: str):
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
+def send_order_edited_notification_task(self, order_id: int, history_id: int):
+    """Tell the customer what an office edit changed (owner rule 4; plan 2026-12-03-b4-rework Task 18).
+
+    Published by the admin Edit items apply AFTER its transaction commits (`OrderEditService.apply_edit`'s
+    `post_commit_dispatch`). `history_id` names the edit, whose row carries what changed and its money.
+    """
+    try:
+        logger.info("Sending order-edited notice for order %s, edit %s", order_id, history_id)
+
+        notification_service = NotificationService()
+        result = notification_service.send_order_edited_notification(order_id, history_id)
+
+        skipped = result.get("skipped") if isinstance(result, dict) else None
+        if skipped:
+            logger.info("Order-edited notice for order %s not sent: %s", order_id, skipped)
+        else:
+            logger.info("Order-edited notice processed for order %s", order_id)
+        return result
+
+    except Exception as exc:
+        logger.error("Failed to send order-edited notice for order %s: %s", order_id, exc)
+        raise self.retry(exc=exc)
+
+
+@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
 def send_delivery_update_task(self, history_id: int):
     """Send delivery status update notification from a committed history event."""
     try:

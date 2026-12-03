@@ -36,7 +36,10 @@ from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.payment_projection import (
     MONEY_HELD_PAYMENT_STATUSES,
     ONLINE_PAYABLE_METHOD_VALUES,
+    PREPAID_METHOD_VALUES,
     unpaid_after_delivery_clause,
+    extra_payable_by_other_money,
+    extra_payable_prepaid_methods_clause,
     get_payment_projection,
     has_open_receivable,
     is_ledger_receivable,
@@ -77,6 +80,11 @@ logger = logging.getLogger(__name__)
 # `credit_customer_for_dead_order_prepayment`; the grocery contract mirror of a
 # prepayment return reads it (`CorporateContractService.payout_mirror_plan`).
 ORDER_CANCEL_CREDIT_FLOW = "order_cancel_prepaid_credit"
+
+# A genuine Click debit that landed after its order was settled by other means or
+# died: the money becomes customer credit
+# (`ClickPaymentProviderService._credit_late_debit`, the one writer).
+CLICK_LATE_DEBIT_FLOW = "click_late_debit"
 
 CUSTOMER_CREDIT_REBOOK_FLOWS = frozenset(
     {
@@ -127,10 +135,78 @@ PREPAYMENT_RETURN_PERMISSIONS: Tuple[str, ...] = ("return_customer_prepayment",)
 CLICK_RAIL_RESTORE_REASON_PREFIX = "Late Click debit "
 
 # Credit booked from money a card or Click gateway took (P7).
-_CARD_CLICK_CREDIT_FLOWS = ("click_late_debit", ORDER_CANCEL_CREDIT_FLOW)
+_CARD_CLICK_CREDIT_FLOWS = (CLICK_LATE_DEBIT_FLOW, ORDER_CANCEL_CREDIT_FLOW)
 # Allocations that held credit the customer already had. When the rail restore
 # releases one, the credit it frees was never Click money.
 _PRIOR_CREDIT_ALLOCATION_MODES = ("prepaid_reservation", "prepaid_credit")
+
+# Owner rule 7 (2026-12-02, "no phantom collector"; supersedes Q-B4 of the decision batch):
+# money a card or Click gateway took has no banknotes behind it. It pays the
+# customer's open debts oldest first like any other credit (the allocator's
+# ring, `open_receivable_clause`), but a CASH payment it completes records NO
+# collector and reads `settled_from_balance`: nobody handed over cash, so no
+# driver's or admin's name may stand for it. Exactly the owner's two flows (N1):
+# a personal card transfer and an order-edit refund keep stamping their recorder.
+# Read only through `completion_stamp`.
+_NO_BANKNOTE_FLOWS: Tuple[str, ...] = _CARD_CLICK_CREDIT_FLOWS
+
+
+def _debt_allocation_clause():
+    """SQL predicate: did this allocation pay a debt (not hold or spend credit the customer already had)?"""
+    return CashCollectionAllocation.allocation_mode.notin_(_PRIOR_CREDIT_ALLOCATION_MODES)
+
+
+def event_has_no_banknotes(event: Any) -> bool:
+    """Is this credit gateway money with no banknotes behind it (rule 7)? `event` is an event or any row with
+    `proof_data`."""
+    return (event.proof_data or {}).get("flow") in _NO_BANKNOTE_FLOWS
+
+
+def _named_person(source: Any) -> Optional[int]:
+    """The person a piece of banknote money names: its collector, else whoever recorded it."""
+    return source.collector_user_id or source.recorded_by_user_id
+
+
+def completion_stamp(
+    sources: Sequence[Any], *, completing: Any = None, fallback_collector_user_id: Optional[int] = None
+) -> Tuple[Optional[int], bool]:
+    """Who is recorded when a payment completes: ``(collected_by, settled_from_balance)``.
+
+    THE one expression of owner rule 7. ``sources`` is every piece of money on the payment,
+    oldest first (``CashCollectionService._completion_sources``): each exposes
+    ``proof_data``, ``collector_user_id`` and ``recorded_by_user_id``. ``completing`` is the
+    event whose allocation is being booked (the allocation path), None where no single event
+    completes it (a consume of reservations, a settle guard). Gateway money never names
+    anyone; real cash keeps its collector exactly as before the rework:
+
+    * the completing event, when it is banknote money that names a person (its collector,
+      else its recorder): the driver whose cash completed it, even after another's part;
+    * else the earliest banknote source that names a person, else the fallback;
+    * every source is no-banknote money: ``(None, True)`` — nobody, settled from the balance;
+    * no source: ``(fallback, False)``.
+    """
+    banknotes = [source for source in sources if not event_has_no_banknotes(source)]
+    if banknotes:
+        if completing is not None and not event_has_no_banknotes(completing) and _named_person(completing):
+            return _named_person(completing), False
+        named = next((_named_person(source) for source in banknotes if _named_person(source)), None)
+        return named or fallback_collector_user_id, False
+    if sources:
+        return None, True
+    return fallback_collector_user_id, False
+
+
+def event_debt_allocations(event: CashCollectionEvent) -> List[CashCollectionAllocation]:
+    """The event's live allocations that paid a debt, in allocation order (reservations and credit spends excluded)."""
+    return (
+        CashCollectionAllocation.query.filter(
+            CashCollectionAllocation.cash_collection_event_id == event.id,
+            CashCollectionAllocation.reversed_at.is_(None),
+            _debt_allocation_clause(),
+        )
+        .order_by(CashCollectionAllocation.allocation_order.asc(), CashCollectionAllocation.id.asc())
+        .all()
+    )
 
 
 def card_click_origin_event_clause():
@@ -151,7 +227,7 @@ def card_click_origin_event_clause():
     click_residual = exists().where(
         CashCollectionAllocation.cash_collection_event_id == CashCollectionEvent.id,
         func.coalesce(CashCollectionAllocation.reversal_reason, "").like(f"{CLICK_RAIL_RESTORE_REASON_PREFIX}%"),
-        CashCollectionAllocation.allocation_mode.notin_(_PRIOR_CREDIT_ALLOCATION_MODES),
+        _debt_allocation_clause(),
     )
     return or_(
         CashCollectionEvent.source == CashCollectionSource.PERSONAL_CARD_TRANSFER,
@@ -1221,14 +1297,13 @@ class CashCollectionService:
         ]
 
     def apply_customer_prepaid_credit_to_payment(self, payment: Payment) -> Payment:
-        """Auto-apply unapplied customer cash credit to a COD payment.
+        """Auto-apply unapplied customer cash credit to a payment the balance may pay (`credit_may_pay`): a COD
+        payment, or the cash extra of a grown card order.
 
         The credit pool is the payment owner's CLUSTER (spec 5.3), so a linked
         sibling's over-collection settles this debt. Never a place group.
         """
-        if not payment:
-            return payment
-        if payment.payment_method != PaymentMethod.CASH:
+        if not self.credit_may_pay(payment):
             return payment
         # Net: credit already reserved against this payment is settled by
         # `consume_reserved_prepayment_for_payment`, so applying MORE credit to
@@ -1261,19 +1336,20 @@ class CashCollectionService:
 
     def estimate_settleable_credit_for_order(self, order: Order) -> Decimal:
         """Read-only: how much customer cash credit could settle an *increase* to
-        this CASH order.
+        this order.
 
         Sums available (unapplied) prepayment plus any over-collection captured
         AT this order that is currently reserved against the customer's other
-        pending orders (reclaimable). Over-collection credit is cash-only-usable,
-        so non-cash orders return 0. Used by the order-edit preview/cascade to
-        report how much of an increase the customer has already paid.
+        pending orders (reclaimable). 0 unless the balance may pay the order's
+        payment (`credit_may_pay`: a CASH order, or a paid card order whose
+        extra is cash). Used by the order-edit preview/cascade to report how
+        much of an increase the customer has already paid.
 
         The available leg is CLUSTER-fungible (spec 5.3) — it delegates to the
         widened ``get_customer_prepaid_balance``, so a linked sibling's credit
         counts toward what this order can already cover. Never place-pooled.
         """
-        if not order or order.payment_method != PaymentMethod.CASH:
+        if not order or not self.credit_may_pay(order.payment):
             return Decimal("0.00")
         available = self.get_customer_prepaid_balance(order.user_id)
         own_reserved = self._get_own_overcollection_reserved_amount(order.id)
@@ -1297,14 +1373,16 @@ class CashCollectionService:
 
         Used when an admin edits a paid order's total upward: the extra owed is
         first covered by cash the customer already paid (e.g. a driver who
-        over-collected at the door). No-op for non-cash payments or payments
-        with nothing outstanding. Caller controls the transaction (no commit).
+        over-collected at the door). No-op for a payment the balance may not pay
+        (`credit_may_pay`) or with nothing outstanding; on a grown card order
+        step 1 finds no reservation (reservations sit on CASH orders only).
+        Caller controls the transaction (no commit).
 
         Steps 2 and 3 delegate to the widened primitives, so "the customer's own
         cash credit" means the payment owner's whole CLUSTER wallet (spec 5.3) —
         one person, one wallet. Credit is never pooled across a place group.
         """
-        if not payment or payment.payment_method != PaymentMethod.CASH:
+        if not self.credit_may_pay(payment):
             return payment
         if self._to_decimal(payment.outstanding_amount) <= Decimal("0.00"):
             return payment
@@ -1473,9 +1551,10 @@ class CashCollectionService:
     ) -> Decimal:
         """Convert reserved prepayment allocations into settled COD payment amounts.
 
-        ``collected_by`` is a fallback collector id; the authoritative collector
-        is derived from the consumed reservation's source cash-collection event
-        (whoever physically collected the cash earlier).
+        ``collected_by`` is a fallback collector id; the authoritative stamp is
+        derived from the consumed reservations' source cash-collection events by
+        :func:`completion_stamp` (whoever physically collected the cash earlier,
+        or nobody when it was all gateway money — owner rule 7).
 
         ``settled_pre_delivery`` tags the resulting applied allocations so a later
         cancellation/return of a not-yet-delivered order can recognise and refund
@@ -1522,19 +1601,13 @@ class CashCollectionService:
         )
 
         consumed_total = Decimal("0.00")
-        collector_from_event: Optional[int] = None
         for allocation in reservations:
             amount = self._to_decimal(allocation.allocated_amount)
             if amount <= Decimal("0.00"):
                 continue
-            event = allocation.cash_collection_event
 
             payment.amount_collected = self._to_decimal(payment.amount_collected) + amount
             consumed_total += amount
-            # The cash was physically collected by the reservation's source
-            # event collector (fall back to whoever recorded it).
-            if collector_from_event is None and event is not None:
-                collector_from_event = event.collector_user_id or event.recorded_by_user_id
             allocation.allocation_mode = "prepaid_credit"
             metadata = dict(allocation.allocation_metadata or {})
             metadata["reservation_state"] = "consumed"
@@ -1545,10 +1618,14 @@ class CashCollectionService:
             allocation.allocation_metadata = metadata
 
         if consumed_total > Decimal("0.00"):
+            collector, from_balance = completion_stamp(
+                self._completion_sources(payment.id), fallback_collector_user_id=collected_by
+            )
             self.sync_payment_projection(
                 payment,
                 collected_at=effective_collected_at,
-                collected_by=collector_from_event or collected_by,
+                collected_by=collector,
+                settled_from_balance=from_balance,
             )
 
         self._sync_reserved_prepayment_projection(payment)
@@ -1652,8 +1729,9 @@ class CashCollectionService:
         is tagged ``settled_pre_delivery`` so a cancel/return before delivery
         refunds it. Stays a reservation (consumed at delivery) when coverage is
         partial, when any of it is a linked sibling's credit (an unlink must
-        still be able to release it), or when no collector can be recorded — a
-        completed cash payment must name one. Returns the consumed amount.
+        still be able to release it), or when :func:`completion_stamp` can
+        record neither a collector nor a settlement from the balance — a
+        completed cash payment must carry one. Returns the consumed amount.
         Runs in the caller's transaction (no commit).
         """
         if not payment or payment.payment_method != PaymentMethod.CASH:
@@ -1669,11 +1747,10 @@ class CashCollectionService:
         reserved = sum((self._to_decimal(row.allocated_amount) for row in sources), Decimal("0.00"))
         if reserved < owed or any(row.customer_id != payment.user_id for row in sources):
             return Decimal("0.00")
-        if (
-            actor_user_id is None
-            and payment.collected_by is None
-            and not any(row.collector_user_id or row.recorded_by_user_id for row in sources)
-        ):
+        if completion_stamp(
+            self._completion_sources(payment.id, with_holds=True),
+            fallback_collector_user_id=actor_user_id or payment.collected_by,
+        ) == (None, False):
             return Decimal("0.00")
 
         return self.consume_reserved_prepayment_for_payment(
@@ -1703,6 +1780,34 @@ class CashCollectionService:
             )
             .all()
         )
+
+    @staticmethod
+    def _completion_sources(payment_id: int, *, with_holds: bool = False):
+        """Every live allocation's funding event that paid this payment, oldest first: what
+        :func:`completion_stamp` reads, on the allocation path and the reservation path alike.
+
+        ``with_holds`` adds the live reservations too — the money a settle is about to
+        consume, so its guard answers what the consume will stamp. Lock-free read.
+        """
+        query = (
+            db.session.query(
+                CashCollectionEvent.proof_data,
+                CashCollectionEvent.collector_user_id,
+                CashCollectionEvent.recorded_by_user_id,
+            )
+            .select_from(CashCollectionAllocation)
+            .join(
+                CashCollectionEvent,
+                CashCollectionAllocation.cash_collection_event_id == CashCollectionEvent.id,
+            )
+            .filter(
+                CashCollectionAllocation.payment_id == payment_id,
+                CashCollectionAllocation.reversed_at.is_(None),
+            )
+        )
+        if not with_holds:
+            query = query.filter(CashCollectionAllocation.allocation_mode != "prepaid_reservation")
+        return query.order_by(CashCollectionAllocation.allocated_at.asc(), CashCollectionAllocation.id.asc()).all()
 
     def held_credit_by_order(self, pool_user_ids: Sequence[int]) -> Dict[int, Decimal]:
         """order_id -> the pool's credit an order still holds. Read-only.
@@ -1992,10 +2097,15 @@ class CashCollectionService:
         non-returnable ... We can cancel the order itself, and in that case the
         payment will settle as prepaid customer balance."
 
-        THE RAIL GATE IS THE PAYME CARVE-OUT. ``ONLINE_PAYABLE_METHOD_VALUES`` is
-        {CLICK, CARD}; PAYME is excluded BY CONSTRUCTION, not by a hand-written
+        TWO RAIL GATES. The hand-back of the cash/balance on the payment and the
+        terminal re-assert run for every money-holding card rail
+        (``_ELECTRONIC_METHODS``: Click, Payme, card — owner Q2, 2026-12-03: a
+        grown Payme order's extra may be paid from the balance, so its cancel must
+        hand that balance back exactly as Click's does). Only posting the GATEWAY
+        remainder as credit is gated on ``ONLINE_PAYABLE_METHOD_VALUES`` ({CLICK,
+        CARD}); PAYME is excluded there BY CONSTRUCTION, not by a hand-written
         exclusion that a future edit could drop. Payme keeps its protocol-mandated
-        CancelTransaction reversal and never reaches here.
+        CancelTransaction reversal for the money it took.
 
         NO ``order_id`` IS PASSED, and that is load-bearing, not an oversight.
         ``_validate_collection_context`` refuses a BACKFILL against a
@@ -2023,9 +2133,9 @@ class CashCollectionService:
         method_value = (
             payment.payment_method.value if hasattr(payment.payment_method, "value") else str(payment.payment_method)
         )
-        if method_value not in ONLINE_PAYABLE_METHOD_VALUES:
+        if payment.payment_method not in self._ELECTRONIC_METHODS:
             return None
-        # The only two states in which a card/Click row is holding real money:
+        # The only two states in which a card/Click/Payme row is holding real money:
         # COMPLETED (paid in full) and PARTIALLY_PAID (paid, then repriced upward).
         if payment.status not in MONEY_HELD_PAYMENT_STATUSES:
             return None
@@ -2048,19 +2158,7 @@ class CashCollectionService:
         #     gateway remainder becomes a new credit event. The customer ends up
         #     whole either way; the money simply returns by the road it came in
         #     on.
-        cash_allocations = (
-            CashCollectionAllocation.query.join(
-                CashCollectionEvent,
-                CashCollectionAllocation.cash_collection_event_id == CashCollectionEvent.id,
-            )
-            .filter(
-                CashCollectionAllocation.payment_id == payment.id,
-                CashCollectionAllocation.reversed_at.is_(None),
-                CashCollectionAllocation.allocation_mode != "prepaid_reservation",
-                CashCollectionEvent.voided_at.is_(None),
-            )
-            .all()
-        )
+        cash_allocations = self.money_allocations_on_payment(payment.id)
         cash_funded = sum(
             (self._to_decimal(allocation.allocated_amount) for allocation in cash_allocations),
             Decimal("0.00"),
@@ -2141,6 +2239,9 @@ class CashCollectionService:
             payment.order.paid_at = payment.order.paid_at or payment.paid_at
         db.session.flush()
 
+        # The gateway remainder: Click/card only. Payme's money stays with its protocol cancel.
+        if method_value not in ONLINE_PAYABLE_METHOD_VALUES:
+            return None
         if creditable <= Decimal("0.00"):
             return None
 
@@ -2178,6 +2279,28 @@ class CashCollectionService:
             # gateway reversal, and that route no longer exists.
             mirror_to_corporate_contract=False,
             commit=commit,
+        )
+
+    @staticmethod
+    def money_allocations_on_payment(payment_id: int) -> List[CashCollectionAllocation]:
+        """The live allocations that put money on this payment (door cash, balance, any credit spend), oldest first:
+        not reversed, not a ``prepaid_reservation`` (a reservation never raises ``amount_collected``), from a live
+        event. On a card payment this is everything on it that did not come from the gateway, which is what a dead
+        order's hand-back (`credit_customer_for_dead_order_prepayment`) and an edit down of a grown order
+        (`OrderEditService._paid_edit_money`) return to its own events."""
+        return (
+            CashCollectionAllocation.query.join(
+                CashCollectionEvent,
+                CashCollectionAllocation.cash_collection_event_id == CashCollectionEvent.id,
+            )
+            .filter(
+                CashCollectionAllocation.payment_id == payment_id,
+                CashCollectionAllocation.reversed_at.is_(None),
+                CashCollectionAllocation.allocation_mode != "prepaid_reservation",
+                CashCollectionEvent.voided_at.is_(None),
+            )
+            .order_by(CashCollectionAllocation.id.asc())
+            .all()
         )
 
     def reverse_allocation_to_payment(
@@ -2758,9 +2881,8 @@ class CashCollectionService:
                 # shared address, never this customer's.
                 place_debt_count = context.get("place_active_cod_debt_count") or 0
                 raise ValidationError(
-                    "Cash on delivery is unavailable: the workplace at this delivery "
-                    f"address has {place_debt_count} "
-                    "outstanding COD debts. Please choose a card payment method.",
+                    f"Pay-on-delivery returns once the {place_debt_count} open deliveries at this "
+                    "address are settled. Card payment is ready for this order.",
                     error_code="COD_DEBT_LIMIT_REACHED",
                     details={"place_debt_count": place_debt_count},
                 )
@@ -2771,9 +2893,9 @@ class CashCollectionService:
             # limit the engine does not actually enforce.
             net_total = context["cluster_net_open_cod_debt_total"] or 0
             raise ValidationError(
-                f"Cash on delivery is unavailable: your outstanding balance is {net_total:,.0f} "
-                f"UZS, over the {business_config.COD_DEBT_AMOUNT_THRESHOLD:,} UZS limit. Please "
-                "pay down your balance or choose a card payment method.",
+                f"Pay-on-delivery returns once your open balance of {net_total:,.0f} so'm is "
+                f"settled (limit: {business_config.COD_DEBT_AMOUNT_THRESHOLD:,} so'm). "
+                "Card payment is ready for this order.",
                 error_code="COD_DEBT_LIMIT_REACHED",
                 details={
                     "debt_total": float(net_total),
@@ -3438,6 +3560,7 @@ class CashCollectionService:
         *,
         collected_at: Optional[datetime] = None,
         collected_by: Optional[int] = None,
+        settled_from_balance: bool = False,
     ) -> Payment:
         # Don't re-project a cancelled payment whose ORDER is terminal (keyed on
         # order status so an offline-settled cancel on a DELIVERED order still projects).
@@ -3486,11 +3609,22 @@ class CashCollectionService:
         # so enforcing the invariant on them would be wrong — see
         # test_non_cash_completing_needs_no_collector, which pins that a completed
         # CARD/CLICK payment needs no collector.
+        #
+        # Owner rule 7: a CASH payment completed by money with no banknotes behind
+        # it (`completion_stamp`) names no collector and is marked settled from the
+        # customer's balance — set BEFORE the assert, which accepts the flag as the
+        # CHECK does. Any status other than COMPLETED clears the flag, so a
+        # correction that reopens the debt leaves no stale mark.
         if payment.status == PaymentStatus.COMPLETED:
             if not payment.collected_by and collected_by is not None:
                 payment.collected_by = collected_by
+                payment.settled_from_balance = False
+            elif not payment.collected_by and settled_from_balance and payment.payment_method == PaymentMethod.CASH:
+                payment.settled_from_balance = True
             if payment.payment_method == PaymentMethod.CASH:
                 assert_cash_payment_collector(payment, payment.status)
+        else:
+            payment.settled_from_balance = False
 
         if payment.order:
             order = payment.order
@@ -3984,6 +4118,28 @@ class CashCollectionService:
     }
 
     _ELECTRONIC_METHODS = frozenset({PaymentMethod.CLICK, PaymentMethod.PAYME, PaymentMethod.CARD})
+
+    @classmethod
+    def credit_may_pay(cls, payment: Optional[Payment]) -> bool:
+        """May the customer's balance (prepaid credit) pay this payment? THE one rule (owner rules 2, 3, 5; Q1):
+
+        * CASH: yes, whatever its status (as before).
+        * A prepaid rail whose grown extra other money may pay (`extra_payable_by_other_money`, the one predicate the
+          ledger's `open_receivable_clause` reads too: Click, Payme, legacy card): only while the row holds money
+          (`MONEY_HELD_PAYMENT_STATUSES`), i.e. the card part is paid and what is left is the cash extra of an order
+          that grew after it was paid. A PENDING/PROCESSING row still waits for its gateway, which alone may pay it
+          (rule 2: fiscalization never mixes money); CANCELLED/FAILED go through the conversion path.
+        * Business account and anything else: no. A business-account extra stays on the workplace's contract (Q1).
+
+        Read by the three credit gates (`apply_customer_prepaid_credit_to_payment`,
+        `estimate_settleable_credit_for_order`, `settle_payment_from_customer_credit`) and so by the order-edit
+        preview. The reservation family stays CASH-only: reservations only ever sit on pending CASH orders.
+        """
+        if payment is None:
+            return False
+        if payment.payment_method == PaymentMethod.CASH:
+            return True
+        return extra_payable_by_other_money(payment.payment_method) and payment.status in MONEY_HELD_PAYMENT_STATUSES
 
     @staticmethod
     def may_collect_cash(user: Optional[User]) -> bool:
@@ -4551,7 +4707,7 @@ class CashCollectionService:
         return replacement
 
     def _cod_payments_ordered(self, customer_id: int) -> List[Payment]:
-        """CASH payments on the customer's DELIVERED orders, oldest-first.
+        """Ledger-receivable payments on the customer's DELIVERED orders, oldest-first.
 
         Unlike _active_cod_payments_query this keeps settled rows, so a caller modelling a
         pending reversal can resurrect one whose outstanding is only zero because the event
@@ -4560,13 +4716,33 @@ class CashCollectionService:
         """
         return self._cod_payments_ordered_for_users([customer_id])
 
+    @staticmethod
+    def _keep_settled_receivable_clause():
+        """The rail half of :func:`open_receivable_clause` for the keep-settled preview mirrors.
+
+        Those mirrors keep settled rows (a pending reversal may reopen one), so they cannot
+        use the ``outstanding_amount > 0`` half. What they must share with the allocator is
+        the rail rule: a prepaid (gateway) payment is a debt the ledger may pay only once its
+        gateway part is settled — PARTIALLY_PAID, or COMPLETED that a reversal could reopen —
+        and only on a rail whose grown extra other money may pay
+        (`extra_payable_by_other_money`; a business-account extra stays on its contract, Q1).
+        A PENDING/PROCESSING one has a live gateway link and is never paid by other money
+        (owner rule 2), so a preview may never count it either.
+        """
+        prepaid_methods = [PaymentMethod(value) for value in PREPAID_METHOD_VALUES]
+        return or_(
+            Payment.payment_method.notin_(prepaid_methods),
+            and_(extra_payable_prepaid_methods_clause(), Payment.status.in_(list(MONEY_HELD_PAYMENT_STATUSES))),
+        )
+
     def _cod_payments_ordered_for_users(self, user_ids: List[int]) -> List[Payment]:
         """Ring-2 keep-settled mirror of :meth:`_active_cod_payments_query_for_users`.
 
-        CASH payments on DELIVERED orders of these users, oldest-first, settled
-        rows INCLUDED — a projection modelling a pending reversal must be able to
-        resurrect a payment whose outstanding is only zero because the event
-        being reversed paid it.
+        Ledger-receivable payments (:meth:`_keep_settled_receivable_clause`) on
+        DELIVERED orders of these users, oldest-first, settled rows INCLUDED —
+        a projection modelling a pending reversal must be able to resurrect a
+        payment whose outstanding is only zero because the event being
+        reversed paid it.
 
         Deliberately lock-free and deliberately WITHOUT a ``for_update`` option:
         this query orders by ``Order.created_at``, and a locking variant of it
@@ -4582,6 +4758,7 @@ class CashCollectionService:
             .filter(
                 Payment.user_id.in_(user_ids),
                 Order.status == OrderStatus.DELIVERED,
+                self._keep_settled_receivable_clause(),
             )
             .order_by(Order.created_at.asc(), Payment.created_at.asc(), Payment.id.asc())
             .all()
@@ -4590,7 +4767,8 @@ class CashCollectionService:
     def _place_cod_payments_ordered(self, address_ids: List[int]) -> List[Payment]:
         """Ring-1 keep-settled mirror of :meth:`_active_place_cod_payment_ids`.
 
-        CASH payments on DELIVERED orders at these addresses, ANY owner, pure
+        Ledger-receivable payments (:meth:`_keep_settled_receivable_clause`) on
+        DELIVERED orders at these addresses, ANY owner, pure
         oldest-first (decision 6 — there is no "own order" at a workplace).
         Settled rows kept, for the same reversal-modelling reason as
         :meth:`_cod_payments_ordered_for_users`. Lock-free.
@@ -4603,6 +4781,7 @@ class CashCollectionService:
             .filter(
                 Order.delivery_address_id.in_(address_ids),
                 Order.status == OrderStatus.DELIVERED,
+                self._keep_settled_receivable_clause(),
             )
             .order_by(Order.created_at.asc(), Payment.created_at.asc(), Payment.id.asc())
             .all()
@@ -5311,13 +5490,17 @@ class CashCollectionService:
         if affect_payment_projection:
             payment.amount_collected = self._to_decimal(payment.amount_collected) + amount
             # ARCH-006: propagate an auditable collector identity onto the payment
-            # row as it projects. Prefer the on-route collector; fall back to
-            # whoever recorded the event (e.g. an admin booking a balance-
-            # application allocation). sync_payment_projection stamps + enforces.
+            # row as it projects: this event's collector, else whoever recorded it
+            # (e.g. an admin booking a balance-application allocation); gateway
+            # money names nobody and settles from the balance (rule 7,
+            # `completion_stamp` over all the money on the payment, this allocation
+            # included, this event completing). sync_payment_projection stamps + enforces.
+            collector, from_balance = completion_stamp(self._completion_sources(payment.id), completing=event)
             self.sync_payment_projection(
                 payment,
                 collected_at=event.occurred_at,
-                collected_by=event.collector_user_id or event.recorded_by_user_id,
+                collected_by=collector,
+                settled_from_balance=from_balance,
             )
         else:
             self._sync_reserved_prepayment_projection(payment)

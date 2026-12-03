@@ -77,6 +77,7 @@ SWEPT = {
     "telegram.customer_notice.pay_cash_prepaid": (_EN, {"amount"}),
     "telegram.customer_notice.prepayment_returned": (_EN, {"balance", "amount"}),
     "telegram.orders.cod_restricted_person": (_EN, {"threshold", "net_debt_total"}),
+    "telegram.orders.cod_restricted_push": (_EN, {"threshold", "net_debt_total"}),
     "telegram.orders.cod_prepayment_applied": (_EN, {"potential_applied", "payable_after"}),
     "telegram.orders.cod_prepaid_auto_applied": (_EN, {"potential_applied"}),
     "telegram.orders.cod_estimated_payable": (_EN, {"payable_after"}),

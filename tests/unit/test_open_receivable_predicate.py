@@ -139,6 +139,8 @@ class TestOpenReceivableClauseEquivalence:
             (PaymentMethod.CLICK, PaymentStatus.PENDING, 45000, 0),
             (PaymentMethod.PAYME, PaymentStatus.PARTIALLY_PAID, 50000, 20000),
             (PaymentMethod.BUSINESS_ACCOUNT, PaymentStatus.COMPLETED, 25000, 25000),
+            # A grown business-account order: owed (the contract bills it) but never a ledger debt (owner Q1).
+            (PaymentMethod.BUSINESS_ACCOUNT, PaymentStatus.PARTIALLY_PAID, 40000, 25000),
         ]
         created = []
         for i, (method, status, amount, collected) in enumerate(specs):
@@ -165,12 +167,12 @@ class TestOpenReceivableClauseEquivalence:
         # The ledger is a strict subset of what is owed at a door.
         assert sql_ids < python_ids
 
-        # …and the difference is exactly the unpaid-electronic rows.
+        # …and the difference is exactly the unpaid-electronic rows and the grown business-account extra.
         by_id = {p.id: p for p in created}
         for pid in python_ids - sql_ids:
             p = by_id[pid]
             assert p.payment_method != PaymentMethod.CASH
-            assert p.status != PaymentStatus.PARTIALLY_PAID
+            assert p.status != PaymentStatus.PARTIALLY_PAID or p.payment_method == PaymentMethod.BUSINESS_ACCOUNT
 
         # Sanity: the fixture set is not trivially all-or-nothing.
         assert 0 < len(sql_ids) < len(created)
@@ -242,6 +244,33 @@ class TestLiveGatewayPaymentIsNotALedgerReceivable:
         db.session.commit()
         found = Payment.query.filter(Payment.id == payment.id, open_receivable_clause()).all()
         assert [p.id for p in found] == [payment.id]
+
+    @pytest.mark.parametrize(
+        "method, in_ledger",
+        [
+            (PaymentMethod.CLICK, True),
+            (PaymentMethod.PAYME, True),
+            (PaymentMethod.CARD, True),
+            (PaymentMethod.BUSINESS_ACCOUNT, False),
+            (PaymentMethod.LOYALTY_POINTS, False),
+        ],
+    )
+    def test_a_grown_orders_extra_is_paid_by_other_money_on_one_rule(self, app, db, sample_user, method, in_ledger):
+        """Final review I1 (owner Q1): the ledger (SQL and its row mirror) and the balance gate
+        (`credit_may_pay`) answer "may other money pay this grown order's extra" with one predicate. A
+        business-account extra stays on its contract, so neither the ring walk nor the balance pays it."""
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        _order, payment = _make_order_payment(
+            sample_user, method, PaymentStatus.PARTIALLY_PAID, 90000, 60000, suffix=f"grown-{method.value}"
+        )
+        db.session.commit()
+        found = Payment.query.filter(Payment.id == payment.id, open_receivable_clause()).all()
+        assert (
+            [p.id for p in found] == [payment.id],
+            is_ledger_receivable(payment),
+            CashCollectionService.credit_may_pay(payment),
+        ) == (in_ledger, in_ledger, in_ledger)
 
     @pytest.mark.parametrize("status", [PaymentStatus.PENDING, PaymentStatus.PARTIALLY_PAID])
     def test_cash_is_unaffected_in_every_status(self, app, db, sample_user, status):

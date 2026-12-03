@@ -287,6 +287,32 @@ def test_payme_never_captures_a_payme_payment_already_settled(app, db, sample_us
     assert _money_state(db, order_id) == before
 
 
+def test_payme_never_captures_a_partly_paid_payme_payment(app, db, sample_user, gateways, no_fiscalization):
+    """Review Focus 2 (plan 2026-12-03 Task 17): a Payme order paid 30 000 grew to 45 000 (an admin added a line), so
+    its payment is PARTIALLY_PAID, the extra a cash amount the balance or the driver pays. A Payme charge still open
+    from before the deploy must not capture it: completing the row would force `amount_collected = amount` and wipe
+    the money already on the extra. Only a payment still waiting for Payme (PENDING/PROCESSING) is captured."""
+    order_id = seed(db, sample_user, LIVE_PAYME, now=get_utc_now()).id
+    order = db.session.get(Order, order_id)
+    order.total_amount = Decimal("45000.00")
+    order.payment.amount = Decimal("45000.00")
+    order.payment.amount_collected = Decimal("30000.00")
+    order.payment.outstanding_amount = Decimal("15000.00")
+    order.payment.status = PaymentStatus.PARTIALLY_PAID
+    order.payment.provider_transaction_id = "payme-paid-earlier"
+    db.session.commit()
+    trans_id = _open_payme_charge(db, order_id)
+    before = _money_state(db, order_id)
+
+    performed = _payme(app, "PerformTransaction", {"id": trans_id})
+
+    assert "result" not in performed and performed["error"]["code"] == PaymeErrors.OPERATION_NOT_ALLOWED
+    assert _charge(db, trans_id).status == "cancelled"
+    assert _money_state(db, order_id) == before
+    payment = db.session.get(Order, order_id).payment
+    assert (payment.status, payment.amount_collected) == (PaymentStatus.PARTIALLY_PAID, Decimal("30000.00"))
+
+
 def test_a_retried_perform_of_the_charge_that_settled_the_payment_completes_it(
     app, db, sample_user, gateways, no_fiscalization
 ):

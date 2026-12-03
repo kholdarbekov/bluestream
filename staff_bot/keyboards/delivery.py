@@ -782,10 +782,12 @@ class DeliveryKeyboards:
         (`trip.actions.hand_over` water to hand over, or `stock.give` van stock to give: one Give for both, which
         asks which when both are published), 👥 Invite (`invite`), 🤝 Join (`join`), 🚪 Leave (`leave`); 📥 Incoming
         only while transfers of either kind wait for the driver (`trip.incoming_pending`, `stock.incoming_pending`),
-        counted together, as the inbox lists them together. So the owner of an open trip sees Return, Hand over and
-        Invite, a driver without a trip Load (and Join when a trip is open to join, Hand over when he may give van
-        stock), a co-driver Leave. `hub` None (it could not be read) draws every row, with the way to the co-driver
-        screens, as before the hub existed (audit §0 rule 4): the handlers behind them still refuse what they must.
+        counted together, as the inbox lists them together; 📤 Sent while van-stock transfers the driver sent wait for
+        their receiver (`stock.outgoing_pending`, B13), to the same inbox, where each has its ↩️ Cancel. So the owner
+        of an open trip sees Return, Hand over and Invite, a driver without a trip Load (and Join when a trip is open
+        to join, Hand over when he may give van stock), a co-driver Leave. `hub` None (it could not be read) draws
+        every row, with the way to the co-driver screens, as before the hub existed (audit §0 rule 4): the handlers
+        behind them still refuse what they must.
         The one exception is 🤝 Join when `own_trip_open` (the caller's own `/session/current` read shows the
         driver's open trip): it could only be refused."""
 
@@ -824,6 +826,12 @@ class DeliveryKeyboards:
         if incoming > 0:
             rows.append(row(
                 f"📥 {i18n.get('staff.menu.incoming_transfers_count', language, n=incoming)}",
+                "staff_bottle_transfers_pending",
+            ))
+        outgoing = stock.get("outgoing_pending") or 0
+        if outgoing > 0:
+            rows.append(row(
+                i18n.get('staff.menu.outgoing_transfers_count', language, n=outgoing),
                 "staff_bottle_transfers_pending",
             ))
         return InlineKeyboardMarkup(rows + [back])
@@ -1024,6 +1032,11 @@ class DeliveryKeyboards:
         return transfer.get('sender_name') or i18n.get('staff.common.unknown_driver', language)
 
     @staticmethod
+    def _transfer_receiver(language: str, transfer: Dict) -> str:
+        """Whom one of the driver's own transfers waits for, as its inbox row and its ↩️ name them (plain text)."""
+        return transfer.get('receiver_name') or i18n.get('staff.common.unknown_driver', language)
+
+    @staticmethod
     def _transfer_ref(transfer: Dict) -> str:
         """A transfer's short ref: the first 8 characters of the backend's `transfer_ref` ('' before it had one)."""
         return (transfer.get('transfer_ref') or '')[:8]
@@ -1052,16 +1065,37 @@ class DeliveryKeyboards:
             products=", ".join(escape_html(product.get("name")) for product in transfer.get("products") or []),
         )
 
+    @staticmethod
+    def stock_sent_lines(lines: List[Dict]) -> str:
+        """What the sender gave: `• Qo'l nasosi ×2` per line (`_outgoing_row`'s `lines`), on his Send receipt and his
+        inbox's 📤 rows. Only ever shown to the sender, never to the receiver before he answers."""
+        return "\n".join(f"• {escape_html(line.get('name'))} ×{line.get('quantity', 0)}" for line in lines or [])
+
+    @classmethod
+    def stock_outgoing_row(cls, language: str, transfer: Dict) -> str:
+        """`📤 Qabul qiluvchi: {receiver} — {lines}`: one of the driver's own van-stock transfers still waiting for its
+        receiver's count, as the inbox lists it (`GET /staff/stock/transfers/pending`'s outgoing row), with the
+        numbers he sent."""
+        return i18n.get(
+            "staff.stock.inbox.outgoing_row",
+            language,
+            receiver=escape_html(cls._transfer_receiver(language, transfer)),
+            lines=cls.stock_sent_lines(transfer.get("lines")),
+        )
+
     @classmethod
     def pending_transfer_list(
         cls,
         language: str,
         transfers: List[Dict],
         stock_transfers: List[Dict] = (),
+        outgoing: List[Dict] = (),
     ) -> InlineKeyboardMarkup:
         """Confirm as declared / enter a different count / reject, for each pending transfer; then, for each van-stock
         transfer waiting for the driver's count (`stock_transfers`), type what he got / ❌ Olmadim (spec 2026-11-18
-        §6.17). One list: `INBOX_BUTTON_ROWS` transfers of either kind get their buttons, the rest one "+N" row.
+        §6.17); then, for each van-stock transfer he sent still waiting (`outgoing`), ↩️ take it back (B13, the
+        receipt's own `stock_transfer_cancel_<id>`). One list: `INBOX_BUTTON_ROWS` transfers of any kind get their
+        buttons, those waiting for his answer first, the rest one "+N" row.
 
         Confirm carries only the transfer id: the backend takes the declared numbers off the row, so a button
         drawn before a change can never confirm a count of its own. Older messages carry
@@ -1096,7 +1130,8 @@ class DeliveryKeyboards:
                 f"❌ {i18n.get('staff.delivery.transfer_row_reject', language, sender=sender)}",
                 callback_data=f"staff_transfer_reject_{transfer_id}",
             )])
-        for t in list(stock_transfers)[:cls.INBOX_BUTTON_ROWS - len(water)]:
+        stock = list(stock_transfers)[:cls.INBOX_BUTTON_ROWS - len(water)]
+        for t in stock:
             sender = cls._transfer_sender(language, t)
             keyboard.append(
                 [
@@ -1107,7 +1142,9 @@ class DeliveryKeyboards:
                 ]
             )
             keyboard.append([cls.stock_reject_button(language, t.get("id"), sender)])
-        more = len(transfers) + len(stock_transfers) - cls.INBOX_BUTTON_ROWS
+        for t in list(outgoing)[:cls.INBOX_BUTTON_ROWS - len(water) - len(stock)]:
+            keyboard.append([cls.stock_cancel_button(language, t.get("id"), cls._transfer_receiver(language, t))])
+        more = len(transfers) + len(stock_transfers) + len(outgoing) - cls.INBOX_BUTTON_ROWS
         if more > 0:
             keyboard.append([InlineKeyboardButton(
                 i18n.get('staff.delivery.transfers_more', language, n=more), callback_data="noop",
@@ -1189,12 +1226,15 @@ class DeliveryKeyboards:
         )
 
     @staticmethod
-    def stock_cancel_button(language: str, transfer_id: int) -> InlineKeyboardButton:
-        """↩️ The sender takes back a van-stock transfer still waiting for its count."""
-        return InlineKeyboardButton(
-            f"↩️ {i18n.get('staff.stock.give.cancel_button', language)}",
-            callback_data=f"stock_transfer_cancel_{transfer_id}",
+    def stock_cancel_button(language: str, transfer_id: int, receiver: Optional[str] = None) -> InlineKeyboardButton:
+        """↩️ The sender takes back a van-stock transfer still waiting for its count; `receiver` names it where the
+        inbox lists several (B13, as `stock_reject_button` names its sender)."""
+        label = (
+            i18n.get("staff.stock.inbox.cancel_button", language, receiver=receiver)
+            if receiver
+            else i18n.get("staff.stock.give.cancel_button", language)
         )
+        return InlineKeyboardButton(f"↩️ {label}", callback_data=f"stock_transfer_cancel_{transfer_id}")
 
     @staticmethod
     def stock_answered(language: str, *, extra: Tuple[InlineKeyboardButton, ...] = ()) -> InlineKeyboardMarkup:

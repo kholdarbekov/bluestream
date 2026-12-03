@@ -28,7 +28,7 @@ from business_app.models.notification import (
 from business_app.models.analytics import UserSegment
 from business_app.models.loyalty import LoyaltyPoints
 from business_app.models.user import User
-from business_app.models.order import Order
+from business_app.models.order import Order, OrderEditHistory
 from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.payment import Payment, CashCollectionEvent, CashCollectionAllocation
 from business_app.models.subscription import Subscription
@@ -51,6 +51,7 @@ from business_app.utils.telegram_tokens import get_staff_bot_token
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from shared.enums import (
     DeliveryStatus,
+    PaymentMethod,
     UserRole,
 )
 from business_app.utils.translations import get_translation, renderer
@@ -592,7 +593,6 @@ class NotificationService:
             "status_changed_out_for_delivery": NotificationType.DELIVERY_UPDATE,
             "status_changed_delivered": NotificationType.DELIVERY_UPDATE,
             "status_changed_cancelled": NotificationType.ORDER_STATUS_UPDATE,
-            "order_edited": NotificationType.ORDER_EDITED,
         }
 
         notification_type = event_mapping.get(event_type, NotificationType.ORDER_STATUS_UPDATE)
@@ -904,6 +904,151 @@ class NotificationService:
             "company_email": self.company_email,
         }
         return self.send_notification(user.id, NotificationType.DELIVERY_RESCHEDULED, channels, template_data)
+
+    def send_order_edited_notification(self, order_id: int, history_id: int) -> Dict[str, Any]:
+        """Tell the customer what an office edit changed (owner rule 4; plan 2026-12-03-b4-rework Task 18).
+
+        Reads the edit's own history row (`history_id`): its item lines and the money figures the apply wrote
+        (`cascade_summary["cash"]`, `OrderEditService`'s `PaidEditMoney.summary()`). The balance named is the live
+        one at send time. `_order_edited_message` is the one place the sentences are chosen.
+
+        Telegram if the bot is connected, else email, else nothing (`_resolve_telegram_else_email`). `order_id` in
+        the payload makes `_create_notification_record` link the order.
+        """
+        order = Order.query.get(order_id)
+        history = OrderEditHistory.query.get(history_id)
+        if order is None or history is None or history.order_id != order_id:
+            logger.warning("Order-edited notice skipped: order %s edit %s not found", order_id, history_id)
+            return {"success": False, "skipped": "not_found"}
+
+        user = User.query.get(order.user_id)
+        if user is None:
+            logger.warning("Order-edited notice skipped: user %s of order %s not found", order.user_id, order_id)
+            return {"success": False, "skipped": "user_not_found"}
+
+        channels = self._resolve_telegram_else_email(user)
+        if not channels:
+            logger.info(
+                "Order-edited notice skipped: no deliverable channel: order_id=%s user_id=%s", order_id, user.id
+            )
+            return {"success": False, "skipped": "no_channel"}
+
+        language = self._normalize_language_code(getattr(user, "preferred_language", "en") or "en")
+        template_data = {
+            "order_id": order.id,
+            "order_number": order.order_number,
+            "order_edited_message": self._order_edited_message(order, history, language),
+        }
+        return self.send_notification(
+            user.id, NotificationType.ORDER_EDITED, channels, template_data, language=language
+        )
+
+    def _order_edited_message(self, order: Order, history: OrderEditHistory, language: str) -> str:
+        """The edit's message in `language`: THE place its sentences are chosen.
+
+        Money lines only when the edit left an extra on the order (``additional_charge > 0``, Task 17's
+        `PaidEditMoney`); otherwise the plain "updated" line with the new total (an edit that moved no money records
+        zero amounts, ``no_payment_adjustment_needed``). With money lines:
+
+        * what changed: what was added, or the plain "updated" line when no line rose. A business-account order stops
+          here: its extra is settled against the company's contract (owner Q1), so no payment line applies;
+        * THIS edit's own increase (its total after minus its total before, the history row's totals), paid on
+          delivery or still to pay once the order was delivered (the edit's own ``is_post_delivery``). An edit that
+          did not raise the total names what is still to pay instead, when no balance sentence carries it.
+          ``additional_charge`` is every unpaid extra on the order (an earlier edit's too), so it is never printed as
+          "the extra";
+        * what the edit took from the balance (``balance_spent``: what it covered net of the balance an edit down
+          first handed back) and what is left (``additional_cash_required``): "covered it" when it paid exactly this
+          edit's increase and nothing is left; the amount when it paid something else in full (an earlier extra too,
+          or no increase to point at); the amount and the rest to pay when something is left. Nothing when it took
+          nothing: the balance paid nothing, or an edit down handed back at least what it re-covered (the balance
+          never went down, so "we covered X from your balance" would be false).
+        """
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        render = renderer(language, copy_name="Order-edited")
+        diff = history.diff or {}
+        money = (diff.get("cascade_summary") or {}).get("cash") or {}
+        updated = render(
+            "api.orders.edited.body",
+            order_number=order.order_number,
+            order_total=self._format_money(order.total_amount),
+        )
+        if self._to_decimal(money.get("additional_charge")) <= 0:
+            return updated
+
+        lines = self._order_edited_added_lines(diff, language, render)
+        changed = render("api.orders.edited.added", lines=lines, order_number=order.order_number) if lines else updated
+        if order.payment_method == PaymentMethod.BUSINESS_ACCOUNT:
+            # Owner Q1: a business-account extra is settled against the company's contract, neither on delivery nor
+            # from the balance, so the customer is told what changed and nothing about paying.
+            return changed
+        sentences = [changed]
+        delivered = bool(history.is_post_delivery)
+        increase = self._to_decimal((diff.get("totals_after") or {}).get("total_amount")) - self._to_decimal(
+            (diff.get("totals_before") or {}).get("total_amount")
+        )
+        covered = self._to_decimal(money.get("balance_spent"))
+        to_pay = self._to_decimal(money.get("additional_cash_required"))
+        # The extra named: this edit's own increase; an edit that raised nothing names what is still to pay, unless
+        # the balance sentence below carries it.
+        extra = increase if increase > 0 else (to_pay if covered <= 0 else Decimal("0.00"))
+        if extra > 0:
+            sentences.append(
+                render(
+                    "api.orders.edited.extra_due" if delivered else "api.orders.edited.extra_on_delivery",
+                    extra=self._format_money(extra),
+                )
+            )
+        if covered > 0:
+            balance = self._format_money(CashCollectionService().get_customer_prepaid_balance(order.user_id))
+            if to_pay > 0:
+                sentences.append(
+                    render(
+                        (
+                            "api.orders.edited.covered_part_due"
+                            if delivered
+                            else "api.orders.edited.covered_part_on_delivery"
+                        ),
+                        covered=self._format_money(covered),
+                        balance=balance,
+                        to_pay=self._format_money(to_pay),
+                    )
+                )
+            elif covered == increase:
+                sentences.append(render("api.orders.edited.covered_all", balance=balance))
+            else:
+                sentences.append(
+                    render("api.orders.edited.covered_amount", covered=self._format_money(covered), balance=balance)
+                )
+        return " ".join(sentences)
+
+    @staticmethod
+    def _order_edited_added_lines(diff: Dict[str, Any], language: str, render) -> str:
+        """The added lines ("1 × Water, 2 × Pump"): each product whose quantity the edit raised, by how much, in the
+        order the edited order lists them. Lines of one product (a contract line beside a regular one) count together.
+        A name is HTML-escaped: both channels send HTML."""
+        from business_app.models.product import Product
+
+        def quantities(items) -> Dict[int, int]:
+            totals: Dict[int, int] = {}
+            for item in items or []:
+                product_id = item.get("product_id")
+                if product_id is not None:
+                    totals[product_id] = totals.get(product_id, 0) + int(item.get("quantity") or 0)
+            return totals
+
+        before = quantities(diff.get("items_before"))
+        after = quantities(diff.get("items_after"))
+        parts = []
+        for product_id, quantity in after.items():
+            added = quantity - before.get(product_id, 0)
+            product = db.session.get(Product, product_id) if added > 0 else None
+            if product is None:
+                continue
+            name = product.get_translated("name", language) or product.name or ""
+            parts.append(render("api.orders.edited.added_line", quantity=added, product=html.escape(name, quote=False)))
+        return ", ".join(parts)
 
     def send_payment_notification(
         self, payment_id: int, cash_collection_event_id: Optional[int] = None
@@ -4756,6 +4901,24 @@ Tracking: {tracking_code}
             "ru": {
                 "content": "📅 Доставка вашего заказа #{order_number} перенесена на {new_date}. Вопросы? Просто напишите нам здесь, в этом чате.",  # noqa: E501
             },
+        },
+    },
+    # Order edited by the office (owner rule 4, plan 2026-12-03-b4-rework Task 18). The whole message is
+    # `send_order_edited_notification`'s, assembled from the `api.orders.edited.*` rows in the customer's language.
+    ("order_edited", "telegram"): {
+        "name": "order_edited_telegram",
+        "translations": {
+            "uz": {"content": "{order_edited_message}"},
+            "en": {"content": "{order_edited_message}"},
+            "ru": {"content": "{order_edited_message}"},
+        },
+    },
+    ("order_edited", "email"): {
+        "name": "order_edited_email",
+        "translations": {
+            "uz": {"subject": "{{api.orders.edited.subject}}", "content": "<p>{order_edited_message}</p>"},
+            "en": {"subject": "{{api.orders.edited.subject}}", "content": "<p>{order_edited_message}</p>"},
+            "ru": {"subject": "{{api.orders.edited.subject}}", "content": "<p>{order_edited_message}</p>"},
         },
     },
     # Payment confirmation - Email

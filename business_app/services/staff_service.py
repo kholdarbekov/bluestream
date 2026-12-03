@@ -2420,20 +2420,21 @@ class StaffService:
             if not context["cod_restricted"] or context["restriction_scope"] != "person":
                 return
 
-            # Same sentence, same figures (thousands-separated whole so'm) as the bot's checkout notice
-            # for the same restriction. NotificationService passes the customer's language to
-            # `get_translated`, so the subject and body are read in the language they read the bot in.
+            # Same sentence as the bot's checkout notice for the same restriction, minus the card clause (the push has
+            # no order or menu beside it); same figures (thousands-separated whole so'm). NotificationService passes
+            # the customer's language to `get_translated`, so the subject and body are read in the language they
+            # read the bot in.
             params = {
                 "net_debt_total": f"{context['cluster_net_open_cod_debt_total']:,.0f}",
                 "threshold": f"{COD_DEBT_AMOUNT_THRESHOLD:,.0f}",
             }
             template = SimpleNamespace(
                 subject=get_translation("telegram.orders.cod_restricted_subject", "en"),
-                content=get_translation("telegram.orders.cod_restricted_person", "en", **params),
+                content=get_translation("telegram.orders.cod_restricted_push", "en", **params),
                 get_translated=lambda field_name, language: (
                     get_translation("telegram.orders.cod_restricted_subject", language)
                     if field_name == "subject"
-                    else get_translation("telegram.orders.cod_restricted_person", language, **params)
+                    else get_translation("telegram.orders.cod_restricted_push", language, **params)
                 ),
             )
             NotificationService().send_notification(

@@ -518,7 +518,7 @@ const DeliveryReports = () => {
       render: (_, record) => (
         <Space wrap>
           <Button icon={<EyeOutlined />} onClick={() => openSessionDetail(record.id)}>
-            {t('common:view', 'View')}
+            {t('ui.common.view', 'View')}
           </Button>
           {officeAction(
             record,
@@ -832,7 +832,7 @@ const DeliveryReports = () => {
                 : t('staff:filter_warning', 'Filter warnings')}
             </Button>
             <Button icon={<ReloadOutlined />} onClick={() => refetch()}>
-              {t('common:refresh')}
+              {t('ui.common.refresh', 'Refresh')}
             </Button>
             <Button
               type="primary"
@@ -1224,7 +1224,7 @@ const DeliveryReports = () => {
       </Modal>
 
       <Modal
-        title={t('staff:resolve', 'Resolve Session')}
+        title={t('staff:resolve_session', 'Resolve session')}
         open={resolveOpen}
         onCancel={() => setResolveOpen(false)}
         onOk={() => resolveForm.submit()}
@@ -1335,7 +1335,7 @@ const DeliveryReports = () => {
                 <Statistic title={t('staff:outstanding_amount', 'Outstanding')} value={customerStatement.total_outstanding_amount || 0} suffix="UZS" />
               </Col>
               <Col span={8}>
-                <Statistic title={t('staff:cod_restricted', 'COD Restricted')} value={customerStatement.cod_restricted ? t('common:yes', 'Yes') : t('common:no', 'No')} />
+                <Statistic title={t('staff:cod_restricted', 'COD Restricted')} value={customerStatement.cod_restricted ? t('ui.common.yes', 'Yes') : t('ui.common.no', 'No')} />
               </Col>
             </Row>
             <Table

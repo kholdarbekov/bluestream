@@ -42,7 +42,13 @@ from business_app.serializers.sales_serializers import _iso
 from business_app.serializers.van_stock_serializers import StockTransferListQuery
 from business_app.services.van_stock.alerts import VanStockAlerts
 from business_app.services.van_stock.ledger import StockLedger
-from business_app.services.van_stock_service import VanStockService, _incoming_transfers, _names, vehicle_ref
+from business_app.services.van_stock_service import (
+    VanStockService,
+    _incoming_transfers,
+    _names,
+    _outgoing_transfers,
+    vehicle_ref,
+)
 from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from business_app.utils.transactions import transactional
@@ -264,12 +270,9 @@ class StockTransfers:
         waiting for his count (`_incoming_row`: products, no numbers); `outgoing` his own still pending
         (`_outgoing_row`: with the numbers he sent)."""
         driver = int(driver_user_id)
-        outgoing = StockTransfer.query.filter(
-            StockTransfer.status == StockTransferStatus.PENDING.value, StockTransfer.sender_user_id == driver
-        ).order_by(StockTransfer.sent_at, StockTransfer.id)
         return {
             "incoming": [_incoming_row(t) for t in _incoming_transfers(driver).all()],
-            "outgoing": [_outgoing_row(t) for t in outgoing.all()],
+            "outgoing": [_outgoing_row(t) for t in _outgoing_transfers(driver).all()],
         }
 
     @staticmethod

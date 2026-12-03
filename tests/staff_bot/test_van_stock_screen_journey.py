@@ -19,6 +19,8 @@ from business_app.utils import timezone_utils
 from shared.enums import DeliveryStatus, OrderStatus, StockCaseKind
 from staff_bot import api_client as staff_api_module
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `pump`, `van`, `slack`, ...)
+    answer_load,
+    load,
     make_accessory,
     make_van,
     office_count,
@@ -26,6 +28,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `pu
     pending_transfer,
     pump,
     put_on_van,
+    receipt,
     ride_along,
     slack,
     trip_on_van,
@@ -367,6 +370,75 @@ async def test_each_case_reads_in_its_kinds_words_and_two_buttons_never_read_the
     ]
     assert screen.button_labels()[:2] == ["✍️ Izoh yozish · 16.11 Qo'l nasosi", "✍️ Izoh yozish · 18.11 Qo'l nasosi"]
     assert screen.callback_data()[:2] == [f"stock_case_explain_{short.id}", f"stock_case_explain_{disputed.id}"]
+    assert not driver.errors, driver.errors
+
+
+async def test_a_disputed_load_asks_once_and_one_explanation_answers_it(monkeypatch, world):
+    w = world
+    handle = make_accessory(w.db, name="Ko'tarish dastagi", price=40000)
+    for product in (w.pump, handle):
+        assert receipt(w.client, w.manager, product.id, 5).status_code == 201
+    trip_on_van(w.db, w.me, w.van)
+    r = office_count(w.client, w.manager, w.van, [(w.pump, 0), (handle, 0)])
+    assert r.status_code == 201, r.get_json()
+    r = load(w.client, w.manager, w.van.id, r.get_json()["data"]["id"], [(w.pump, 2), (handle, 3)])
+    assert r.status_code == 201, r.get_json()
+    r = answer_load(w.client, w.app, w.me, r.get_json()["data"]["id"], "not_correct")
+    assert r.status_code == 200, r.get_json()
+    first, second = r.get_json()["data"]["disputed_case_ids"]
+    driver = await _driver_bot(w.app, monkeypatch)
+
+    screen = await _open_screen(driver)
+
+    # One line and one ✍️ for the load, never one per product.
+    assert screen.text.split("\n")[-1] == "⚠️ 19.11 yuk: Ko'tarish dastagi ×3, Qo'l nasosi ×2 — izoh kerak"
+    explains = [data for data in screen.callback_data() if data.startswith("stock_case_explain_")]
+    assert explains == [f"stock_case_explain_{first}"]
+    assert screen.button_labels()[0] == "✍️ Izoh yozish"
+    driver.bot.telegram.reset()
+
+    await driver.bot.send(driver.tapper.tap(explains[0]))
+    await driver.bot.send(driver.tapper.text("Ikkalasi ham kam keldi"))
+
+    url = EXPLANATION.format(first)
+    assert _calls(driver, url) == [("POST", url, {"text": "Ikkalasi ham kam keldi"})]
+    assert _calls(driver, EXPLANATION.format(second)) == []
+    w.db.session.expire_all()
+    assert [w.db.session.get(StockCase, c).explanation for c in (first, second)] == ["Ikkalasi ham kam keldi"] * 2
+    assert not driver.errors, driver.errors
+
+
+async def test_a_disputed_loads_button_names_the_whole_load_beside_another_case(monkeypatch, world):
+    w = world
+    handle = make_accessory(w.db, name="Ko'tarish dastagi", price=40000)
+    for product in (w.pump, handle):
+        assert receipt(w.client, w.manager, product.id, 5).status_code == 201
+    trip_on_van(w.db, w.me, w.van)
+    r = office_count(w.client, w.manager, w.van, [(w.pump, 0), (handle, 0)])
+    assert r.status_code == 201, r.get_json()
+    r = load(w.client, w.manager, w.van.id, r.get_json()["data"]["id"], [(w.pump, 2), (handle, 3)])
+    assert r.status_code == 201, r.get_json()
+    r = answer_load(w.client, w.app, w.me, r.get_json()["data"]["id"], "not_correct")
+    assert r.status_code == 200, r.get_json()
+    first, _second = r.get_json()["data"]["disputed_case_ids"]
+    # Later the same day a count finds 1 pump of the 2: a van_short case beside the load's one brief.
+    w.clock.advance(minutes=30)
+    r = office_count(w.client, w.manager, w.van, [(w.pump, 1), (handle, 3)])
+    assert r.status_code == 201, r.get_json()
+    short = StockCase.query.filter_by(kind="van_short").one()
+    driver = await _driver_bot(w.app, monkeypatch)
+
+    screen = await _open_screen(driver)
+
+    assert screen.text.split("\n")[-2:] == [
+        "⚠️ 19.11 yuk: Ko'tarish dastagi ×3, Qo'l nasosi ×2 — izoh kerak",
+        "⚠️ 19.11 sanash: Qo'l nasosi −1 — izoh kerak",
+    ]
+    assert screen.button_labels()[:2] == [
+        "✍️ Izoh yozish · 19.11 Ko'tarish dastagi ×3, Qo'l nasosi ×2",
+        "✍️ Izoh yozish · 19.11 Qo'l nasosi",
+    ]
+    assert screen.callback_data()[:2] == [f"stock_case_explain_{first}", f"stock_case_explain_{short.id}"]
     assert not driver.errors, driver.errors
 
 

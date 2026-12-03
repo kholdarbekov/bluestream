@@ -11,7 +11,8 @@ is a `StockLoad(kind=correction)`, flagged for the digest's ⚠️, that the van
 (`StockLoads.announce`; ❌ opens a `load_disputed` case). After the commit every driver the case names is told
 (`case_decided`, with any charge).
 
-A driver the case names writes his explanation once (`explain`), stored with its time; the Cases tab (`page`) lists the
+A driver the case names writes his explanation once (`explain`), stored with its time, onto every case explained
+together with it (`VanStockService.explained_together`: a disputed load's open cases); the Cases tab (`page`) lists the
 cases with their published rules and, for the charged list, the month's total by decision date.
 """
 
@@ -208,24 +209,47 @@ class StockCases:
         """`POST /staff/stock/cases/<id>/explanation`: a driver the case names writes his explanation (the first one
         his own pair, `explanation`; a transfer case's other driver `second_explanation`), stored with its time.
 
-        Given once: it is the record a charge may rest on, so a second one, or one on a decided case, is 409
-        `STOCK_ANSWER_STALE` and changes nothing. 404 `STOCK_CASE_NOT_FOUND` for a case that does not name him."""
+        One explanation answers every case `VanStockService.explained_together` groups with the tapped one (a disputed
+        load's open cases, B22): their rows are locked in ascending id (case rows only, no product row: `decide`
+        holds one case row after the products and never waits on a sibling) and the text and one time are written
+        onto each that names him and that he has not explained yet. A tapped case decided meanwhile still explains its
+        open siblings: the prompt was for the load. Returns `{case_id, case_ids, explained_at}` (`case_ids`: the
+        cases written).
+
+        Given once: it is the record a charge may rest on, so when nothing is left to write (a second one, or one on
+        decided cases) it is 409 `STOCK_ANSWER_STALE` and changes nothing. 404 `STOCK_CASE_NOT_FOUND` for a case that
+        does not name him."""
         driver = int(driver_user_id)
-        case = _lock_case(case_id)
+        # Who a case names never changes, so the tapped case is resolved unlocked; only the rows written are locked.
+        case = db.session.query(StockCase).filter(StockCase.id == case_id).populate_existing().first()
         if case is None or driver not in (case.driver_id, case.second_driver_id):
             raise _not_found()
-        if case.status != StockCaseStatus.OPEN.value:
-            raise _stale("This case is already decided")
-        first = case.driver_id == driver
-        if (case.explanation if first else case.second_explanation) is not None:
-            raise _stale("This case is already explained")
+        group = [c.id for c in VanStockService.explained_together(case)]
+        members = (
+            db.session.query(StockCase)
+            .filter(StockCase.id.in_(group))
+            .order_by(StockCase.id)
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
         now = timezone_utils.get_utc_now()
-        if first:
-            case.explanation, case.explained_at = text, now
-        else:
-            case.second_explanation, case.second_explained_at = text, now
+        written = []
+        for member in members:
+            if member.status != StockCaseStatus.OPEN.value or driver not in (member.driver_id, member.second_driver_id):
+                continue
+            first = member.driver_id == driver
+            if (member.explanation if first else member.second_explanation) is not None:
+                continue
+            if first:
+                member.explanation, member.explained_at = text, now
+            else:
+                member.second_explanation, member.second_explained_at = text, now
+            written.append(member.id)
+        if not written:
+            raise _stale("This case is already explained or decided")
         db.session.flush()
-        return {"case_id": case.id, "explained_at": _iso(now)}
+        return {"case_id": case.id, "case_ids": written, "explained_at": _iso(now)}
 
     @staticmethod
     def row(case: StockCase, viewer: User) -> Dict[str, Any]:

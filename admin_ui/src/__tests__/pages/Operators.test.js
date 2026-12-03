@@ -48,7 +48,7 @@ it('omits email when creating an operator with the field left blank', async () =
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByLabelText('staff:first_name'), { target: { value: 'Kamola' } });
   fireEvent.change(within(dialog).getByLabelText('staff:phone'), { target: { value: '+998901234591' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: /common:save/i }));
+  fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
 
   await waitFor(() => expect(staffService.createOperator).toHaveBeenCalledTimes(1));
   expect(staffService.createOperator.mock.calls[0][0]).not.toHaveProperty('email');
@@ -59,10 +59,10 @@ it('still clears the email when an operator is edited and the field is emptied',
   // meaning "clear it". This is the half of the rule the create fix must not break.
   render(<Operators />, { wrapper: createWrapper() });
   await screen.findByRole('row', { name: /Dilnoza/ });
-  fireEvent.click(screen.getByRole('button', { name: /common:edit/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Edit/ }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByLabelText('staff:email'), { target: { value: '' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: /common:save/i }));
+  fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
 
   await waitFor(() => expect(staffService.updateOperator).toHaveBeenCalledTimes(1));
   expect(staffService.updateOperator.mock.calls[0][1].email).toBeNull();

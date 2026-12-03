@@ -240,9 +240,12 @@ def _every_site_says(
     if created.status_code == 400:
         # Guard against a false-positive "restricted" reading caused by some
         # unrelated 400 (stock, zone, ...): the COD guard's message always
-        # starts with this phrase (see validate_customer_can_use_cod).
+        # starts with this phrase and ends with the card clause (Q-B11b, see
+        # validate_customer_can_use_cod) -- and, as customer copy, never names cash.
         msg = (created.get_json() or {}).get("message") or ""
-        assert "cash on delivery" in msg.lower(), created.get_json()
+        assert msg.lower().startswith("pay-on-delivery returns once"), created.get_json()
+        assert "card payment is ready for this order." in msg.lower(), created.get_json()
+        assert "cash" not in msg.lower(), created.get_json()
     answers["create_order_refuses_cash"] = created.status_code == 400
 
     # 8 -- the admin map pin (consumes get_cod_restricted_flags, address-less).
@@ -536,7 +539,13 @@ def test_place_arm_restricts_address_aware_sites_only(
     )
     assert created.status_code == 400, created.get_json()
     msg = (created.get_json() or {}).get("message") or ""
-    assert "cash on delivery" in msg.lower(), created.get_json()
+    # Q-B11b: the place arm names only the COUNT at this address (never a
+    # coworker's money), offers the card, and never names cash.
+    assert msg == (
+        f"Pay-on-delivery returns once the {_LIMIT} open deliveries at this address are settled. "
+        "Card payment is ready for this order."
+    ), created.get_json()
+    assert "cash" not in msg.lower(), created.get_json()
     place_arm_aware["create_order_refuses_cash"] = True
 
     admin_menu_resp = client.get(

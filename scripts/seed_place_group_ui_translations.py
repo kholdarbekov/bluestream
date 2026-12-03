@@ -19,9 +19,10 @@ NOT seeded here: `ui.common.cancel` already exists
 `ui.common.*` key. Two further admin-UI strings from this plan do NOT use the
 `ui.*` convention and live in their own scripts:
   * `scope` / `attribution`            -> scripts/seed_ui_staff_translations.py
-                                          (category 'ui_staff', BARE keys)
+                                          (category 'ui_staff', stored as `ui_staff.<key>`)
   * `fine_place_union_balance_label`   -> scripts/seed_ui_bottle_tracking_linked_accounts.py
-                                          (category 'ui_bottle_tracking', BARE keys)
+                                          (category 'ui_bottle_tracking', stored as
+                                          `ui_bottle_tracking.<key>`)
 
 Run inside the business_app container (scripts/ is NOT volume-mounted, so pipe
 the file in over stdin — piped stdin still executes as __main__):

@@ -1770,6 +1770,18 @@ def test_an_edit_of_a_delivered_cod_order_and_a_debt_payment_to_its_driver_never
     else:
         assert pg_db.session.get(Order, card_order_id).status == OrderStatus.CANCELLED
         assert DeliveryPerson.query.filter_by(user_id=driver_id).one().current_active_deliveries == 0
+        [credit] = CashCollectionEvent.query.filter_by(customer_id=customer_id).all()
+        assert ((credit.proof_data or {}).get("flow"), credit.amount, credit.unapplied_amount) == (
+            "order_cancel_prepaid_credit",
+            Decimal("15000.00"),
+            Decimal("0.00"),
+        )
+        # Rule 6: the card credit pays Z oldest first, part of it, so nothing completes and nobody is stamped.
+        assert (older.status, older.collected_by, older.settled_from_balance) == (
+            PaymentStatus.PARTIALLY_PAID,
+            None,
+            False,
+        )
 
 
 @pytest.mark.parametrize("collected", [10000, 30000], ids=["part", "all"])

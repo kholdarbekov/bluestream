@@ -1,7 +1,7 @@
 """Seed the admin-UI `translations_page` i18next namespace (category='ui_translations_page').
 
-The admin UI serves the `translations_page` namespace from Translation rows
-with category='ui_translations_page' and BARE keys (see
+The admin UI serves the `translations_page` namespace from category 'ui_translations_page', its rows
+stored as `ui_translations_page.<key>` and served under the bare key (see
 AdminUiTranslationService). These are the keys used by the admin
 Translations page (business_app/../admin_ui/src/pages/Translations.js).
 English values here MUST match the inline t(key, { defaultValue: '...' })
@@ -19,9 +19,10 @@ Then restart business_app so the translations API serves them:
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_TRANSLATIONS_PAGE_CATEGORY = "ui_translations_page"
+UI_TRANSLATIONS_PAGE_NAMESPACE = "translations_page"
+UI_TRANSLATIONS_PAGE_CATEGORY = AdminUiTranslationService.category_for(UI_TRANSLATIONS_PAGE_NAMESPACE)
 
 UI_TRANSLATIONS_PAGE_TRANSLATIONS = {
     "en": {
@@ -281,8 +282,8 @@ UI_TRANSLATIONS_PAGE_TRANSLATIONS = {
 
 def seed_ui_translations_page_translations(user_id: int | None = None) -> None:
     """Upsert the ui_translations_page admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_TRANSLATIONS_PAGE_TRANSLATIONS, category=UI_TRANSLATIONS_PAGE_CATEGORY, user_id=user_id
+    AdminUiTranslationService.seed_namespace(
+        UI_TRANSLATIONS_PAGE_NAMESPACE, UI_TRANSLATIONS_PAGE_TRANSLATIONS, user_id=user_id
     )
 
 

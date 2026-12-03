@@ -329,6 +329,8 @@ def open_case(db, vehicle, product, *, kind=StockCaseKind.VAN_SHORT, quantity=1)
 A_TG = 910000001
 PUSH = "staff.push_stock_event"
 ALERT = "van_stock.alert_case_opened"
+# A disputed load: one Slack post and one ✍️ for all its cases (B22).
+ALERT_LOAD = "van_stock.alert_load_disputed"
 # Published after the commit of every write that makes an accessory less available (`van_stock_zero_dispatch`).
 ZERO = "van_stock.alert_sellable_zero"
 

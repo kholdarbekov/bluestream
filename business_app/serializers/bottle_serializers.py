@@ -742,7 +742,8 @@ def serialize_driver_hub(menu: "TripMenu", *, add_expense: bool, stock: Dict[str
     `close_block_code` is the refusal the owner's close would raise now (`BottleTrackingService.crew_stock_block`,
     e.g. BOTTLE_SESSION_CREW_STOCK_UNDER_WAY) and `close_block_details` its details (`{stops: [{order_id,
     driver_name}]}`), both null when it would not refuse or he is not the owner. `stock` is the van-stock buttons,
-    `{screen, give, incoming_pending, van_free_to_open}` (`VanStockService.hub_stock`), published as given."""
+    `{screen, give, incoming_pending, outgoing_pending, van_free_to_open}` (`VanStockService.hub_stock`), published as
+    given."""
     block = menu.close_block
     return {
         "trip": {

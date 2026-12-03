@@ -13,6 +13,7 @@ import pytest
 
 from business_app.services.order_edit_service import OrderEditService
 from business_app.utils.line_money import line_money
+from shared.enums import PaymentMethod
 
 
 @pytest.mark.unit
@@ -27,14 +28,17 @@ def test_order_edit_projection_is_rewards_only(app):
             # A real Order always has this column. The projection reads it now
             # (it used to hardcode 0.0), so the stand-in must model it.
             loyalty_discount=Decimal("0"),
-            # Same reason: _project_totals_after also reads order.tier_discount now.
-            tier_discount=Decimal("0"),
+            # The tier discount is re-quoted for the edited lines (decision batch 2026-12-02, B6) on the order's
+            # own rail: off the cash rail it is 0, so only the points rule is under test here.
+            payment_method=PaymentMethod.CLICK,
             loyalty_points_used=5,
         )
         # A real _ItemChange also answers money() (Task 4's line-money rule); the stand-in delegates to the real one.
         changes = [
             SimpleNamespace(
                 direction="add",
+                product=SimpleNamespace(is_accessory=False),
+                existing_item=None,
                 unit_price=Decimal("1000"),
                 new_quantity=3,
                 money=lambda: line_money(Decimal("1000"), 3),

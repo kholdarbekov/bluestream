@@ -4,7 +4,7 @@ Handles all product-related business logic including querying, filtering, pricin
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any, Optional, Tuple
@@ -12,13 +12,18 @@ from sqlalchemy import or_, func, desc, literal, exists
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import selectinload
 
+from business_app.models.corporate import CorporateContract, CorporateContractProductPrice
 from business_app.models.product import Product, ProductCategory, PriceRule
 from business_app.models.user import User
 from business_app.models.order import Order, OrderItem
 from business_app.models.subscription import Subscription, SubscriptionItem
 from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.inventory_service import PRODUCT_ROW_LOCK
-from business_app.services.stock_ownership import refuse_van_stock_write, stock_status_clause
+from business_app.services.stock_ownership import (
+    marking_codes_owned_clause,
+    refuse_van_stock_write,
+    stock_status_clause,
+)
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
 from business_app.utils.service_logging import log_service_call, log_database_query
@@ -49,6 +54,15 @@ class ProductFactsBefore:
 
     is_accessory: bool
     cash_only: bool
+
+
+@dataclass(frozen=True)
+class FactChangeBlock:
+    """What stops a product's facts changing: `reason` (`details.reason` of PRODUCT_FACT_CHANGE_BLOCKED) and the
+    details that name the holder (`contracts` for a contract reason), merged into the refusal's `details`."""
+
+    reason: str
+    details: dict = field(default_factory=dict)
 
 
 # Keys the form sends that are copied as they are, on create and on update alike.
@@ -185,9 +199,11 @@ class ProductService:
            (409 PRODUCT_STOCK_NOT_ZERO), or moved there while an active free-product reward names it (409
            PRODUCT_NAMED_BY_REWARD);
         5. a fact change (409 PRODUCT_FACT_CHANGE_BLOCKED, `details.reason`): `cash_only` turned on, or a move into
-           Accessories, while the product is on a live or trial subscription (`live_subscription`), an open non-cash
-           order (`open_non_cash_order`) or a pending price change (`pending_price_change`); and `cash_only` turned
-           off (or an accessory saved without it) while fiscalization is off (`fiscalization_off`);
+           Accessories, while the product is on a live or trial subscription (`live_subscription`), a contract's
+           bank-transfer price (`contract_bank_price`) or prepayment line (`contract_prepayment_line`), both with
+           `details.contracts`, an open non-cash order (`open_non_cash_order`) or a pending price change
+           (`pending_price_change`); and `cash_only` turned off (or an accessory saved without it) while
+           fiscalization is off (`fiscalization_off`);
         6. while any trip is open, a save that changes `Product.driver_trip_line_kind` through
            `counted_on_bottle_trip` or either returnability field (409 TRIP_UNIT_SETTING_BLOCKED,
            `details.open_trips`): open trips hold the product's numbers in the bottle columns or a one-way line, so
@@ -286,13 +302,13 @@ class ProductService:
                     error_code="PRODUCT_NAMED_BY_REWARD",
                 )
         if had and (cash_only_on or entering_accessories):
-            reason = ProductService._fact_change_blocker(product.id)
-            if reason:
+            block = ProductService._fact_change_blocker(product.id)
+            if block:
                 raise ConflictError(
-                    "This product's facts cannot change while it is on a subscription, an open non-cash order or a "
-                    "pending price change.",
+                    "This product's facts cannot change while it is on a subscription, a contract's bank-transfer "
+                    "price or prepayment line, an open non-cash order or a pending price change.",
                     error_code="PRODUCT_FACT_CHANGE_BLOCKED",
-                    details={"reason": reason},
+                    details={"reason": block.reason, **block.details},
                 )
         # The end state, never one field against the old row (§6.1, C17): an accessory sold on the card rails needs
         # fiscalization, whether it is created so, moved in so, or loses its fiscalization in this save; and water
@@ -320,8 +336,26 @@ class ProductService:
         return query.first() is not None
 
     @staticmethod
-    def _fact_change_blocker(product_id: int) -> Optional[str]:
-        """The first thing that stops a product's facts changing (`details.reason` of PRODUCT_FACT_CHANGE_BLOCKED)."""
+    def _contracts_holding(product_id: int, row_condition) -> list:
+        """The contracts with a price row of the product meeting `row_condition`, as `{"id", "contract_number"}` in
+        contract id order. Any row, whatever its `is_active` or the contract's status or dates: the mirror of the
+        contract side's guard (`CorporateContractService.upsert_contract_prices`), which judges `cash_only` alone."""
+        rows = (
+            db.session.query(CorporateContract.id, CorporateContract.contract_number)
+            .join(CorporateContractProductPrice, CorporateContractProductPrice.contract_id == CorporateContract.id)
+            .filter(CorporateContractProductPrice.product_id == product_id, row_condition)
+            .distinct()
+            .order_by(CorporateContract.id)
+            .all()
+        )
+        return [{"id": contract_id, "contract_number": number} for contract_id, number in rows]
+
+    @staticmethod
+    def _fact_change_blocker(product_id: int) -> Optional[FactChangeBlock]:
+        """The first thing that stops a product's facts changing (PRODUCT_FACT_CHANGE_BLOCKED), in this order: a live
+        or trial subscription; a contract's bank-transfer price; a contract line paid from its prepayment (owner
+        default Q-B7, spec 2026-12-02 §5; the column defaults to true, so any product listed on a contract is held
+        until prepayment is unticked there); an open non-cash order; a pending price change."""
         from business_app.services.price_change.schedule import PriceChangeService
 
         live = LIVE_SUBSCRIPTION_STATUSES | {SubscriptionStatus.TRIAL}
@@ -332,11 +366,19 @@ class ProductService:
             .first()
         )
         if on_subscription is not None:
-            return "live_subscription"
+            return FactChangeBlock("live_subscription")
+        contract_reasons = (
+            ("contract_bank_price", CorporateContractProductPrice.business_account_unit_price.isnot(None)),
+            ("contract_prepayment_line", CorporateContractProductPrice.is_prepayment_eligible.is_(True)),
+        )
+        for reason, row_condition in contract_reasons:
+            contracts = ProductService._contracts_holding(product_id, row_condition)
+            if contracts:
+                return FactChangeBlock(reason, {"contracts": contracts})
         if ProductService._on_open_order(product_id, non_cash_only=True):
-            return "open_non_cash_order"
+            return FactChangeBlock("open_non_cash_order")
         if PriceChangeService().blocks_direct_price_edit(product_id):
-            return "pending_price_change"
+            return FactChangeBlock("pending_price_change")
         return None
 
     @staticmethod
@@ -572,11 +614,14 @@ class ProductService:
         # The marking-code pool owns the column for a derived product; this save never writes it.
         if "stock_quantity" in data and not stock_is_derived:
             product.stock_quantity = data["stock_quantity"]
+        # An explicit number under 1 is refused on create as on update (spec 2026-12-02 §7); a blank field on create
+        # gives 1, on update it is refused.
         if "min_order_quantity" in data and data["min_order_quantity"] is not None:
-            min_qty = int(data["min_order_quantity"] or (1 if is_new else 0))
-            if min_qty < 1 and not is_new:
+            raw_min = data["min_order_quantity"]
+            min_qty = 1 if (is_new and raw_min == "") else int(raw_min or 0)
+            if min_qty < 1:
                 raise ProductFieldError({"min_order_quantity": "Must be at least 1"})
-            product.min_order_quantity = max(min_qty, 1)
+            product.min_order_quantity = min_qty
 
     @log_service_call(operation_type="product_query", track_performance=True)
     @log_database_query(query_type="SELECT", entity_type="product")
@@ -649,19 +694,8 @@ class ProductService:
             # The one rule (`stock_status_clause`). A marking-code product keeps its exemption (its stock is the code
             # pool, which gates only orders that draw a code, so it stays findable for a cash shopper at an empty
             # pool): `stock_status` does not cover that, it is the customer-surface override of
-            # `is_product_in_stock`, spelled here as the same requires_marking_codes EXISTS.
-            from business_app.models.product import ProductFiscalProfile
-
-            derived = (
-                db.session.query(ProductFiscalProfile.product_id)
-                .filter(
-                    ProductFiscalProfile.product_id == Product.id,
-                    ProductFiscalProfile.requires_marking_codes.is_(True),
-                    ~Product.is_accessory,
-                )
-                .exists()
-            )
-            query = query.filter(or_(~stock_status_clause("out_of_stock"), derived))
+            # `is_product_in_stock`, spelled with the owner's own SQL twin (`marking_codes_owned_clause`).
+            query = query.filter(or_(~stock_status_clause("out_of_stock"), marking_codes_owned_clause()))
 
         # Apply sorting
         order_field = self._get_sort_field(sort_by)

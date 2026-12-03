@@ -334,6 +334,8 @@ def test_the_accessory_product_form_copy_is_seeded_as_the_page_writes_it():
                 "ui.products.error.accessory_returnable",
                 "ui.products.error.counted_twice",
                 "ui.products.error.fact_change_blocked.live_subscription",
+                "ui.products.error.fact_change_blocked.contract_bank_price",
+                "ui.products.error.fact_change_blocked.contract_prepayment_line",
                 "ui.products.error.fact_change_blocked.open_non_cash_order",
                 "ui.products.error.fact_change_blocked.pending_price_change",
                 "ui.products.error.fact_change_blocked.fiscalization_off",

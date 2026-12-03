@@ -78,9 +78,12 @@ def product_public_path(product) -> str:
 def _smallest_order_quantity(product, unit_price: Decimal) -> int:
     """The fewest units of `product` an order may hold: its own minimum, raised until the items clear the order floor.
     Items only, the cart's floor check (`CartService.calculate_cart_estimate`), which also clears the order's check
-    on items plus fee (`OrderService.create_order`) whatever the fee."""
+    on items plus fee (`OrderService.create_order`) whatever the fee.
+
+    An accessory publishes its own minimum, never raised (spec 2026-12-02 §7, B9): it is bought with water, and the
+    basket minimum still holds for a basket of accessories alone (owner default Q-B9)."""
     minimum = max(1, product.min_order_quantity or 1)
-    if unit_price <= 0:
+    if product.is_accessory or unit_price <= 0:
         return minimum
     return max(minimum, ceil(_config_amount("MIN_ORDER_AMOUNT") / unit_price))
 

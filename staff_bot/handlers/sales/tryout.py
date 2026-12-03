@@ -39,6 +39,9 @@ QTY_PREFIX = 'staff_sales_t_qty_'
 # the conversation and points there instead of leaving a Confirm button whose
 # only possible outcome is the same refusal.
 PHONE_ERROR_CODE = 'SALES_TRYOUT_PHONE_REQUIRED'
+# The outlet moved past the try-out stages after its card was drawn (D7). Nothing
+# on this screen can change a stage, so it ends the same way the phone refusal does.
+STAGE_ERROR_CODE = 'SALES_TRYOUT_STAGE_INVALID'
 # An empty basket, or a product the backend will not lend. The basket is the
 # only screen a quantity can be changed on, so that is where this lands.
 ITEMS_ERROR_CODE = 'SALES_TRYOUT_ITEMS_INVALID'
@@ -414,6 +417,13 @@ class TryoutFromFieldHandler(SalesHubHandler):
                 # next tap would have to travel back out through the hub.
                 context.user_data.pop(FLOW_KEY, None)
                 await self._say(update, i18n.get('staff.sales.tryout.no_phone', language),
+                                SalesKeyboards.tryout_outlet_link(language, outlet_id))
+                return ConversationHandler.END
+            if error_code == STAGE_ERROR_CODE:
+                # Same shape as the phone branch: a Confirm that can only fail the same way must not stay live.
+                # The outlet card, one tap away, is drawn fresh and no longer offers the try-out.
+                context.user_data.pop(FLOW_KEY, None)
+                await self._say(update, i18n.get('staff.sales.error.tryout_stage', language),
                                 SalesKeyboards.tryout_outlet_link(language, outlet_id))
                 return ConversationHandler.END
             if error_code == ITEMS_ERROR_CODE:

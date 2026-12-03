@@ -305,7 +305,7 @@ def _live_order_rows(criterion):
             awaiting,
         )
         .outerjoin(Delivery, Delivery.order_id == Order.id)
-        .filter(Order.status.in_(ACTIVE_ORDER_STATUSES), criterion)
+        .filter(Order.status.in_(ACTIVE_ORDER_STATUSES), OrderService.order_holds_water_clause(), criterion)
         .all()
     )
 

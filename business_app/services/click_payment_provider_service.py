@@ -1116,8 +1116,15 @@ class ClickPaymentProviderService:
         """Case C: a genuine Click debit arrived after the order was settled by
         other means (cash at the door / personal card). Owner policy: keep the
         money as unapplied customer prepaid credit; -4 tells Click to keep the
-        debit on its side too."""
-        from business_app.services.cash_collection_service import CashCollectionService
+        debit on its side too. The money pays the customer's open debts oldest
+        first (cash debts and the cash extra of grown card orders, never a live
+        gateway payment); what is left stays credit, and the customer is told
+        what stayed credit."""
+        from business_app.services.cash_collection_service import (
+            CLICK_LATE_DEBIT_FLOW,
+            CashCollectionService,
+            event_debt_allocations,
+        )
         from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
         from shared.enums import CashCollectionSource
 
@@ -1151,7 +1158,7 @@ class ClickPaymentProviderService:
         # DELIVERED COD order; this money is a customer-level prepaid credit that
         # applies to the NEXT order (owner policy), so it is not pinned to the
         # settled/dead order. The linkage is preserved in proof_data + notes.
-        CashCollectionService().post_collection(
+        event = CashCollectionService().post_collection(
             customer_id=payment.user_id,
             amount=amount,
             source=CashCollectionSource.BACKFILL,
@@ -1160,7 +1167,7 @@ class ClickPaymentProviderService:
                 f"(click_trans_id={incoming_trans_id}); credited to customer prepaid balance."
             ),
             proof_data={
-                "flow": "click_late_debit",
+                "flow": CLICK_LATE_DEBIT_FLOW,
                 "click_trans_id": incoming_trans_id,
                 "click_paydoc_id": incoming_paydoc_id,
                 "payment_id": payment.id,
@@ -1169,6 +1176,11 @@ class ClickPaymentProviderService:
             idempotency_key=f"click-late-debit:{incoming_trans_id}",
             commit=False,
         )
+        # What paid a debt is no longer credit; that debt's own payment confirmation tells the customer.
+        debts_paid = event_debt_allocations(event)
+        left_as_prepaid_balance = amount - sum(
+            (Decimal(str(allocation.allocated_amount)) for allocation in debts_paid), Decimal("0.00")
+        )
         audit_logger.log_event(
             event_type=AuditEventType.PAYMENT_PROCESSED,
             action="click_late_debit_credited",
@@ -1176,7 +1188,8 @@ class ClickPaymentProviderService:
             resource_type="payment",
             resource_id=str(payment.id),
             description=(
-                f"Late Click debit of {amount} on {context_phrase} {payment.order_id} "
+                f"Late Click debit of {amount} on {context_phrase} {payment.order_id}: "
+                f"{len(debts_paid)} debt(s) paid, {left_as_prepaid_balance} "
                 f"credited to customer {payment.user_id} prepaid balance"
             ),
             additional_data={
@@ -1187,17 +1200,22 @@ class ClickPaymentProviderService:
                 "order_settled": order_settled,
                 "consume_marking_codes": bool(payment.consume_marking_codes),
                 "fiscalization_owed": fiscalization_owed,
+                "debts_paid": [allocation.payment_id for allocation in debts_paid],
+                "left_as_prepaid_balance": str(left_as_prepaid_balance),
             },
         )
-        try:
-            # Parked, never sent here: it is published after the commit that books the credit, so a rollback tells
-            # nobody, and no Telegram/Brevo call runs under this transaction's row locks. Its task picks the customer's
-            # one channel (NotificationService.send_payment_late_debit_credited).
-            from business_app.utils.payment_confirmation_dispatch import queue_late_debit_credit_notice
+        if left_as_prepaid_balance > Decimal("0.00"):
+            try:
+                # Parked, never sent here: it is published after the commit that books the credit, so a rollback
+                # tells nobody, and no Telegram/Brevo call runs under this transaction's row locks. Its task picks the
+                # customer's one channel (NotificationService.send_payment_late_debit_credited).
+                from business_app.utils.payment_confirmation_dispatch import queue_late_debit_credit_notice
 
-            queue_late_debit_credit_notice(db.session, payment.user_id, order_number=order_number, amount=str(amount))
-        except Exception:  # noqa: BLE001
-            current_app.logger.exception("Failed to notify customer of late-debit credit (payment %s)", payment.id)
+                queue_late_debit_credit_notice(
+                    db.session, payment.user_id, order_number=order_number, amount=str(left_as_prepaid_balance)
+                )
+            except Exception:  # noqa: BLE001
+                current_app.logger.exception("Failed to notify customer of late-debit credit (payment %s)", payment.id)
 
         response = self._build_error_response(-4, "Already paid")
         self._append_callback_audit(payment, stage="complete", request_payload=payload, response_payload=response)

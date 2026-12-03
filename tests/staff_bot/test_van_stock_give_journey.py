@@ -31,7 +31,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `pu
     van_stock_clock,
 )
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
-from tests.integration.trip_unit_builders import big  # noqa: F401  (fixture)
+from tests.integration.trip_unit_builders import big, trip_driver  # noqa: F401  (`big` is a fixture)
 from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import DEFAULT_DRIVER_TELEGRAM_ID, staff_backend_failure
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
@@ -791,3 +791,190 @@ async def test_a_failed_van_stock_read_keeps_the_water_rows_and_says_why_for_its
     assert sum(line.startswith("📥 ") for line in lines[1:]) == len(water)
     assert len(inbox.callback_data()) == 3 * len(water) + 1
     assert not any(data.startswith("stock_receive") for data in inbox.callback_data())
+
+
+# --------------------------------------------------------------------------- #
+# B13: the sender's own pending transfers in the inbox, each with ↩️ Cancel
+# --------------------------------------------------------------------------- #
+
+WATER_PENDING = "/api/v1/staff/bottles/transfers/pending"
+INCOMING_TITLE = "📥 <b>Kutilayotgan kiruvchi o'tkazmalar:</b>"
+OUTGOING_TITLE = "📤 Siz yuborgan, sanoq kutilmoqda:"
+NOTHING_WAITING = "Tasdiqlashingizni kutayotgan o'tkazmalar yo'q."
+
+
+async def _sent_two_pumps_to_aziz(w, monkeypatch):
+    """My bot after I gave Aziz 2 of my 3 pumps through the real Give (Damas → Labo): returns `(driver, transfer)`."""
+    driver = await _to_aziz(w, monkeypatch)
+    message_id = _message_id(driver.bot.telegram.last_shown())
+    await driver.bot.send(driver.tapper.text("2"))
+    await driver.bot.send(driver.tapper.tap("staff_pick_stock_send_ok", message_id=message_id))
+    transfer = StockTransfer.query.one()
+    assert transfer.status == StockTransferStatus.PENDING.value
+    return driver, transfer
+
+
+def _on_board(w, driver_user, product) -> int:
+    """What the driver's 🚚 screen says is on his van for `product` (`GET /staff/stock/mine`, his own token)."""
+    r = w.client.get(MINE, headers=driver_headers(w.app, driver_user))
+    assert r.status_code == 200, r.get_json()
+    return {line["product_id"]: line["on_board"] for line in r.get_json()["data"]["lines"]}.get(product.id, 0)
+
+
+async def test_a_sender_with_only_a_sent_transfer_reaches_it_from_my_trip_and_cancels_it_from_the_inbox(
+    monkeypatch, world
+):
+    w = world
+    driver, transfer = await _sent_two_pumps_to_aziz(w, monkeypatch)
+    assert _on_board(w, w.me, w.pump) == 1
+
+    trip_menu = await _my_trip(driver)
+    # Nothing waits for my count: the way in is the 📤 row alone, drawn from the hub's `stock.outgoing_pending`.
+    assert trip_menu.callback_data() == ["staff_bottle_session_load", HAND_OVER, INBOX, CASH_HUB]
+    assert dict(zip(trip_menu.callback_data(), trip_menu.button_labels()))[INBOX] == "📤 Yuborilgan, kutilmoqda (1)"
+    driver.backend.sent.clear()
+
+    await driver.bot.send(driver.tapper.tap(INBOX))
+
+    inbox = driver.bot.telegram.last_shown()
+    assert inbox.text == f"{OUTGOING_TITLE}\n📤 Qabul qiluvchi: Aziz — • Qo'l nasosi ×2"
+    assert inbox.button_labels() == ["↩️ Aziz: qaytarib olaman", "⬅️ Orqaga"]
+    assert inbox.callback_data() == [f"stock_transfer_cancel_{transfer.id}", CASH_HUB]
+    assert _paths(driver) == [("GET", WATER_PENDING), ("GET", PENDING)]
+    inbox_message = _message_id(inbox)
+    driver.backend.sent.clear()
+    w.enqueued.clear()
+
+    await driver.bot.send(driver.tapper.tap(f"stock_transfer_cancel_{transfer.id}", message_id=inbox_message))
+
+    url = CANCEL_URL.format(transfer.id)
+    assert driver.backend.sent == [("POST", url, None)]
+    outcome = driver.bot.telegram.last_shown()
+    assert _message_id(outcome) == inbox_message
+    assert outcome.text == (
+        "↩️ Bobur Aziz ga 🚚 tovar berishni bekor qildi. Tovar Damas ga qaytdi:\n• Qo'l nasosi: berildi 2"
+    )
+    assert outcome.callback_data() == [VAN_SCREEN, CASH_HUB]
+    w.db.session.refresh(transfer)
+    assert transfer.status == StockTransferStatus.CANCELLED.value
+    assert (_on_board(w, w.me, w.pump), _on_board(w, w.aziz, w.pump)) == (3, 0)
+    # Aziz is told it was taken back, with the number sent: the backend's own push.
+    assert pushed(w, "transfer_outcome", OTHER_TG) == {
+        "transfer_id": transfer.id,
+        "status": "cancelled",
+        "sender_name": "Bobur",
+        "receiver_name": "Aziz",
+        "from_vehicle_name": "Damas",
+        "to_vehicle_name": None,
+        "lines": [{"product_id": w.pump.id, "name": "Qo'l nasosi", "sent": 2, "counted": None}],
+    }
+
+    driver.bot.telegram.reset()
+    await driver.bot.send(driver.tapper.tap(f"stock_transfer_cancel_{transfer.id}", message_id=inbox_message))
+
+    assert [call.text for call in driver.bot.telegram.of("sendMessage")] == [STALE[2:]]
+    assert [step[2] for step in driver.backend.seen if step[1] == url] == [200, 409]
+    assert not driver.errors, driver.errors
+
+
+async def test_the_inbox_lists_incoming_then_outgoing_five_buttons_then_more(monkeypatch, world):
+    """3 transfers wait for my count and 4 of mine wait for Aziz's: every row is listed, incoming first; the five
+    buttons go to the incoming three (they need my answer) and then two of mine; "+2" counts the rest."""
+    w = world
+    _on_van(w, w.me, w.van, pumps=4)
+    _on_van(w, w.aziz, w.labo, pumps=3)
+    incoming = [_send_as(w, w.aziz, w.me, (w.pump, 1)) for _ in range(3)]
+    outgoing = [_send_as(w, w.me, w.aziz, (w.pump, 1)) for _ in range(4)]
+    driver = await _driver_bot(w.app, monkeypatch)
+
+    trip_menu = await _my_trip(driver)
+    labels = dict(zip(trip_menu.callback_data(), trip_menu.button_labels()))
+    assert trip_menu.callback_data()[-3:] == [INBOX, INBOX, CASH_HUB]
+    assert [label for data, label in zip(trip_menu.callback_data(), trip_menu.button_labels()) if data == INBOX] == [
+        "📥 Kiruvchi o'tkazmalar (3)",
+        "📤 Yuborilgan, kutilmoqda (4)",
+    ]
+    assert labels[CASH_HUB] == "⬅️ Orqaga"
+
+    await driver.bot.send(driver.tapper.tap(INBOX))
+
+    inbox = driver.bot.telegram.last_shown()
+    assert inbox.text.split("\n") == [
+        INCOMING_TITLE,
+        "",
+        *["📥 Aziz sizga 🚚 tovar bermoqda: Qo'l nasosi"] * 3,
+        "",
+        OUTGOING_TITLE,
+        *["📤 Qabul qiluvchi: Aziz — • Qo'l nasosi ×1"] * 4,
+    ]
+    expected = []
+    for transfer_id in incoming:
+        expected += [f"stock_receive_{transfer_id}", f"stock_receive_reject_{transfer_id}"]
+    expected += [f"stock_transfer_cancel_{transfer_id}" for transfer_id in outgoing[:2]]
+    assert inbox.callback_data() == [*expected, "noop", CASH_HUB]
+    assert inbox.button_labels()[-4:] == ["↩️ Aziz: qaytarib olaman", "↩️ Aziz: qaytarib olaman", "+2", "⬅️ Orqaga"]
+    assert not driver.errors, driver.errors
+
+
+async def test_another_drivers_pending_transfer_is_not_in_my_inbox(monkeypatch, world):
+    """Aziz gives Kamol: neither its sender nor its receiver, I see no way in and an empty inbox."""
+    w = world
+    kamol = trip_driver(w.db, "Kamol", telegram_id="910000003")
+    isuzu = make_van(w.db, name="Isuzu", plate="01C789EF")
+    _on_van(w, w.me, w.van)
+    _on_van(w, w.aziz, w.labo, pumps=2)
+    _on_van(w, kamol, isuzu)
+    _send_as(w, w.aziz, kamol, (w.pump, 1))
+    driver = await _driver_bot(w.app, monkeypatch)
+
+    trip_menu = await _my_trip(driver)
+    assert INBOX not in trip_menu.callback_data()
+    await driver.bot.send(driver.tapper.tap(VAN_SCREEN))
+    assert INBOX not in driver.bot.telegram.last_shown().callback_data()
+
+    await driver.bot.send(driver.tapper.tap(INBOX))
+
+    inbox = driver.bot.telegram.last_shown()
+    assert (inbox.text, inbox.callback_data()) == (NOTHING_WAITING, [CASH_HUB])
+    assert not driver.errors, driver.errors
+
+
+async def test_a_cancel_after_the_receiver_answered_shows_the_stale_copy(monkeypatch, world):
+    """The inbox was drawn while my transfer waited; Aziz counted it before my ↩️: the backend's 409 stale copy,
+    the buttons gone, his count kept."""
+    w = world
+    driver, transfer = await _sent_two_pumps_to_aziz(w, monkeypatch)
+    await driver.bot.send(driver.tapper.tap(INBOX))
+    inbox = driver.bot.telegram.last_shown()
+    assert inbox.callback_data() == [f"stock_transfer_cancel_{transfer.id}", CASH_HUB]
+    r = w.client.post(
+        ANSWER.format(transfer.id),
+        json={"lines": [{"product_id": w.pump.id, "counted": 2}]},
+        headers=driver_headers(w.app, w.aziz),
+    )
+    assert r.status_code == 200, r.get_json()
+    driver.bot.telegram.reset()
+
+    await driver.bot.send(driver.tapper.tap(f"stock_transfer_cancel_{transfer.id}", message_id=_message_id(inbox)))
+
+    url = CANCEL_URL.format(transfer.id)
+    assert [step[2] for step in driver.backend.seen if step[1] == url] == [409]
+    assert [call.text for call in driver.bot.telegram.of("sendMessage")] == [STALE[2:]]
+    assert [call.callback_data() for call in driver.bot.telegram.of("editMessageReplyMarkup")] == [[]]
+    w.db.session.refresh(transfer)
+    assert transfer.status == StockTransferStatus.RECEIVED.value
+    assert (_on_board(w, w.me, w.pump), _on_board(w, w.aziz, w.pump)) == (1, 2)
+    assert not driver.errors, driver.errors
+
+
+async def test_the_van_screen_draws_sent_while_a_transfer_of_mine_waits(monkeypatch, world):
+    """🚚: `pending_transfers_out` draws 📤 Yuborilgan (n), to the same inbox."""
+    w = world
+    driver, _transfer = await _sent_two_pumps_to_aziz(w, monkeypatch)
+
+    await driver.bot.send(driver.tapper.tap(VAN_SCREEN))
+
+    screen = driver.bot.telegram.last_shown()
+    assert screen.button_labels()[-3:] == ["🔄 Boshqa haydovchiga berish", "📤 Yuborilgan (1)", "⬅️ Orqaga"]
+    assert screen.callback_data()[-3:] == [HAND_OVER, INBOX, CASH_HUB]
+    assert not driver.errors, driver.errors

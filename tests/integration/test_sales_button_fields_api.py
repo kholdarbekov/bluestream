@@ -121,6 +121,24 @@ def test_an_outlet_past_the_tryout_stages_without_a_phone_is_refused_for_its_sta
     assert ProductTryout.query.count() == 0
 
 
+def test_a_tryout_create_on_an_active_outlet_without_a_phone_names_the_stage(
+    client, db, sales_agent_auth_headers, sales_agent_user, sample_product
+):
+    """D7: stage is checked before phone, so the bot gets the code whose remedy is a different outlet card, never
+    "add a phone" for an outlet a phone cannot bring back to the try-out stages."""
+    outlet = outlet_row(db, sales_agent_user, name="Faol telefonsiz", stage="active", phone=None)
+
+    refused = client.post(
+        _tryouts(outlet.id),
+        json={"items": [{"product_id": sample_product.id, "quantity": 1}]},
+        headers=sales_agent_auth_headers,
+    )
+
+    assert refused.status_code == 400, refused.get_data(as_text=True)
+    assert refused.get_json()["error_code"] == "SALES_TRYOUT_STAGE_INVALID"
+    assert ProductTryout.query.count() == 0
+
+
 def test_rows_name_the_agents_open_visit_elsewhere(client, db, sales_agent_auth_headers, sales_agent_user):
     here = outlet_row(db, sales_agent_user, name="A dokon")
     there = outlet_row(db, sales_agent_user, name="B dokon")

@@ -21,6 +21,29 @@ PREPAID_METHOD_VALUES = {
     PaymentMethod.BUSINESS_ACCOUNT.value,
 }
 
+# The prepaid rails whose order, once it grew after it was paid (its payment PARTIALLY_PAID: the gateway part in, the
+# rest a cash extra, owner rules 3 and 5), may have that extra paid by money other than the rail: the customer's
+# balance, late Click money, a cancelled order's credit, door cash, a ring walk. A business-account extra is billed on
+# the workplace's contract and nothing else pays it (owner Q1, 2026-12-03); legacy loyalty-points rows take no new
+# money. THE one answer, read only through `extra_payable_by_other_money`: `open_receivable_clause`,
+# `is_ledger_receivable`, `CashCollectionService.credit_may_pay`, the keep-settled preview mirrors and the order-edit
+# preview all ask it.
+_EXTRA_PAYABLE_PREPAID_METHODS = frozenset({PaymentMethod.CLICK, PaymentMethod.PAYME, PaymentMethod.CARD})
+_EXTRA_PAYABLE_PREPAID_METHOD_VALUES = frozenset(method.value for method in _EXTRA_PAYABLE_PREPAID_METHODS)
+
+
+def extra_payable_by_other_money(payment_method: Any) -> bool:
+    """May money other than this prepaid rail pay a grown order's extra on it? `payment_method` is a
+    `PaymentMethod`, its value, or None. False for CASH: a cash payment is not a prepaid rail (every money pays it)."""
+    return _enum_value(payment_method) in _EXTRA_PAYABLE_PREPAID_METHOD_VALUES
+
+
+def extra_payable_prepaid_methods_clause():
+    """SQL half of :func:`extra_payable_by_other_money`: the payment row is on one of those rails."""
+    from business_app.models.payment import Payment
+
+    return Payment.payment_method.in_(list(_EXTRA_PAYABLE_PREPAID_METHODS))
+
 
 # Order statuses in which the order still exists and has not left the door.
 # The complement ({DELIVERED, CANCELLED, RETURNED}) is derived from this set in
@@ -555,7 +578,10 @@ def open_receivable_clause():
     ``PARTIALLY_PAID`` — the repriced-after-settlement shape this whole design
     exists for (prod order 961; the card already settled, the order then grew).
     PENDING/PROCESSING have a live gateway link; CANCELLED/FAILED go through the
-    conversion path; COMPLETED owes nothing.
+    conversion path; COMPLETED owes nothing. And only on the rails whose extra
+    other money may pay (:func:`extra_payable_by_other_money`): a grown
+    business-account order's extra is billed on the workplace's contract (owner
+    Q1), so no ring walk, credit or door cash ever pays it.
 
     CASH is unconstrained by status, exactly as before this change.
 
@@ -570,7 +596,7 @@ def open_receivable_clause():
         Payment.outstanding_amount > 0,
         or_(
             Payment.payment_method.notin_(prepaid_methods),
-            Payment.status == PaymentStatus.PARTIALLY_PAID,
+            and_(extra_payable_prepaid_methods_clause(), Payment.status == PaymentStatus.PARTIALLY_PAID),
         ),
     )
 
@@ -590,4 +616,7 @@ def is_ledger_receivable(payment: Any) -> bool:
     method_value = _enum_value(getattr(payment, "payment_method", None))
     if method_value not in PREPAID_METHOD_VALUES:
         return True
-    return _enum_value(getattr(payment, "status", None)) == PaymentStatus.PARTIALLY_PAID.value
+    return (
+        extra_payable_by_other_money(method_value)
+        and _enum_value(getattr(payment, "status", None)) == PaymentStatus.PARTIALLY_PAID.value
+    )

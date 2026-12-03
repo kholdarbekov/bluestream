@@ -263,6 +263,17 @@ def _incoming_transfers(driver_user_id: int):
     ).order_by(StockTransfer.sent_at, StockTransfer.id)
 
 
+def _outgoing_transfers(driver_user_id: int):
+    """The transfers this driver sent that still wait for the receiver's count, oldest first: the 📥 inbox's 📤
+    section (`StockTransfers.pending`), the hub's `outgoing_pending`, the 🚚 screen's `pending_transfers_out` and the
+    deactivation guard (`holds_stock`). The cancel write guard (`StockTransfers._cancel`) is this predicate, re-checked
+    under the transfer's row lock."""
+    return StockTransfer.query.filter(
+        StockTransfer.status == StockTransferStatus.PENDING.value,
+        StockTransfer.sender_user_id == int(driver_user_id),
+    ).order_by(StockTransfer.sent_at, StockTransfer.id)
+
+
 def _van_open_trip(vehicle_id_column) -> List[Any]:
     """THE "van's open trip" conditions, against a van id column: OPEN and not reopened, as the partial unique index
     `uq_driver_bottle_sessions_open_vehicle` holds it (`open_trip`, `van_free_to_open`)."""
@@ -391,10 +402,10 @@ class VanStockService:
         for van_id in VanStockService._vans_answered_by(driver_user_id):
             if _van_holds_units(van_id) or _pending_transfers(van_id).first() is not None:
                 return True
-        sent = StockTransfer.query.filter(
-            StockTransfer.status == StockTransferStatus.PENDING.value, StockTransfer.sender_user_id == driver_user_id
-        )
-        if sent.first() is not None or _incoming_transfers(driver_user_id).first() is not None:
+        if (
+            _outgoing_transfers(driver_user_id).first() is not None
+            or _incoming_transfers(driver_user_id).first() is not None
+        ):
             return True
         naming = StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, _naming(driver_user_id))
         return naming.first() is not None
@@ -636,6 +647,7 @@ class VanStockService:
             ),
             "cases_needing_explanation": VanStockService.cases_needing_explanation(driver_user_id),
             "pending_transfers_in": _incoming_transfers(driver_user_id).count(),
+            "pending_transfers_out": _outgoing_transfers(driver_user_id).count(),
             "can_give": VanStockService.can_give(driver_user_id),
         }
 
@@ -645,12 +657,14 @@ class VanStockService:
         function its screen or write path reads, so the bot re-derives none. `screen`: draw 🚚 (an active van exists;
         the screen itself explains a driver on no van). `give`: `can_give`, what `/staff/stock/mine` publishes and the
         transfer Send refuses from. `incoming_pending`: van-stock transfers waiting for his count (`/stock/mine`'s
-        `pending_transfers_in`). `van_free_to_open`: `van_free_to_open(driver)`, the Load screen's. Read-only, no
-        lock."""
+        `pending_transfers_in`). `outgoing_pending`: his own sent transfers still waiting (`/stock/mine`'s
+        `pending_transfers_out`; the 📥 inbox lists them with Cancel). `van_free_to_open`: `van_free_to_open(driver)`,
+        the Load screen's. Read-only, no lock."""
         return {
             "screen": db.session.query(Vehicle.id).filter(Vehicle.is_active.is_(True)).first() is not None,
             "give": VanStockService.can_give(driver_user_id),
             "incoming_pending": _incoming_transfers(driver_user_id).count(),
+            "outgoing_pending": _outgoing_transfers(driver_user_id).count(),
             "van_free_to_open": VanStockService.van_free_to_open(driver_user_id),
         }
 
@@ -1475,20 +1489,48 @@ class VanStockService:
         return [names[v] for v in ids]
 
     @staticmethod
+    def explained_together(case: StockCase) -> List[StockCase]:
+        """THE cases one explanation answers (B22): for a `load_disputed` case of a load, every OPEN `load_disputed`
+        case of that load, by id (one per product, all answered by one ✍️); for any other case, the case itself.
+        The ✍️ write (`StockCases.explain`), the request (`case_brief`) and the 🚚 list all ask this."""
+        if case.kind != StockCaseKind.LOAD_DISPUTED.value or case.load_id is None:
+            return [case]
+        return (
+            StockCase.query.filter(
+                StockCase.kind == StockCaseKind.LOAD_DISPUTED.value,
+                StockCase.load_id == case.load_id,
+                StockCase.status == StockCaseStatus.OPEN.value,
+            )
+            .order_by(StockCase.id)
+            .all()
+        )
+
+    @staticmethod
     def case_brief(case: StockCase) -> Dict[str, Any]:
-        """A case as the driver is asked about it: the ✍️ request (`case_opened`) and his 🚚 screen's list."""
-        return {
-            "case_id": case.id,
-            "kind": case.kind,
-            "vehicle_names": VanStockService.case_vehicle_names(case),
-            "product_name": db.session.get(Product, case.product_id).name,
-            "quantity": case.quantity,
-            "discovered_at": _iso(case.discovered_at),
+        """A case as the driver is asked about it: the ✍️ request (`case_opened`) and his 🚚 screen's list. Cases
+        explained together (`explained_together`, two or more) are one brief: `case_id` is the lowest one (the ✍️
+        target, the backend fans the text out) and `lines` names each product `[{case_id, product_name, quantity}]`."""
+        group = VanStockService.explained_together(case)
+        first = group[0] if len(group) > 1 else case
+        products = _names(Product, (c.product_id for c in group + [first]), lambda p: p.name)
+        brief = {
+            "case_id": first.id,
+            "kind": first.kind,
+            "vehicle_names": VanStockService.case_vehicle_names(first),
+            "product_name": products[first.product_id],
+            "quantity": first.quantity,
+            "discovered_at": _iso(first.discovered_at),
         }
+        if len(group) > 1:
+            brief["lines"] = [
+                {"case_id": c.id, "product_name": products[c.product_id], "quantity": c.quantity} for c in group
+            ]
+        return brief
 
     @staticmethod
     def cases_needing_explanation(driver_user_id: int) -> List[Dict[str, Any]]:
-        """The open cases naming the driver whose explanation for him is still empty (`case_brief`), oldest first."""
+        """The open cases naming the driver whose explanation for him is still empty (`case_brief`), oldest first;
+        the cases one explanation answers (`explained_together`) are one brief."""
         driver = int(driver_user_id)
         cases = (
             StockCase.query.filter(
@@ -1501,7 +1543,13 @@ class VanStockService:
             .order_by(StockCase.discovered_at, StockCase.id)
             .all()
         )
-        return [VanStockService.case_brief(case) for case in cases]
+        briefs, covered = [], set()
+        for case in cases:
+            if case.id in covered:
+                continue
+            covered.update(c.id for c in VanStockService.explained_together(case))
+            briefs.append(VanStockService.case_brief(case))
+        return briefs
 
     @staticmethod
     def case_rows(cases: List[StockCase], viewer: User) -> List[Dict[str, Any]]:

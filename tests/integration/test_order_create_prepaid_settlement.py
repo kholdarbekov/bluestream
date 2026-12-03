@@ -115,3 +115,86 @@ def test_create_cod_order_fully_covered_by_prepaid_is_paid_at_creation(
     # The customer's prepaid balance dropped by exactly the order total.
     remaining = CashCollectionService().get_customer_prepaid_balance(sample_user.id)
     assert remaining == Decimal("1000000.00") - total
+
+
+@pytest.mark.integration
+@pytest.mark.order
+def test_an_order_fully_covered_by_late_click_credit_reads_paid_with_no_collector(
+    app, db, sample_user, sample_product, delivery_address, auth_headers
+):
+    """Owner rule 7: the customer's balance is a late Click debit's (no banknotes behind it). A new cash order it fully
+    covers reads paid at creation; the payment names no collector (not the customer who placed it, not anybody) and
+    reads settled from the balance.
+
+    Driven through `POST /api/v1/orders/` with the body the customer bot's checkout sends
+    (`telegram_bot/handlers/orders.py`: address id, rail, source, the cart's lines). The route hands `create_order` the
+    JWT identity, a string; `create_order` casts it once, so the new payment's owner is an int and the balance's
+    ownership check accepts it (owner C1, 2026-12-03: before the cast the creation-time settle refused every credit)."""
+    from business_app.models.order import Order
+    from business_app.services.cash_collection_service import CLICK_LATE_DEBIT_FLOW
+    from shared.enums import CashCollectionSource
+
+    # SETUP ONLY: the booking `_credit_late_debit` makes (BACKFILL, nobody collected or recorded it).
+    credit = CashCollectionService().post_collection(
+        customer_id=sample_user.id,
+        amount=Decimal("40000"),
+        source=CashCollectionSource.BACKFILL,
+        notes="Late Click debit credited to customer prepaid balance.",
+        proof_data={"flow": CLICK_LATE_DEBIT_FLOW, "click_trans_id": "960001"},
+        idempotency_key="click-late-debit:960001",
+    )
+    sample_user.phone_verified_at = datetime.now(UTC)
+    db.session.commit()
+
+    response = app.test_client().post(
+        "/api/v1/orders/",
+        json={
+            "delivery_address_id": delivery_address.id,
+            "payment_method": "cash",
+            "source": "telegram",
+            "items": [{"product_id": sample_product.id, "quantity": 2}],
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 201, response.get_json()
+    db.session.expire_all()
+    order = Order.query.filter_by(user_id=sample_user.id).one()
+    payment = order.payment
+    assert Decimal(str(order.total_amount)) == Decimal("30000.00")
+    assert (payment.status, payment.amount_collected, payment.collected_by, payment.settled_from_balance) == (
+        PaymentStatus.COMPLETED,
+        Decimal("30000.00"),
+        None,
+        True,
+    )
+    assert order.is_paid is True
+    assert [
+        (a.cash_collection_event_id, a.allocation_mode, a.allocated_amount)
+        for a in CashCollectionAllocation.query.filter_by(payment_id=payment.id, reversed_at=None)
+    ] == [(credit.id, "prepaid_credit", Decimal("30000.00"))]
+    assert CashCollectionService().get_customer_prepaid_balance(sample_user.id) == Decimal("10000.00")
+
+
+@pytest.mark.integration
+@pytest.mark.order
+def test_an_admin_create_with_a_null_user_id_is_still_refused_as_not_found(
+    app, db, sample_product, delivery_address, admin_claim_headers
+):
+    """Review Minor 6: the C1 cast in `create_order` must not turn the admin create's missing customer into a 500.
+    The admin Create order body with `"user_id": null` is refused 404 (User), as before, and no order is written."""
+    from business_app.models.order import Order
+
+    response = app.test_client().post(
+        "/api/v1/admin/orders",
+        json={
+            "user_id": None,
+            "items": [{"product_id": sample_product.id, "quantity": 2}],
+            "delivery_address_id": delivery_address.id,
+            "payment_method": "cash",
+        },
+        headers=admin_claim_headers,
+    )
+
+    assert response.status_code == 404, response.get_json()
+    assert Order.query.count() == 0

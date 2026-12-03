@@ -8,7 +8,8 @@ close (`BottleTrackingService.crew_stock_block`; tested in test_crew_van_stock_a
 `DriverExpenseClaims.can_add_expense`, which mirrors the two refusals of the claim's submit. `stock` publishes the
 van-stock buttons (`VanStockService.hub_stock`, spec 2026-11-18 §6.17, §6.24, pre-flight F5): `screen` (draw 🚚: an
 active van exists), `give` (the predicate `/staff/stock/mine` publishes as `can_give`, which the transfer Send refuses
-from), `incoming_pending` (van-stock transfers waiting for his count) and `van_free_to_open`
+from), `incoming_pending` (van-stock transfers waiting for his count), `outgoing_pending` (his own sent ones still
+waiting, B13) and `van_free_to_open`
 (`VanStockService.van_free_to_open`, the Load screen's too).
 
 Driven through the routes the staff bot calls, with the bodies it sends. Only the outbound calls are recorded: the
@@ -42,7 +43,7 @@ CURRENT = "/api/v1/staff/bottles/session/current"
 CLOSE = "/api/v1/staff/bottles/session/close"
 TRANSFERS = "/api/v1/staff/bottles/transfers"
 
-NO_VAN = {"screen": False, "give": False, "incoming_pending": 0, "van_free_to_open": False}
+NO_VAN = {"screen": False, "give": False, "incoming_pending": 0, "outgoing_pending": 0, "van_free_to_open": False}
 NOTHING = {"load": False, "close": False, "hand_over": False, "invite": False, "join": False, "leave": False}
 
 
@@ -244,6 +245,7 @@ def _stock_twins(client, driver):
     pending = _read(client, STOCK_TRANSFERS + "/pending", driver)
     assert stock["give"] is mine["can_give"]
     assert stock["incoming_pending"] == mine["pending_transfers_in"] == len(pending["incoming"])
+    assert stock["outgoing_pending"] == mine["pending_transfers_out"] == len(pending["outgoing"])
     # One rule for the water-receive line, whichever screen reads it (`VanStockService.van_free_to_open`).
     assert stock["van_free_to_open"] is _read(client, LOAD_SCREEN, driver)["van_free_to_open"]
     return stock
@@ -261,6 +263,7 @@ def test_one_van_draws_the_screen_but_no_give(client, db, driver):
         "screen": True,
         "give": False,
         "incoming_pending": 0,
+        "outgoing_pending": 0,
         "van_free_to_open": True,
     }
 
@@ -296,6 +299,7 @@ def test_give_is_the_accountable_driver_with_another_van(client, db, enqueued, d
         "screen": True,
         "give": True,
         "incoming_pending": 0,
+        "outgoing_pending": 0,
         # Both vans have a trip open on them.
         "van_free_to_open": False,
     }

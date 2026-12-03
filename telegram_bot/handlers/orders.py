@@ -2159,8 +2159,17 @@ class OrderHandlers(BaseHandler):
         live cart, so edits are reflected). selected_address_id / payment /
         reward are NOT cleared here, so they survive the round-trip.
         """
+        await self._open_cart_for_edit(update, context, 'order_confirm')
+
+    async def edit_cart_for_payment(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Open the cart in edit mode from the empty payment menu's Edit button; Done returns to the payment
+        picker, which re-reads the menu for the edited cart (`cart_edit_return == 'payment_picker'`)."""
+        await self._open_cart_for_edit(update, context, 'payment_picker')
+
+    async def _open_cart_for_edit(self, update: Update, context: ContextTypes.DEFAULT_TYPE, return_to: str):
+        """The one body of both Edit buttons: stash where Done returns to, then draw the cart in edit mode."""
         try:
-            context.user_data['cart_edit_return'] = 'order_confirm'
+            context.user_data['cart_edit_return'] = return_to
             await product_handlers.show_cart(update, context, edit_mode=True)
         except Exception as e:
             await self._handle_error(update, exc=e, operation="edit_cart")
@@ -2199,6 +2208,7 @@ class OrderHandlers(BaseHandler):
                     show_alert=True,
                 )
                 return
+            context.user_data.pop('cart_edit_return', None)
             await self._show_payment_picker(update, context, address_id)
         except Exception as e:
             await self._handle_error(update, exc=e, operation="back_to_payment")

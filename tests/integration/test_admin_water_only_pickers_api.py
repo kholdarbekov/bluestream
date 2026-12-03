@@ -303,8 +303,9 @@ def test_a_marking_code_product_shows_its_pool_not_the_stale_column(
     app, db, client, admin_claim_headers, sample_product, tracked
 ):
     """The column goes stale between marking-code events (prod: 486 beside a pool of 2). The row's Stock number is the
-    pool, as `stock_quantity` already publishes it, tracked or not; `stock_status` still judges the column, unchanged by
-    this task (a change there waits on the owner)."""
+    pool, as `stock_quantity` already publishes it, tracked or not; and `stock_status` judges that same pool (B17, spec
+    2026-12-02 §11): 2 codes at an "Alert at" of 10 is low, never the column's "in stock". Untracked stays not
+    tracked."""
     from business_app.services.stock_ownership import stock_status
     from tests.integration.test_cash_order_derived_stock import make_derived
 
@@ -317,5 +318,6 @@ def test_a_marking_code_product_shows_its_pool_not_the_stale_column(
 
     assert (row["stock_owner"], row["stock_quantity"], row["available_quantity"]) == ("marking_codes", 2, 2)
     db.session.expire_all()
-    assert row["stock_status"] == ("in_stock" if tracked else "not_tracked")
+    assert sample_product.min_stock_level == 10
+    assert row["stock_status"] == ("low_stock" if tracked else "not_tracked")
     assert row["stock_status"] == stock_status(db.session.get(Product, sample_product.id))

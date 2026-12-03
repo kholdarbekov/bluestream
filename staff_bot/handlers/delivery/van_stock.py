@@ -15,15 +15,16 @@ answer still counts: a second one is 409 `STOCK_ANSWER_STALE`, shown as `staff.e
 
 The 🚚 screen (`render_van_stock_screen`, `VanStockHandler.show_screen`): `GET /staff/stock/mine` drawn as it is
 published. The van, who answers for it, each accessory's figures, the last count, the cases waiting for the driver's
-explanation, and the buttons the payload publishes (🔄 Give on `can_give`, 📥 on `pending_transfers_in`); a driver on
-no van reads his reason. Give opens the bottle hand-over's entry and 📥 the transfers inbox, so neither button is dead.
+explanation, and the buttons the payload publishes (🔄 Give on `can_give`, 📥 on `pending_transfers_in`, 📤 on
+`pending_transfers_out`); a driver on no van reads his reason. Give opens the bottle hand-over's entry and 📥 / 📤 the
+transfers inbox, so no button is dead.
 
 Transfers between vans (spec 2026-11-18 §6.17, `StockTransferFlow`), drawn on the trip picker
 (`BottleCollectionHandler`, which owns the flow and hands it its pickers):
 - the Give's van-stock branch: the drivers on another van (`GET /staff/stock/transfers/recipients`, or the join hint
   when there is nobody), then the `stock_send` picker over the van's lines with units free (`GET /staff/stock/mine`,
   each capped at `free`), then Send (`POST /staff/stock/transfers`); the receipt carries the sender's ↩️ Cancel
-  (`POST /staff/stock/transfers/<id>/cancel`), as does his reminder;
+  (`POST /staff/stock/transfers/<id>/cancel`), as do his reminder and his inbox's 📤 row;
 - the receiver's blind count: the `transfer_incoming` push, its reminder and the inbox row carry 🔢 (the `stock_receive`
   picker, one empty box per product the incoming row names, `POST .../answer` `{lines}`) and ❌ Olmadim (asked once,
   then `POST .../answer` `{reject: true}`). Neither the message nor the picker ever shows a number sent.
@@ -265,6 +266,18 @@ def _case_kind(payload: dict, language: str) -> str:
 
 
 def _render_case_opened(payload: dict, language: str):
+    """The ✍️ request. A disputed load's cases come as one brief with `lines` (one per product): one message, one ✍️
+    on the brief's `case_id`, and the backend writes the one explanation onto every case of the load."""
+    if payload.get("lines"):
+        text = i18n.get(
+            "staff.stock.notify.case_opened_load",
+            language,
+            kind=_case_kind(payload, language),
+            place=_place(payload.get("vehicle_names"), language),
+            lines=_quantity_lines(payload["lines"]),
+            date=format_local_date(payload.get("discovered_at"), _DAY),
+        )
+        return text, InlineKeyboardMarkup([[explain_button(language, payload.get("case_id"))]])
     text = i18n.get(
         "staff.stock.notify.case_opened",
         language,
@@ -429,7 +442,15 @@ def _last_count_line(last_count: dict, language: str) -> str:
 
 
 def _case_line(case: dict, language: str) -> str:
-    """ "⚠️ 16.11 sanash: Qo'l nasosi −1 — izoh kerak", in the wording of the case's kind."""
+    """ "⚠️ 16.11 sanash: Qo'l nasosi −1 — izoh kerak", in the wording of the case's kind; a disputed load's one brief
+    (`lines`) names every product on one line."""
+    if case.get("lines"):
+        return i18n.get(
+            "staff.stock.screen.case_load_disputed_lines",
+            language,
+            date=format_local_date(case.get("discovered_at"), _DAY),
+            lines=_quantity_lines_inline(case["lines"]),
+        )
     key = _family(STOCK_SCREEN_CASE_KEYS, case.get("kind"), or_first=True)
     return i18n.get(
         key,
@@ -438,6 +459,15 @@ def _case_line(case: dict, language: str) -> str:
         product=escape_html(case.get("product_name")),
         quantity=case.get("quantity", 0),
     )
+
+
+def _explain_suffix(case: dict) -> str:
+    """What names one ✍️ among several on the 🚚 screen: its date and its product, or for a disputed load's one brief
+    (`lines`) every product of the load, so the button never reads as one product's."""
+    date = format_local_date(case.get("discovered_at"), _DAY)
+    if case.get("lines"):
+        return f"{date} {_quantity_lines_inline(case['lines'], html=False)}"
+    return f"{date} {case.get('product_name') or _MISSING}"
 
 
 def render_van_stock_screen(mine: dict, language: str) -> Tuple[str, InlineKeyboardMarkup]:
@@ -459,18 +489,7 @@ def render_van_stock_screen(mine: dict, language: str) -> Tuple[str, InlineKeybo
     parts += [_case_line(case, language) for case in cases]
     several = len(cases) > 1
     rows = [
-        [
-            explain_button(
-                language,
-                case.get("case_id"),
-                (
-                    f"{format_local_date(case.get('discovered_at'), _DAY)} {case.get('product_name') or _MISSING}"
-                    if several
-                    else None
-                ),
-            )
-        ]
-        for case in cases
+        [explain_button(language, case.get("case_id"), _explain_suffix(case) if several else None)] for case in cases
     ]
     actions = []
     if mine.get("can_give"):
@@ -480,6 +499,14 @@ def render_van_stock_screen(mine: dict, language: str) -> Tuple[str, InlineKeybo
         actions.append(
             InlineKeyboardButton(
                 f"📥 {i18n.get('staff.stock.screen.incoming', language, n=incoming)}",
+                callback_data="staff_bottle_transfers_pending",
+            )
+        )
+    outgoing = mine.get("pending_transfers_out") or 0
+    if outgoing > 0:
+        actions.append(
+            InlineKeyboardButton(
+                f"📤 {i18n.get('staff.stock.screen.outgoing', language, n=outgoing)}",
                 callback_data="staff_bottle_transfers_pending",
             )
         )
@@ -637,20 +664,16 @@ class VanStockHandler(_StockAnswers):
         return ConversationHandler.END
 
 
-def _quantity_lines_inline(lines) -> str:
-    """What is on the van, on one line: `Qo'l nasosi ×2, Ko'tarish dastagi ×3` (`on_board` of the answer)."""
-    return ", ".join(f"{escape_html(line.get('product_name'))} ×{line.get('quantity', 0)}" for line in lines)
+def _quantity_lines_inline(lines, *, html: bool = True) -> str:
+    """Products on one line: `Qo'l nasosi ×2, Ko'tarish dastagi ×3` (`on_board` of the answer, a disputed load's
+    screen line). `html=False` for a button label, which Telegram shows as plain text."""
+    name = escape_html if html else (lambda value: value or _MISSING)
+    return ", ".join(f"{name(line.get('product_name'))} ×{line.get('quantity', 0)}" for line in lines)
 
 
 # --------------------------------------------------------------------------- #
 # Transfers between vans (spec 2026-11-18 §6.17)
 # --------------------------------------------------------------------------- #
-
-
-def _sent_lines(lines) -> str:
-    """The sender's own receipt: `• Qo'l nasosi ×2` per line he sent (`_outgoing_row`'s `lines`). Only ever shown to
-    the sender, never to the receiver before he answers."""
-    return "\n".join(f"• {escape_html(line.get('name'))} ×{line.get('quantity', 0)}" for line in lines or [])
 
 
 def _tapped_id(query) -> Optional[int]:
@@ -779,7 +802,7 @@ class StockTransferFlow(_StockAnswers):
                 "staff.stock.give.sent",
                 language,
                 receiver=_person(sent.get("receiver_name"), language),
-                lines=_sent_lines(sent.get("lines")),
+                lines=DeliveryKeyboards.stock_sent_lines(sent.get("lines")),
             ),
             DeliveryKeyboards.stock_answered(
                 language,
@@ -791,8 +814,8 @@ class StockTransferFlow(_StockAnswers):
     @require_auth
     @require_delivery_driver
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """↩️ on the receipt or the sender's reminder (`stock_transfer_cancel_<id>`): the transfer is taken back
-        while it waits. The message becomes the outcome; a refusal (answered already, not his) says why."""
+        """↩️ on the receipt, the sender's reminder or his inbox row (`stock_transfer_cancel_<id>`): the transfer is
+        taken back while it waits. The message becomes the outcome; a refusal (answered already, not his) says why."""
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)

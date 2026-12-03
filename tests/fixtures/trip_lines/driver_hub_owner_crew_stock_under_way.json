@@ -10,6 +10,7 @@
   "stock": {
    "give": false,
    "incoming_pending": 0,
+   "outgoing_pending": 0,
    "screen": true,
    "van_free_to_open": false
   },

@@ -290,6 +290,12 @@ class OrderService:
             ValidationError: If order data is invalid
             NotFoundError: If user or products not found
         """
+        # The one cast of the caller's id (owner C1, 2026-12-03): the customer routes pass the JWT identity, a
+        # string, and every row this creates stores it as the owner. A string owner on the new payment made the
+        # creation-time settle's ownership check (`settle_reserved_prepayment_if_covered`: `1 != "1"`) refuse every
+        # credit, so prepayment never settled at booking.
+        # A missing id stays missing, so it is refused below as "User not found", as before the cast.
+        user_id = int(user_id) if user_id is not None else None
         # Validate order data
         self._validate_order_data(order_data)
         # The basket's accessory rows, before any row this create takes (spec 2026-11-18 §6.20, lock order step 2;

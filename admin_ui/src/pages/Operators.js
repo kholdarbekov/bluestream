@@ -233,10 +233,10 @@ const Operators = () => {
                             setDrawerOpen(true);
                         }}
                     >
-                        {t('common:view')}
+                        {t('ui.common.view', 'View')}
                     </Button>
                     <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>
-                        {t('common:edit')}
+                        {t('ui.common.edit', 'Edit')}
                     </Button>
                     <Button
                         size="small"
@@ -310,7 +310,7 @@ const Operators = () => {
                     </Col>
                     <Col>
                         <Button icon={<ReloadOutlined />} onClick={() => refetch()}>
-                            {t('common:refresh')}
+                            {t('ui.common.refresh', 'Refresh')}
                         </Button>
                     </Col>
                 </Row>
@@ -328,7 +328,7 @@ const Operators = () => {
                         total,
                         onChange: setPage,
                         showSizeChanger: false,
-                        showTotal: (totalCount) => `${t('common:total')}: ${totalCount}`,
+                        showTotal: (totalCount) => `${t('ui.common.total', 'Total')}: ${totalCount}`,
                     }}
                     scroll={{ x: 900 }}
                 />
@@ -372,7 +372,7 @@ const Operators = () => {
 
                         <Space>
                             <Button icon={<EditOutlined />} onClick={() => openEditModal(selectedOperator)}>
-                                {t('common:edit')}
+                                {t('ui.common.edit', 'Edit')}
                             </Button>
                             <Button icon={<LinkOutlined />} onClick={() => handleGenerateInvite(selectedOperator)}>
                                 {t('staff:invite')}
@@ -426,10 +426,10 @@ const Operators = () => {
                     </Form.Item>
                     <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
                         <Button onClick={() => setEditorOpen(false)}>
-                            {t('common:cancel')}
+                            {t('ui.common.cancel', 'Cancel')}
                         </Button>
                         <Button type="primary" htmlType="submit" loading={saveMutation.isPending}>
-                            {t('common:save')}
+                            {t('ui.common.save', 'Save')}
                         </Button>
                     </Space>
                 </Form>
@@ -444,7 +444,7 @@ const Operators = () => {
                         {t('staff:copy_link')}
                     </Button>,
                     <Button key="close" onClick={() => setInviteModalOpen(false)}>
-                        {t('common:close')}
+                        {t('ui.common.close', 'Close')}
                     </Button>,
                 ]}
             >

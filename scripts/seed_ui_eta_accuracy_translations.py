@@ -1,12 +1,11 @@
 """Seed the admin "Delivery time accuracy" page copy (namespace `delivery` / category 'ui_delivery').
 
-The admin UI serves the `delivery` namespace from Translation rows with category='ui_delivery' and BARE keys (see
-AdminUiTranslationService). These are the keys used by admin_ui/src/pages/EtaAccuracy.js (honest-ETA Phase 2, Task 10).
+The admin UI serves the `delivery` namespace from category 'ui_delivery', its rows stored as `ui_delivery.<key>` and
+served under the bare key (see AdminUiTranslationService). These are the keys used by
+admin_ui/src/pages/EtaAccuracy.js (honest-ETA Phase 2, Task 10).
 English values here MUST equal the inline t(key, { defaultValue: '...' }) strings in that page.
 
-Every key is page-unique (`eta_acc_` prefix): `translations` is unique on (key, language) only, and
-`Translation.bulk_create_or_update` re-assigns `category` on every upsert, so a bare key another seed also writes would
-move that page's row. tests/unit/test_admin_ui_seed_key_ownership.py fails if this seed shares a key with another one.
+Every key carries the `eta_acc_` prefix, so it cannot clash with the dispatch page's rows of the same namespace.
 Values with `{{token}}` placeholders keep the page's token names in all three languages. The thresholds the copy names
 (`{{morning_ends}}`, `{{daytime_from}}`, `{{daytime_to}}`, `{{first_half_ends}}`, `{{tolerance}}`) come from the report's `definitions`, so no
 value here states them.
@@ -20,9 +19,10 @@ Then restart business_app so the translations API serves them:
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_ETA_ACCURACY_CATEGORY = "ui_delivery"
+UI_ETA_ACCURACY_NAMESPACE = "delivery"
+UI_ETA_ACCURACY_CATEGORY = AdminUiTranslationService.category_for(UI_ETA_ACCURACY_NAMESPACE)
 
 UI_ETA_ACCURACY_TRANSLATIONS = {
     "en": {
@@ -114,7 +114,7 @@ UI_ETA_ACCURACY_TRANSLATIONS = {
 
 def seed_ui_eta_accuracy_translations(user_id: int | None = None) -> None:
     """Upsert the ui_delivery eta_acc_* admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(UI_ETA_ACCURACY_TRANSLATIONS, category=UI_ETA_ACCURACY_CATEGORY, user_id=user_id)
+    AdminUiTranslationService.seed_namespace(UI_ETA_ACCURACY_NAMESPACE, UI_ETA_ACCURACY_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

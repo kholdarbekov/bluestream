@@ -1,7 +1,7 @@
 """Seed the admin-UI `tryouts` i18next namespace (category='ui_tryouts').
 
-The admin UI serves the `tryouts` namespace from Translation rows with
-category='ui_tryouts' and BARE keys (see AdminUiTranslationService). These
+The admin UI serves the `tryouts` namespace from category 'ui_tryouts', its rows
+stored as `ui_tryouts.<key>` and served under the bare key (see AdminUiTranslationService). These
 are the keys used by the admin Tryouts page. English values here MUST
 match the inline t(key, { defaultValue: '...' }) fallback strings in
 admin_ui/src/pages/Tryouts.js.
@@ -19,9 +19,10 @@ Then restart business_app so the translations API serves them:
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_TRYOUTS_CATEGORY = "ui_tryouts"
+UI_TRYOUTS_NAMESPACE = "tryouts"
+UI_TRYOUTS_CATEGORY = AdminUiTranslationService.category_for(UI_TRYOUTS_NAMESPACE)
 
 UI_TRYOUTS_TRANSLATIONS = {
     "en": {
@@ -299,9 +300,7 @@ UI_TRYOUTS_TRANSLATIONS = {
 
 def seed_ui_tryouts_translations(user_id: int | None = None) -> None:
     """Upsert the ui_tryouts admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_TRYOUTS_TRANSLATIONS, category=UI_TRYOUTS_CATEGORY, user_id=user_id
-    )
+    AdminUiTranslationService.seed_namespace(UI_TRYOUTS_NAMESPACE, UI_TRYOUTS_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

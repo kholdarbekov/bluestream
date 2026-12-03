@@ -83,6 +83,7 @@ from staff_bot.utils import formatters as staff_formatters  # noqa: E402
 
 from business_app.models.translation import Translation  # noqa: E402
 from business_app.models.user import User, UserAddress  # noqa: E402
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService  # noqa: E402
 from business_app.services.bottle_tracking_service import BottleTrackingService  # noqa: E402
 from business_app.services.customer_link_service import (  # noqa: E402
     PLACE_GROUP_EVENT_TYPES as _SERVICE_PLACE_GROUP_EVENT_TYPES,
@@ -196,7 +197,7 @@ def place_seeds_full(app, place_seeds):
 # Row access helpers — expectations are DERIVED, never hand-copied
 # --------------------------------------------------------------------------- #
 def _row(key, language):
-    t = Translation.query.filter_by(key=key, language=language, is_active=True).first()
+    t = Translation.query.filter_by(key=_stored_key(key), language=language, is_active=True).first()
     assert t is not None, f"no active row for {key}:{language}"
     return t.value
 
@@ -324,6 +325,21 @@ BARE_BOTTLE_TRACKING_PLACE_KEYS = (
 )
 
 UI_STAFF_PLACE_KEYS = ("scope", "attribution")
+
+# The admin PAGE keys above are stored under their page's prefix (`ui_bottle_tracking.members`) and served bare by
+# AdminUiTranslationService (decision batch 2026-12-02, B21); the dotted and bot keys are stored as they are named.
+_PAGE_NAMESPACE_OF = {
+    **{key: "bottle_tracking" for key in BARE_BOTTLE_TRACKING_PLACE_KEYS},
+    **{key: "staff" for key in UI_STAFF_PLACE_KEYS},
+}
+
+
+def _stored_key(key):
+    """The `translations.key` a place key is stored under.
+
+    `event_<type>` is the BottleTracking page's ledger-event label (`t(`event_${val}`, …)`)."""
+    namespace = _PAGE_NAMESPACE_OF.get(key) or ("bottle_tracking" if key.startswith("event_") else None)
+    return AdminUiTranslationService.storage_key(namespace, key) if namespace else key
 
 FENCE_KEY = "api.addresses.error.in_place_group"
 
@@ -633,15 +649,15 @@ def test_every_dotted_admin_place_key_is_a_live_trilingual_ui_row(place_seeds):
 
 @pytest.mark.integration
 def test_every_bare_place_key_lands_in_its_scoped_ui_category(place_seeds):
-    """BARE keys resolve by CATEGORY alone — there is no prefix to fall back on."""
+    """BARE page keys resolve by CATEGORY: stored under the page's prefix, served bare."""
     for key in BARE_BOTTLE_TRACKING_PLACE_KEYS:
-        rows = Translation.query.filter_by(key=key).all()
+        rows = Translation.query.filter_by(key=_stored_key(key)).all()
         assert {r.language for r in rows} == set(LANGUAGES), key
         for row in rows:
             assert row.category == "ui_bottle_tracking", f"{key}:{row.language} -> {row.category}"
             assert row.value.strip(), f"{key}:{row.language} is blank"
     for key in UI_STAFF_PLACE_KEYS:
-        rows = Translation.query.filter_by(key=key).all()
+        rows = Translation.query.filter_by(key=_stored_key(key)).all()
         assert {r.language for r in rows} == set(LANGUAGES), key
         for row in rows:
             assert row.category == "ui_staff", f"{key}:{row.language} -> {row.category}"
@@ -675,7 +691,7 @@ def test_every_place_key_has_exactly_one_owning_category(place_seeds_full):
     )
     conflicts = {}
     for key in sorted(tracked):
-        categories = {r.category for r in Translation.query.filter_by(key=key).all()}
+        categories = {r.category for r in Translation.query.filter_by(key=_stored_key(key)).all()}
         if len(categories) != 1:
             conflicts[key] = sorted(categories)
     assert not conflicts, f"keys whose rows disagree about their owner: {conflicts}"
@@ -713,7 +729,7 @@ def test_reversing_the_seed_order_does_not_re_home_a_place_key(app, db):
     for key in sorted(_ui_place_keys()):
         assert {r.category for r in Translation.query.filter_by(key=key).all()} == {"ui"}, key
     for key in BARE_BOTTLE_TRACKING_PLACE_KEYS:
-        assert {r.category for r in Translation.query.filter_by(key=key).all()} == {
+        assert {r.category for r in Translation.query.filter_by(key=_stored_key(key)).all()} == {
             "ui_bottle_tracking"
         }, key
 
@@ -727,8 +743,13 @@ def test_the_deleted_place_vocabulary_is_not_resurrected_by_any_seed(place_seeds
     that the re-key exists to eliminate. Checked in the DB, which is where a
     resurrected row would actually live.
     """
+    # A dead bare key would come back under the bottle-tracking page's prefix, not bare.
     resurrected = [
-        key for key in DEAD_PLACE_VOCABULARY if Translation.query.filter_by(key=key).count()
+        key
+        for key in DEAD_PLACE_VOCABULARY
+        if Translation.query.filter(
+            Translation.key.in_([key, AdminUiTranslationService.storage_key("bottle_tracking", key)])
+        ).count()
     ]
     assert not resurrected, f"dead place vocabulary re-seeded: {resurrected}"
 
@@ -804,18 +825,22 @@ def test_staff_namespace_serves_the_delivery_report_scope_columns(client, place_
 
 @pytest.mark.integration
 @pytest.mark.parametrize("lang", LANGUAGES)
-def test_delivery_reports_resolves_the_scope_columns_through_common_too(
+def test_delivery_reports_reads_the_scope_columns_from_staff_not_through_common(
     client, place_seeds, lang
 ):
-    """DeliveryReports.js opens ``useTranslation(['staff','common'])``.
+    """DeliveryReports.js opens ``useTranslation(['staff','common'])`` and reads
+    the columns as ``t('staff:scope', …)``.
 
-    ``common`` is the union of every ``ui_*`` category, so both bundles must
-    carry the columns; any narrowing of the union silently un-translates the
-    delivery-report scope column for uz/ru admins.
+    Since B21 the ``common`` union carries a page's rows only under their page
+    prefix, so no other page can read ``scope`` through it: the explicit
+    ``staff:`` namespace is the one path that serves the columns.
     """
+    page = (REPO_ROOT / "admin_ui" / "src" / "pages" / "DeliveryReports.js").read_text(encoding="utf-8")
     common = client.get(TRANSLATIONS_URL.format(lang=lang, ns="common")).get_json()
     for key in UI_STAFF_PLACE_KEYS:
-        assert common.get(key) == _row(key, lang), f"common/{lang} lost {key}"
+        assert f"t('staff:{key}'" in page, key
+        assert key not in common, f"common/{lang} serves the bare staff key {key}"
+        assert common.get(_stored_key(key)) == _row(key, lang), f"common/{lang} lost {key}"
 
 
 @pytest.mark.integration
@@ -925,7 +950,7 @@ def test_a_blank_place_value_survives_the_transport_and_reaches_i18next(client, 
     identifier. The DB-level non-empty assertion above is the ONLY defence, so
     this test pins that nothing downstream rescues a cleared field.
     """
-    row = Translation.query.filter_by(key="place_balance_label", language="ru").one()
+    row = Translation.query.filter_by(key=_stored_key("place_balance_label"), language="ru").one()
     row.value = ""
     from business_app import db as _db
 

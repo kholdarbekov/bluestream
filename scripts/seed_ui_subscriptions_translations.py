@@ -1,17 +1,14 @@
 """Seed the admin-UI `subscriptions` i18next namespace (category='ui_subscriptions').
 
-The admin UI serves the `subscriptions` namespace from Translation rows with
-category='ui_subscriptions' and BARE keys (see AdminUiTranslationService). These
+The admin UI serves the `subscriptions` namespace from category 'ui_subscriptions', its rows
+stored as `ui_subscriptions.<key>` and served under the bare key (see AdminUiTranslationService). These
 are the keys used by the admin Subscriptions page. English values here MUST
 match the inline t(key, { defaultValue: '...' }) fallback strings in
 admin_ui/src/pages/Subscriptions.js.
 
-Every key here is page-unique. `translations` is unique on (key, language) only,
-and `Translation.bulk_create_or_update` re-assigns `category` on every upsert, so
-a bare key another seed also writes (`status`, `customer`, `save`, ...) would move
-that page's row into `ui_subscriptions`. The generic ones therefore carry a `sub_`
-prefix. tests/unit/test_admin_ui_seed_key_ownership.py fails if this seed shares
-a key with any other admin-UI seed.
+The generic keys carry a `sub_` prefix from the time page seeds stored bare keys
+and two pages' `status` were one row; rows are now stored under the page's own
+prefix (AdminUiTranslationService.seed_namespace), so that can no longer happen.
 
 Run inside the business_app container (scripts/ is not mounted, so pipe it in):
     docker compose exec -T business_app python - < scripts/seed_ui_subscriptions_translations.py
@@ -30,9 +27,10 @@ BACKEND_TRANSLATIONS/ADMIN_UI_ORDER_TRANSLATIONS dict if/when that's wanted.
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_SUBSCRIPTIONS_CATEGORY = "ui_subscriptions"
+UI_SUBSCRIPTIONS_NAMESPACE = "subscriptions"
+UI_SUBSCRIPTIONS_CATEGORY = AdminUiTranslationService.category_for(UI_SUBSCRIPTIONS_NAMESPACE)
 
 UI_SUBSCRIPTIONS_TRANSLATIONS = {
     "en": {
@@ -285,9 +283,7 @@ UI_SUBSCRIPTIONS_TRANSLATIONS = {
 
 def seed_ui_subscriptions_translations(user_id: int | None = None) -> None:
     """Upsert the ui_subscriptions admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_SUBSCRIPTIONS_TRANSLATIONS, category=UI_SUBSCRIPTIONS_CATEGORY, user_id=user_id
-    )
+    AdminUiTranslationService.seed_namespace(UI_SUBSCRIPTIONS_NAMESPACE, UI_SUBSCRIPTIONS_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

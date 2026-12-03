@@ -754,7 +754,8 @@ class OrderKeyboards:
     def cart_actions(language: str = 'en', cart_is_empty: bool = True,
                      meets_minimum: bool = True, edit_mode: bool = False,
                      cart_items: Optional[List[Dict]] = None,
-                     edit_return: Optional[str] = None) -> InlineKeyboardMarkup:
+                     edit_return: Optional[str] = None,
+                     address_id: Optional[int] = None) -> InlineKeyboardMarkup:
         """Shopping cart action buttons.
 
         Args:
@@ -768,7 +769,10 @@ class OrderKeyboards:
             cart_items: The cart line-items (each {'product': {...}, 'quantity': N})
                 used to build per-item rows; only consulted when edit_mode is True.
             edit_return: Where 'Done' routes. 'order_confirm' -> back to the order
-                confirmation screen; anything else -> back to the cart summary.
+                confirmation screen; 'payment_picker' -> back to the payment picker for
+                `address_id`; anything else -> back to the cart summary.
+            address_id: The delivery address of the checkout being edited; rides the Done
+                callback when edit_return == 'payment_picker'.
         """
         if edit_mode and not cart_is_empty:
             buttons: List[List[Dict[str, str]]] = []
@@ -794,7 +798,12 @@ class OrderKeyboards:
                 {'text': i18n.get('telegram.cart.add_product', language),
                  'callback_data': 'menu_products'}
             ])
-            done_cb = 'back_to_order_confirm' if edit_return == 'order_confirm' else 'back_to_cart'
+            if edit_return == 'order_confirm':
+                done_cb = 'back_to_order_confirm'
+            elif edit_return == 'payment_picker' and address_id:
+                done_cb = f'back_to_payment_{address_id}'
+            else:
+                done_cb = 'back_to_cart'
             buttons.append([
                 {'text': i18n.get('telegram.cart.done', language), 'callback_data': done_cb}
             ])
@@ -920,10 +929,10 @@ class OrderKeyboards:
     @staticmethod
     def no_payment_method(language: str = "en") -> InlineKeyboardMarkup:
         """The payment step when the backend offers the basket no way to pay (spec 2026-11-18 §6.9): ✏️ Edit opens
-        the cart to change (the confirmation's own Edit button and callback), Back returns to the address step."""
+        the cart to change (`edit_order_payment`: Done returns to the picker), Back returns to the address step."""
         return KeyboardBuilder.build_inline_keyboard(
             [
-                [{"text": i18n.get("telegram.order.edit", language), "callback_data": "edit_order"}],
+                [{"text": i18n.get("telegram.order.edit", language), "callback_data": "edit_order_payment"}],
                 [{"text": i18n.get("telegram.back", language), "callback_data": "back_to_delivery"}],
             ]
         )

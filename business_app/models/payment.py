@@ -15,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     CheckConstraint,
     text as sa_text,
+    false as sa_false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -38,11 +39,12 @@ class Payment(db.Model, TimestampMixin):
         Index("idx_payments_status_created", "status", "created_at"),
         Index("idx_payments_method_status", "payment_method", "status"),
         Index("idx_payments_outstanding_status", "outstanding_amount", "status"),
-        # ARCH-006 invariant (mirrors migration a6c1b9d0e201): a completed cash
-        # payment must record its collector. Declared on the model too so the
-        # SQLite-backed test suite enforces it, not just Postgres.
+        # ARCH-006 invariant (migration a6c1b9d0e201, relaxed by b4e7a2c9d031): a completed cash
+        # payment must record its collector, unless it was settled from the customer's balance
+        # (owner rule 7: money with no banknotes behind it names no collector). Declared on the
+        # model too so the SQLite-backed test suite enforces it, not just Postgres.
         CheckConstraint(
-            "payment_method <> 'cash' OR status <> 'completed' OR collected_by IS NOT NULL",
+            "payment_method <> 'cash' OR status <> 'completed' OR collected_by IS NOT NULL OR settled_from_balance",
             name="ck_payments_cash_completed_requires_collector",
         ),
     )
@@ -86,6 +88,10 @@ class Payment(db.Model, TimestampMixin):
     # Payment completion timestamp
     paid_at = Column(DateTime(timezone=True), nullable=True)
     collected_by = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    # Owner rule 7 (no phantom collector): True when a CASH payment was completed by customer balance
+    # with no banknotes behind it (late Click debit, cancelled Click/card order credit); it then has
+    # no collector. Satisfies ck_payments_cash_completed_requires_collector in place of collected_by.
+    settled_from_balance = Column(Boolean, nullable=False, default=False, server_default=sa_false())
     amount_collected = Column(Numeric(precision=12, scale=2), nullable=False, default=Decimal("0.00"))
     outstanding_amount = Column(Numeric(precision=12, scale=2), nullable=False, default=Decimal("0.00"), index=True)
     last_collected_at = Column(DateTime(timezone=True), nullable=True)

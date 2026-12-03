@@ -408,7 +408,9 @@ class TestBreachNotification:
         from shared.business_config import COD_DEBT_AMOUNT_THRESHOLD
 
         # The copy is DB-backed (Task X2): seed the rows the way the seed script does.
-        for key in ("telegram.orders.cod_restricted_subject", "telegram.orders.cod_restricted_person"):
+        # B11: the push body is its own key, `cod_restricted_push` (the picker sentence
+        # without the "card is ready" clause), not the checkout's `cod_restricted_person`.
+        for key in ("telegram.orders.cod_restricted_subject", "telegram.orders.cod_restricted_push"):
             for language, value in PREPAYMENT_TRANSLATIONS[key].items():
                 db.session.add(Translation(key=key, language=language, value=value, category="telegram"))
         sample_user.telegram_id = 424242
@@ -425,9 +427,14 @@ class TestBreachNotification:
             StaffService._notify_customer_cod_debt_limit(sample_user.id)
 
         template = send.call_args.kwargs["template_override"]
-        assert f"{expected_total:,.0f}" in template.content
-        assert f"{COD_DEBT_AMOUNT_THRESHOLD:,}" in template.content
+        assert template.subject == "Pay-on-delivery is on hold"
+        assert template.content == (
+            f"Pay-on-delivery returns once your open balance of {expected_total:,.0f} so'm is settled "
+            f"(limit: {COD_DEBT_AMOUNT_THRESHOLD:,.0f} so'm)."
+        )
         assert template.content == template.get_translated("content", "en")
+        assert f"{expected_total:,.0f}" in template.get_translated("content", "ru")
+        assert "cash" not in template.content.lower()
         assert "You have 2 outstanding cash on delivery debts." not in template.content
         assert f"You have {_LIMIT} or more outstanding cash on delivery debts." not in template.content
 

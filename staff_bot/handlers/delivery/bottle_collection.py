@@ -2425,9 +2425,11 @@ class BottleCollectionHandler(BaseHandler):
     async def show_pending_transfers(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """The inbox (📥): the transfers waiting for the driver, both kinds in one list (spec 2026-11-18 §6.17). Water:
         who sent what, every line, and three answers each. Van stock (`GET /staff/stock/transfers/pending`'s
-        incoming rows): who gives which products, never a number sent, with 🔢 (the blind count) and ❌ Olmadim. A
-        failed read of one half keeps the other half's rows and adds the resolver's line for the failed half; with
-        nothing to list, a failed read is not "nothing waiting": the resolver says why."""
+        incoming rows): who gives which products, never a number sent, with 🔢 (the blind count) and ❌ Olmadim.
+        Then his own van-stock transfers still waiting for their receiver (the same read's outgoing rows, B13), under
+        their own 📤 header: to whom and what he sent, each with ↩️ Cancel (`StockTransferFlow.cancel`, as on the
+        receipt). A failed read of one half keeps the other half's rows and adds the resolver's line for the failed
+        half; with nothing to list, a failed read is not "nothing waiting": the resolver says why."""
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)
@@ -2443,12 +2445,14 @@ class BottleCollectionHandler(BaseHandler):
 
             failed = [read for read in (response, stock_response) if not read.success]
             transfers = (response.data or []) if response.success else []
-            stock_transfers = ((stock_response.data or {}).get("incoming") or []) if stock_response.success else []
-            if failed and not transfers and not stock_transfers:
+            stock_pending = (stock_response.data or {}) if stock_response.success else {}
+            stock_transfers = stock_pending.get("incoming") or []
+            outgoing = stock_pending.get("outgoing") or []
+            if failed and not transfers and not stock_transfers and not outgoing:
                 # Nothing to list and a read failed: not "nothing waiting", the resolver says why.
                 await self._handle_api_response_error(update, failed[0], language)
                 return
-            if not transfers and not stock_transfers:
+            if not transfers and not stock_transfers and not outgoing:
                 await query.edit_message_text(
                     i18n.get('staff.delivery.no_pending_transfers', language),
                     reply_markup=CommonKeyboards.back_button(language, callback_data="staff_cash_hub"),
@@ -2456,12 +2460,19 @@ class BottleCollectionHandler(BaseHandler):
                 )
                 return
 
-            rows = [i18n.get('staff.delivery.pending_transfers_title', language) + "\n"]
-            rows.extend(DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers)
-            rows.extend(DeliveryKeyboards.stock_inbox_row(language, t) for t in stock_transfers)
+            rows = []
+            # The incoming header and rows only while something waits for his answer; his own sent ones have theirs.
+            if transfers or stock_transfers:
+                rows.append(i18n.get('staff.delivery.pending_transfers_title', language) + "\n")
+                rows.extend(DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers)
+                rows.extend(DeliveryKeyboards.stock_inbox_row(language, t) for t in stock_transfers)
             # The water-receive line is about receiving water: drawn only while water waits.
             if transfers and await self._van_free_to_open(token):
                 rows.extend(["", i18n.get("staff.trip.receive_open_on_van_first", language)])
+            if outgoing:
+                rows.extend([""] if rows else [])
+                rows.append(i18n.get("staff.stock.inbox.outgoing_title", language))
+                rows.extend(DeliveryKeyboards.stock_outgoing_row(language, t) for t in outgoing)
             # One half could not be read: the other half's rows stay, and the failed half says why, once.
             if failed:
                 rows.append("")
@@ -2469,7 +2480,7 @@ class BottleCollectionHandler(BaseHandler):
 
             await query.edit_message_text(
                 "\n".join(rows),
-                reply_markup=DeliveryKeyboards.pending_transfer_list(language, transfers, stock_transfers),
+                reply_markup=DeliveryKeyboards.pending_transfer_list(language, transfers, stock_transfers, outgoing),
                 parse_mode='HTML',
             )
         except Exception as exc:

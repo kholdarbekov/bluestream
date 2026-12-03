@@ -2530,12 +2530,12 @@ def apply_order_edit(order_id):
             },
         )
         for task_name, args, kwargs in result.post_commit_dispatch:
-            if task_name == "send_order_notification_task":
+            if task_name == "send_order_edited_notification_task":
                 from business_app.tasks.notification_tasks import (
-                    send_order_notification_task,
+                    send_order_edited_notification_task,
                 )
 
-                send_order_notification_task.delay(*args, **kwargs)
+                send_order_edited_notification_task.delay(*args, **kwargs)
             elif task_name == "notify_driver_session_reopened":
                 # Best-effort driver Telegram message — failures must not
                 # roll back the (already-committed) edit.
@@ -3204,9 +3204,10 @@ def update_product(product_id):
     counted on the trip; 400 PRODUCT_ACCESSORY_RETURNABLE, PRODUCT_COUNTED_TWICE and PRODUCT_ACCESSORY_TRYOUT for an
     accessory that is returnable, counted on the trip or a try-out (also by a move into Accessories); 409
     PRODUCT_STOCK_NOT_ZERO for a move into Accessories with stock or a line on an open order; 409
-    PRODUCT_FACT_CHANGE_BLOCKED (`details.reason`: live_subscription, open_non_cash_order, pending_price_change,
-    fiscalization_off) for `cash_only` turned on or a move into Accessories while the product is held, and `cash_only`
-    turned off while fiscalization is off; and 409 TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when, while any
+    PRODUCT_FACT_CHANGE_BLOCKED (`details.reason`: live_subscription, contract_bank_price, contract_prepayment_line
+    (both with `details.contracts`), open_non_cash_order, pending_price_change, fiscalization_off) for `cash_only`
+    turned on or a move into Accessories while the product is held, and `cash_only` turned off while fiscalization
+    is off; and 409 TRIP_UNIT_SETTING_BLOCKED (`details.open_trips`) when, while any
     trip is open, the save takes the product on or off the driver's trip, or switches it between the returnable line
     and a one-way line (`Product.driver_trip_line_kind`). The response's product carries `on_driver_trip` and
     `on_driver_trip_locked`. A move into Accessories that sends no `is_tryout_eligible` writes False; it never sets

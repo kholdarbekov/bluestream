@@ -937,7 +937,7 @@ def get_driver_hub():
 
     200: `{trip: {role, session, owner_name, actions: {load, close, hand_over, invite, join, leave},
     incoming_pending, close_block_code, close_block_details}, add_expense, stock: {screen, give, incoming_pending,
-    van_free_to_open}}`. `role` is "owner" (their own open trip),
+    outgoing_pending, van_free_to_open}}`. `role` is "owner" (their own open trip),
     "co_driver" (the trip they co-drive) or "none"; `session` is that trip's session payload (with its `lines`), null
     for "none"; `owner_name` is the trip owner's name for a co-driver, else null. `actions`: `load` (no trip: the Load
     screen has no refusal), `close` and `invite` (owner), `hand_over` (owner with anything on board to hand over,
@@ -948,7 +948,9 @@ def get_driver_hub():
     null otherwise, so the bot shows it on 🏢 Return before the close picker. `add_expense` is true when they have an
     active cash trip with cash above 0 to claim against (`DriverExpenseClaims.can_add_expense`). `stock` is the
     van-stock buttons (`VanStockService.hub_stock`): `screen` (draw 🚚), `give` (the 🚚 Give, `can_give`),
-    `incoming_pending` (van-stock transfers waiting for his count) and `van_free_to_open` (the Load screen's, one rule:
+    `incoming_pending` (van-stock transfers waiting for his count), `outgoing_pending` (his own sent van-stock
+    transfers still waiting for the receiver, `/stock/mine`'s `pending_transfers_out`; the My trip 📤 row) and
+    `van_free_to_open` (the Load screen's, one rule:
     he may open a trip of his own and some active van has no open trip, `VanStockService.van_free_to_open`).
     Read-only, no lock.
     """
@@ -974,12 +976,15 @@ def get_my_van_stock():
     """The driver's 🚚 screen (`VanStockService.mine`), read for the caller. Read-only, no lock.
 
     200: `{vehicle: {id, name, plate_number}|null, reason, is_accountable, accountable_driver_name, lines: [{product_id,
-    name, on_board, promised, free}], last_count, cases_needing_explanation, pending_transfers_in, can_give}`.
+    name, on_board, promised, free}], last_count, cases_needing_explanation, pending_transfers_in,
+    pending_transfers_out, can_give}`.
     `vehicle` is the van he delivers from (`vehicle_for`); with none, `reason` is `no_trip`, `trip_no_vehicle` or
     `trip_reopened` and `lines` is empty. `promised` is the units on the van's drivers' stops already On the way or
     Arrived, `free` = `on_board` - `promised`. `cases_needing_explanation`: the open cases naming him that he has not
-    explained yet, `[{case_id, kind, vehicle_names, product_name, quantity, discovered_at}]` (`case_brief`), oldest
-    first. `pending_transfers_in` counts the van-stock transfers waiting for his count; `can_give` is the 🚚 Give
+    explained yet, `[{case_id, kind, vehicle_names, product_name, quantity, discovered_at, lines?}]` (`case_brief`),
+    oldest first; a disputed load's cases are one entry whose `lines` are `[{case_id, product_name, quantity}]`.
+    `pending_transfers_in` counts the van-stock transfers waiting for his count, `pending_transfers_out` his own
+    sent transfers still waiting for the receiver (the 📥 inbox lists them with Cancel); `can_give` is the 🚚 Give
     (`VanStockService.can_give`: he answers for the van he delivers from and the transfer recipients list is not
     empty). Never an expected figure.
     """
@@ -1024,7 +1029,8 @@ def answer_stock_load(load_id: int):
     "correct"|"not_correct"}`.
 
     200: `{load_id, answer, disputed_case_ids, on_board: [{product_name, quantity}]}`, for the "Qayd qilindi.
-    Mashinada: …" reply. Not correct opens a `load_disputed` case per line (Slack each), and the van's loads wait
+    Mashinada: …" reply. Not correct opens a `load_disputed` case per line (each decided on its own, Recorded right
+    or Correct to N, never charged) with ONE Slack post and ONE ✍️ request for the load, and the van's loads wait
     until a manager decides them all.
     404 `STOCK_LOAD_NOT_FOUND` for a load that was not sent to him; 409 `STOCK_ANSWER_STALE` for a second answer.
     """
@@ -1047,8 +1053,11 @@ def answer_stock_load(load_id: int):
 def explain_stock_case(case_id: int):
     """The driver's written explanation (✍️) of a stock case that names him (spec 2026-11-18 §6.16). Body: `{text}`.
 
-    200: `{case_id, explained_at}`. Stored with its time, once: 409 `STOCK_ANSWER_STALE` for a second explanation or a
-    case already decided; 404 `STOCK_CASE_NOT_FOUND` for a case that does not name him.
+    200: `{case_id, case_ids, explained_at}`. One explanation answers every case explained together with this one
+    (`VanStockService.explained_together`: a disputed load's open cases), written onto each that names him and is
+    still unexplained by him; `case_ids` lists them. Stored with its time, once: 409 `STOCK_ANSWER_STALE` when nothing
+    is left to write (a second explanation, or cases already decided); 404 `STOCK_CASE_NOT_FOUND` for a case that
+    does not name him.
     """
     from business_app.serializers.van_stock_serializers import StockCaseExplanationBody
     from business_app.services.van_stock.cases import StockCases

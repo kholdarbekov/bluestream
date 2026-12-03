@@ -332,6 +332,71 @@ def test_an_inactive_product_is_refused_on_the_phone_order(
     assert _orders_of(ali) == 0
 
 
+def _unavailable(response, product):
+    """A phone order's refusal of a product that is not for sale: the code and the product it names."""
+    body = response.get_json() or {}
+    assert (response.status_code, _code(response)) == (400, "ORDER_PRODUCT_UNAVAILABLE"), body
+    assert (body.get("details") or (body.get("data") or {}).get("details"))["product_id"] == product.id, body
+
+
+def test_an_inactive_water_is_refused_on_the_phone_order_and_listed_as_not_orderable(
+    client, app, db, sample_product, operator_auth_headers
+):
+    """D12: a switched-off water product is refused by the quote and the order alike, and the operator's price list
+    (which never refuses) publishes the same answer on its line."""
+    sample_product.is_active = False
+    db.session.commit()
+    ali = person(app, db, "+998935550106")
+    before = Order.query.count()
+    items = [{"product_id": sample_product.id, "quantity": 1}]
+
+    quote = client.post(PHONE_QUOTE.format(ali.user.id), json={"items": items}, headers=operator_auth_headers)
+    order = client.post(PHONE_ORDER, json=_phone_order(ali, [(sample_product, 1)]), headers=operator_auth_headers)
+    listed = client.post(
+        PHONE_QUOTE.format(ali.user.id), json={"items": items, "price_list": True}, headers=operator_auth_headers
+    )
+
+    _unavailable(quote, sample_product)
+    _unavailable(order, sample_product)
+    assert Order.query.count() == before
+    assert listed.status_code == 200, listed.get_json()
+    [line] = listed.get_json()["data"]["items"]
+    assert (line["product_id"], line["phone_orderable"]) == (sample_product.id, False)
+
+
+def test_a_phone_order_below_a_products_minimum_quantity_is_still_placed(
+    client, app, db, sample_product, operator_auth_headers
+):
+    """D12: the operator's phone order keeps no minimum order quantity (water at 15 000 here, under the
+    minimum-order amount, ordered at 1 where the product's minimum is 3)."""
+    sample_product.min_order_quantity = 3
+    db.session.commit()
+    ali = person(app, db, "+998935550107")
+
+    placed = client.post(PHONE_ORDER, json=_phone_order(ali, [(sample_product, 1)]), headers=operator_auth_headers)
+
+    assert placed.status_code == 201, placed.get_json()
+    order = Order.query.filter_by(user_id=ali.user.id).one()
+    assert [(line.product_id, line.quantity) for line in order.order_items] == [(sample_product.id, 1)]
+
+
+def test_an_inactive_pump_beside_an_active_water_refuses_the_whole_phone_order(
+    client, app, db, sample_product, pump, manager_claim_headers, operator_auth_headers
+):
+    receipt(client, manager_claim_headers, pump.id, 3)
+    pump.is_active = False
+    db.session.commit()
+    ali = person(app, db, "+998935550108")
+    before = Order.query.count()
+
+    refused = client.post(
+        PHONE_ORDER, json=_phone_order(ali, [(sample_product, 1), (pump, 1)]), headers=operator_auth_headers
+    )
+
+    _unavailable(refused, pump)
+    assert Order.query.count() == before
+
+
 # --- What holds a unit, and what does not --------------------------------------------------------------------------
 
 

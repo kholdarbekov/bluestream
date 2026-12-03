@@ -8,6 +8,8 @@ from sqlalchemy.exc import OperationalError
 
 from business_app.services.order_service import OrderService
 from business_app.services.reorder_reminders import facts as facts_module
+from business_app.services.reorder_reminders.config import current_config
+from business_app.services.reorder_reminders.eligibility import evaluate
 from business_app.services.reorder_reminders.facts import (
     DormantOutletFacts,
     LiveOrderFacts,
@@ -29,6 +31,8 @@ from tests.integration.reorder_reminder_builders import (
     live_order,
     make_customer,
     make_episode,
+    make_product,
+    make_pump,
     outlet,
     place,
     set_status,
@@ -133,6 +137,43 @@ def test_live_orders_are_my_own_plus_anyones_on_their_way_to_my_place(db):
         LiveOrderFacts(order_id=stuck_peer.id, user_id=bob.id, delivery_address_id=office_id,
                        created_on=day(-20), delivery_date=None, awaiting_new_date=True, is_own=False),
     )
+
+
+def test_an_open_pump_only_order_is_not_a_live_order(db, sample_category):
+    """B8: reminders are about water. An open order whose every line is an accessory neither pauses the
+    reminder nor counts as stuck, own or a peer's at the place; a pump plus 10 L, or no line, still does."""
+    alice = make_customer(db, first_name="Alice", telegram=True)
+    bob = make_customer(db, first_name="Bob", telegram=True)
+    office = place(db, alice, bob)
+    pump = make_pump(db)
+    ten_litre = make_product(db, sample_category, "Water 10L")
+    delivered_order(db, alice, at(-7))
+    own_pump = live_order(db, alice, at(-1), lines=[(pump, 1)])
+    peer_pump = live_order(db, bob, at(-2), address=office[bob.id], lines=[(pump, 2)])
+    pump_and_water = live_order(db, alice, at(-3), lines=[(pump, 1), (ten_litre, 1)])
+    no_lines = live_order(db, bob, at(-4), address=office[bob.id])
+
+    facts = load_customer_for_user(alice.id, today=day(0))
+
+    assert {order.order_id for order in facts.live_orders} == {pump_and_water.id, no_lines.id}
+    assert own_pump.id not in {order.order_id for order in facts.live_orders}
+    assert peer_pump.id not in {order.order_id for order in facts.live_orders}
+
+
+@pytest.mark.parametrize(
+    "lines, paused", [pytest.param("pump", False, id="pump-only"), pytest.param("water", True, id="water")]
+)
+def test_only_an_open_water_order_pauses_a_lapsed_customers_reminders(db, sample_category, lines, paused):
+    """B8 through the real facts loader and the real rule: a pump-only open order leaves a lapsed customer
+    reminded and not "stuck"; a water order pauses her."""
+    alice, _orders = customer_with_deliveries(db, (-35, -28, -21, -14), first_name="Alice", telegram=True)
+    product = make_pump(db) if lines == "pump" else make_product(db, sample_category, "Water 19L")
+    live_order(db, alice, at(-1), lines=[(product, 1)])
+
+    customer = load_customer_for_user(alice.id, today=day(0))
+    evaluation = evaluate(customer, today=day(0), cfg=current_config())
+
+    assert (evaluation.paused, evaluation.own_live_all_stuck) == (paused, False)
 
 
 @pytest.mark.parametrize(

@@ -70,7 +70,7 @@ const AssignDeliveryModal = ({ open, onCancel, deliveryId, currentPersonId, onSu
             onCancel={() => { setSelectedPersonId(null); onCancel(); }}
             onOk={() => assignMutation.mutate()}
             okText={isReassign ? t('staff:reassign') : t('staff:assign')}
-            cancelText={t('common:cancel')}
+            cancelText={t('ui.common.cancel', 'Cancel')}
             confirmLoading={assignMutation.isPending}
             okButtonProps={{ disabled: !selectedPersonId }}
         >

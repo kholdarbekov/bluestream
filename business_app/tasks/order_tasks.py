@@ -11,14 +11,12 @@ from flask import current_app
 
 from business_app.models.order import Order
 from business_app.models.user import User
-from business_app.models.product import Product
 from business_app.services.order_service import PAYMENT_DEADLINE_STATUSES, OrderService
 from business_app.services.notification_service import NotificationService
 from business_app.tasks.secret_arguments import personal, secret_arguments
 from business_app.utils.constants import NotificationChannel
 from business_app.utils.payment_projection import is_online_rail
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, UserRole, UserStatus
-from business_app.utils.helpers import get_current_language
 from business_app.utils.timezone_utils import get_utc_now
 from business_app import db
 from shared.business_config import CLICK_PAYMENT_WINDOW_HOURS
@@ -246,45 +244,6 @@ def send_payment_expired_notice_task(self, order_id: int):
         return customer_notices.send_payment_expired(order_id)
     except customer_notices.RetryableNoticeError as exc:
         logger.warning("Payment-deadline notice for order %s will be retried: %s", order_id, exc)
-        raise self.retry(exc=exc)
-
-
-@shared_task(bind=True, max_retries=3, time_limit=600, soft_time_limit=540)
-def send_low_stock_alert(self, product_id: int):
-    """Send low stock alert to management"""
-    try:
-        logger.info(f"Sending low stock alert for product {product_id}")
-
-        product = Product.query.get(product_id)
-        if not product:
-            logger.error(f"Product {product_id} not found")
-            return {"success": False, "error": "Product not found"}
-
-        # Send alert to admin users
-        admin_users = User.query.filter(
-            User.role.in_([UserRole.ADMIN, UserRole.MANAGER]), User.status == UserStatus.ACTIVE
-        ).all()
-
-        notification_service = NotificationService()
-
-        for admin in admin_users:
-            notification_service.send_notification(
-                admin.id,
-                "low_stock_alert",
-                template_data={
-                    "product_id": product.id,
-                    "product_name": product.get_translated("name", get_current_language()),
-                    "current_stock": product.stock_quantity,
-                    "min_stock_level": product.min_stock_level,
-                    "suggested_reorder_quantity": product.reorder_quantity or 100,
-                },
-            )
-
-        logger.info(f"Low stock alert sent for product {product_id}")
-        return {"success": True, "product_id": product_id, "current_stock": product.stock_quantity}
-
-    except Exception as exc:
-        logger.error(f"Failed to send low stock alert: {exc}")
         raise self.retry(exc=exc)
 
 

@@ -98,10 +98,10 @@ beforeEach(() => {
 it("DeliveryPersons: switching a driver off answers with the copy, not the backend's sentence", async () => {
   renderWith(DeliveryPersons, '/staff/delivery-persons');
   const row = await screen.findByRole('row', { name: /Aziz Driver/ });
-  fireEvent.click(within(row).getByRole('button', { name: /common:edit/ }));
+  fireEvent.click(within(row).getByRole('button', { name: /Edit/ }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.click(within(dialog).getByRole('switch', { name: 'staff:active' }));
-  fireEvent.click(within(dialog).getByRole('button', { name: /common:save/ }));
+  fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body, config] = api.put.mock.calls[0];
@@ -114,14 +114,14 @@ it("DeliveryPersons: switching a driver off answers with the copy, not the backe
 it('Operators: an edit that sets the account inactive answers with the copy', async () => {
   renderWith(Operators, '/staff/operators');
   const row = await screen.findByRole('row', { name: /Aziz/ });
-  fireEvent.click(within(row).getByRole('button', { name: /common:edit/ }));
+  fireEvent.click(within(row).getByRole('button', { name: /Edit/ }));
   const dialog = await screen.findByRole('dialog');
   const status = within(dialog).getByText('staff:status', { selector: 'label' }).closest('.ant-form-item');
   fireEvent.mouseDown(status.querySelector('.ant-select-selector'));
   const option = () => document.querySelector('.ant-select-dropdown .ant-select-item-option[title="staff:inactive"]');
   await waitFor(() => expect(option()).toBeTruthy());
   fireEvent.click(option());
-  fireEvent.click(within(dialog).getByRole('button', { name: /common:save/ }));
+  fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body, config] = api.put.mock.calls[0];
@@ -137,7 +137,7 @@ it('StaffManagement roles: taking the driver role away answers with the copy', a
   const row = await screen.findByRole('row', { name: /Aziz Driver/ });
   const driverTag = within(row).getByText('staff:delivery_driver').closest('.ant-select-selection-item');
   fireEvent.click(driverTag.querySelector('.ant-select-selection-item-remove'));
-  fireEvent.click(within(row).getByRole('button', { name: /common:save/ }));
+  fireEvent.click(within(row).getByRole('button', { name: /Save/ }));
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body, config] = api.put.mock.calls[0];

@@ -192,6 +192,39 @@ async def test_a_missing_contact_phone_ends_on_the_outlet_not_on_a_dead_confirm(
     assert "Bahor market" in harness.telegram.last_shown().text
 
 
+async def test_a_confirm_refused_for_its_stage_ends_on_the_outlet_link_without_a_confirm(monkeypatch):
+    """D7: the outlet moved past the try-out stages after the card was drawn. The refusal names the stage, and
+    nothing on this screen can change it, so the flow ends on the outlet link, not on a Confirm that can only fail."""
+    harness, ops, _labels = await _agent(monkeypatch, extra_keys=("staff.sales.error.tryout_stage",))
+    harness.backend.route("POST", TRYOUTS, lambda c: staff_backend_failure(
+        "stage invalid", 400, "SALES_TRYOUT_STAGE_INVALID"))
+    await _open_tryout(harness, ops)
+    await harness.send(ops.tap("staff_sales_t_p_11"))
+    await harness.send(ops.tap("staff_sales_t_qty_11_2"))
+    await harness.send(ops.tap("staff_sales_t_done"))
+    await harness.send(ops.tap("staff_sales_t_skip"))
+    assert harness.conversation_state(CONV) == T_CONFIRM
+
+    await harness.send(ops.tap("staff_sales_t_confirm"))
+
+    stage_copy = _curated("staff.sales.error.tryout_stage")
+    assert any(stage_copy in alert for alert in _alerts(harness)), _alerts(harness)
+    screen = harness.telegram.last_shown()
+    assert stage_copy in screen.text
+    assert screen.callback_data() == ["staff_sales_outlet_5"]
+    assert harness.conversation_state(CONV) is None
+    assert "sales_tryout" not in harness.application.user_data[DEFAULT_DRIVER_TELEGRAM_ID]
+    assert [c.data for c in _calls(harness, "POST", TRYOUTS)] == [{
+        "items": [{"product_id": 11, "quantity": 2}],
+        "notes": None,
+    }]
+
+    # The old Confirm is dead: the try-out flow no longer owns it, so nothing is posted a second time.
+    await harness.send(ops.tap("staff_sales_t_confirm"))
+    assert len(_calls(harness, "POST", TRYOUTS)) == 1
+    assert harness.conversation_state(CONV) is None
+
+
 async def test_a_refused_basket_lands_back_on_the_basket(monkeypatch):
     harness, ops, _labels = await _agent(monkeypatch)
     harness.backend.route("POST", TRYOUTS, lambda c: staff_backend_failure(

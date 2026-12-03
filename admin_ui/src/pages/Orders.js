@@ -700,14 +700,14 @@ const Orders = () => {
         message.info(
           t(
             'ui.orders.edit_prepayment_created',
-            `Prepayment credit of ${formatMoney(summary.cash.amount)} UZS recorded for the customer.`,
+            `Prepayment credit of ${formatMoney(summary.cash.prepayment_amount ?? summary.cash.amount)} UZS recorded for the customer.`,
           ),
         );
       } else if (cashAction === 'additional_cash_collection_required') {
         message.info(
           t(
             'ui.orders.edit_collect_extra_cash',
-            `Collect ${formatMoney(summary.cash.amount)} UZS extra via Personal Card Payment.`,
+            `Collect ${formatMoney(summary.cash.additional_cash_required ?? summary.cash.amount)} UZS extra via Personal Card Payment.`,
           ),
         );
       }
@@ -2996,6 +2996,18 @@ const Orders = () => {
               <Descriptions.Item label={t('ui.orders.subtotal_after', 'Subtotal after')}>
                 {formatMoney(editPreviewData?.totals_after?.subtotal)} UZS
               </Descriptions.Item>
+              {/* The backend re-quotes the tier discount for the edited lines; shown so the admin sees why the total moved. */}
+              {Number(editPreviewData?.totals_before?.tier_discount) > 0
+                || Number(editPreviewData?.totals_after?.tier_discount) > 0 ? (
+                  <>
+                    <Descriptions.Item label={t('ui.orders.tier_discount_before', 'Tier discount before')}>
+                      {formatMoney(editPreviewData?.totals_before?.tier_discount)} UZS
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('ui.orders.tier_discount_after', 'Tier discount after')}>
+                      {formatMoney(editPreviewData?.totals_after?.tier_discount)} UZS
+                    </Descriptions.Item>
+                  </>
+                ) : null}
             </Descriptions>
 
             <Divider>{t('ui.orders.cascade_impact', 'Cascade Impact')}</Divider>
@@ -3006,6 +3018,18 @@ const Orders = () => {
                   const action = summary?.action;
                   const originalMethod = summary?.payment_method_original;
                   const amount = summary?.prepayment_amount ?? summary?.additional_charge;
+                  // The extra is a cash amount the customer's balance pays first (owner rule 3): the server
+                  // publishes what the edit takes from the balance net of what it hands back (`balance_spent`) and
+                  // what is left to collect; the page only shows them. A delivered order's rest is a debt, not
+                  // something the driver collects on delivery.
+                  if (action === 'covered_by_prepayment_credit' || action === 'partially_covered_by_prepayment_credit') {
+                    const fromBalance = `${t('ui.orders.payment_from_balance', "Paid from the customer's balance")}: ${formatMoney(summary?.balance_spent)} UZS`;
+                    if (!(Number(summary?.additional_cash_required) > 0)) return fromBalance;
+                    const rest = editPreviewData?.is_post_delivery
+                      ? t('ui.orders.net_outstanding_amount', 'Left to collect')
+                      : t('ui.orders.payment_collect_on_delivery', 'collect on delivery');
+                    return `${fromBalance}; ${rest}: ${formatMoney(summary?.additional_cash_required)} UZS`;
+                  }
                   if (action === 'create_prepayment_credit') {
                     const cardSuffix =
                       originalMethod && originalMethod !== 'cash'
@@ -3019,7 +3043,7 @@ const Orders = () => {
                   if (action === 'manual_cash_collection_required') {
                     return t(
                       'ui.orders.payment_extra_cash',
-                      `Collect ${formatMoney(amount)} UZS extra in CASH via Personal Card Payment (card will not be re-charged)`,
+                      `Collect ${formatMoney(summary?.additional_cash_required ?? amount)} UZS extra in CASH via Personal Card Payment (card will not be re-charged)`,
                     );
                   }
                   if (action === 'totals_only') {

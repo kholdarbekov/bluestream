@@ -1,9 +1,5 @@
-"""Admin bulk suspend / delete on users (Task 23, Step 1): the body `adminService.performBulkAction` sends.
-
-`UserStatus` has no SUSPENDED or DELETED member (shared/enums.py), so both actions raised AttributeError, a 500 for
-every user. History (task-23-report.md): both names appear only as usages, never as members, and no migration stores
-either value, so the meaning is ambiguous. Owner item O1 default, pending confirmation: `suspend` -> INACTIVE
-(reversible), `delete` -> refused per user as `BULK_ACTION_UNSUPPORTED`, nothing written."""
+"""Admin bulk user actions: the body `adminService.performBulkAction` sends. `suspend` and `delete` are removed
+(owner decision B1): the route refuses them with 400 and writes nothing."""
 
 import pytest
 
@@ -31,8 +27,8 @@ def stored(db, user):
     return UserStatus(row.status.value if hasattr(row.status, "value") else row.status)
 
 
-def test_bulk_suspend_deactivates_the_user_reversibly(client, db, admin_claim_headers, sample_user):
-    response = bulk(client, admin_claim_headers, "suspend", [sample_user.id])
+def test_bulk_deactivate_then_activate_round_trips(client, db, admin_claim_headers, sample_user):
+    response = bulk(client, admin_claim_headers, "deactivate", [sample_user.id])
 
     assert response.status_code == 200, response.get_json()
     results = response.get_json()["data"]["results"]
@@ -44,14 +40,22 @@ def test_bulk_suspend_deactivates_the_user_reversibly(client, db, admin_claim_he
     assert stored(db, sample_user) == UserStatus.ACTIVE
 
 
-def test_bulk_delete_is_refused_per_user_and_writes_nothing(client, db, admin_claim_headers, sample_user):
+def test_bulk_suspend_is_refused_and_changes_nothing(client, db, admin_claim_headers, sample_user):
+    before = stored(db, sample_user)
+
+    response = bulk(client, admin_claim_headers, "suspend", [sample_user.id])
+
+    assert response.status_code == 400, response.get_json()
+    assert before == UserStatus.ACTIVE
+    assert stored(db, sample_user) == UserStatus.ACTIVE
+
+
+def test_bulk_delete_is_refused_and_changes_nothing(client, db, admin_claim_headers, sample_user):
     before = stored(db, sample_user)
 
     response = bulk(client, admin_claim_headers, "delete", [sample_user.id])
 
-    assert response.status_code == 200, response.get_json()
-    results = response.get_json()["data"]["results"]
-    assert (results["success_count"], results["failed_count"], results["total_errors"]) == (0, 1, 1), results
-    assert results["errors"][0]["user_id"] == sample_user.id
-    assert results["errors"][0]["error_code"] == "BULK_ACTION_UNSUPPORTED"
-    assert stored(db, sample_user) == before
+    assert response.status_code == 400, response.get_json()
+    assert before == UserStatus.ACTIVE
+    assert db.session.get(User, sample_user.id) is not None
+    assert stored(db, sample_user) == UserStatus.ACTIVE

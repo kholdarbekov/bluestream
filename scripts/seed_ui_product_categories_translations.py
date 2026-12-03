@@ -1,8 +1,8 @@
 """Seed the admin-UI `product_categories` i18next namespace (category='ui_product_categories').
 
-The admin UI serves the `product_categories` namespace from Translation rows
-with category='ui_product_categories' and BARE keys (see
-AdminUiTranslationService). These are the keys used by the admin
+The admin UI serves the `product_categories` namespace from the rows of category
+'ui_product_categories', stored as `ui_product_categories.<key>` and served under the
+bare key (see AdminUiTranslationService). These are the keys used by the admin
 ProductCategories page. English values here MUST match the inline
 t(key, { defaultValue: '...' }) fallback strings in
 admin_ui/src/pages/ProductCategories.js.
@@ -14,9 +14,10 @@ Then restart business_app so the translations API serves them:
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_PRODUCT_CATEGORIES_CATEGORY = "ui_product_categories"
+UI_PRODUCT_CATEGORIES_NAMESPACE = "product_categories"
+UI_PRODUCT_CATEGORIES_CATEGORY = AdminUiTranslationService.category_for(UI_PRODUCT_CATEGORIES_NAMESPACE)
 
 UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
     "en": {
@@ -230,42 +231,24 @@ UI_PRODUCT_CATEGORIES_TRANSLATIONS = {
 }
 
 
-def _rows_other_pages_hold() -> set[tuple[str, str, str]]:
-    """The `(key, language, category)` of every row of this seed's keys that another category holds.
+def seed_ui_product_categories_translations(user_id: int | None = None) -> None:
+    """Upsert the ui_product_categories admin-UI translations (idempotent).
 
-    `translations` is unique on (key, language) alone, while the admin UI serves each scoped namespace from its own
-    category with BARE keys (AdminUiTranslationService). Several keys of this page (`created`, `name_required`,
-    `search_placeholder`, ...) are also the Time slots, Try-outs and Bottle tracking pages' keys, and the shared upsert
-    rewrites a row's value AND category, so writing them would take those pages' copy away.
+    Stored under this page's own prefix (AdminUiTranslationService.seed_namespace), so the keys this page shares
+    with the Time slots, Try-outs and Bottle tracking pages (`created`, `name_required`, `search_placeholder`, ...)
+    no longer touch those pages' rows.
     """
-    keys = {key for translations in UI_PRODUCT_CATEGORIES_TRANSLATIONS.values() for key in translations}
-    rows = Translation.query.filter(
-        Translation.key.in_(keys), Translation.category != UI_PRODUCT_CATEGORIES_CATEGORY
-    ).all()
-    return {(row.key, row.language, row.category) for row in rows}
-
-
-def seed_ui_product_categories_translations(user_id: int | None = None) -> list[tuple[str, str, str]]:
-    """Upsert the ui_product_categories admin-UI translations (idempotent), leaving every row another admin page holds
-    as it is. Returns those rows, `(key, language, category)`, sorted."""
-    held = _rows_other_pages_hold()
-    held_pairs = {(key, language) for key, language, _ in held}
-    own = {
-        language: {key: value for key, value in translations.items() if (key, language) not in held_pairs}
-        for language, translations in UI_PRODUCT_CATEGORIES_TRANSLATIONS.items()
-    }
-    Translation.bulk_create_or_update(own, category=UI_PRODUCT_CATEGORIES_CATEGORY, user_id=user_id)
-    return sorted(held)
+    AdminUiTranslationService.seed_namespace(
+        UI_PRODUCT_CATEGORIES_NAMESPACE, UI_PRODUCT_CATEGORIES_TRANSLATIONS, user_id=user_id
+    )
 
 
 def main() -> None:
     app = create_app()
     with app.app_context():
-        skipped = seed_ui_product_categories_translations()
+        seed_ui_product_categories_translations()
         total = len(UI_PRODUCT_CATEGORIES_TRANSLATIONS["en"])
-        print(f"Seeded {total} ui_product_categories translation keys (x3 languages), less {len(skipped)} rows.")
-        for key, language, category in skipped:
-            print(f"  skipped {key} [{language}]: held by {category}")
+        print(f"Seeded {total} ui_product_categories translation keys (x3 languages).")
 
 
 if __name__ == "__main__":

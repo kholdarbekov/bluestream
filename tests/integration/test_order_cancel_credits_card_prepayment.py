@@ -220,6 +220,41 @@ class TestCancelPaidClickOrderSettlesAsPrepaidCredit:
         assert fiscalization is not None
         assert fiscalization.status is FiscalizationStatus.NOT_REQUIRED
 
+    def test_a_cancelled_click_order_credit_pays_the_oldest_cash_debt_with_no_collector(
+        self, app, client, db, paid_click_order, sample_user, admin_user, admin_claim_headers, gateway_is_a_landmine
+    ):
+        """Rule 6 (owner, 2026-12-02): the credit a cancelled Click order leaves follows the late-Click rule. It pays
+        the customer's open cash debt D first and the rest stays balance. It is gateway money with no banknotes behind
+        it (rule 7), so D names no collector and reads settled from the balance; the cancelling admin is never
+        stamped as anybody's collector."""
+        from tests.integration.payment_builders import delivered_debt
+
+        order, _payment, _code = paid_click_order
+        debt = delivered_debt(db, sample_user, amount=10000)
+
+        response = client.put(
+            ADMIN_STATUS_URL.format(order_id=order.id), json=ADMIN_CANCEL, headers=admin_claim_headers
+        )
+        assert response.status_code == 200, response.get_json()
+
+        db.session.expire_all()
+        [event] = _credit_events(sample_user.id)
+        assert (event.proof_data or {}).get("flow") == "order_cancel_prepaid_credit"
+        assert Decimal(str(event.unapplied_amount)) == Decimal("5000.00")
+        debt = Payment.query.get(debt.id)
+        assert (
+            debt.status,
+            debt.amount_collected,
+            debt.outstanding_amount,
+            debt.collected_by,
+            debt.settled_from_balance,
+        ) == (PaymentStatus.COMPLETED, Decimal("10000.00"), Decimal("0.00"), None, True)
+        assert [
+            (a.payment_id, a.allocated_amount)
+            for a in CashCollectionAllocation.query.filter_by(cash_collection_event_id=event.id, reversed_at=None)
+        ] == [(debt.id, Decimal("10000.00"))]
+        assert Payment.query.filter_by(collected_by=admin_user.id).count() == 0
+
     def test_the_customer_cannot_cancel_it_and_nothing_is_credited(
         self, app, client, db, paid_click_order, sample_user, gateway_is_a_landmine
     ):
@@ -837,3 +872,74 @@ class TestTheBrakeOnlyTouchesFiscalizedRails:
         assert PaymentFiscalization.query.filter_by(payment_id=payment.id).count() == 0, (
             f"a {method.value} payment must never gain a Click fiscalization record"
         )
+
+
+@pytest.mark.integration
+@pytest.mark.payment
+class TestCancellingAGrownPaymeOrderHandsTheBalanceBack:
+    """Owner Q2 (2026-12-03): a grown Payme order's extra is paid from the balance like Click's (rule 5), so its
+    cancel hands that balance back to its own credit event exactly as for Click/card. The Payme money itself stays
+    with Payme's protocol cancel: no credit event is minted for it."""
+
+    def test_cancelling_a_grown_payme_order_returns_the_balance_on_its_extra(
+        self, app, client, db, admin_claim_headers, gateway_is_a_landmine
+    ):
+        from tests.integration._prepayment_payout_helpers import credit
+        from tests.integration.trip_unit_builders import order_with_lines, ten_litre, trip_category, trip_customer
+
+        water = ten_litre(db, trip_category(db), counted=False)
+        water.base_price = Decimal("15000.00")
+        customer = trip_customer(db)
+        order = order_with_lines(db, customer, [(water, 2)], payment_method=PaymentMethod.PAYME)
+        payment = Payment(
+            order_id=order.id,
+            user_id=customer.id,
+            payment_method=PaymentMethod.PAYME,
+            status=PaymentStatus.COMPLETED,
+            amount=Decimal("30000.00"),
+            amount_collected=Decimal("30000.00"),
+            outstanding_amount=Decimal("0.00"),
+            currency="UZS",
+            payment_id=f"payme-grown-{order.id}",
+            provider_transaction_id=f"payme-tx-grown-{order.id}",
+        )
+        db.session.add(payment)
+        db.session.flush()
+        payment.paid_at = payment.created_at
+        order.is_paid = True
+        order.paid_at = payment.created_at
+        db.session.commit()
+        event_id = credit(client, admin_claim_headers, customer.id, 10000)
+
+        line = order.order_items[0]
+        grown = client.post(
+            f"/api/v1/admin/orders/{order.id}/edit",
+            json={"items": [{"orderItemId": line.id, "productId": water.id, "quantity": 3}], "reason": "One more"},
+            headers=admin_claim_headers,
+        )
+        assert grown.status_code == 200, grown.get_json()
+        db.session.expire_all()
+        payment = Payment.query.get(payment.id)
+        assert (payment.status, payment.amount, payment.amount_collected) == (
+            PaymentStatus.PARTIALLY_PAID,
+            Decimal("45000.00"),
+            Decimal("40000.00"),
+        )
+
+        response = client.put(
+            ADMIN_STATUS_URL.format(order_id=order.id), json=ADMIN_CANCEL, headers=admin_claim_headers
+        )
+        assert response.status_code == 200, response.get_json()
+
+        db.session.expire_all()
+        assert [(e.id, e.unapplied_amount) for e in _credit_events(customer.id)] == [
+            (event_id, Decimal("10000.00"))
+        ]
+        payment = Payment.query.get(payment.id)
+        assert (payment.status, payment.amount, payment.amount_collected, payment.outstanding_amount) == (
+            PaymentStatus.COMPLETED,
+            Decimal("30000.00"),
+            Decimal("30000.00"),
+            Decimal("0.00"),
+        )
+        assert CashCollectionAllocation.query.filter_by(payment_id=payment.id, reversed_at=None).count() == 0

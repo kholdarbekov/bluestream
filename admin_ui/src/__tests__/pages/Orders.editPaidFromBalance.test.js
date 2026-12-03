@@ -1,0 +1,233 @@
+/**
+ * Orders "Edit Items" preview: the extra of a grown card order paid from the customer's balance (plan 2026-12-03
+ * B4 rework, Task 17; owner rule 3).
+ *
+ * When an admin adds products to an order already paid by Click/Payme, the extra is a cash amount: the backend pays
+ * it from the customer's balance as far as it goes and publishes the split (`cascade_summary.payment`:
+ * `prepayment_credit_applied`, `additional_cash_required`). The page only shows the server's figures: what the
+ * balance paid, and what is still to collect on delivery.
+ */
+import React from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+import Orders from '../../pages/Orders';
+import adminService from '../../services/adminService';
+import api from '../../services/api';
+
+vi.mock('../../services/adminService');
+vi.mock('../../services/api', () => ({
+  __esModule: true,
+  default: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+  },
+  getCookie: vi.fn(),
+}));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key, fallback) => fallback || key,
+  }),
+}));
+vi.mock('../../components/common/PermissionGuard', async () => {
+  const actual = await vi.importActual('../../components/common/PermissionGuard');
+  return {
+    ...actual,
+    usePermissions: vi.fn(() => ({
+      isAdmin: () => true,
+      isManager: () => false,
+      isOperator: () => false,
+      hasPermission: () => true,
+      canManageOrders: () => true,
+    })),
+  };
+});
+
+// The row's action menu, flattened into buttons (the Orders.collectedCashEdit precedent).
+vi.mock('antd', async () => {
+  const actual = await vi.importActual('antd');
+  return {
+    ...actual,
+    Dropdown: ({ menu, children }) => (
+      <div>
+        {children}
+        {menu?.items
+          ?.filter((item) => item && item.type !== 'divider' && item.onClick)
+          .map((item) => (
+            <button key={item.key} onClick={item.onClick} type="button" disabled={item.disabled}>
+              {typeof item.label === 'string' ? item.label : item.key}
+            </button>
+          ))}
+      </div>
+    ),
+  };
+});
+
+vi.setConfig({ testTimeout: 15000 });
+
+const WATER = { id: 7, name: '10 Litr suv', base_price: 15000, is_active: true };
+
+const ORDER = {
+  id: 731,
+  order_number: 'TG_000731_26',
+  user_id: 92,
+  status: 'out_for_delivery',
+  payment_method: 'click',
+  payment_status: 'completed',
+  total_amount: 30000,
+  customer_name: 'Dilnoza',
+  customer_email: 'dilnoza@example.com',
+  customer_phone: '+998901234567',
+  created_at: '2026-12-03T10:00:00+05:00',
+  items_summary: [],
+  items_count: 1,
+};
+
+const ORDER_DETAIL = {
+  ...ORDER,
+  is_editable: true,
+  edit_window_remaining_hours: null,
+  tier_discount: 0,
+  items: [
+    { id: 811, product_id: WATER.id, product_name: WATER.name, quantity: 2, unit_price: 15000, total_price: 30000 },
+  ],
+};
+
+function createWrapper() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+
+function setupMocks(payment, { isPostDelivery = false } = {}) {
+  vi.clearAllMocks();
+  api.get.mockResolvedValue({ data: { data: { statuses: [{ value: 'out_for_delivery', label: 'Out for delivery' }] } } });
+  adminService.getOrders.mockResolvedValue({ data: { items: [ORDER] }, meta: { total: 1 } });
+  adminService.getOrderDetails.mockResolvedValue({ success: true, data: { order: ORDER_DETAIL } });
+  adminService.getOrderEditHistory.mockResolvedValue({ success: true, data: { entries: [] } });
+  adminService.getProducts.mockResolvedValue({ data: { items: [WATER] } });
+  adminService.previewOrderEdit.mockResolvedValue({
+    data: {
+      blocking_reasons: [],
+      warnings: [],
+      totals_before: { subtotal: 30000, tier_discount: 0, total_amount: 30000 },
+      totals_after: { subtotal: 45000, tier_discount: 0, total_amount: 45000 },
+      cascade_summary: {
+        payment: { total_delta: 15000, direction: 'increase', payment_method_original: 'click', ...payment },
+        bottle_balance: { changes: [] },
+        trip_effect: { session_id: null, lines: [], reopens: false, reopen_refusal: null },
+      },
+      is_post_delivery: isPostDelivery,
+    },
+  });
+}
+
+async function openThePreview(user) {
+  render(<Orders />, { wrapper: createWrapper() });
+  await user.click(await screen.findByText(/view_details|View Details/i));
+  await waitFor(() => expect(adminService.getOrderDetails).toHaveBeenCalledWith(ORDER.id));
+  await user.click(await screen.findByRole('button', { name: /Edit Items/i }));
+  const dialog = (await screen.findByText(/0 removes a line/i)).closest('[role="dialog"]');
+  const [waterQuantity] = within(dialog).getAllByRole('spinbutton');
+  await user.clear(waterQuantity);
+  await user.type(waterQuantity, '3');
+  await user.type(within(dialog).getByPlaceholderText(/customer asked for 2 extra bottles/i), 'one more water');
+  await user.click(within(dialog).getByRole('button', { name: /Preview impacts/i }));
+  await waitFor(() => expect(adminService.previewOrderEdit).toHaveBeenCalledTimes(1));
+  return (await screen.findByText('Total after')).closest('[role="dialog"]');
+}
+
+const paymentImpact = (dialog) => {
+  const header = within(dialog).getByText('Payment', { selector: 'th *, th' }).closest('th');
+  return header.nextElementSibling.textContent;
+};
+
+describe('Orders edit items preview: the extra of a grown card order paid from the balance', () => {
+  it('shows what the balance paid and what is collected on delivery', async () => {
+    setupMocks({
+      action: 'partially_covered_by_prepayment_credit',
+      additional_charge: 15000,
+      prepayment_credit_applied: 10000,
+      additional_cash_required: 5000,
+      balance_returned: 0,
+      balance_spent: 10000,
+      prepayment_amount: 0,
+    });
+    const user = userEvent.setup();
+    const dialog = await openThePreview(user);
+
+    expect(paymentImpact(dialog)).toBe("Paid from the customer's balance: 10,000 UZS; collect on delivery: 5,000 UZS");
+  });
+
+  it('shows only the balance when it pays the whole extra', async () => {
+    setupMocks({
+      action: 'covered_by_prepayment_credit',
+      additional_charge: 15000,
+      prepayment_credit_applied: 15000,
+      additional_cash_required: 0,
+      balance_returned: 0,
+      balance_spent: 15000,
+      prepayment_amount: 0,
+    });
+    const user = userEvent.setup();
+    const dialog = await openThePreview(user);
+
+    expect(paymentImpact(dialog)).toBe("Paid from the customer's balance: 15,000 UZS");
+  });
+
+  it('asks to collect the residual, not the whole extra, when the balance pays nothing', async () => {
+    setupMocks({
+      action: 'manual_cash_collection_required',
+      additional_charge: 15000,
+      prepayment_credit_applied: 0,
+      additional_cash_required: 5000,
+      balance_returned: 0,
+      balance_spent: 0,
+      prepayment_amount: 0,
+    });
+    const user = userEvent.setup();
+    const dialog = await openThePreview(user);
+
+    expect(paymentImpact(dialog)).toBe(
+      'Collect 5,000 UZS extra in CASH via Personal Card Payment (card will not be re-charged)',
+    );
+  });
+
+  it('says left to collect, not collect on delivery, on a delivered order', async () => {
+    setupMocks(
+      {
+        action: 'partially_covered_by_prepayment_credit',
+        additional_charge: 15000,
+        prepayment_credit_applied: 10000,
+        additional_cash_required: 5000,
+        balance_returned: 0,
+        balance_spent: 10000,
+        prepayment_amount: 0,
+      },
+      { isPostDelivery: true },
+    );
+    const user = userEvent.setup();
+    const dialog = await openThePreview(user);
+
+    expect(paymentImpact(dialog)).toBe("Paid from the customer's balance: 10,000 UZS; Left to collect: 5,000 UZS");
+  });
+
+  it('names only what the edit takes from the balance net of what it hands back', async () => {
+    // An edit down of a grown order: 30 000 handed back to the balance, 15 000 of it re-covers the smaller extra.
+    setupMocks({
+      action: 'covered_by_prepayment_credit',
+      additional_charge: 15000,
+      prepayment_credit_applied: 15000,
+      additional_cash_required: 0,
+      balance_returned: 30000,
+      balance_spent: 0,
+      prepayment_amount: 30000,
+    });
+    const user = userEvent.setup();
+    const dialog = await openThePreview(user);
+
+    expect(paymentImpact(dialog)).toBe("Paid from the customer's balance: 0 UZS");
+  });
+});

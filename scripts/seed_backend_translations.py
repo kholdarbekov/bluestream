@@ -374,7 +374,7 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Ваш заказ обновлён'
     },
     'api.orders.edited.body': {
-        'en': 'Order {order_number} was updated by our team. New total: {order_total} UZS.',
+        'en': 'Order {order_number} was updated by our team. New total: {order_total} so\'m.',
         'uz': 'Buyurtma {order_number} bizning jamoamiz tomonidan yangilandi. Yangi jami: {order_total} so\'m.',
         'ru': 'Заказ {order_number} был обновлён нашей командой. Новая сумма: {order_total} сум.'
     },
@@ -382,6 +382,54 @@ BACKEND_TRANSLATIONS = {
         'en': 'Order {order_number} was updated. Reason: {reason}. New total: {order_total} UZS.',
         'uz': 'Buyurtma {order_number} yangilandi. Sabab: {reason}. Yangi jami: {order_total} so\'m.',
         'ru': 'Заказ {order_number} был обновлён. Причина: {reason}. Новая сумма: {order_total} сум.'
+    },
+    # The edit's own sentences (owner rule 4, plan 2026-12-03-b4-rework Task 18), assembled by
+    # NotificationService.send_order_edited_notification: what was added, the extra, what the balance covered.
+    'api.orders.edited.added_line': {
+        'en': '{quantity} × {product}',
+        'uz': '{quantity} × {product}',  # NATIVE-READ
+        'ru': '{quantity} × {product}',  # NATIVE-READ
+    },
+    'api.orders.edited.added': {
+        'en': 'We added {lines} to order #{order_number}.',
+        'uz': '#{order_number} buyurtmangizga {lines} qo\'shdik.',  # NATIVE-READ
+        'ru': 'Мы добавили {lines} в заказ #{order_number}.',  # NATIVE-READ
+    },
+    'api.orders.edited.extra_on_delivery': {
+        'en': 'The extra {extra} so\'m is paid on delivery.',
+        'uz': 'Qo\'shimcha {extra} so\'m yetkazib berishda to\'lanadi.',  # NATIVE-READ
+        'ru': 'Доплата {extra} сум оплачивается при доставке.',  # NATIVE-READ
+    },
+    'api.orders.edited.extra_due': {
+        'en': 'The extra {extra} so\'m is still to pay.',
+        'uz': 'Qo\'shimcha {extra} so\'m hali to\'lanishi kerak.',  # NATIVE-READ
+        'ru': 'Доплата {extra} сум ещё к оплате.',  # NATIVE-READ
+    },
+    'api.orders.edited.covered_all': {
+        'en': 'We covered it from your balance; your balance is now {balance} so\'m.',
+        'uz': 'Uni balansingizdan qopladik; balansingizda endi {balance} so\'m.',  # NATIVE-READ
+        'ru': 'Мы оплатили её с вашего баланса; на балансе теперь {balance} сум.',  # NATIVE-READ
+    },
+    'api.orders.edited.covered_amount': {
+        'en': 'We covered {covered} so\'m from your balance; your balance is now {balance} so\'m.',
+        'uz': 'Balansingizdan {covered} so\'m qopladik; balansingizda endi {balance} so\'m.',  # NATIVE-READ
+        'ru': 'Мы оплатили {covered} сум с вашего баланса; на балансе теперь {balance} сум.',  # NATIVE-READ
+    },
+    'api.orders.edited.covered_part_on_delivery': {
+        'en': 'We covered {covered} so\'m from your balance; your balance is now {balance} so\'m, '
+              'and {to_pay} so\'m is left to pay on delivery.',
+        'uz': 'Balansingizdan {covered} so\'m qopladik; balansingizda endi {balance} so\'m, '  # NATIVE-READ
+              'yetkazib berishda {to_pay} so\'m to\'lanadi.',
+        'ru': 'Мы оплатили {covered} сум с вашего баланса; на балансе теперь {balance} сум, '  # NATIVE-READ
+              'а {to_pay} сум оплачивается при доставке.',
+    },
+    'api.orders.edited.covered_part_due': {
+        'en': 'We covered {covered} so\'m from your balance; your balance is now {balance} so\'m, '
+              'and {to_pay} so\'m is still to pay.',
+        'uz': 'Balansingizdan {covered} so\'m qopladik; balansingizda endi {balance} so\'m, '  # NATIVE-READ
+              'yana {to_pay} so\'m to\'lanishi kerak.',
+        'ru': 'Мы оплатили {covered} сум с вашего баланса; на балансе теперь {balance} сум, '  # NATIVE-READ
+              'к оплате осталось {to_pay} сум.',
     },
     'api.orders.edit_window_expired': {
         'en': 'Order edit window has expired',
@@ -1457,9 +1505,9 @@ BACKEND_TRANSLATIONS = {
         'ru': 'с вашего аккаунта сейчас нельзя оформлять заказы'
     },
     'api.subscriptions.skip_reason.cod_debt_limit': {
-        'en': 'the limit of unpaid cash orders was reached',
-        'uz': 'to\'lanmagan naqd buyurtmalar chegarasiga yetildi',
-        'ru': 'достигнут лимит неоплаченных заказов с оплатой наличными'
+        'en': 'pay-on-delivery is on hold until your open deliveries are settled',
+        'uz': 'yetkazib berishda to\'lash ochiq yetkazib berishlar to\'languncha to\'xtatilgan',  # NATIVE-READ
+        'ru': 'оплата при доставке приостановлена до погашения открытых доставок'  # NATIVE-READ
     },
 
     # ============================================================================
@@ -7431,6 +7479,17 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.total_after': _ui_tr('Total after', 'Yangi jami', 'Сумма после'),
     'ui.orders.subtotal_before': _ui_tr('Subtotal before', 'Eski oraliq jami', 'Промежуточная сумма до'),
     'ui.orders.subtotal_after': _ui_tr('Subtotal after', 'Yangi oraliq jami', 'Промежуточная сумма после'),
+    # The edit preview's tier discount pair (decision batch 2026-12-02, B6).
+    'ui.orders.tier_discount_before': _ui_tr(
+        'Tier discount before',
+        'Daraja chegirmasi (oldin)',  # NATIVE-READ
+        'Скидка уровня (до)',  # NATIVE-READ
+    ),
+    'ui.orders.tier_discount_after': _ui_tr(
+        'Tier discount after',
+        'Daraja chegirmasi (keyin)',  # NATIVE-READ
+        'Скидка уровня (после)',  # NATIVE-READ
+    ),
     'ui.orders.cascade_impact': _ui_tr('Cascade Impact', 'Kaskad ta\'siri', 'Каскадный эффект'),
     'ui.orders.payment_impact': _ui_tr('Payment', 'To\'lov', 'Оплата'),
     'ui.orders.loyalty_impact': _ui_tr('Loyalty', 'Sodiqlik', 'Лояльность'),
@@ -7447,6 +7506,16 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         'Соберите доплату НАЛИЧНЫМИ через «Оплата на личную карту» (карта повторно не списывается)',
     ),
     'ui.orders.payment_totals_only': _ui_tr('Totals updated; no payment change', 'Jami yangilandi; to\'lov o\'zgarmadi', 'Итоги обновлены; оплата не изменилась'),
+    'ui.orders.payment_from_balance': _ui_tr(
+        "Paid from the customer's balance",
+        'Mijoz balansidan to\'landi',  # NATIVE-READ
+        'Оплачено с баланса клиента',  # NATIVE-READ
+    ),
+    'ui.orders.payment_collect_on_delivery': _ui_tr(
+        'collect on delivery',
+        'yetkazib berishda yig\'iladi',  # NATIVE-READ
+        'получить при доставке',  # NATIVE-READ
+    ),
     'ui.orders.loyalty_change': _ui_tr('Loyalty AquaCoins change', 'Sodiqlik AquaCoins o\'zgarishi', 'Изменение AquaCoins лояльности'),
     'ui.orders.no_bottle_change': _ui_tr('No bottle balance change', 'Idish qoldig\'i o\'zgarmaydi', 'Баланс тары не изменяется'),
     'ui.orders.no_corporate_change': _ui_tr('No corporate ledger change', 'Korporativ buxgalteriya o\'zgarmaydi', 'Корпоративная книга не изменяется'),
@@ -7941,6 +8010,16 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
         'Bu mahsulot faol, to\'xtatilgan yoki sinov obunasida, shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi.',  # NATIVE-READ
         'Этот товар есть в активной, приостановленной или пробной подписке, поэтому его нельзя сделать «только наличные» или перенести в Аксессуары.',  # NATIVE-READ
     ),
+    'ui.products.error.fact_change_blocked.contract_bank_price': _ui_tr(
+        'A contract has a bank-transfer price for this product ({{contracts}}), so it cannot be made cash only or moved into Accessories. Clear that price on the contract first.',
+        'Shartnomada bu mahsulot uchun bank o\'tkazmasi narxi bor ({{contracts}}), shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi. Avval shartnomadagi o\'sha narxni o\'chiring.',  # NATIVE-READ
+        'В договоре есть цена по банковскому переводу для этого товара ({{contracts}}), поэтому его нельзя сделать только за наличные или перенести в Аксессуары. Сначала удалите эту цену в договоре.',  # NATIVE-READ
+    ),
+    'ui.products.error.fact_change_blocked.contract_prepayment_line': _ui_tr(
+        'A contract pays for this product from its prepayment ({{contracts}}), so it cannot be made cash only or moved into Accessories. Turn off prepayment for it on the contract first.',
+        'Shartnoma bu mahsulotni oldindan to\'lovdan to\'laydi ({{contracts}}), shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi. Avval shartnomada u uchun oldindan to\'lovni o\'chiring.',  # NATIVE-READ
+        'Договор оплачивает этот товар из предоплаты ({{contracts}}), поэтому его нельзя сделать только за наличные или перенести в Аксессуары. Сначала отключите для него предоплату в договоре.',  # NATIVE-READ
+    ),
     'ui.products.error.fact_change_blocked.open_non_cash_order': _ui_tr(
         'This product is on an open order that is not paid in cash, so it cannot be made cash only or moved into Accessories.',
         'Bu mahsulot naqd bo\'lmagan ochiq buyurtmada, shuning uchun uni faqat naqd qilib yoki Aksessuarlarga o\'tkazib bo\'lmaydi.',  # NATIVE-READ
@@ -8432,11 +8511,28 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.blog.yes_delete': _ui_tr('Yes, delete', 'Ha, o\'chirish', 'Да, удалить'),
 
     # ---- ui.common.* ----
+    # `actions`, `total` and `view`: the staff and sales pages read them as bare `common:` keys, which only resolved
+    # through another page's row (decision batch 2026-12-02, B21).
+    'ui.common.actions': _ui_tr(
+        'Actions',
+        'Amallar',  # NATIVE-READ
+        'Действия',  # NATIVE-READ
+    ),
     'ui.common.clear': _ui_tr('Clear', 'Tozalash', 'Очистить'),
     'ui.common.confirm': _ui_tr('Confirm', 'Tasdiqlash', 'Подтвердить'),
     'ui.common.loading': _ui_tr('Loading...', 'Yuklanmoqda...', 'Загрузка...'),
     'ui.common.search': _ui_tr('Search', 'Qidirish', 'Поиск'),
     'ui.common.searching': _ui_tr('Searching...', 'Qidirilmoqda...', 'Поиск...'),
+    'ui.common.total': _ui_tr(
+        'Total',
+        'Jami',  # NATIVE-READ
+        'Итого',  # NATIVE-READ
+    ),
+    'ui.common.view': _ui_tr(
+        'View',
+        "Ko'rish",  # NATIVE-READ
+        'Просмотр',  # NATIVE-READ
+    ),
 
     # ---- ui.corporate.* ----
     'ui.corporate.loyalty_eligible': _ui_tr('Loyalty Eligible', 'Sodiqlikka loyiq', 'Доступна программа лояльности'),
@@ -8807,7 +8903,6 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.users.status_updated_success': _ui_tr('Status updated', 'Holat yangilandi', 'Статус обновлён'),
     'ui.users.street': _ui_tr('Street', 'Ko\'cha', 'Улица'),
     'ui.users.street_placeholder': _ui_tr('Street name', 'Ko\'cha nomi', 'Название улицы'),
-    'ui.users.suspend': _ui_tr('Suspend', 'To\'xtatish', 'Приостановить'),
     'ui.users.telegram_id': _ui_tr('Telegram ID', 'Telegram ID', 'Telegram ID'),
     'ui.users.telegram_information': _ui_tr('Telegram Information', 'Telegram ma\'lumoti', 'Информация Telegram'),
     'ui.users.title_home': _ui_tr('Home', 'Uy', 'Дом'),

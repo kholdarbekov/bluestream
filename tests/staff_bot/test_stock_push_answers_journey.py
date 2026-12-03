@@ -230,7 +230,31 @@ async def test_not_correct_opens_the_dispute(monkeypatch, world):
     assert driver.backend.stock_calls() == [
         ("POST", LOAD_ANSWER.format(payload["load_id"]), {"answer": "not_correct"}),
     ]
-    assert sorted(case.kind for case in StockCase.query.all()) == ["load_disputed", "load_disputed"]
+    handle_case, pump_case = StockCase.query.order_by(StockCase.id).all()
+    assert (handle_case.kind, pump_case.kind) == ("load_disputed", "load_disputed")
+
+    # The load's one alert run (`van_stock.alert_load_disputed`): one ✍️ request naming both products.
+    VanStockAlerts.announce_load_disputed(payload["load_id"])
+    message = await _pushed_to_the_bot(monkeypatch, driver, "case_opened", pushed(world, "case_opened", DRIVER_TG))
+    assert message.text == (
+        "⚠️ Load disputed · Damas\n"
+        "• Ko'tarish dastagi ×3\n"
+        "• Qo'l nasosi ×2\n"
+        "19.11\n"
+        "Please write what happened — one explanation covers the whole load."
+    )
+    explain = f"stock_case_explain_{handle_case.id}"
+    assert message.callback_data() == [explain]
+
+    await driver.bot.send(driver.tapper.tap(explain))
+    await driver.bot.send(driver.tapper.text("Ikkalasi ham kam keldi"))
+
+    assert _replies(driver) == ["✍️ Write what happened, in one message.", "Your explanation is recorded."]
+    assert driver.backend.stock_calls()[1:] == [
+        ("POST", EXPLANATION.format(handle_case.id), {"text": "Ikkalasi ham kam keldi"}),
+    ]
+    world.db.session.expire_all()
+    assert [c.explanation for c in StockCase.query.order_by(StockCase.id)] == ["Ikkalasi ham kam keldi"] * 2
     assert not driver.errors, driver.errors
 
 

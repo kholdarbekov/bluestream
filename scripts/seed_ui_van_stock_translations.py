@@ -1,9 +1,9 @@
 """Seed the admin-UI `staff` i18next namespace's van-stock copy (category='ui_staff', bare `van_stock_*` keys).
 
-AdminUiTranslationService serves the `staff` namespace from Translation rows with category='ui_staff' and BARE keys;
-the Van stock page reads them as `t('staff:van_stock_...', 'fallback')`. English values here MUST match the page's
-inline fallbacks byte for byte. `translations` is unique on (key, language), so one key has one owning script: this
-one owns every `van_stock_*` key.
+AdminUiTranslationService serves the `staff` namespace from category 'ui_staff' (rows stored as `ui_staff.<key>`,
+served under the bare key); the Van stock page reads them as `t('staff:van_stock_...', 'fallback')`. English values
+here MUST match the page's inline fallbacks byte for byte. This script and scripts/seed_ui_staff_translations.py feed
+one namespace, so one key has one owning script: this one owns every `van_stock_*` key.
 
 This task's rows: the vans refusals (`VEHICLE_*` codes are admin-only, so the page words them from this copy, never
 from the backend's message) and the reasons a van cannot be taken out of service (`VEHICLE_HOLDS_STOCK`
@@ -42,9 +42,10 @@ Run inside the business_app container (scripts/ is not mounted, so pipe it in):
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_STAFF_CATEGORY = "ui_staff"
+UI_STAFF_NAMESPACE = "staff"
+UI_STAFF_CATEGORY = AdminUiTranslationService.category_for(UI_STAFF_NAMESPACE)
 
 VAN_STOCK_TRANSLATIONS = {
     "en": {
@@ -914,7 +915,7 @@ VAN_STOCK_TRANSLATIONS = {
 
 def seed_ui_van_stock_translations(user_id: int | None = None) -> None:
     """Upsert the van-stock admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(VAN_STOCK_TRANSLATIONS, category=UI_STAFF_CATEGORY, user_id=user_id)
+    AdminUiTranslationService.seed_namespace(UI_STAFF_NAMESPACE, VAN_STOCK_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

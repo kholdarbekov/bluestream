@@ -1,7 +1,7 @@
 """Seed the admin-UI `time_slots` i18next namespace (category='ui_time_slots').
 
-The admin UI serves the `time_slots` namespace from Translation rows with
-category='ui_time_slots' and BARE keys (see AdminUiTranslationService). These
+The admin UI serves the `time_slots` namespace from category 'ui_time_slots', its rows
+stored as `ui_time_slots.<key>` and served under the bare key (see AdminUiTranslationService). These
 are the keys used by the admin TimeSlots page. English values here MUST
 match the inline t(key, { defaultValue: '...' }) fallback strings in
 admin_ui/src/pages/TimeSlots.js.
@@ -13,9 +13,10 @@ Then restart business_app so the translations API serves them:
 """
 
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_TIME_SLOTS_CATEGORY = "ui_time_slots"
+UI_TIME_SLOTS_NAMESPACE = "time_slots"
+UI_TIME_SLOTS_CATEGORY = AdminUiTranslationService.category_for(UI_TIME_SLOTS_NAMESPACE)
 
 UI_TIME_SLOTS_TRANSLATIONS = {
     "en": {
@@ -191,9 +192,7 @@ UI_TIME_SLOTS_TRANSLATIONS = {
 
 def seed_ui_time_slots_translations(user_id: int | None = None) -> None:
     """Upsert the ui_time_slots admin-UI translations (idempotent)."""
-    Translation.bulk_create_or_update(
-        UI_TIME_SLOTS_TRANSLATIONS, category=UI_TIME_SLOTS_CATEGORY, user_id=user_id
-    )
+    AdminUiTranslationService.seed_namespace(UI_TIME_SLOTS_NAMESPACE, UI_TIME_SLOTS_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

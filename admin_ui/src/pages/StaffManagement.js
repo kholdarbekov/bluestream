@@ -383,7 +383,7 @@ const StaffManagement = () => {
                     onClick={() => saveRoles(row)}
                     loading={updateRolesMutation.isPending && updateRolesMutation.variables?.userId === row.user_id}
                 >
-                    {t('common:save')}
+                    {t('ui.common.save', 'Save')}
                 </Button>
             ),
         },
@@ -534,7 +534,7 @@ const StaffManagement = () => {
                             </Col>
                             <Col>
                                 <Button onClick={() => refetchCash()}>
-                                    {t('common:refresh')}
+                                    {t('ui.common.refresh', 'Refresh')}
                                 </Button>
                             </Col>
                             <Col>
@@ -635,7 +635,7 @@ const StaffManagement = () => {
                         {t('staff:copy_link')}
                     </Button>,
                     <Button key="close" onClick={() => setInviteModalOpen(false)}>
-                        {t('common:close')}
+                        {t('ui.common.close', 'Close')}
                     </Button>,
                 ]}
             >

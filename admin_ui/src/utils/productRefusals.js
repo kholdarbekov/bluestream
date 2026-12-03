@@ -30,11 +30,20 @@ const PRODUCT_SAVE_COPY = {
   ],
 };
 
-// PRODUCT_FACT_CHANGE_BLOCKED is worded by its `details.reason`.
+// PRODUCT_FACT_CHANGE_BLOCKED is worded by its `details.reason`; a contract reason names the contracts the admin must
+// clear (`details.contracts`, interpolated as {{contracts}}).
 const FACT_CHANGE_COPY = {
   live_subscription: [
     'ui.products.error.fact_change_blocked.live_subscription',
     'This product is on an active, paused or trial subscription, so it cannot be made cash only or moved into Accessories.',
+  ],
+  contract_bank_price: [
+    'ui.products.error.fact_change_blocked.contract_bank_price',
+    'A contract has a bank-transfer price for this product ({{contracts}}), so it cannot be made cash only or moved into Accessories. Clear that price on the contract first.',
+  ],
+  contract_prepayment_line: [
+    'ui.products.error.fact_change_blocked.contract_prepayment_line',
+    'A contract pays for this product from its prepayment ({{contracts}}), so it cannot be made cash only or moved into Accessories. Turn off prepayment for it on the contract first.',
   ],
   open_non_cash_order: [
     'ui.products.error.fact_change_blocked.open_non_cash_order',
@@ -61,8 +70,14 @@ const own = (table, key) => (Object.hasOwn(table, key ?? '') ? table[key] : null
 // The page's sentence for a coded product-save refusal, or null when the refusal carries none of these codes.
 export const productRefusalText = (t, error) => {
   const code = apiErrorCode(error);
+  const details = apiErrorDetails(error);
   const entry = code === FACT_CHANGE_BLOCKED
-    ? own(FACT_CHANGE_COPY, apiErrorDetails(error)?.reason)
+    ? own(FACT_CHANGE_COPY, details?.reason)
     : own(PRODUCT_SAVE_COPY, code);
-  return entry ? t(entry[0], entry[1]) : null;
+  if (!entry) return null;
+  if (code === FACT_CHANGE_BLOCKED && Array.isArray(details?.contracts)) {
+    const contracts = details.contracts.map((contract) => contract.contract_number).join(', ');
+    return t(entry[0], { defaultValue: entry[1], contracts });
+  }
+  return t(entry[0], entry[1]);
 };

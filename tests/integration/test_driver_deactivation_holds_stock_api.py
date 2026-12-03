@@ -92,8 +92,6 @@ def bulk_refused(response, user):
         "driver_role_removed",
         "operator_role_removed",
         "bulk_deactivate",
-        "bulk_suspend",
-        "bulk_delete",
         "bulk_assign_role",
     ],
 )

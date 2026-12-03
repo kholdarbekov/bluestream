@@ -74,19 +74,17 @@ KEYS = {
     # the sibling telegram.orders.cod_restricted_* strings already seeded.
     "telegram.orders.cod_restricted_place": {
         "en": (
-            "Cash on delivery is unavailable because the workplace at this delivery address has "
-            "{place_active_cod_debt_count} outstanding COD debts. Please choose a card payment method."
+            "Card payment is ready for this order. Pay-on-delivery returns once the "
+            "{place_active_cod_debt_count} open deliveries at this address are settled."
         ),
         "uz": (
-            "Ushbu yetkazib berish manzilidagi ish joyida {place_active_cod_debt_count} ta "
-            "to'lanmagan naqd qarz bo'lgani uchun yetkazib berishda naqd to'lash mavjud emas. "
-            "Iltimos, karta to'lovini tanlang."
-        ),
+            "Bu buyurtma uchun karta orqali to'lash tayyor. Yetkazib berishda to'lash shu manzildagi "
+            "{place_active_cod_debt_count} ta ochiq yetkazib berish to'langach qayta ochiladi."
+        ),  # NATIVE-READ
         "ru": (
-            "Оплата наличными при доставке недоступна: по рабочему адресу доставки есть "
-            "{place_active_cod_debt_count} непогашенных задолженностей. "
-            "Пожалуйста, выберите оплату картой."
-        ),
+            "Для этого заказа доступна оплата картой. Оплата при доставке вернётся, когда будут погашены "
+            "открытые доставки по этому адресу ({place_active_cod_debt_count})."
+        ),  # NATIVE-READ
     },
     # ---- Customer wallet surface (spec §7) ----------------------------------
     # Consumed by `_build_cod_summary_lines` in telegram_bot/handlers/orders.py

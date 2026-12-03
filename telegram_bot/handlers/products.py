@@ -409,12 +409,15 @@ class ProductHandlers(BaseHandler):
             # product menu via the order-confirmation 'Edit -> Add product' path
             # (Deliverable B). 'edit_order' re-enters edit mode so 'Done' still
             # routes back to the confirmation screen.
-            if context.user_data.get('cart_edit_return'):
+            cart_edit_return = context.user_data.get('cart_edit_return')
+            if cart_edit_return:
                 rows = list(keyboard.inline_keyboard) + [
                     [
                         InlineKeyboardButton(
                             i18n.get('telegram.cart.back_to_cart', language),
-                            callback_data='edit_order',
+                            callback_data=(
+                                'edit_order_payment' if cart_edit_return == 'payment_picker' else 'edit_order'
+                            ),
                         )
                     ]
                 ]
@@ -1463,6 +1466,7 @@ class ProductHandlers(BaseHandler):
             edit_mode=edit_mode,
             cart_items=cart_items,
             edit_return=context.user_data.get('cart_edit_return'),
+            address_id=context.user_data.get('selected_address_id'),
         )
 
         if update.callback_query:

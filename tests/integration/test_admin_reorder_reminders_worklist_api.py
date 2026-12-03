@@ -32,6 +32,7 @@ from tests.integration.reorder_reminder_builders import (  # noqa: F401 - the `f
     link,
     live_order,
     make_customer,
+    make_pump,
     outlet,
     place,
     run_engine,
@@ -341,6 +342,21 @@ def test_tabs_and_the_flag_chip_select_the_published_statuses(client, db, frozen
         )
     ]
     assert reminding_rows[0]["can_turn_off_reminders"] is True
+
+
+def test_a_stale_open_pump_only_order_is_not_a_stuck_order_row(client, db, frozen, manager_claim_headers):
+    """B8: an open order holding only a pump is no water on its way, so it never shows as a stuck order."""
+    customer = make_customer(db, first_name="Dilshod")
+    anchor = delivered_order(db, customer, ANCHOR_AT)
+    episode = staff_episode(
+        db, customer, anchor=anchor, status="escalated", escalation_flag="stuck_order", due_on=date(2026, 9, 20)
+    )
+    live_order(db, customer, datetime(2026, 9, 20, 7, 0, tzinfo=UTC), status=OrderStatus.CONFIRMED,
+               lines=[(make_pump(db), 1)])
+
+    rows, _ = _rows(client, manager_claim_headers, tab="follow_up")
+
+    assert [(row["episode_id"], row["stuck_orders"]) for row in rows] == [(episode.id, [])]
 
 
 def test_every_flag_chip_selects_only_its_own_rows(client, db, frozen, manager_claim_headers):

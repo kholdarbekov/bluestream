@@ -870,7 +870,7 @@ class TestASkippedDelivery:
                 subscription_id=sub_id,
                 subscription_name="Water",
                 skipped_dates=["2027-01-07"],
-                reason="the limit of unpaid cash orders was reached",
+                reason="pay-on-delivery is on hold until your open deliveries are settled",
                 next_delivery_date="2027-01-14",
             )
         ]

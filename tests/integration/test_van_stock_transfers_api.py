@@ -199,6 +199,7 @@ def test_with_one_van_the_recipients_list_is_empty_and_points_to_joining(client,
         "screen": True,
         "give": False,
         "incoming_pending": 0,
+        "outgoing_pending": 0,
         "van_free_to_open": True,
     }
     assert mine(client, app, aziz)["can_give"] is False
@@ -333,6 +334,42 @@ def test_the_receiver_never_sees_the_sent_numbers(
     assert event == "transfer_incoming" and payload == incoming["incoming"][0]
     for seen in (incoming, payload):
         assert not _keys(seen) & {"quantity", "sent", "counted", "lines"}
+
+
+def _outgoing_counts(client, app, driver):
+    """B13: the sender's way into the 📥 inbox, as both screens read it: the hub's `stock.outgoing_pending` (My trip)
+    and `/staff/stock/mine`'s `pending_transfers_out` (🚚)."""
+    return (
+        _get(client, app, driver, HUB)["stock"]["outgoing_pending"],
+        mine(client, app, driver)["pending_transfers_out"],
+    )
+
+
+@pytest.mark.parametrize("end", ["cancel", "answer", "reject"])
+def test_a_sent_transfer_is_counted_for_its_sender_alone_until_it_ends(
+    client, app, db, van_stock_clock, enqueued, slack, aziz, bobur, kamol, van, other, pump, end
+):
+    """B13: the sender's pending transfer is published to him (hub and 🚚), never to its receiver or a third driver,
+    and the count drops to 0 once he cancels or the receiver answers, the same rows `GET .../pending` lists."""
+    _on_two_vans(db, aziz, bobur, van, other, pump)
+    transfer_id = sent(client, app, aziz, bobur, [(pump, 2)])
+
+    assert _outgoing_counts(client, app, aziz) == (1, 1)
+    assert _outgoing_counts(client, app, bobur) == (0, 0)
+    assert _outgoing_counts(client, app, kamol) == (0, 0)
+    assert [row["id"] for row in _get(client, app, aziz, PENDING)["outgoing"]] == [transfer_id]
+    assert _get(client, app, bobur, PENDING)["outgoing"] == []
+
+    r = {
+        "cancel": lambda: cancel(client, app, aziz, transfer_id),
+        "answer": lambda: answer(client, app, bobur, transfer_id, [(pump, 2)]),
+        "reject": lambda: reject(client, app, bobur, transfer_id),
+    }[end]()
+    assert r.status_code == 200, r.get_json()
+
+    assert _outgoing_counts(client, app, aziz) == (0, 0)
+    assert _outgoing_counts(client, app, bobur) == (0, 0)
+    assert _get(client, app, aziz, PENDING) == {"incoming": [], "outgoing": []}
 
 
 # --------------------------------------------------------------------------- #

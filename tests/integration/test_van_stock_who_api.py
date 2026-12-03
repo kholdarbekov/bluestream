@@ -98,6 +98,7 @@ def _no_van(reason):
         "last_count": None,
         "cases_needing_explanation": [],
         "pending_transfers_in": 0,
+        "pending_transfers_out": 0,
         "can_give": False,
     }
 
@@ -122,6 +123,7 @@ def test_the_opener_answers_and_delivers_from_the_van(client, app, db, aziz, man
         "last_count": None,
         "cases_needing_explanation": [],
         "pending_transfers_in": 0,
+        "pending_transfers_out": 0,
         "can_give": False,
     }
     assert _van_row(client, manager_claim_headers, van) == {

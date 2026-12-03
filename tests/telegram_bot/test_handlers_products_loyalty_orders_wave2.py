@@ -219,7 +219,7 @@ class TestProductHandlerWave2:
         context = make_context()
         captured = {}
 
-        def _cart_actions(lang, cart_is_empty, meets_minimum, edit_mode=False, cart_items=None, edit_return=None):
+        def _cart_actions(lang, cart_is_empty, meets_minimum, edit_mode=False, cart_items=None, edit_return=None, address_id=None):
             captured["args"] = (lang, cart_is_empty, meets_minimum)
             return "cart-kbd"
 
@@ -247,7 +247,7 @@ class TestProductHandlerWave2:
         context = make_context()
         captured = {}
 
-        def _cart_actions(lang, cart_is_empty, meets_minimum, edit_mode=False, cart_items=None, edit_return=None):
+        def _cart_actions(lang, cart_is_empty, meets_minimum, edit_mode=False, cart_items=None, edit_return=None, address_id=None):
             captured["args"] = (lang, cart_is_empty, meets_minimum)
             return "cart-kbd"
 

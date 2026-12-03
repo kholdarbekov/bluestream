@@ -1,9 +1,9 @@
 """Seed the admin-UI `sales_agents` i18next namespace (category='ui_sales_agents').
 
-The admin UI serves the `sales_agents` namespace from Translation rows with
-category='ui_sales_agents' and BARE keys (`title`, not `sales_agents:title`) —
-see AdminUiTranslationService._get_scoped_namespace_records, which maps an
-unlisted namespace to `ui_<namespace>`. These rows are therefore NOT seeded by
+The admin UI serves the `sales_agents` namespace from the rows of
+category='ui_sales_agents', stored as `ui_sales_agents.<key>` and served under the
+bare key (`title`, not `sales_agents:title`) — see AdminUiTranslationService, which
+maps an unlisted namespace to `ui_<namespace>`. These rows are therefore NOT seeded by
 scripts/seed_backend_translations.py (that script stores dotted `ui.*` keys in
 the shared `ui` category).
 
@@ -37,26 +37,11 @@ literal default:
 A missing key in either family degrades to the English default, not to a
 visible raw key, so a partial seed fails silently.
 
-ONE OWNER PER BARE KEY — the rule stated in
-scripts/seed_ui_bottle_tracking_linked_accounts.py. `translations` is unique on
-``(key, language)`` ONLY and `bulk_create_or_update` REASSIGNS `category`, so a
-bare key seeded from two scripts is ONE row with two claimed owners: whichever
-runs last wins and the loser's namespace bundle silently drops it. Five generic
-keys the sales pages use are therefore NOT seeded here — they already have an
-owner, and the pages still resolve them because i18n.js sets
-`fallbackNS: ['common']` and the `common` bundle is the union of every `ui_*`
-category (AdminUiTranslationService.get_translations):
-
-    status         -> seeded by seven ui_* seeds already (identical values);
-                      scripts/seed_ui_bottle_tracking_translations.py et al.
-    notes          -> scripts/seed_ui_bottle_tracking_translations.py
-                      (also scripts/seed_ui_tryouts_translations.py, identical)
-    phone          -> scripts/seed_ui_tryouts_translations.py (trilingual there; the
-                      Analytics *Agent performance* tab's phone column and CSV header read
-                      it through the same `common` fallback -- re-seeding it here would only
-                      move the row's category out of ui_tryouts)
-    district       -> scripts/seed_ui_tryouts_translations.py
-    tab_overview   -> scripts/seed_ui_tryouts_translations.py
+GENERIC WORDS ARE SEEDED HERE TOO. Rows are stored under this page's prefix
+(`ui_sales_agents.<key>`, AdminUiTranslationService.seed_namespace), so `status`,
+`notes`, `phone`, `district` and `tab_overview` no longer share a row with the
+Try-outs or Bottle tracking pages. They used to be left to those pages' seeds and
+read through the `common` fallback (decision batch 2026-12-02, B21).
 
 The other half of the rule is that a key which means something PAGE-SPECIFIC
 must not take a generic name. `name`, `search_placeholder`, `details`,
@@ -65,18 +50,24 @@ must not take a generic name. `name`, `search_placeholder`, `details`,
 `agent_active` and `agent_inactive` for exactly that reason: a sales agent's
 `Ism`/`Имя` is not a product category's `Nomi`/`Название`, and four seeds
 already write four different `search_placeholder` strings.
-tests/unit/test_admin_ui_seed_key_ownership.py fails on any NEW conflict.
 
 Run inside the business_app container (scripts/ is not mounted, so pipe it in):
     docker compose exec -T business_app python - < scripts/seed_ui_sales_translations.py
 """
 from business_app import create_app
-from business_app.models.translation import Translation
+from business_app.services.admin_ui_translation_service import AdminUiTranslationService
 
-UI_SALES_CATEGORY = "ui_sales_agents"
+UI_SALES_NAMESPACE = "sales_agents"
+UI_SALES_CATEGORY = AdminUiTranslationService.category_for(UI_SALES_NAMESPACE)
 
 UI_SALES_TRANSLATIONS = {
     "en": {
+        # B21: generic words the sales pages read, seeded here so the pages read their own rows.
+        "district": "District",
+        "notes": "Notes",
+        "phone": "Phone",
+        "status": "Status",
+        "tab_overview": "Overview",
         # --- Sales agents page ---
         "title": "Sales agents",
         "add_sales_agent": "Add sales agent",
@@ -326,6 +317,11 @@ UI_SALES_TRANSLATIONS = {
         ),
     },
     "uz": {
+        "district": "Tuman",
+        "notes": "Izoh",
+        "phone": "Telefon",
+        "status": "Holati",
+        "tab_overview": "Umumiy ko'rinish",
         "title": "Savdo agentlari",
         "add_sales_agent": "Savdo agenti qo'shish",
         "edit_sales_agent": "Savdo agentini tahrirlash",
@@ -568,6 +564,11 @@ UI_SALES_TRANSLATIONS = {
         ),
     },
     "ru": {
+        "district": "Район",
+        "notes": "Заметки",
+        "phone": "Телефон",
+        "status": "Статус",
+        "tab_overview": "Обзор",
         "title": "Торговые агенты",
         "add_sales_agent": "Добавить агента",
         "edit_sales_agent": "Редактировать агента",
@@ -1420,7 +1421,7 @@ def _assert_complete(translations: dict) -> None:
 def seed_ui_sales_translations(user_id: int | None = None) -> None:
     """Upsert the ui_sales_agents admin-UI translations (idempotent)."""
     _assert_complete(UI_SALES_TRANSLATIONS)
-    Translation.bulk_create_or_update(UI_SALES_TRANSLATIONS, category=UI_SALES_CATEGORY, user_id=user_id)
+    AdminUiTranslationService.seed_namespace(UI_SALES_NAMESPACE, UI_SALES_TRANSLATIONS, user_id=user_id)
 
 
 def main() -> None:

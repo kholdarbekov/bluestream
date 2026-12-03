@@ -35,6 +35,7 @@ from flask_jwt_extended import create_access_token
 
 from business_app.models.customer_link import AddressGroup, CanonicalCustomer
 from business_app.models.delivery import Delivery
+from business_app.models.product import Product
 from business_app.models.order import Order, OrderStatusHistory
 from business_app.models.reorder_reminder import ReorderReminderEpisode, ReorderReminderEvent
 from business_app.models.user import User, UserAddress
@@ -281,9 +282,13 @@ def live_order(
     delivery_date: Optional[date] = None,
     address=None,
     failed: bool = False,
+    lines: Optional[List[Tuple["Product", int]]] = None,
 ) -> Order:
-    """A live order. `failed=True` adds the FAILED delivery that leaves it awaiting a new date."""
+    """A live order. `failed=True` adds the FAILED delivery that leaves it awaiting a new date.
+    `lines` are `(product, qty)` order lines; `None` keeps the order with no line at all."""
     order = _order(db, user, status=status, created_at=created_at, address=address, delivery_date=delivery_date)
+    if lines:
+        add_order_lines(db, order, lines)
     if failed:
         db.session.add(
             Delivery(
@@ -642,6 +647,17 @@ def make_product(db, category, name: str):
     db.session.add(product)
     db.session.commit()
     return product
+
+
+def make_pump(db, name: str = "Hand pump"):
+    """An active accessory product (a pump): its category's kind is ACCESSORY, so it is never water."""
+    from business_app.models.product import ProductCategory
+    from shared.enums import ProductCategoryKind
+
+    category = ProductCategory(name=f"Accessories for {name}", kind=ProductCategoryKind.ACCESSORY.value, is_active=True)
+    db.session.add(category)
+    db.session.commit()
+    return make_product(db, category, name)
 
 
 def add_order_lines(db, order: Order, lines=(), *, reward_lines=()) -> Order:

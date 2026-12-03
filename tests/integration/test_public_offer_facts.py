@@ -1,17 +1,22 @@
 """The offer facts: one service states what Aqua Element sells, at what price, in what smallest order, with what
 delivery fee, and every public surface prints from it (plan 2026-11-12, Task 1).
 
-The unit price is the one an order is charged (`Product.catalogue_unit_price`); the smallest order clears both the
-product's own minimum and the order floor, and the order endpoint accepts it while the quote refuses one less. Raw
+The unit price is the one an order is charged (`Product.catalogue_unit_price`); a water product's smallest order
+clears both its own minimum and the order floor, and the order endpoint accepts it while the quote refuses one less. An
+accessory's smallest order is its own minimum (spec 2026-12-02 §7, B9); the basket minimum still applies to a basket
+holding it alone (owner default Q-B9). Raw
 facts keep the money formatter's no-break spaces, so expected strings write them as `\\u00a0`. The prices are unusual
 (17 345) so a price typed anywhere cannot pass.
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
+from math import ceil
 
 import pytest
+from bs4 import BeautifulSoup
 from flask import url_for
 
 from business_app.models.translation import Translation
@@ -27,6 +32,7 @@ from business_app.services.public_offer_service import (
 )
 from business_app.utils import display_labels
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
+from tests.integration._van_stock_helpers import make_accessory, receipt
 from tests.integration.contract_pricing_factory import customer_headers
 from tests.integration.public_page_builders import LANGS, offer_skus, seed_copy, set_price  # noqa: F401 -- a fixture
 from tests.integration.sales_pay_builders import freeze_local_now
@@ -91,6 +97,8 @@ def test_smallest_order_satisfies_the_quantity_rule_and_the_amount_floor(app, db
 def test_the_published_smallest_order_is_accepted_and_one_less_is_refused(
     app, db, offer_skus, sample_user, user_address
 ):
+    """Water only: an accessory publishes its own minimum, and a basket holding it alone still meets the basket
+    minimum (owner default Q-B9, `test_a_pump_alone_basket_still_meets_the_order_minimum`)."""
     verify_phone(db, sample_user)
     floor = app.config["MIN_ORDER_AMOUNT"]  # read, not patched: both endpoints use the real floor
     set_price(db, offer_skus.p19, base=Decimal(floor // 3 - 1))  # three bottles stay under the floor
@@ -111,6 +119,79 @@ def test_the_published_smallest_order_is_accepted_and_one_less_is_refused(
         },
     )
     assert refused.status_code == 400 and refused.get_json()["error_code"] == "ORDER_MIN_AMOUNT"
+
+
+# --- An accessory's smallest order (spec 2026-12-02 §7, B9) --------------------------------------------------------
+
+
+def _cheap_pump(db, app, *, minimum=1, slug="qol-nasosi-arzon"):
+    """A pump priced under the order floor (read from the config, never typed), with its own minimum and a slug."""
+    floor = Decimal(str(app.config["MIN_ORDER_AMOUNT"]))
+    price = floor - Decimal("4655")
+    assert 0 < price < floor
+    pump = make_accessory(db, name="Arzon nasos", price=price)
+    pump.min_order_quantity = minimum
+    pump.slug = slug
+    db.session.commit()
+    return pump
+
+
+@pytest.mark.parametrize("minimum", [1, 2])
+def test_an_accessory_publishes_its_own_minimum(app, db, offer_skus, minimum):
+    pump = _cheap_pump(db, app, minimum=minimum)
+    facts = product_offer_facts(pump)
+    assert (facts["smallest_order_quantity"], facts["smallest_order_total"]) == (
+        minimum,
+        pump.catalogue_unit_price * minimum,
+    )
+    # Water under the floor is still raised to clear it.
+    floor = Decimal(str(app.config["MIN_ORDER_AMOUNT"]))
+    set_price(db, offer_skus.p19, base=Decimal(int(floor) // 3 - 1))
+    assert product_offer_facts(offer_skus.p19)["smallest_order_quantity"] == ceil(floor / offer_skus.p19.base_price)
+
+
+def test_the_accessory_page_and_its_shop_card_add_its_own_minimum(app, db, offer_skus, manager_claim_headers):
+    seed_copy(db, ("landing.", "web.display_labels"))
+    pump = _cheap_pump(db, app)
+    client = app.test_client()
+    assert receipt(client, manager_claim_headers, pump.id, 3).status_code == 201  # on sale
+
+    page = client.get(f"/product/{pump.slug}", follow_redirects=True)
+    assert page.status_code == 200, page.get_data(as_text=True)[:400]
+    assert re.findall(r'data-min-qty="(\d+)"', page.get_data(as_text=True)) == ["1"]
+
+    shop = client.get("/shop", follow_redirects=True)
+    assert shop.status_code == 200, shop.get_data(as_text=True)[:400]
+    soup = BeautifulSoup(shop.get_data(as_text=True), "html.parser")
+    button = soup.select_one(f'[data-action="add-to-cart-shop"][data-product-id="{pump.id}"]')
+    assert button["data-qty"] == "1"
+
+
+def test_a_pump_alone_basket_still_meets_the_order_minimum(
+    app, db, offer_skus, sample_user, user_address, manager_claim_headers
+):
+    """Owner default Q-B9 (approved 2026-12-02): the basket minimum stays for an accessory-only basket (accessories
+    spec R1), so the pump's published "1" is reached together with water."""
+    verify_phone(db, sample_user)
+    pump = _cheap_pump(db, app)
+    assert receipt(app.test_client(), manager_claim_headers, pump.id, 3).status_code == 201
+    headers = customer_headers(app, sample_user)
+
+    def estimate(items):
+        return app.test_client().post(
+            "/api/v1/cart/estimate",
+            headers=headers,
+            json={
+                "cart_items": [{"product_id": product.id, "quantity": qty} for product, qty in items],
+                "payment_method": "cash",
+                "delivery_address_id": user_address.id,
+            },
+        )
+
+    alone = estimate([(pump, 1)])
+    assert alone.status_code == 400 and alone.get_json()["error_code"] == "ORDER_MIN_AMOUNT", alone.get_json()
+    with_water = estimate([(offer_skus.p19, 2), (pump, 1)])
+    assert with_water.status_code == 200, with_water.get_json()
 
 
 def test_a_zero_price_does_not_raise(app, db, offer_skus):

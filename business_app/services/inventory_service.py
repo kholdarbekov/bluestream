@@ -13,7 +13,13 @@ from enum import Enum
 from business_app import db
 from business_app.models.product import Product
 from business_app.models.order import Order, OrderItem
-from business_app.services.stock_ownership import is_van_stock_owned, refuse_van_stock_write, stock_owner, stock_status
+from business_app.services.stock_ownership import (
+    available_stock,
+    is_van_stock_owned,
+    refuse_van_stock_write,
+    stock_owner,
+    stock_status,
+)
 from business_app.utils.exceptions import ConflictError, NotFoundError
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
 from shared.enums import PaymentMethod
@@ -169,20 +175,9 @@ class InventoryService:
 
         # For a marking-code product the pool IS the stock, and stock_quantity is
         # only a projection of it that can be stale between marking-code events.
-        # Ask the pool directly so the gate answers with the fact.
-        from business_app.services.product_fiscal_service import ProductFiscalService
-
-        stock_is_derived = ProductFiscalService.is_stock_derived(product)
-        if stock_is_derived:
-            from business_app.models.product import ProductMarkingCode
-            from shared.enums import MarkingCodeStatus
-
-            current_stock = ProductMarkingCode.query.filter_by(
-                product_id=product_id,
-                status=MarkingCodeStatus.AVAILABLE,
-            ).count()
-        else:
-            current_stock = product.stock_quantity or 0
+        # `available_stock` asks the pool, so the gate answers with the fact.
+        stock_is_derived = stock_owner(product) == "marking_codes"
+        current_stock = available_stock(product)
 
         # Calculate reserved quantities
         reserved_quantity = self._get_reserved_quantity(product_id, exclude_order_id)
@@ -742,7 +737,8 @@ class InventoryService:
         if not product:
             raise NotFoundError(f"Product {product_id} not found")
 
-        if stock_owner(product) == "van_stock":
+        owner = stock_owner(product)
+        if owner == "van_stock":
             # An accessory's units are on vans and the warehouse; what is left to sell is the van-stock answer, and
             # units on open orders are its reservations (no Redis hold).
             from business_app.services.van_stock.ledger import StockBalances
@@ -750,14 +746,21 @@ class InventoryService:
 
             current_stock = StockBalances.on_hand([product_id])[product_id]
             reserved_quantity = StockBalances.on_open_orders([product_id])[product_id]
-            available_quantity = max(0, VanStockService.sellable(product_id))
+            judged = VanStockService.sellable(product_id)
+            available_quantity = max(0, judged)
         else:
-            current_stock = product.stock_quantity or 0
-            reserved_quantity = self._get_reserved_quantity(product_id)
+            # A marking-code product's stock is its live code pool (`available_stock`, B17), never the stale stored
+            # column; only a manual product's column has Redis holds subtracted. An untracked product has no judged
+            # number: its column is reported as it stands.
+            current_stock = available_stock(product)
+            if current_stock is None:
+                current_stock = product.stock_quantity or 0
+            reserved_quantity = self._get_reserved_quantity(product_id) if owner == "manual" else 0
             available_quantity = max(0, current_stock - reserved_quantity)
+            judged = current_stock
 
-        # Low / out is `stock_status`'s answer, never a second copy of the rule.
-        status = stock_status(product)
+        # Low / out is `stock_status`'s answer on the number read above, never a second copy of the rule.
+        status = stock_status(product, available=judged)
         is_in_stock = status != "out_of_stock"
         is_low_stock = status == "low_stock"
         is_out_of_stock = status == "out_of_stock"

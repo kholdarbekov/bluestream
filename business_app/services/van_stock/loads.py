@@ -10,9 +10,9 @@ and, when the warehouse holds too few, `warehouse_short`; then writes one `Stock
 
 After the commit the van's accountable driver gets `load_recorded` (`announce`, the one sender, which a decision's
 correction reuses). He answers once (`answer`), under every accessory's product lock: Correct is recorded; Not correct
-opens one `load_disputed` case per line (its product, the recorded quantity, `load_id`), each announced through
-`VanStockAlerts.case_opened` after the commit, and the van's loads wait until every one is decided. `answered_at` and
-`discovered_at` are one instant of the one clock (`timezone_utils.get_utc_now()`).
+opens one `load_disputed` case per line (its product, the recorded quantity, `load_id`), announced together through
+`VanStockAlerts.load_disputed` after the commit (one Slack post, one ✍️ request), and the van's loads wait until every
+one is decided. `answered_at` and `discovered_at` are one instant of the one clock (`timezone_utils.get_utc_now()`).
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -191,12 +191,13 @@ class StockLoads:
         """`POST /staff/stock/loads/<id>/answer`: the load's accountable driver answers once.
 
         Returns `{load_id, answer, disputed_case_ids, on_board: [{product_name, quantity}]}` for the "Qayd qilindi.
-        Mashinada: …" reply. Not correct opens one `load_disputed` case per line, each announced after the commit.
+        Mashinada: …" reply. Not correct opens one `load_disputed` case per line, announced together after the commit
+        (`VanStockAlerts.load_disputed`: one Slack post and one ✍️ for the load).
         404 `STOCK_LOAD_NOT_FOUND` for a load that is not his; 409 `STOCK_ANSWER_STALE` for a second answer.
         """
         stock_load, case_ids = StockLoads._answer(load_id, int(driver_user_id), answer)
-        for case_id in case_ids:
-            VanStockAlerts.case_opened(case_id)
+        if case_ids:
+            VanStockAlerts.load_disputed(stock_load.id)
         return {
             "load_id": stock_load.id,
             "answer": stock_load.answer,

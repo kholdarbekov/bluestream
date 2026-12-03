@@ -233,9 +233,9 @@ PREPAYMENT_TRANSLATIONS = {
     # Telegram bot — order confirmation & post-order (telegram.orders.*)
     # ------------------------------------------------------------------
     'telegram.orders.cod_restricted_has_debts': {
-        'en': 'Cash on delivery is unavailable because you already have {active_debt_count} outstanding COD debts. Please choose a card payment method.',
-        'uz': 'Sizda {active_debt_count} ta to\'lanmagan naqd buyurtma bo\'lgani uchun yetkazib berishda naqd to\'lash mavjud emas. Iltimos, karta to\'lovini tanlang.',
-        'ru': 'Оплата наличными при доставке недоступна: у вас {active_debt_count} непогашенных задолженностей. Пожалуйста, выберите оплату картой.',
+        'en': 'Card payment is ready for this order. Pay-on-delivery returns once your {active_debt_count} open deliveries are settled.',
+        'uz': 'Bu buyurtma uchun karta orqali to\'lash tayyor. Yetkazib berishda to\'lash {active_debt_count} ta ochiq yetkazib berish to\'langach qayta ochiladi.',  # NATIVE-READ
+        'ru': 'Для этого заказа доступна оплата картой. Оплата при доставке вернётся, когда будут погашены ваши открытые доставки ({active_debt_count}).',  # NATIVE-READ
     },
     # Task 30A: a NEW, separate key rather than a retrofit of the one above.
     # `cod_restricted_has_debts` also serves as the degrade target when the
@@ -247,35 +247,39 @@ PREPAYMENT_TRANSLATIONS = {
     # actionable fact a bare count can't give them (they can't "reduce" a
     # count, only pay down money). Degrades to `cod_restricted_has_debts` on
     # an unseeded environment, same guard as the place key.
+    # B11: customer copy never names cash, never says "call", and prints no digits of its own.
     'telegram.orders.cod_restricted_person': {
         'en': (
-            'Cash on delivery is unavailable: your outstanding balance is {net_debt_total} so\'m, '
-            'over the {threshold} so\'m limit. Please pay down your balance or choose a card '
-            'payment method.'
+            'Card payment is ready for this order. Pay-on-delivery returns once your open balance of '
+            '{net_debt_total} so\'m is settled (limit: {threshold} so\'m).'
         ),
         'uz': (
-            'Yetkazib berishda naqd to\'lash mavjud emas: balansingizdagi qarz {net_debt_total} '
-            'so\'m bo\'lib, bu {threshold} so\'mlik chegaradan yuqori. Iltimos, qarzingizni '
-            'kamaytiring yoki karta to\'lovini tanlang.'
-        ),
+            'Bu buyurtma uchun karta orqali to\'lash tayyor. Yetkazib berishda to\'lash ochiq qoldiq '
+            '{net_debt_total} so\'m to\'langach qayta ochiladi (chegara: {threshold} so\'m).'
+        ),  # NATIVE-READ
         'ru': (
-            'Оплата наличными при доставке недоступна: ваш непогашенный остаток составляет '
-            '{net_debt_total} сум, что превышает лимит в {threshold} сум. Пожалуйста, погасите '
-            'часть долга или выберите оплату картой.'
-        ),
+            'Для этого заказа доступна оплата картой. Оплата при доставке вернётся, когда открытый остаток '
+            '{net_debt_total} сум будет погашен (лимит: {threshold} сум).'
+        ),  # NATIVE-READ
     },
     # Task X2: the subject line of the Telegram warning sent when a delivery tips
     # the customer over the COD debt limit (StaffService._notify_customer_cod_debt_limit).
-    # Its body is `telegram.orders.cod_restricted_person` above: one sentence for one fact.
+    # Its body is `cod_restricted_push` below: one sentence for one fact. The push has no order or menu
+    # beside it, so its body is the picker sentence above without the "card is ready" clause.
     'telegram.orders.cod_restricted_subject': {
-        'en': 'Cash on delivery is paused',
-        'uz': 'Yetkazib berishda naqd to\'lash vaqtincha to\'xtatildi',  # NATIVE-READ
-        'ru': 'Оплата наличными при доставке приостановлена',  # NATIVE-READ
+        'en': 'Pay-on-delivery is on hold',
+        'uz': 'Yetkazib berishda to\'lash vaqtincha to\'xtatildi',  # NATIVE-READ
+        'ru': 'Оплата при доставке приостановлена',  # NATIVE-READ
+    },
+    'telegram.orders.cod_restricted_push': {
+        'en': 'Pay-on-delivery returns once your open balance of {net_debt_total} so\'m is settled (limit: {threshold} so\'m).',
+        'uz': 'Yetkazib berishda to\'lash ochiq qoldiq {net_debt_total} so\'m to\'langach qayta ochiladi (chegara: {threshold} so\'m).',  # NATIVE-READ
+        'ru': 'Оплата при доставке вернётся, когда открытый остаток {net_debt_total} сум будет погашен (лимит: {threshold} сум).',  # NATIVE-READ
     },
     'telegram.orders.cod_restricted_unavailable': {
-        'en': 'Cash on delivery is temporarily unavailable. Please choose a card payment method.',
-        'uz': 'Yetkazib berishda naqd to\'lash vaqtincha mavjud emas. Iltimos, karta to\'lovini tanlang.',
-        'ru': 'Оплата наличными при доставке временно недоступна. Пожалуйста, выберите оплату картой.',
+        'en': 'Card payment is ready for this order. Pay-on-delivery will be back soon.',
+        'uz': 'Bu buyurtma uchun karta orqali to\'lash tayyor. Yetkazib berishda to\'lash tez orada qayta ochiladi.',  # NATIVE-READ
+        'ru': 'Для этого заказа доступна оплата картой. Оплата при доставке скоро вернётся.',  # NATIVE-READ
     },
     'telegram.orders.cod_prepayment_applied': {
         'en': '\n🔁 COD prepaid used: {potential_applied} so\'m. Pay on delivery: {payable_after} so\'m.',

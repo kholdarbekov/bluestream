@@ -655,6 +655,19 @@ def _projections_agree(order_ids):
         assert order.is_paid is (payment.status == PaymentStatus.COMPLETED), (order_id, payment.status)
 
 
+def _trip_cash(driver_id):
+    """The driver's cash across his sessions, as the reconciliation screens read it
+    (`DriverReconciliationService.cash_figures(session).gross`)."""
+    from business_app.models.payment import DriverCashSession
+    from business_app.services.driver_reconciliation_service import DriverReconciliationService
+
+    service = DriverReconciliationService()
+    return sum(
+        (service.cash_figures(session).gross for session in DriverCashSession.query.filter_by(driver_user_id=driver_id)),
+        Decimal("0.00"),
+    )
+
+
 def _cash_conserved():
     """Every live cash event's money is allocated or left as credit: Σ amount = Σ live allocations + Σ unapplied."""
     events = CashCollectionEvent.query.filter(CashCollectionEvent.voided_at.is_(None)).all()
@@ -832,14 +845,15 @@ def test_a_late_click_debit_credited_onto_a_debt_and_a_delivered_do_not_deadlock
     pg_app, pg_db, monkeypatch, enqueued, first  # noqa: F811
 ):
     """Aziza's Click order X (20 000) was cancelled; a genuine Click debit for it arrives late
-    (`POST /payments/webhook/click`, COMPLETE): the 20 000 is credited as a BACKFILL collection, which pays her debts
-    oldest first, writing their Order rows. Dilshod meanwhile taps Delivered at her door with order B (45 000). The
-    COMPLETE takes her debts' Order rows before X's Payment row (X's own row stays after its Payment, as on every
-    gateway writer of the rail), and the Delivered takes A's with B's: the second waits for the first. Both finish and
-    her 65 000 is booked once over A and B.
-
-    (20 000, not A's full 30 000: a BACKFILL credit that completes a cash debt is refused today, "Cash payment cannot be
-    marked COMPLETED without a collector", whatever the interleaving; reported separately, not a lock question.)"""
+    (`POST /payments/webhook/click`, COMPLETE): the 20 000 is credited as a BACKFILL collection, which pays her open
+    debts oldest first (owner rule 1, 2026-12-02), writing their Order rows. Dilshod meanwhile taps Delivered at her
+    door with order B (45 000). The COMPLETE takes her debts' Order rows before X's Payment row (X's own row stays
+    after its Payment, as on every gateway writer of the rail), and the Delivered takes A's with B's: the second waits
+    for the first. Both finish, her 65 000 is booked once, and the end is the same in both orders:
+    * [click] first: the Click 20 000 part-pays A (30 000), then Dilshod's 45 000 pays A's last 10 000 and 35 000 of B;
+    * [delivered] first: Dilshod's 45 000 pays A in full and 15 000 of B, then the Click 20 000 pays B on to 35 000.
+    The last money on A is always Dilshod's banknotes, so he is A's collector (rule 7: real cash keeps its collector;
+    gateway money names nobody), and his trip cash rose by exactly the 45 000 he took."""
     from tests.integration.fake_gateways import (
         TEST_CLICK_SHOP_SECRET_KEY,
         apply_test_provider_secrets,
@@ -854,6 +868,7 @@ def test_a_late_click_debit_credited_onto_a_debt_and_a_delivered_do_not_deadlock
     monkeypatch.setattr(PaymentService, "queue_click_fiscalization", lambda self, payment_id: None)
     monkeypatch.setattr(NotificationService, "send_notification", lambda *a, **k: None)
     driver, the_trip = _drivers_trip(pg_db, "+998901441501", delivered=2)
+    driver_id = driver.id
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901441502")
     a_order_id, _a_line, a_payment_id = _open_cod_debt(
@@ -879,6 +894,13 @@ def test_a_late_click_debit_credited_onto_a_debt_and_a_delivered_do_not_deadlock
     )
     b_stop = _cash_stop_at_the_door(pg_db, driver, the_trip, water, customer, bottles=3)
     b_stop_id, b_order_id = b_stop.id, b_stop.order_id
+    # The amounts the end state below is pinned on: A owes 30 000, B is 45 000.
+    a_amount = pg_db.session.get(Payment, a_payment_id).amount
+    assert (a_amount, Payment.query.filter_by(order_id=b_order_id).one().amount) == (
+        Decimal("30000.00"),
+        Decimal("45000.00"),
+    )
+    trip_cash_before = _trip_cash(driver_id)
     taps = {
         "click": lambda client: client.post(
             "/api/v1/payments/webhook/click", data=form, content_type="application/x-www-form-urlencoded"
@@ -899,10 +921,29 @@ def test_a_late_click_debit_credited_onto_a_debt_and_a_delivered_do_not_deadlock
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
     assert CashCollectionEvent.query.filter_by(idempotency_key="click-late-debit:944001").count() == 1
-    payments = [pg_db.session.get(Payment, a_payment_id), Payment.query.filter_by(order_id=b_order_id).one()]
-    # 20 000 + 45 000 against 30 000 + 45 000 owed: all of it allocated, none left as credit.
-    assert sum((p.amount_collected for p in payments), Decimal("0.00")) == 65000
-    assert all(0 <= p.amount_collected <= p.amount for p in payments)
+    a_payment = pg_db.session.get(Payment, a_payment_id)
+    b_payment = Payment.query.filter_by(order_id=b_order_id).one()
+    late = CashCollectionEvent.query.filter_by(idempotency_key="click-late-debit:944001").one()
+    reserved = sum(
+        (
+            a.allocated_amount
+            for a in CashCollectionAllocation.query.filter(
+                CashCollectionAllocation.cash_collection_event_id == late.id,
+                CashCollectionAllocation.reversed_at.is_(None),
+                CashCollectionAllocation.allocation_mode == "prepaid_reservation",
+            )
+        ),
+        Decimal("0.00"),
+    )
+    assert (
+        a_payment.status,
+        a_payment.amount_collected,
+        a_payment.collected_by,
+        a_payment.settled_from_balance,
+    ) == (PaymentStatus.COMPLETED, Decimal("30000.00"), driver_id, False)
+    assert (b_payment.status, b_payment.amount_collected) == (PaymentStatus.PARTIALLY_PAID, Decimal("35000.00"))
+    assert (late.unapplied_amount, reserved) == (Decimal("0.00"), Decimal("0.00"))
+    assert _trip_cash(driver_id) - trip_cash_before == Decimal("45000.00")
     _projections_agree([a_order_id, b_order_id])
     _cash_conserved()
 

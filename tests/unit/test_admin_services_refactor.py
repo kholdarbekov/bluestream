@@ -29,6 +29,7 @@ def test_admin_bulk_action_service_exposes_expected_targets_and_actions():
     assert "delivery" in valid_actions
     assert "activate" in valid_actions["user"]
     assert "assign_role" in valid_actions["user"]
+    assert "suspend" not in valid_actions["user"] and "delete" not in valid_actions["user"]
     assert "mark_delivered" in valid_actions["order"]
 
 

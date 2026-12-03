@@ -1948,6 +1948,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "⚠️ {kind} · {place}\n{product}: {quantity} ta · {date}\nNima bo'lganini izoh bilan yozing.",  # NATIVE-READ
         "ru": "⚠️ {kind} · {place}\n{product}: {quantity} шт. · {date}\nНапишите, что произошло.",  # NATIVE-READ
     },
+    # A disputed load's one ✍️ request (B22): `{lines}` is one "• product ×n" line per product of the load.
+    "staff.stock.notify.case_opened_load": {
+        "en": "⚠️ {kind} · {place}\n{lines}\n{date}\nPlease write what happened — one explanation covers the whole load.",
+        "uz": "⚠️ {kind} · {place}\n{lines}\n{date}\nNima bo'lganini yozing — bitta izoh butun yuk uchun.",  # NATIVE-READ
+        "ru": "⚠️ {kind} · {place}\n{lines}\n{date}\nНапишите, что произошло, — одно объяснение на всю загрузку.",  # NATIVE-READ
+    },
     "staff.stock.notify.case_decided": {
         "en": "📋 Decision: {decision}\n{kind} · {place}\n{product}: {quantity}",
         "uz": "📋 Qaror: {decision}\n{kind} · {place}\n{product}: {quantity} ta",  # NATIVE-READ
@@ -2062,6 +2068,23 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "{sender}: I didn't get it",
         "uz": "{sender}: olmadim",  # NATIVE-READ
         "ru": "{sender}: не получил",  # NATIVE-READ
+    },
+    # The inbox's 📤 section (B13): the driver's own van-stock transfers still waiting for the receiver's count, with
+    # the numbers he sent, each with ↩️ named by its receiver (the receipt's Cancel, `stock_transfer_cancel_<id>`).
+    "staff.stock.inbox.outgoing_title": {
+        "en": "📤 Sent by you, waiting for the count:",
+        "uz": "📤 Siz yuborgan, sanoq kutilmoqda:",  # NATIVE-READ
+        "ru": "📤 Вы отправили, ждут пересчёта:",  # NATIVE-READ
+    },
+    "staff.stock.inbox.outgoing_row": {
+        "en": "📤 To {receiver}: {lines}",
+        "uz": "📤 Qabul qiluvchi: {receiver} — {lines}",  # NATIVE-READ
+        "ru": "📤 Получатель: {receiver} — {lines}",  # NATIVE-READ
+    },
+    "staff.stock.inbox.cancel_button": {
+        "en": "{receiver}: take it back",
+        "uz": "{receiver}: qaytarib olaman",  # NATIVE-READ
+        "ru": "{receiver}: забрать обратно",  # NATIVE-READ
     },
     # Why a van-stock transfer is refused (`StockTransferBlock`, the family `staff.stock.transfer_block`): the Give's
     # Send and the receiver's count, each saying what the driver can do (STOCK_TRANSFER_BLOCKED `details.block_code`).
@@ -2428,6 +2451,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Kutilayotganlar ({n})",
         "ru": "Ожидают ({n})",  # NATIVE-READ
     },
+    # The driver's own van-stock transfers still waiting for their receiver (B13); opens the same inbox.
+    "staff.stock.screen.outgoing": {
+        "en": "Sent ({n})",
+        "uz": "Yuborilgan ({n})",  # NATIVE-READ
+        "ru": "Отправлено ({n})",  # NATIVE-READ
+    },
     # A case waiting for the driver's explanation, per `StockCaseKind` (`STOCK_SCREEN_CASE_KEYS`).
     "staff.stock.screen.case.van_short": {
         "en": "⚠️ {date} count: {product} −{quantity} — explanation needed",
@@ -2468,6 +2497,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "⚠️ {date} warehouse count: {product} +{quantity} — explanation needed",
         "uz": "⚠️ {date} ombor sanashi: {product} +{quantity} — izoh kerak",  # NATIVE-READ
         "ru": "⚠️ Пересчёт склада {date}: {product} +{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    # A disputed load's one brief (B22): `{lines}` is every product of the load, "product ×n" comma-separated.
+    "staff.stock.screen.case_load_disputed_lines": {
+        "en": "⚠️ {date} load: {lines} — explanation needed",
+        "uz": "⚠️ {date} yuk: {lines} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ {date} загрузка: {lines} — нужно объяснение",  # NATIVE-READ
     },
     # Why the driver delivers from no van, per `StockNoVanReason` (`STOCK_NO_VAN_REASON_KEYS`): the 🚚 screen's
     # text and the STOCK_NOT_ON_BOARD refusal's alike.
@@ -2954,6 +2989,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Incoming transfers ({n})",
         "uz": "Kiruvchi o'tkazmalar ({n})",  # NATIVE-READ
         "ru": "Входящие передачи ({n})",  # NATIVE-READ
+    },
+    # My trip's 📤 row while van-stock transfers the driver sent wait for their receiver (B13); hidden at 0.
+    "staff.menu.outgoing_transfers_count": {
+        "en": "📤 Sent, waiting ({n})",
+        "uz": "📤 Yuborilgan, kutilmoqda ({n})",  # NATIVE-READ
+        "ru": "📤 Отправлено, ждёт ({n})",  # NATIVE-READ
     },
     # Bottle session state messages
     # Load refused on the driver's own open trip: this header with the 18.9 L loaded figure, the trip's one-way unit

@@ -152,8 +152,10 @@ After the release a commit-time listener clears it on every product or category 
      `PRODUCT_STOCK_NOT_ZERO` (`reason` `open_order`). This already covers "no open non-cash order", which the next
      rule also names;
    - no active free-product reward naming it: 409 `PRODUCT_NAMED_BY_REWARD`;
-   - not on a live or paused (or trial) subscription, no open non-cash order, no pending price change: 409
-     `PRODUCT_FACT_CHANGE_BLOCKED` (`reason` `live_subscription`, `open_non_cash_order`, `pending_price_change`);
+   - not on a live or paused (or trial) subscription, no contract bank-transfer price or prepayment line, no open
+     non-cash order, no pending price change: 409 `PRODUCT_FACT_CHANGE_BLOCKED` (`reason` `live_subscription`,
+     `contract_bank_price`, `contract_prepayment_line` (both with `details.contracts`), `open_non_cash_order`,
+     `pending_price_change`);
    - **Cash only** ticked, or fiscalization on: 409 `PRODUCT_FACT_CHANGE_BLOCKED` (`reason` `fiscalization_off`);
    - track inventory on and no marking codes: 409 `PRODUCT_STOCK_MANAGED_BY_VAN_STOCK` (`details.attempted`
      `track_inventory` / `requires_marking_codes`);

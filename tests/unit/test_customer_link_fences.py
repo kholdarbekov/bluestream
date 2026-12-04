@@ -187,3 +187,24 @@ class TestReferralFence:
         # No referral row created, referee not marked as referred.
         db.session.refresh(referee)
         assert referee.referred_by_user_id is None
+
+    def test_a_referral_from_a_linked_referrer_to_an_unlinked_account_is_accepted(self, db):
+        """Only a shared canonical customer is the same person: a referrer linked to a third account still refers an
+        unlinked stranger."""
+        referrer = _make_user(db, "ref2@example.com", "+998900000020", "web")
+        sibling = _make_user(db, "sib2@example.com", "+998900000021", "telegram")
+        referee = _make_user(db, "ree2@example.com", "+998900000022", "telegram")
+        referrer.referral_code = "REF67890"
+        canonical = CanonicalCustomer(primary_user_id=referrer.id)
+        db.session.add(canonical)
+        db.session.commit()
+        referrer.canonical_customer_id = canonical.id
+        sibling.canonical_customer_id = canonical.id
+        db.session.commit()
+
+        result = LoyaltyService().process_referral("REF67890", referee.id)
+
+        assert result["status"] == "pending"
+        db.session.refresh(referee)
+        assert referee.canonical_customer_id is None
+        assert referee.referred_by_user_id == referrer.id

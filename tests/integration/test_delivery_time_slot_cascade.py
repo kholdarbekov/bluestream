@@ -38,7 +38,7 @@ from scripts.seed_backend_translations import BACKEND_TRANSLATIONS, _category_fo
 from business_app.utils.local_windows import local_date
 from business_app.utils.password_security import hash_password
 from shared.enums import PaymentMethod, SubscriptionFrequency, SubscriptionStatus, UserRole, UserStatus, UserType
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, start_thread
 from tests.integration.customer_notice_builders import (  # noqa: F401  (fixtures by their *_fixture name)
     BOT_URL,
     CONTRACT_KEYS,
@@ -738,22 +738,28 @@ def test_a_slot_switched_off_while_a_customer_chooses_it_queues_behind_the_save(
     answers, errors = {}, []
     switch_off = _edit_body(noon, is_active=False)  # what TimeSlots.js sends, read before the threads start
     noon_id = noon.id
-    customer = _thread("customer", pg_app, lambda c: c.put(f"{BASE}/{sub_id}", headers=people.customer_headers,
-                                                         json=choose), answers, errors, finally_set=save_holds_its_row)
+    customer = start_thread(
+        "customer",
+        pg_app,
+        lambda c: c.put(f"{BASE}/{sub_id}", headers=people.customer_headers, json=choose),
+        answers,
+        errors,
+        finally_set=save_holds_its_row,
+    )
     slot_url = f"{SLOTS}/{noon_id}"
-    admin = _thread("admin", pg_app, lambda c: c.put(slot_url, headers=people.admin_headers, json=switch_off),
-                    answers, errors)
+    admin = start_thread("admin", pg_app, lambda c: c.put(slot_url, headers=people.admin_headers, json=switch_off),
+                         answers, errors)
 
     customer.start()
     try:
         assert save_holds_its_row.wait(timeout=30), "the save never reached its slot read"
         assert errors == [], errors
         admin.start()
-        assert _await_a_lock_waiter(pg_db), "the switch-off did not wait on the subscription the save holds"
+        assert await_a_lock_waiter(pg_db), "the switch-off did not wait on the subscription the save holds"
         assert admin.is_alive(), "the switch-off finished while the save held the subscription"
     finally:
         release_the_save.set()
-        _finish(customer, *([admin] if admin.ident else []))
+        finish(customer, *([admin] if admin.ident else []))
 
     assert errors == []
     assert answers["customer"][0] == 200, answers["customer"]
@@ -796,21 +802,21 @@ def test_two_slot_writes_at_once_each_see_the_delivery_days_the_other_left(pg_ap
     (early_url, early_off), (late_url, late_off) = (
         (f"{SLOTS}/{slot.id}", _edit_body(slot, is_active=False)) for slot in (early, late)
     )
-    first = _thread("first", pg_app, lambda c: c.put(early_url, headers=people.admin_headers, json=early_off),
-                    answers, errors, finally_set=first_holds_the_rows)
-    second = _thread("second", pg_app, lambda c: c.put(late_url, headers=people.admin_headers, json=late_off),
-                     answers, errors)
+    first = start_thread("first", pg_app, lambda c: c.put(early_url, headers=people.admin_headers, json=early_off),
+                         answers, errors, finally_set=first_holds_the_rows)
+    second = start_thread("second", pg_app, lambda c: c.put(late_url, headers=people.admin_headers, json=late_off),
+                          answers, errors)
 
     first.start()
     try:
         assert first_holds_the_rows.wait(timeout=30), "the first write never reached its reconcile"
         assert errors == [], errors
         second.start()
-        assert _await_a_lock_waiter(pg_db), "the second write did not wait for the first"
+        assert await_a_lock_waiter(pg_db), "the second write did not wait for the first"
         assert second.is_alive(), "the second write finished while the first held the subscriptions"
     finally:
         release_the_first.set()
-        _finish(first, *([second] if second.ident else []))
+        finish(first, *([second] if second.ident else []))
 
     assert errors == []
     assert (answers["first"][0], answers["second"][0]) == (200, 200), answers

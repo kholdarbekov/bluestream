@@ -59,3 +59,16 @@ describe('payErrorText: a tier refusal (D-BANDS)', () => {
     expect(payErrorText(t, planRefusal({ field: 'gate_bands', reason: 'required' }))).toBe('Invalid plan');
   });
 });
+
+describe('payErrorText: the refusal envelope', () => {
+  const DETAILS = { orders: [401, 402], agents: [41] };
+  const body = { success: false, error_code: 'SALES_PAY_SYNC_INCOMPLETE', message: 'Some earnings could not be synced; nothing was frozen' };
+
+  it('reads details from either envelope', () => {
+    const topLevel = payErrorText(t, { response: { status: 409, data: { ...body, details: DETAILS } } });
+    const nested = payErrorText(t, { response: { status: 409, data: { ...body, data: { details: DETAILS } } } });
+
+    expect(topLevel).toBe('Some orders could not be synced (401, 402). Fix them and try again.');
+    expect(nested).toBe(topLevel);
+  });
+});

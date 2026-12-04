@@ -1253,11 +1253,41 @@ def test_edit_preview_totals_dicts_publish_every_line_the_total_subtracts(
     # the total, so a hardcoded-zero (or any other wrong constant) still fails.
     # AFTER is re-quoted on the edited 6 bottles (decision batch 2026-12-02, B6).
     assert Decimal(str(projected["totals_before"]["tier_discount"])) == tier_discount
-    requoted = LoyaltyService().quote_tier_discount(
-        sample_user, unit_price * Decimal(6), PaymentMethod.CASH, order_source="web", is_subscription_order=False
-    ).amount
+    # Worked by hand from the fixture price (15 000 a bottle) at the seeded 7 %: 4 bottles (60 000) take 4 200 off,
+    # the edited 6 bottles (90 000) take 6 300 off.
+    assert tier_discount == Decimal("4200.00")
+    requoted = Decimal("6300.00")
     assert requoted > tier_discount
     assert Decimal(str(projected["totals_after"]["tier_discount"])) == requoted
+
+
+def test_a_subscription_order_edit_keeps_tier_zero(client, db, admin_auth_headers, sample_user, sample_product):
+    """A3-09: a subscription order never carries a tier discount (spec 2026-10-23 §2), and the edit's re-quote
+    (`loyalty_service.tier_discount_for_rail`, decision batch 2026-12-02 B6) reads the order's own channel. The same
+    customer, tier (7 %) and edit to 6 bottles as the test above, which re-quotes 6 300 on a web order: on a
+    subscription order the preview projects 0 and the apply writes 0."""
+    program = seed_program(db)
+    seed_tier(db, program, name="Base", rate=Decimal("7"))
+    order = _seed_order_with_item(sample_user, sample_product, quantity=4, tier_discount=Decimal("0.00"))
+    order.is_subscription_order = True
+    _db.session.commit()
+    payload = {
+        "items": [{"orderItemId": order.order_items[0].id, "productId": sample_product.id, "quantity": 6}],
+        "reason": "customer added 2 bottles to a subscription delivery",
+    }
+
+    preview = client.post(f"/api/v1/admin/orders/{order.id}/edit-preview", json=payload, headers=admin_auth_headers)
+    assert preview.status_code == 200, preview.get_data(as_text=True)
+    projected = preview.get_json()["data"]
+    assert projected["blocking_reasons"] == []
+    assert projected["totals_after"]["tier_discount"] == 0
+
+    applied = client.post(f"/api/v1/admin/orders/{order.id}/edit", json=payload, headers=admin_auth_headers)
+    assert applied.status_code == 200, applied.get_data(as_text=True)
+
+    refreshed = Order.query.get(order.id)
+    assert Decimal(str(refreshed.tier_discount)) == Decimal("0.00")
+    assert float(refreshed.total_amount) == projected["totals_after"]["total_amount"]
 
 
 # -------------------------------------------------------------------------

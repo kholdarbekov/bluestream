@@ -54,27 +54,19 @@ def test_an_admin_may_deactivate_another_user(client, db, admin_claim_headers, s
 # two as they came, so neither ever fired.
 
 
-def _admin_claim_token_headers(app, user):
-    from flask_jwt_extended import create_access_token
-
-    with app.app_context():
-        token = create_access_token(identity=str(user.id), additional_claims={"role": "admin"})
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
 @pytest.mark.integration
-def test_an_admin_cannot_unlock_his_own_account(app, client, db, admin_user):
+def test_an_admin_cannot_unlock_his_own_account(client, db, admin_user, admin_claim_headers):
     admin_user.status = UserStatus.ACTIVE.value
     db.session.commit()
 
-    response = client.post(UNLOCK.format(admin_user.id), headers=_admin_claim_token_headers(app, admin_user))
+    response = client.post(UNLOCK.format(admin_user.id), headers=admin_claim_headers)
 
     assert response.status_code == 400, response.get_json()
     assert "Cannot unlock your own account" in str(response.get_json())
 
 
 @pytest.mark.integration
-def test_an_admin_may_unlock_another_user(app, client, db, admin_user, sample_user):
+def test_an_admin_may_unlock_another_user(client, db, admin_user, sample_user, admin_claim_headers):
     from datetime import UTC, datetime, timedelta
 
     admin_user.status = UserStatus.ACTIVE.value
@@ -82,7 +74,7 @@ def test_an_admin_may_unlock_another_user(app, client, db, admin_user, sample_us
     sample_user.failed_login_attempts = 5
     db.session.commit()
 
-    response = client.post(UNLOCK.format(sample_user.id), headers=_admin_claim_token_headers(app, admin_user))
+    response = client.post(UNLOCK.format(sample_user.id), headers=admin_claim_headers)
 
     assert response.status_code == 200, response.get_json()
     db.session.expire_all()

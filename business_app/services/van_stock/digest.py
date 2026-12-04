@@ -45,10 +45,10 @@ from business_app.models.van_stock import (
 from business_app.models.vehicle import Vehicle
 from business_app.services.bottle_notifications import _slack_text
 from business_app.services.stock_ownership import stock_status_clause
-from business_app.services.van_stock.alerts import ADMIN_STOCK_PATH, CASE_KIND_LABELS, _admin_site, _local, _van_text
-from business_app.services.van_stock.counts import StockCounts, _count_lines
+from business_app.services.van_stock.alerts import ADMIN_STOCK_PATH, CASE_KIND_LABELS, admin_site, local_time, van_text
+from business_app.services.van_stock.counts import StockCounts, count_lines
 from business_app.services.van_stock.ledger import StockBalances
-from business_app.services.van_stock_service import VanStockService, _names
+from business_app.services.van_stock_service import VanStockService, labels_by_id
 from business_app.utils import slack_alerts, timezone_utils
 from business_app.utils.local_windows import local_date, local_day_bounds
 from shared.business_config import (
@@ -120,23 +120,23 @@ def _window() -> _Window:
 
 
 def _when(value) -> str:
-    return _local(value).strftime("%Y-%m-%d %H:%M")
+    return local_time(value).strftime("%Y-%m-%d %H:%M")
 
 
 def _date(value) -> str:
-    return _local(value).strftime("%Y-%m-%d")
+    return local_time(value).strftime("%Y-%m-%d")
 
 
 def _people(ids: Iterable[Optional[int]]) -> Dict[int, str]:
-    return _names(User, ids, lambda u: _slack_text(u.full_name or f"user {u.id}"))
+    return labels_by_id(User, ids, lambda u: _slack_text(u.full_name or f"user {u.id}"))
 
 
 def _products(ids: Iterable[Optional[int]]) -> Dict[int, str]:
-    return _names(Product, ids, lambda p: _slack_text(p.name))
+    return labels_by_id(Product, ids, lambda p: _slack_text(p.name))
 
 
 def _vans(ids: Iterable[Optional[int]]) -> Dict[int, str]:
-    return _names(Vehicle, ids, _van_text)
+    return labels_by_id(Vehicle, ids, van_text)
 
 
 def _place(place: str, vehicle_id: Optional[int], vans: Dict[int, str]) -> str:
@@ -228,14 +228,14 @@ class StockIntegrity:
         Returns how many drift."""
         drifts = StockIntegrity.drift()
         if drifts:
-            timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+            timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
             slack_alerts.send_slack_alert(
                 "\n".join(
                     [
                         f"🧮 *Van stock integrity check* — {len(drifts)} product(s) drift; nothing was changed",
                         *(StockIntegrity.line(d) for d in drifts),
                         f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}",
-                        f"Action: {_admin_site()}{ADMIN_STOCK_PATH}",
+                        f"Action: {admin_site()}{ADMIN_STOCK_PATH}",
                     ]
                 )
             )
@@ -314,7 +314,7 @@ class VanStockDigest:
                 StockCount.incoming_session_id.in_([row.trip_id for row in rows]),
             ).all()
         }
-        lines = _count_lines(count.id for count in counts.values())
+        lines = count_lines(count.id for count in counts.values())
         people = _people(i for row in rows for i in (row.driver_id, row.previous_driver_id))
         vans = _vans(row.vehicle_id for row in rows)
         out = []
@@ -570,7 +570,7 @@ class VanStockDigest:
             .all()
         )
         out = [
-            f"🕐 No count for {VAN_COUNT_STALE_DAYS} days: {_van_text(van)} holds {units} units — "
+            f"🕐 No count for {VAN_COUNT_STALE_DAYS} days: {van_text(van)} holds {units} units — "
             f"{'last counted ' + _date(counted_at) if counted_at is not None else 'never counted'}"
             for van, units, counted_at in vans
         ]
@@ -616,14 +616,14 @@ class VanStockDigest:
         w = _window()
         lines = VanStockDigest.lines(w)
         if lines:
-            timestamp = _local(w.now).strftime("%Y-%m-%d %H:%M:%S %z")
+            timestamp = local_time(w.now).strftime("%Y-%m-%d %H:%M:%S %z")
             slack_alerts.send_slack_alert(
                 "\n".join(
                     [
                         f"📋 *Van stock digest* — {w.day.isoformat()}",
                         *lines,
                         f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}",
-                        f"Action: {_admin_site()}{ADMIN_STOCK_PATH}",
+                        f"Action: {admin_site()}{ADMIN_STOCK_PATH}",
                     ]
                 )
             )

@@ -56,14 +56,11 @@ from tests.integration.sales_pay_builders import (
     make_order,
     place_visit_order,
 )
+from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, fund_business_account
+from tests.integration.sales_route_builders import approved_outlet as _approved_outlet
 from tests.integration.test_payment_confirmation_one_per_payment import _pay_by_click
 from tests.integration.test_scheduled_order_release_e2e import driver_on_shift  # noqa: F401  (fixture)
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, _create
-from tests.integration.test_staff_sales_visits_api import (
-    WORKPLACE_PAYLOAD,
-    _approved_outlet,
-    _fund_business_account,
-)
 from tests.unit.test_order_tasks_auto_confirm import _aged_cash_order
 from tests.unit.test_outlet_dedupe import FAR, PIN, _customer
 from tests.unit.test_sales_agent_role import make_sales_agent_user
@@ -227,7 +224,7 @@ def test_t_hold_1_the_first_order_of_the_day_is_unchanged(
         payload=WORKPLACE_PAYLOAD if rail == "business_account" else None,
     )
     if rail == "business_account":
-        _fund_business_account(db, outlet.user_id, sample_product)
+        fund_business_account(db, outlet.user_id, sample_product)
     if returning:
         _make_returning(db, outlet)
 
@@ -525,7 +522,7 @@ def test_t_hold_7_cancelling_the_earlier_order_later_does_not_release_the_hold(
 def workplace(client, db, sales_agent_auth_headers, operator_auth_headers, sample_product, spies):
     """A workplace outlet with an active, funded business-account contract: both rails offered."""
     outlet = _store(client, db, sales_agent_auth_headers, operator_auth_headers, payload=WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet.user_id, sample_product)
+    fund_business_account(db, outlet.user_id, sample_product)
     return outlet
 
 

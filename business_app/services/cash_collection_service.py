@@ -2098,14 +2098,15 @@ class CashCollectionService:
         payment will settle as prepaid customer balance."
 
         TWO RAIL GATES. The hand-back of the cash/balance on the payment and the
-        terminal re-assert run for every money-holding card rail
-        (``_ELECTRONIC_METHODS``: Click, Payme, card — owner Q2, 2026-12-03: a
-        grown Payme order's extra may be paid from the balance, so its cancel must
-        hand that balance back exactly as Click's does). Only posting the GATEWAY
-        remainder as credit is gated on ``ONLINE_PAYABLE_METHOD_VALUES`` ({CLICK,
-        CARD}); PAYME is excluded there BY CONSTRUCTION, not by a hand-written
-        exclusion that a future edit could drop. Payme keeps its protocol-mandated
-        CancelTransaction reversal for the money it took.
+        terminal re-assert run for every money-holding rail whose grown extra
+        other money may pay (``extra_payable_by_other_money`` — owner Q2,
+        2026-12-03: a grown Payme order's extra may be paid from the balance, so
+        its cancel must hand that balance back exactly as Click's does). Only
+        posting the GATEWAY remainder as credit is gated on
+        ``ONLINE_PAYABLE_METHOD_VALUES`` ({CLICK, CARD}); PAYME is excluded there
+        BY CONSTRUCTION, not by a hand-written exclusion that a future edit could
+        drop. Payme keeps its protocol-mandated CancelTransaction reversal for the
+        money it took.
 
         NO ``order_id`` IS PASSED, and that is load-bearing, not an oversight.
         ``_validate_collection_context`` refuses a BACKFILL against a
@@ -2133,7 +2134,7 @@ class CashCollectionService:
         method_value = (
             payment.payment_method.value if hasattr(payment.payment_method, "value") else str(payment.payment_method)
         )
-        if payment.payment_method not in self._ELECTRONIC_METHODS:
+        if not extra_payable_by_other_money(payment.payment_method):
             return None
         # The only two states in which a card/Click/Payme row is holding real money:
         # COMPLETED (paid in full) and PARTIALLY_PAID (paid, then repriced upward).

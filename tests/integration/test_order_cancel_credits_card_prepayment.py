@@ -943,3 +943,49 @@ class TestCancellingAGrownPaymeOrderHandsTheBalanceBack:
             Decimal("0.00"),
         )
         assert CashCollectionAllocation.query.filter_by(payment_id=payment.id, reversed_at=None).count() == 0
+
+
+@pytest.mark.integration
+@pytest.mark.payment
+class TestABusinessAccountCancelPostsNoCardCredit:
+    """A business-account payment is not a rail whose grown extra other money may pay (owner Q1, 2026-12-03: its
+    extra is billed on the workplace's contract), so the dead-order hand-back never books a cancel credit for it."""
+
+    def test_an_admin_cancel_of_a_paid_business_account_order_books_no_cancel_credit(
+        self, app, client, db, admin_claim_headers, gateway_is_a_landmine
+    ):
+        from business_app.services.cash_collection_service import ORDER_CANCEL_CREDIT_FLOW
+        from tests.integration.trip_unit_builders import order_with_lines, ten_litre, trip_category, trip_customer
+
+        water = ten_litre(db, trip_category(db), counted=False)
+        water.base_price = Decimal("15000.00")
+        customer = trip_customer(db)
+        order = order_with_lines(db, customer, [(water, 2)], payment_method=PaymentMethod.BUSINESS_ACCOUNT)
+        payment = Payment(
+            order_id=order.id,
+            user_id=customer.id,
+            payment_method=PaymentMethod.BUSINESS_ACCOUNT,
+            status=PaymentStatus.COMPLETED,
+            amount=Decimal("30000.00"),
+            amount_collected=Decimal("30000.00"),
+            outstanding_amount=Decimal("0.00"),
+            currency="UZS",
+            payment_id=f"ba-paid-{order.id}",
+        )
+        db.session.add(payment)
+        db.session.flush()
+        payment.paid_at = payment.created_at
+        order.is_paid = True
+        order.paid_at = payment.created_at
+        db.session.commit()
+
+        response = client.put(
+            ADMIN_STATUS_URL.format(order_id=order.id), json=ADMIN_CANCEL, headers=admin_claim_headers
+        )
+        assert response.status_code == 200, response.get_json()
+
+        db.session.expire_all()
+        assert type(order).query.get(order.id).status is OrderStatus.CANCELLED
+        assert [
+            e.id for e in _credit_events(customer.id) if (e.proof_data or {}).get("flow") == ORDER_CANCEL_CREDIT_FLOW
+        ] == []

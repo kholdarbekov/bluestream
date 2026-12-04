@@ -54,7 +54,7 @@ UNSEEDED_NO_FALLBACK_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     )
 )
 
-_BINDING = re.compile(r"\{\s*t\s*(?:,[^}]*)?\}\s*=\s*useTranslation\(\s*([^)]*?)\s*\)")
+_BINDING = re.compile(r"\{[^}]*\bt\b[^}]*\}\s*=\s*useTranslation\(\s*([^)]*?)\s*\)")
 _NAMESPACE = re.compile(r"""['"]([a-z_]+)['"]""")
 _CALL = re.compile(r"""(?<![\w.$])t\(\s*(['"])([^'"\n]+)\1""")
 
@@ -194,3 +194,8 @@ def test_the_unseeded_allowlist_is_not_stale():
         if (namespace, key) not in still_read or key in _seeded(namespace, seeds)
     )
     assert not stale, f"no longer read without a fallback, or now seeded — drop from the allowlist: {stale}"
+
+
+def test_the_binding_reads_t_wherever_it_sits():
+    assert _BINDING.search("const { i18n, t } = useTranslation(['staff'])").group(1) == "['staff']"
+    assert _BINDING.search("const { t } = useTranslation('orders')").group(1) == "'orders'"

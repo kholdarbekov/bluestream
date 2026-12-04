@@ -20,7 +20,7 @@ deadlocked over the customer's credit event (final review I2).
 
 The deadline sweep of an unpaid order holds its Delivery, Payment and Order and takes no batch: nothing is credited.
 
-The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`_double_tap`): the first
+The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`double_tap`): the first
 request is held right after a named step, the second must be seen waiting on a lock the first holds, and the
 database's deadlock counter must not move (`no_new_deadlocks`). Each request runs the route the app calls, on its own
 thread, app context, session and connection. Celery publishing is faked (`enqueued`), and on the Click path the
@@ -58,8 +58,7 @@ from tests.integration.test_bottle_lock_order_pg_e2e import (
     _taps,
     _water,
 )
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import admin_bearer, double_tap, make_user
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import order_with_lines
 
@@ -134,20 +133,20 @@ def _click_complete(order_number, payment_id, amount, click_trans_id):
 
 def _orders_page_cancels(admin, order_id, reason):
     """What Orders.js sends when the office picks Cancelled for the order, with the reason it asks for."""
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     body = {"status": "cancelled", "reason": reason}
     return lambda client: client.put(ADMIN_ORDER_STATUS.format(order_id), json=body, headers=headers)
 
 
 def _deliveries_page_returns(admin, delivery_id, reason):
     """What Delivery.js `handleUpdateSubmit` sends for a move to Returned: the status, the row's notes, the reason."""
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     body = {"status": "returned", "notes": None, "reason": reason}
     return lambda client: client.put(ADMIN_DELIVERY.format(delivery_id), json=body, headers=headers)
 
 
 def _in_order(first, answers, names):
-    """`{name: (status, body)}` from `_double_tap`'s `(first answer, second answer)`, `names` = `(a, b)`."""
+    """`{name: (status, body)}` from `double_tap`'s `(first answer, second answer)`, `names` = `(a, b)`."""
     a, b = names
     second = b if first == a else a
     return {first: answers[0], second: answers[1]}
@@ -199,7 +198,7 @@ def test_an_admin_cancel_and_the_drivers_pickup_tap_do_not_deadlock(
     * tap first: X is out for delivery and its stop picked up; the cancel, which judged X CONFIRMED before it waited,
       finds X moved and applies nothing (`ORDER_STATUS_CONFLICT`, answered as every other conflict on this route)."""
     _redis()
-    admin = _user(pg_db, "+998901271009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901271009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901271001", delivered=0)
     stop = _stop(
         pg_db,
@@ -224,7 +223,7 @@ def test_an_admin_cancel_and_the_drivers_pickup_tap_do_not_deadlock(
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("cancel", "tap"),
     )
 
@@ -269,7 +268,7 @@ def test_a_deliveries_page_return_and_a_delivered_of_the_same_customer_do_not_de
     * delivered first: Dilshod's 45 000 pays Y (oldest first) and 15 000 of Z; the credit then pays Z's 30 000 and
       keeps 10 000."""
     _redis()
-    admin = _user(pg_db, "+998901272009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901272009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901272001", delivered=2)
     driver_id = driver.id
     water = _water(pg_db)
@@ -335,7 +334,7 @@ def test_a_deliveries_page_return_and_a_delivered_of_the_same_customer_do_not_de
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("returned", "delivered"),
     )
 
@@ -412,7 +411,7 @@ def test_an_admin_cancel_of_a_reserved_cash_stop_and_a_delivered_paid_from_the_s
     after paying W from E (`apply_customer_prepaid_credit_to_payment`), drops W from the same route at its commit:
     40P01. The cancel now locks his row whatever the count, so it queues there in every case."""
     _redis()
-    admin = _user(pg_db, "+998901275009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901275009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901275001", delivered=0)
     driver_id, trip_id = driver.id, trip.id
     water = _water(pg_db)
@@ -492,7 +491,7 @@ def test_an_admin_cancel_of_a_reserved_cash_stop_and_a_delivered_paid_from_the_s
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("cancel", "delivered"),
     )
 
@@ -549,7 +548,7 @@ def test_an_admin_cancel_of_a_paid_click_order_and_its_late_complete_do_not_dead
     paid; the duplicate charge is answered "Already paid" (-4), as Click's protocol asks, and its reversal is queued."""
     _redis()
     _click_rail(pg_app, monkeypatch)
-    admin = _user(pg_db, "+998901273009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901273009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901273001", delivered=2)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901273002")
@@ -573,7 +572,7 @@ def test_an_admin_cancel_of_a_paid_click_order_and_its_late_complete_do_not_dead
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("cancel", "complete"),
     )
 
@@ -639,11 +638,11 @@ def test_a_deadline_cancel_of_an_unpaid_order_takes_no_credit_batch(
     pg_db.session.rollback()
 
     def sweeps(_client):
-        """The beat task's run, answered in the shape `_double_tap`'s threads read."""
+        """The beat task's run, answered in the shape `double_tap`'s threads read."""
         result = cancel_abandoned_orders.run()
         return SimpleNamespace(status_code=200, get_json=lambda: result)
 
-    (sweep_status, sweep_result), (complete_status, complete_body) = _double_tap(
+    (sweep_status, sweep_result), (complete_status, complete_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -741,7 +740,7 @@ def test_a_reject_of_a_held_click_paid_agent_order_and_its_late_complete_do_not_
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held_at),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held_at),
         ("reject", "complete"),
     )
 

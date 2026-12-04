@@ -11,7 +11,7 @@ order). The rescue took Payment X and then Order X: 40P01. It now takes the Orde
 * PREPARE is refused either way (-9): X is cancelled, and no debit may be authorised for it;
 * the rescue places one new PENDING cash order with X's lines, and marks X's payment as rescued (`CASH_RESCUE_MARK`).
 
-The interleaving is forced as test_order_death_lock_order_pg_e2e.py forces its own (`_double_tap`): the first request
+The interleaving is forced as test_order_death_lock_order_pg_e2e.py forces its own (`double_tap`): the first request
 is held right after a named step, the second must be seen waiting on a lock the first holds, and the database's
 deadlock counter must not move (`no_new_deadlocks`). Celery publishing is faked (`enqueued`), and the Click rail's
 fiscal-receipt queue and notification sender as that file fakes them.
@@ -27,7 +27,7 @@ from shared.enums import OrderStatus, PaymentMethod
 from tests.integration.fake_gateways import TEST_CLICK_SHOP_SECRET_KEY, make_click_webhook_form
 from tests.integration.price_change_builders import bottles
 from tests.integration.price_courtesy_builders import person, water
-from tests.integration.test_bottle_transfer_races_pg_e2e import _double_tap
+from tests.integration.pg_race_harness import double_tap
 from tests.integration.test_order_death_lock_order_pg_e2e import CLICK_WEBHOOK, _click_rail, _in_order, _redis
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
@@ -87,7 +87,7 @@ def test_a_click_prepare_and_the_cash_rescue_of_the_same_cancelled_order_do_not_
     aziza = person(pg_app, pg_db, "+998901281001")
     cancelled = _cancelled_click_order(aziza, product)
     assert (cancelled.status, cancelled.payment_method) == (OrderStatus.CANCELLED, PaymentMethod.CLICK)
-    cancelled_id, user_id = cancelled.id, aziza.user.id
+    cancelled_id, user_id, payment_id = cancelled.id, aziza.user.id, cancelled.payment.id
     lines = sorted((item.product_id, item.quantity) for item in cancelled.order_items)
     orders_before = {order.id for order in Order.query.filter_by(user_id=user_id)}
     taps = {
@@ -104,7 +104,7 @@ def test_a_click_prepare_and_the_cash_rescue_of_the_same_cancelled_order_do_not_
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("prepare", "rescue"),
     )
 
@@ -118,4 +118,4 @@ def test_a_click_prepare_and_the_cash_rescue_of_the_same_cancelled_order_do_not_
     assert (rescued.status, rescued.payment_method) == (OrderStatus.PENDING, PaymentMethod.CASH)
     assert sorted((item.product_id, item.quantity) for item in rescued.order_items) == lines
     assert pg_db.session.get(Order, cancelled_id).status == OrderStatus.CANCELLED
-    assert CASH_RESCUE_MARK in (Payment.query.filter_by(order_id=cancelled_id).one().provider_data or {})
+    assert CASH_RESCUE_MARK in (pg_db.session.get(Payment, payment_id).provider_data or {})

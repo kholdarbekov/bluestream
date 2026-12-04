@@ -63,7 +63,6 @@ Run: docker run --rm --network bluestream_default --env-file .env -v "$(pwd):/ap
 pytest tests/integration/test_bottle_transfer_races_pg_e2e.py -n0 --no-cov --no-header -q'
 """
 
-import inspect
 import threading
 import time
 import uuid
@@ -93,8 +92,16 @@ from shared.enums import (
     UserType,
 )
 from staff_bot.api_client import StaffAPIClient
-from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import (
+    LOCK_WAIT_BOUND_S,
+    admin_bearer,
+    await_a_lock_waiter,
+    bearer,
+    double_tap,
+    finish,
+    make_user,
+    start_thread,
+)
 from tests.integration.test_on_the_way_concurrency_pg_e2e import _crew_member
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import (
@@ -137,58 +144,16 @@ def _trip(pg_db, driver, *, loaded, collected=0):
     return session
 
 
-def _bearer(driver):
-    token = create_access_token(identity=str(driver.id))
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
-def _double_tap(pg_app, pg_db, monkeypatch, *, held_method, first_tap, second_tap, owner=BottleTrackingService):
-    """Run `first_tap`, hold it right after its first call of `owner.<held_method>` returns, start `second_tap`, and
-    prove the second waits on a lock the first holds. A staticmethod is held as one. Returns each tap's
-    `(status, body)`."""
-    first_holds = threading.Event()
-    release_the_first = threading.Event()
-    original = getattr(owner, held_method)
-
-    def held(*args, **kwargs):
-        result = original(*args, **kwargs)
-        if threading.current_thread().name == "first" and not first_holds.is_set():
-            first_holds.set()
-            # Above the lock-wait poll, so the first never lets go while the second may still be on its way to the row.
-            assert release_the_first.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the first tap"
-        return result
-
-    is_static = isinstance(inspect.getattr_static(owner, held_method), staticmethod)
-    monkeypatch.setattr(owner, held_method, staticmethod(held) if is_static else held)
-    answers, errors = {}, []
-    first = _thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
-    second = _thread("second", pg_app, second_tap, answers, errors)
-
-    first.start()
-    try:
-        assert first_holds.wait(timeout=LOCK_WAIT_BOUND_S), "the first tap never reached its hold point"
-        assert errors == [], errors
-        second.start()
-        assert _await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
-        assert second.is_alive(), "the second tap finished while the first one held the row"
-    finally:
-        release_the_first.set()
-        _finish(first, *([second] if second.ident else []))
-
-    assert errors == []
-    return answers["first"], answers["second"]
-
-
 def test_a_double_tap_on_send_all_spends_the_truck_once(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
     sender = _crew_member(pg_db, "+998901251021", "Ali")
     receiver = _crew_member(pg_db, "+998901251022", "Vali")
     trip_id = _trip(pg_db, sender, loaded=5, collected=2).id
 
     def taps_send_all(client):
-        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=_bearer(sender))
+        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=bearer(sender))
 
     # Held after the send has read (and locked) the truck and checked the receiver, before it books anything.
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -218,10 +183,10 @@ def test_a_double_tap_on_confirm_credits_the_receiver_once(pg_app, pg_db, monkey
 
     def taps_confirm(client):
         """The receiver's one-tap Confirm."""
-        return client.post(CONFIRM.format(transfer_id), json={"confirmAsDeclared": True}, headers=_bearer(receiver))
+        return client.post(CONFIRM.format(transfer_id), json={"confirmAsDeclared": True}, headers=bearer(receiver))
 
     # Held right after its PENDING check passed, where it picks the receiver's session, before it credits.
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -244,7 +209,7 @@ def test_a_double_tap_on_confirm_credits_the_receiver_once(pg_app, pg_db, monkey
 
 
 def test_a_double_submitted_resolve_corrects_the_trucks_once(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
-    admin = _user(pg_db, "+998901251033", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251033", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = _crew_member(pg_db, "+998901251031", "Ali")
     receiver = _crew_member(pg_db, "+998901251032", "Vali")
     sender_trip_id = _trip(pg_db, sender, loaded=7, collected=3).id
@@ -270,7 +235,7 @@ def test_a_double_submitted_resolve_corrects_the_trucks_once(pg_app, pg_db, monk
             headers=admin_headers,
         )
 
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -335,13 +300,13 @@ def test_a_confirm_onto_a_trip_its_owner_is_closing_lands_on_a_trip_opened_for_t
     )
 
     def owner_closes(client):
-        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 6}, headers=_bearer(owner))
+        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 6}, headers=bearer(owner))
 
     def receiver_confirms(client):
-        return client.post(CONFIRM.format(transfer_id), json={"confirmAsDeclared": True}, headers=_bearer(receiver))
+        return client.post(CONFIRM.format(transfer_id), json={"confirmAsDeclared": True}, headers=bearer(receiver))
 
     # Held inside the close, after the trip is marked closed and its co-drivers let go, before it commits.
-    (close_status, close_body), (confirm_status, confirm_body) = _double_tap(
+    (close_status, close_body), (confirm_status, confirm_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -372,13 +337,13 @@ def test_a_close_behind_a_send_seals_what_the_send_left(pg_app, pg_db, monkeypat
 
     def sends(client):
         body = {"receiverDriverId": receiver.id, "fullQuantity": 5, "emptyQuantity": 2}
-        return client.post(TRANSFERS, json=body, headers=_bearer(sender))
+        return client.post(TRANSFERS, json=body, headers=bearer(sender))
 
     def closes(client):
-        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 3}, headers=_bearer(sender))
+        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 3}, headers=bearer(sender))
 
     # Held after the send has read (and locked) the truck, before it books anything.
-    (send_status, send_body), (close_status, close_body) = _double_tap(
+    (send_status, send_body), (close_status, close_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -405,13 +370,13 @@ def test_a_send_behind_a_close_finds_no_open_trip(pg_app, pg_db, monkeypatch, en
     trip_id = _trip(pg_db, sender, loaded=7, collected=3).id
 
     def closes(client):
-        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 10}, headers=_bearer(sender))
+        return client.post(CLOSE_SESSION, json={"bottles_returned_to_warehouse": 10}, headers=bearer(sender))
 
     def sends_all(client):
-        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=_bearer(sender))
+        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=bearer(sender))
 
     # Held inside the close after it has read the trip, before it marks anything.
-    (close_status, close_body), (send_status, send_body) = _double_tap(
+    (close_status, close_body), (send_status, send_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -430,30 +395,24 @@ def test_a_send_behind_a_close_finds_no_open_trip(pg_app, pg_db, monkeypatch, en
     assert DriverBottleTransfer.query.count() == 0
 
 
-def _admin_bearer(admin):
-    """The admin page's bearer: the role claim the panel's routes read."""
-    token = create_access_token(identity=str(admin.id), additional_claims={"role": "admin"})
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
 def test_a_force_close_behind_a_send_seals_what_the_send_left(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
     """Ali (7 full + 3 empties) sends 5 + 2 while an admin force-closes his trip with the 3 he keeps returned."""
-    admin = _user(pg_db, "+998901251073", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251073", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = _crew_member(pg_db, "+998901251071", "Ali")
     receiver = _crew_member(pg_db, "+998901251072", "Vali")
     trip_id = _trip(pg_db, sender, loaded=7, collected=3).id
 
     def sends(client):
         body = {"receiverDriverId": receiver.id, "fullQuantity": 5, "emptyQuantity": 2}
-        return client.post(TRANSFERS, json=body, headers=_bearer(sender))
+        return client.post(TRANSFERS, json=body, headers=bearer(sender))
 
     def force_closes(client):
         """The admin page's force-close form."""
         body = {"bottles_returned_to_warehouse": 3, "reason": "Driver left the trip open"}
-        return client.post(FORCE_CLOSE.format(trip_id), json=body, headers=_admin_bearer(admin))
+        return client.post(FORCE_CLOSE.format(trip_id), json=body, headers=admin_bearer(admin))
 
     # Held after the send has read (and locked) the truck, before it books anything.
-    (send_status, send_body), (close_status, close_body) = _double_tap(
+    (send_status, send_body), (close_status, close_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -476,20 +435,20 @@ def test_a_force_close_behind_a_send_seals_what_the_send_left(pg_app, pg_db, mon
 
 
 def test_a_send_behind_a_force_close_finds_no_open_trip(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
-    admin = _user(pg_db, "+998901251083", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251083", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = _crew_member(pg_db, "+998901251081", "Ali")
     receiver = _crew_member(pg_db, "+998901251082", "Vali")
     trip_id = _trip(pg_db, sender, loaded=7, collected=3).id
 
     def force_closes(client):
         body = {"bottles_returned_to_warehouse": 10, "reason": "Driver left the trip open"}
-        return client.post(FORCE_CLOSE.format(trip_id), json=body, headers=_admin_bearer(admin))
+        return client.post(FORCE_CLOSE.format(trip_id), json=body, headers=admin_bearer(admin))
 
     def sends_all(client):
-        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=_bearer(sender))
+        return client.post(TRANSFERS, json={"receiverDriverId": receiver.id, "sendAll": True}, headers=bearer(sender))
 
     # Held inside the force-close after it has read the trip, before it marks anything.
-    (close_status, close_body), (send_status, send_body) = _double_tap(
+    (close_status, close_body), (send_status, send_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -527,7 +486,7 @@ def test_a_send_and_a_ten_litre_only_delivered_serialize_on_the_trip_row(
     cash_order = order_with_lines(pg_db, customer, [(small, 4)], status=OrderStatus.OUT_FOR_DELIVERY)
     delivery_id = delivery_for(pg_db, cash_order, sender, DeliveryStatus.ARRIVED).id
     bind(pg_db, session, cash_order, sender)
-    sender_headers = _bearer(sender)
+    sender_headers = bearer(sender)
 
     def sends(client):
         """What the staff bot sends for 0 full, 0 empties and 4 x 10 L."""
@@ -546,7 +505,7 @@ def test_a_send_and_a_ten_litre_only_delivered_serialize_on_the_trip_row(
 
     if order == "delivered_first":
         # Held right after the Delivered added its 4 to the trip's line (under the trip lock), before it commits.
-        (delivered_status, delivered_body), (send_status, send_body) = _double_tap(
+        (delivered_status, delivered_body), (send_status, send_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -557,7 +516,7 @@ def test_a_send_and_a_ten_litre_only_delivered_serialize_on_the_trip_row(
         )
     else:
         # Held after the send has read (and locked) the trip and checked the receiver, before it books anything.
-        (send_status, send_body), (delivered_status, delivered_body) = _double_tap(
+        (send_status, send_body), (delivered_status, delivered_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -566,8 +525,6 @@ def test_a_send_and_a_ten_litre_only_delivered_serialize_on_the_trip_row(
             second_tap=delivers,
         )
 
-    assert "deadlock" not in str(send_body), send_body
-    assert "deadlock" not in str(delivered_body), delivered_body
     assert delivered_status == 200, delivered_body
     assert delivered_body["data"]["status"] == "delivered"
     pg_db.session.expire_all()
@@ -618,24 +575,24 @@ def _open_held_after_its_anchor(pg_app, pg_db, monkeypatch, *, opens, approves):
     def held(mode):
         if threading.current_thread().name == "open" and mode == "ROW EXCLUSIVE" and not open_holds.is_set():
             open_holds.set()
-            assert release_the_open.wait(timeout=30), "the test never released the open"
+            assert release_the_open.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the open"
         original(mode)
 
     monkeypatch.setattr(BottleTrackingService, "lock_trip_table", staticmethod(held))
     answers, errors = {}, []
-    open_thread = _thread("open", pg_app, opens, answers, errors, finally_set=open_holds)
-    approve_thread = _thread("approve", pg_app, approves, answers, errors)
+    open_thread = start_thread("open", pg_app, opens, answers, errors, finally_set=open_holds)
+    approve_thread = start_thread("approve", pg_app, approves, answers, errors)
 
     open_thread.start()
     try:
-        assert open_holds.wait(timeout=30), "the open never reached its trips-table lock"
+        assert open_holds.wait(timeout=LOCK_WAIT_BOUND_S), "the open never reached its trips-table lock"
         assert errors == [], errors
         approve_thread.start()
-        assert _await_a_lock_waiter(pg_db), "the approve did not wait on the joiner's DeliveryPerson row the open holds"
+        assert await_a_lock_waiter(pg_db), "the approve did not wait on the joiner's DeliveryPerson row the open holds"
         assert approve_thread.is_alive(), "the approve finished while the open held the joiner's DeliveryPerson row"
     finally:
         release_the_open.set()
-        _finish(open_thread, *([approve_thread] if approve_thread.ident else []))
+        finish(open_thread, *([approve_thread] if approve_thread.ident else []))
 
     assert errors == []
     return answers["open"], answers["approve"]
@@ -658,7 +615,7 @@ def test_a_join_approved_while_the_owner_closes_leaves_no_membership(
     unit_id = ten_litre(pg_db, trip_category(pg_db)).id
     trip_id = trip(pg_db, owner, bottles=40, units={unit_id: 12}).id
     co_driver_id = co_driver.id
-    owner_headers = _bearer(owner)
+    owner_headers = bearer(owner)
 
     def closes(client):
         """The close's body: the 18.9 L count and one return per line on the trip."""
@@ -676,7 +633,7 @@ def test_a_join_approved_while_the_owner_closes_leaves_no_membership(
         return client.post(INVITE, json={"member_driver_id": co_driver_id}, headers=owner_headers)
 
     # Held inside the close after it has read (and locked) the trip, before it marks anything.
-    (close_status, close_body), (approve_status, approve_body) = _double_tap(
+    (close_status, close_body), (approve_status, approve_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -709,7 +666,7 @@ def test_a_co_drivers_open_and_his_join_serialize(pg_app, pg_db, monkeypatch, en
     owner_id, co_driver_id = owner.id, co_driver.id
     unit_id = ten_litre(pg_db, trip_category(pg_db)).id
     owner_trip_id = trip(pg_db, owner, bottles=40).id
-    owner_headers, co_driver_headers = _bearer(owner), _bearer(co_driver)
+    owner_headers, co_driver_headers = bearer(owner), bearer(co_driver)
     anchor_before = _depot_anchor(co_driver_id)
 
     def opens(client):
@@ -730,7 +687,7 @@ def test_a_co_drivers_open_and_his_join_serialize(pg_app, pg_db, monkeypatch, en
     else:
         # Held after the join has locked Kamol's DeliveryPerson row and Olim's trip and passed every rule, before it
         # writes the membership.
-        (approve_status, approve_body), (open_status, open_body) = _double_tap(
+        (approve_status, approve_body), (open_status, open_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -776,11 +733,11 @@ def test_a_driver_with_no_delivery_profile_and_his_join_serialize(
     committed: he ended on his own open trip and on Olim's at once. Both now take his users row in that rung instead,
     so the second waits for the first and is refused for it."""
     owner = trip_driver(pg_db, "Olim", telegram_id="900000151")
-    kamol = _user(pg_db, "+998901251151", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    kamol = make_user(pg_db, "+998901251151", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     owner_id, kamol_id = owner.id, kamol.id
     assert DeliveryPerson.query.filter_by(user_id=kamol_id).count() == 0
     owner_trip_id = trip(pg_db, owner, bottles=40).id
-    owner_headers, kamol_headers = _bearer(owner), _bearer(kamol)
+    owner_headers, kamol_headers = bearer(owner), bearer(kamol)
 
     def opens(client):
         """What the staff bot sends for Kamol's Load."""
@@ -799,7 +756,7 @@ def test_a_driver_with_no_delivery_profile_and_his_join_serialize(
     else:
         # Held after the join has locked Kamol's row and Olim's trip and passed every rule, before it writes the
         # membership.
-        (approve_status, approve_body), (open_status, open_body) = _double_tap(
+        (approve_status, approve_body), (open_status, open_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -808,8 +765,6 @@ def test_a_driver_with_no_delivery_profile_and_his_join_serialize(
             second_tap=opens,
         )
 
-    assert "deadlock" not in str(open_body), open_body
-    assert "deadlock" not in str(approve_body), approve_body
     pg_db.session.expire_all()
     his_memberships = DriverSessionMembership.query.filter_by(
         member_driver_id=kamol_id, status=DriverSessionMembershipStatus.ACTIVE
@@ -845,23 +800,23 @@ def _count_held_after_its_delivery_person_lock(pg_app, pg_db, monkeypatch, *, co
         original(user_ids)
         if threading.current_thread().name == "count" and not count_holds.is_set():
             count_holds.set()
-            assert release_the_count.wait(timeout=30), "the test never released the count"
+            assert release_the_count.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the count"
 
     monkeypatch.setattr(BottleTrackingService, "_lock_delivery_persons", staticmethod(held))
     answers, errors = {}, []
-    count_thread = _thread("count", pg_app, counts, answers, errors, finally_set=count_holds)
-    approve_thread = _thread("approve", pg_app, approves, answers, errors)
+    count_thread = start_thread("count", pg_app, counts, answers, errors, finally_set=count_holds)
+    approve_thread = start_thread("approve", pg_app, approves, answers, errors)
 
     count_thread.start()
     try:
-        assert count_holds.wait(timeout=30), "the count never reached its DeliveryPerson lock"
+        assert count_holds.wait(timeout=LOCK_WAIT_BOUND_S), "the count never reached its DeliveryPerson lock"
         assert errors == [], errors
         approve_thread.start()
-        assert _await_a_lock_waiter(pg_db), "the approve did not wait on the DeliveryPerson row the count holds"
+        assert await_a_lock_waiter(pg_db), "the approve did not wait on the DeliveryPerson row the count holds"
         assert approve_thread.is_alive(), "the approve finished while the count held the receiver's DeliveryPerson row"
     finally:
         release_the_count.set()
-        _finish(count_thread, *([approve_thread] if approve_thread.ident else []))
+        finish(count_thread, *([approve_thread] if approve_thread.ident else []))
 
     assert errors == []
     return answers["count"], answers["approve"]
@@ -884,7 +839,7 @@ def test_a_count_that_opens_a_trip_and_the_receivers_join_serialize(
     owner_trip_id = trip(pg_db, owner, bottles=40).id
     trip(pg_db, sender, bottles=5)
     transfer_id = BottleTrackingService().initiate_bottle_transfer(sender.id, receiver_id, full_quantity=5).id
-    owner_headers, receiver_headers = _bearer(owner), _bearer(receiver)
+    owner_headers, receiver_headers = bearer(owner), bearer(receiver)
 
     def counts(client):
         """The receiver's one-tap Confirm, as the staff bot sends it."""
@@ -903,7 +858,7 @@ def test_a_count_that_opens_a_trip_and_the_receivers_join_serialize(
     else:
         # Held after the join has locked Kamol's DeliveryPerson row and Olim's trip and passed every rule, before it
         # writes the membership.
-        (approve_status, approve_body), (count_status, count_body) = _double_tap(
+        (approve_status, approve_body), (count_status, count_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -952,7 +907,7 @@ def test_a_resolve_that_opens_a_trip_and_the_receivers_join_serialize(
     lands on a trip he co-drives, and a trip of his own would be his second place to be) and writes nothing: the
     transfer stays disputed. Every answer is asserted exactly: none is a 500, and no deadlock (40P01) aborted either
     side."""
-    admin = _user(pg_db, "+998901251041", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251041", role=UserRole.ADMIN, user_type=UserType.STAFF)
     owner = trip_driver(pg_db, "Olim", telegram_id="900000161")
     receiver = trip_driver(pg_db, "Kamol", telegram_id="900000162")
     sender = trip_driver(pg_db, "Aziz", telegram_id="900000163")
@@ -964,14 +919,14 @@ def test_a_resolve_that_opens_a_trip_and_the_receivers_join_serialize(
     service.confirm_bottle_transfer(transfer_id, receiver_id, confirmed_full=0, confirmed_empty=0)
     pg_db.session.commit()
     assert DriverBottleSession.query.filter_by(driver_user_id=receiver_id).count() == 0
-    owner_headers = _bearer(owner)
+    owner_headers = bearer(owner)
 
     def resolves(client):
         """The admin resolve modal's body."""
         return client.post(
             RESOLVE.format(transfer_id),
             json={"resolvedFull": 5, "resolvedEmpty": 0, "resolvedUnits": [], "resolutionNotes": "Counted at the depot"},
-            headers=_admin_bearer(admin),
+            headers=admin_bearer(admin),
         )
 
     def approves(client):
@@ -985,7 +940,7 @@ def test_a_resolve_that_opens_a_trip_and_the_receivers_join_serialize(
             pg_app, pg_db, monkeypatch, counts=resolves, approves=approves
         )
     else:
-        (approve_status, approve_body), (resolve_status, resolve_body) = _double_tap(
+        (approve_status, approve_body), (resolve_status, resolve_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1053,7 +1008,7 @@ def test_reject_and_confirm_of_one_transfer(pg_app, pg_db, monkeypatch, enqueued
         .initiate_bottle_transfer(sender.id, receiver.id, full_quantity=10, empty_quantity=4, units={small_id: 6})
         .id
     )
-    receiver_headers = _bearer(receiver)
+    receiver_headers = bearer(receiver)
 
     def rejects(client):
         """The staff bot's Reject: no body."""
@@ -1065,12 +1020,12 @@ def test_reject_and_confirm_of_one_transfer(pg_app, pg_db, monkeypatch, enqueued
 
     if first == "reject":
         # Held right after the reject has locked the transfer, then the sender's trip, before it writes anything.
-        (reject_status, reject_body), (confirm_status, confirm_body) = _double_tap(
+        (reject_status, reject_body), (confirm_status, confirm_body) = double_tap(
             pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=rejects, second_tap=confirms
         )
     else:
         # Held right after the confirm's PENDING check passed, where it picks the landing trip, before it credits.
-        (confirm_status, confirm_body), (reject_status, reject_body) = _double_tap(
+        (confirm_status, confirm_body), (reject_status, reject_body) = double_tap(
             pg_app, pg_db, monkeypatch, held_method="_receiver_session_for", first_tap=confirms, second_tap=rejects
         )
 
@@ -1129,7 +1084,7 @@ def test_reject_and_the_senders_close(pg_app, pg_db, monkeypatch, enqueued, firs
         .initiate_bottle_transfer(sender.id, receiver.id, full_quantity=5, empty_quantity=2, units={small_id: 4})
         .id
     )
-    sender_headers, receiver_headers = _bearer(sender), _bearer(receiver)
+    sender_headers, receiver_headers = bearer(sender), bearer(receiver)
 
     def rejects(client):
         """The staff bot's Reject: no body."""
@@ -1142,12 +1097,12 @@ def test_reject_and_the_senders_close(pg_app, pg_db, monkeypatch, enqueued, firs
 
     if first == "reject":
         # Held right after the reject has locked the transfer, then the trip, before it writes anything.
-        (reject_status, reject_body), (close_status, close_body) = _double_tap(
+        (reject_status, reject_body), (close_status, close_body) = double_tap(
             pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=rejects, second_tap=closes
         )
     else:
         # Held inside the close after it has read (and locked) the trip, before it marks anything.
-        (close_status, close_body), (reject_status, reject_body) = _double_tap(
+        (close_status, close_body), (reject_status, reject_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1156,8 +1111,6 @@ def test_reject_and_the_senders_close(pg_app, pg_db, monkeypatch, enqueued, firs
             second_tap=rejects,
         )
 
-    assert "deadlock" not in str(reject_body), reject_body
-    assert "deadlock" not in str(close_body), close_body
     assert close_status == 200, close_body
     assert reject_status == 200, reject_body
     trip_was_closed = first == "close"
@@ -1198,7 +1151,7 @@ def _same_trip_world(pg_db):
     service = BottleTrackingService()
     rejected_id = service.initiate_bottle_transfer(sender.id, rejecter.id, full_quantity=5, units={small_id: 2}).id
     confirmed_id = service.initiate_bottle_transfer(sender.id, confirmer.id, full_quantity=5, units={small_id: 2}).id
-    rejecter_headers, confirmer_headers = _bearer(rejecter), _bearer(confirmer)
+    rejecter_headers, confirmer_headers = bearer(rejecter), bearer(confirmer)
 
     def rejects(client):
         """The staff bot's Reject: no body."""
@@ -1258,18 +1211,16 @@ def test_reject_of_one_and_confirm_of_another_from_the_same_trip(
     if first == "reject":
         # Held right after the reject has locked its transfer, then the trip; the confirm's count commits, and its
         # auto-close then waits for the trip.
-        reject, confirm = _double_tap(
+        reject, confirm = double_tap(
             pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.rejects, second_tap=world.confirms
         )
     else:
         # The confirm's count takes no trip lock through `_lock_session`; its auto-close does, after the count has
         # committed. Held right there, before it judges the trip; the reject then waits for the trip.
-        confirm, reject = _double_tap(
+        confirm, reject = double_tap(
             pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.confirms, second_tap=world.rejects
         )
 
-    assert "deadlock" not in str(reject[1]), reject[1]
-    assert "deadlock" not in str(confirm[1]), confirm[1]
     _assert_the_same_trip_stays_open(pg_db, enqueued, slack, world, reject, confirm)
 
 
@@ -1281,7 +1232,7 @@ def test_a_second_tap_that_meets_the_held_trip_only_after_its_own_commit_is_seen
 
     That confirm meets the trip the reject holds only in its auto-close, after its count has committed and the "line
     head" step has run, so its wait starts a whole request after it was started. A loaded run once stretched that past
-    the 10 s `_await_a_lock_waiter` used to give it (lock audit L10); the 11 s here forces it. The trip lock order is
+    the 10 s `await_a_lock_waiter` used to give it (lock audit L10); the 11 s here forces it. The trip lock order is
     unchanged: only the bound on the wait is pinned."""
     slack = _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
     world = _same_trip_world(pg_db)
@@ -1296,7 +1247,7 @@ def test_a_second_tap_that_meets_the_held_trip_only_after_its_own_commit_is_seen
 
     monkeypatch.setattr(BottleTrackingService, "returnable_line_head", staticmethod(late))
 
-    reject, confirm = _double_tap(
+    reject, confirm = double_tap(
         pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.rejects, second_tap=world.confirms
     )
 

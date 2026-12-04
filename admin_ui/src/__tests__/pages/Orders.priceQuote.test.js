@@ -115,8 +115,8 @@ beforeEach(() => {
   adminService.quoteAdminOrder.mockResolvedValue(quote());
 });
 
-// Opens Create Order and fills customer, address and one product line; returns the dialog.
-const fillBasket = async () => {
+// Opens Create Order and picks the customer and address; returns the dialog.
+const openForCustomer = async () => {
   render(<Orders />, { wrapper: createWrapper() });
   fireEvent.click(screen.getAllByRole('button', { name: /create order/i })[0]);
   const dialog = await screen.findByRole('dialog', { name: 'Create Order' });
@@ -129,10 +129,20 @@ const fillBasket = async () => {
   const address = (await within(dialog).findByText('Select an address')).closest('.ant-select');
   fireEvent.mouseDown(address.querySelector('.ant-select-selector'));
   fireEvent.click(await screen.findByText('Home: Chilonzor 5 (Default)'));
+  return dialog;
+};
 
-  const product = within(dialog).getByText('Select product').closest('.ant-select');
+// Picks the product of the first line still without one.
+const pickProduct = async (dialog) => {
+  const product = within(dialog).getAllByText('Select product')[0].closest('.ant-select');
   fireEvent.mouseDown(product.querySelector('.ant-select-selector'));
   fireEvent.click(await screen.findByText(/^Water 19L - /));
+};
+
+// Opens Create Order and fills customer, address and one product line; returns the dialog.
+const fillBasket = async () => {
+  const dialog = await openForCustomer();
+  await pickProduct(dialog);
   return dialog;
 };
 
@@ -232,6 +242,34 @@ it('a quote refusal shows the backend sentence and sends no expected_total', asy
   submit(dialog);
   await waitFor(() => expect(adminService.createOrderForUser).toHaveBeenCalledTimes(1));
   expect(adminService.createOrderForUser.mock.calls[0][0]).not.toHaveProperty('expected_total');
+});
+
+// The payment menu and the quote read the same lines (spec 2026-11-18 §6.4): the menu is asked for the complete lines
+// while the form is still being filled, the quote only once every line is complete.
+describe('the payment menu basket', () => {
+  const lastMenuCall = () => adminService.getUserPaymentMethods.mock.calls.at(-1);
+
+  it('asks the payment menu for the complete lines only while the quote waits for every line', async () => {
+    const dialog = await openForCustomer();
+    fireEvent.click(within(dialog).getByRole('button', { name: /add item/i }));
+    await pickProduct(dialog);
+
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 1 }] }]));
+    expect(within(dialog).getAllByText('Select product')).toHaveLength(1);
+    expect(adminService.quoteAdminOrder).not.toHaveBeenCalled();
+  });
+
+  it('asks the menu again when a line\'s quantity changes', async () => {
+    const dialog = await fillBasket();
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 1 }] }]));
+
+    const quantity = within(dialog).getByTitle('1').closest('.ant-select');
+    fireEvent.mouseDown(quantity.querySelector('.ant-select-selector'));
+    const option = (await screen.findAllByTitle('3')).find((node) => node.classList.contains('ant-select-item-option'));
+    fireEvent.click(option);
+
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 3 }] }]));
+  });
 });
 
 describe('orderPricingPayload', () => {

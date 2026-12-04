@@ -3,7 +3,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
-from unittest.mock import patch
 
 import pytest
 
@@ -85,32 +84,6 @@ class TestPaymentCreation:
     def test_create_payment_link_unsupported_method(self, payment_service, cash_payment):
         with pytest.raises(PaymentError):
             payment_service.create_payment_link(cash_payment.id)
-
-
-@pytest.mark.unit
-@pytest.mark.payment
-class TestPaymentProcessing:
-    def test_process_cash_payment_success(self, payment_service, cash_payment, db):
-        def _mock_post_collection(*args, **kwargs):
-            cash_payment.status = PaymentStatus.COMPLETED
-            cash_payment.paid_at = datetime.now(UTC)
-            db.session.flush()
-
-        with patch(
-            'business_app.services.cash_collection_service.CashCollectionService.post_collection',
-            side_effect=_mock_post_collection,
-        ), patch.object(payment_service, '_handle_successful_payment') as mock_handle:
-            processed = payment_service.process_cash_payment(cash_payment.id, collected_by=1)
-
-        db.session.refresh(cash_payment)
-        assert processed.id == cash_payment.id
-        assert cash_payment.status == PaymentStatus.COMPLETED
-        assert cash_payment.paid_at is not None
-        mock_handle.assert_called_once()
-
-    def test_process_cash_payment_rejects_non_cash_method(self, payment_service, sample_payment):
-        with pytest.raises(ValidationError):
-            payment_service.process_cash_payment(sample_payment.id)
 
 
 @pytest.mark.unit

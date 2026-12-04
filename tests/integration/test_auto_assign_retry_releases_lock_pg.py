@@ -50,9 +50,9 @@ from business_app.utils.timezone_utils import ensure_utc
 from shared.enums import DeliveryStatus, OrderStatus
 from tests.integration.eta_plan_builders import celery_app_module_fixture  # noqa: F401 -- the fixture
 from tests.integration.eta_plan_builders import bind, make_driver, open_session, order_at_km
-from tests.integration.test_customer_cancel_races_pg import _lock_waiters
+from tests.integration.pg_race_harness import lock_waiters
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 ALL_DAY = ("00:00", "23:59")  # on shift whatever the hour: unavailability is the only reason nobody takes it
 WORKER_WAIT_SECONDS = 30
@@ -191,7 +191,7 @@ def _pool_delivery_nobody_can_take(pg_db) -> int:
 
 def _assert_the_worker_finished(pg_db, thread, outcome):
     assert not thread.is_alive(), (
-        f"the dev worker still runs after {WORKER_WAIT_SECONDS} s: {_lock_waiters(pg_db)} connection(s) wait on a "
+        f"the dev worker still runs after {WORKER_WAIT_SECONDS} s: {lock_waiters(pg_db)} connection(s) wait on a "
         f"lock, idle transaction(s) {_idle_row_lockers(pg_db, _DELIVERY_TABLES)} hold a row lock on "
         f"{', '.join(_DELIVERY_TABLES)}"
     )

@@ -12,7 +12,7 @@ trip is one. The deactivation (`POST /admin/vehicles/<id>/deactivate`, and `PUT 
 behind an open it reads the open trip and is refused VEHICLE_HOLDS_STOCK `open_trip`; behind a deactivation the open
 reads the van inactive and is refused `vehicle_inactive`.
 
-The interleaving is forced as test_bottle_transfer_races_pg_e2e.py forces its own (`_double_tap`): the first open is
+The interleaving is forced as test_bottle_transfer_races_pg_e2e.py forces its own (`double_tap`): the first open is
 held right after `open_block` returns (its locks taken), the second starts only then and must wait on a lock the
 first holds. Celery publishing (`enqueued`) is the only thing faked.
 """
@@ -24,12 +24,12 @@ from business_app.models.vehicle import Vehicle
 from business_app.services.van_stock_service import VanStockService
 from shared.enums import DriverBottleSessionStatus, UserRole, UserType
 from tests.integration._van_stock_helpers import make_accessory, make_van
-from tests.integration.test_bottle_transfer_races_pg_e2e import OPEN_SESSION, _admin_bearer, _bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import admin_bearer, bearer, double_tap, make_user
+from tests.integration.test_bottle_transfer_races_pg_e2e import OPEN_SESSION
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import trip_driver
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 VANS = "/api/v1/admin/vehicles"
 
@@ -58,9 +58,9 @@ def test_two_opens_on_one_van_serialize_and_the_second_is_vehicle_busy(
         make_accessory(pg_db)
     van_id = make_van(pg_db).id
     ali_id, vali_id = ali.id, vali.id
-    ali_headers, vali_headers = _bearer(ali), _bearer(vali)
+    ali_headers, vali_headers = bearer(ali), bearer(vali)
 
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -87,16 +87,16 @@ def test_two_opens_on_one_van_serialize_and_the_second_is_vehicle_busy(
 @pytest.mark.parametrize("first", ["open", "deactivation"])
 def test_an_open_and_the_vans_deactivation_serialize(pg_app, pg_db, monkeypatch, enqueued, first, how):  # noqa: F811
     ali = trip_driver(pg_db, "Ali", telegram_id="900000193")
-    admin = _user(pg_db, "+998901251901", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251901", role=UserRole.ADMIN, user_type=UserType.STAFF)
     van_id = make_van(pg_db).id
     ali_id = ali.id
-    opens = _opens_on(van_id, _bearer(ali))
-    takes_out = _takes_out_of_service(van_id, _admin_bearer(admin), how)
+    opens = _opens_on(van_id, bearer(ali))
+    takes_out = _takes_out_of_service(van_id, admin_bearer(admin), how)
 
     # Each side is held right after it has locked the van's row: the open in `open_block`, the deactivation in
     # `vehicle_holds_stock`.
     held_method = "open_block" if first == "open" else "vehicle_holds_stock"
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,

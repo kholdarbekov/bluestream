@@ -10,7 +10,6 @@ the bot's own SQL, its token Redis and the webhook dedup Redis are faked.
 """
 
 import json
-import json as _json
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -19,7 +18,7 @@ import pytest
 from business_app.models.van_stock import StockCase, StockCount, StockLoad
 from business_app.services.van_stock.alerts import VanStockAlerts
 from staff_bot import api_client as staff_api_module
-from tests.bot_dispatcher_harness import FlaskBackend, _FlaskResponse
+from tests.bot_dispatcher_harness import FlaskBackend, FlaskResponse
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `pump`, `van`, `slack`, ...)
     load,
     make_accessory,
@@ -62,6 +61,8 @@ COUNT_ANSWER = "/api/v1/staff/stock/counts/{}/answer"
 EXPLANATION = "/api/v1/staff/stock/cases/{}/explanation"
 STALE = "This is already recorded, so nothing was changed."
 
+_UNAVAILABLE_BODY = json.dumps({"success": False, "message": "Service unavailable"})
+
 
 class RecordingBackend(FlaskBackend):
     """The real Flask app behind the bot's HTTP client, keeping every body the bot sent: `(method, path, body)`.
@@ -82,11 +83,11 @@ class RecordingBackend(FlaskBackend):
             self.unavailable_once.discard(path)
             self.seen.append((method, path, 503, (headers or {}).get("Authorization")))
             down = self.app.response_class(
-                _json.dumps({"success": False, "message": "Service unavailable"}),
+                _UNAVAILABLE_BODY,
                 status=503,
                 mimetype="application/json",
             )
-            return _FlaskResponse(down, method)
+            return FlaskResponse(down, method)
         return await super().request(
             method, url, headers=headers, params=params, cookies=cookies, json=json, content=content
         )

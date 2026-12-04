@@ -127,6 +127,9 @@ export default [
       '**/*.test.{js,jsx}',
       '**/*.spec.{js,jsx}',
       'src/setupTests.js',
+      // Test-only helpers that cannot live under __tests__ (vite collects every
+      // file there as a test) — same rules as the tests that import them.
+      'src/testing/**/*.{js,jsx}',
     ],
     languageOptions: {
       globals: {

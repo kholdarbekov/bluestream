@@ -43,8 +43,7 @@ from tests.integration.test_bottle_lock_order_pg_e2e import (
     _stop,
     _water,
 )
-from tests.integration.test_bottle_transfer_races_pg_e2e import _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import double_tap, make_user
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import ten_litre, trip_category
 
@@ -67,7 +66,7 @@ def test_an_edit_up_on_a_trip_and_a_delivered_paid_from_the_same_credit_do_not_d
     reservation once, her credit keeps the rest, and T counts the one added 10 L and W's bottle once each.
     * edit first: held right after the edit's trip lock (`_lock_session`);
     * delivered first: held right after the Delivered's tally (`add_to_session_tallies`)."""
-    admin = _user(pg_db, "+998901271009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901271009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901271001", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -143,7 +142,7 @@ def test_an_edit_up_on_a_trip_and_a_delivered_paid_from_the_same_credit_do_not_d
     answers = dict(
         zip(
             (first, second),
-            _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+            double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         )
     )
 
@@ -192,7 +191,7 @@ def test_an_edit_down_of_a_grown_click_order_and_a_delivered_paid_from_the_hande
     again, W is paid from E once, and T counts W's bottle and 2 x 10 L.
     * edit first: held right after its hand-back (`reverse_allocation_to_payment`);
     * delivered first: held right after its tally (`add_to_session_tallies`)."""
-    admin = _user(pg_db, "+998901271109", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901271109", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901271101", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -305,7 +304,7 @@ def test_an_edit_down_of_a_grown_click_order_and_a_delivered_paid_from_the_hande
     answers = dict(
         zip(
             (first, second),
-            _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+            double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         )
     )
 

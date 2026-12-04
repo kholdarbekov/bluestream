@@ -347,6 +347,19 @@ async def test_a_blocked_van_in_the_list_says_why_and_stays_on_the_list(monkeypa
     assert user_data(harness)[LOAD_DRAFT]["van"]["kind"] == "choose"
 
 
+async def test_a_van_row_with_an_unknown_block_code_reads_the_generic_sentence(monkeypatch):
+    screen = recorded("load_screen_two_vans")
+    screen["vehicles"][1].update(block_code="something_new", empty_load_ok=False)
+    harness, driver_updates = await uz_driver(monkeypatch, screen)
+    _listed, message_id, _since = await tap_load(harness, driver_updates)
+    harness.telegram.reset()
+
+    await harness.send(driver_updates.tap("staff_load_van_2", message_id=message_id))
+
+    [answer] = harness.telegram.of("answerCallbackQuery")
+    assert answer.params["text"] == curated("staff.error.api.bottle_session_vehicle_blocked", "uz")
+
+
 # --------------------------------------------------------------------------- #
 # A busy van
 # --------------------------------------------------------------------------- #

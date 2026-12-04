@@ -25,6 +25,7 @@ from business_app.models.user import User
 from business_app.models.order import Order
 from business_app.models.product import Product
 from business_app.services.basket_rules import paid_lines_with_products
+from business_app.services.customer_link_service import CustomerLinkService
 from business_app.utils.exceptions import ValidationError, NotFoundError, ConflictError
 from business_app.utils.order_totals import compute_order_total
 from business_app.utils.timezone_utils import ensure_utc
@@ -1586,15 +1587,9 @@ class LoyaltyService:
         if referrer.id == referee_user_id:
             raise ValidationError("Cannot refer yourself")
 
-        # Refuse a referral that would self-link across a canonical customer:
-        # sharing a non-null canonical_customer_id means the "referrer" and
-        # "referee" are the same real person (linked by an admin). Loyalty stays
-        # separate per account, but referral bonuses must not cross a person's
-        # own phones.
-        if (
-            referrer.canonical_customer_id is not None
-            and referrer.canonical_customer_id == referee.canonical_customer_id
-        ):
+        # Two linked accounts are the same real person (`are_linked`, the one answer). Loyalty stays separate per
+        # account, but referral bonuses must not cross a person's own phones.
+        if CustomerLinkService().are_linked(referrer.id, referee_user_id):
             raise ValidationError("Cannot refer yourself")
 
         if referee.referred_by_user_id:

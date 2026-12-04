@@ -171,6 +171,9 @@ def submit_stock_count():
 @jwt_required()
 @validate_admin_action(list(STOCK_MANAGE_PERMISSIONS))
 def list_stock_counts():
+    """The Counts tab, `?vehicle_id&place&id&page&per_page`: `{items, page, per_page, total}`, newest first. One van's
+    counts (`vehicle_id`), the warehouse's (`place=warehouse`) or every place's; both at once are refused. `id` narrows
+    it to that one count (the `?count=` deep link)."""
     params = StockCountListQuery.model_validate(request.args.to_dict())
     return success_response(data=StockCounts.page(params))
 
@@ -231,7 +234,7 @@ def return_stock(vehicle_id: int):
 def list_stock_cases():
     """The Cases tab: `{items, page, per_page, total, charged_total}`; each row carries the decision dialog's fields
     and `case_rules` for the caller. `month` is the decision's Tashkent month; `charged_total` is set with
-    `decision=charge`."""
+    `decision=charge`. `id` narrows the page to that one case (the `?case=` deep link)."""
     params = StockCaseListQuery.model_validate(request.args.to_dict())
     return success_response(data=StockCases.page(params, g.current_user))
 

@@ -32,15 +32,10 @@ from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, UserRole, U
 from tests.integration.address_guard_geometry import BASE, at
 from tests.integration.test_admin_order_address_change import address_fanout  # noqa: F401  fixture
 from tests.integration.test_admin_order_reschedule import audit_events  # noqa: F401  fixture
-from tests.integration.test_customer_cancel_races_pg import (
-    DRIVER_STATUS_URL,
-    _await_a_lock_waiter,
-    _finish,
-    _thread,
-    _user,
-)
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, make_user, start_thread
+from tests.integration.test_customer_cancel_races_pg import DRIVER_STATUS_URL
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 MOVE_URL = "/api/v1/auth/addresses/{address_id}/move"
 
@@ -48,8 +43,8 @@ MOVE_URL = "/api/v1/auth/addresses/{address_id}/move"
 def _world(pg_db):
     """A customer's saved address at the base pin, with a cash order the driver has accepted, not yet picked up:
     the customer may still move the pin."""
-    customer = _user(pg_db, "+998790000101", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    driver = _user(pg_db, "+998790000102", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998790000101", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    driver = make_user(pg_db, "+998790000102", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     address = UserAddress(
         user_id=customer.id,
         title="Uy",
@@ -113,7 +108,7 @@ def test_a_pickup_committing_before_the_move_takes_its_locks_refuses_the_move(pg
         CashCollectionService, "is_offline_settleable_electronic", classmethod(held_after_the_locked_read)
     )
     answers, errors = {}, []
-    pickup = _thread(
+    pickup = start_thread(
         "pickup",
         pg_app,
         # What staff_bot sends for Picked up.
@@ -126,7 +121,7 @@ def test_a_pickup_committing_before_the_move_takes_its_locks_refuses_the_move(pg
         errors,
         finally_set=pickup_holds_the_row,
     )
-    move = _thread(
+    move = start_thread(
         "move",
         pg_app,
         # What the bot's Move and Edit location send.
@@ -145,11 +140,11 @@ def test_a_pickup_committing_before_the_move_takes_its_locks_refuses_the_move(pg
         assert errors == [], errors
         move.start()
         # The move passed its unlocked check (the stop was only accepted) and now queues on the pickup's row lock.
-        assert _await_a_lock_waiter(pg_db), "the move did not wait: it never reached the order locks"
+        assert await_a_lock_waiter(pg_db), "the move did not wait: it never reached the order locks"
         assert move.is_alive(), "the move finished while the pickup held the row"
     finally:
         release_the_pickup.set()
-        _finish(pickup, *([move] if move.ident else []))
+        finish(pickup, *([move] if move.ident else []))
 
     assert errors == []
     (pickup_status, pickup_body), (move_status, move_body) = answers["pickup"], answers["move"]
@@ -182,8 +177,8 @@ def test_a_pickup_committing_before_the_move_takes_its_locks_refuses_the_move(pg
 def _moving_world(pg_db, *, with_an_open_order):
     """A customer's saved address at the base pin, and an admin. With `with_an_open_order`, a cash order to it that a
     driver with a Telegram chat has accepted, not yet picked up: every move redirects it and tells the driver."""
-    customer = _user(pg_db, "+998790000111", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998790000113", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998790000111", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998790000113", role=UserRole.ADMIN, user_type=UserType.STAFF)
     address = UserAddress(
         user_id=customer.id,
         title="Uy",
@@ -197,7 +192,7 @@ def _moving_world(pg_db, *, with_an_open_order):
     pg_db.session.flush()
     order_id = None
     if with_an_open_order:
-        driver = _user(pg_db, "+998790000112", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+        driver = make_user(pg_db, "+998790000112", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
         driver.telegram_id = "7000000112"
         order = Order(
             user_id=customer.id,
@@ -266,18 +261,18 @@ def _second_move_queued_behind_the_first(pg_app, pg_db, monkeypatch, world, firs
         )
 
     first_call = staff_edit_to(first) if first_by_staff else move_to(first)
-    first_move = _thread("first", pg_app, first_call, answers, errors, finally_set=first_holds_its_locks)
-    second_move = _thread("second", pg_app, move_to(second), answers, errors)
+    first_move = start_thread("first", pg_app, first_call, answers, errors, finally_set=first_holds_its_locks)
+    second_move = start_thread("second", pg_app, move_to(second), answers, errors)
     first_move.start()
     try:
         assert first_holds_its_locks.wait(timeout=30), "the first move never reached its locked read"
         assert errors == [], errors
         second_move.start()
-        assert _await_a_lock_waiter(pg_db), "the second move did not wait for the first: nothing locked the address"
+        assert await_a_lock_waiter(pg_db), "the second move did not wait for the first: nothing locked the address"
         assert second_move.is_alive(), "the second move finished while the first held its locks"
     finally:
         release_the_first.set()
-        _finish(first_move, *([second_move] if second_move.ident else []))
+        finish(first_move, *([second_move] if second_move.ident else []))
     assert errors == [], errors
     return answers
 
@@ -401,8 +396,8 @@ def _confirmed_order(pg_db, customer_id, address_id):
 def _delivered_world(pg_db, client):
     """A customer's address delivered at the base pin through the admin Orders page, then moved 140 m north by the
     customer, with a second confirmed order to it that no driver has."""
-    customer = _user(pg_db, "+998790000121", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998790000122", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998790000121", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998790000122", role=UserRole.ADMIN, user_type=UserType.STAFF)
     address = UserAddress(
         user_id=customer.id,
         title="Uy",
@@ -454,7 +449,7 @@ def test_a_delivery_committing_before_the_lock_moves_the_origin(pg_app, pg_db, m
 
     monkeypatch.setattr(OrderService, "_update_status_fields", held_after_the_stamp)
     answers, errors = {}, []
-    deliver = _thread(
+    deliver = start_thread(
         "deliver",
         pg_app,
         # What Orders.js sends for Delivered.
@@ -467,7 +462,7 @@ def test_a_delivery_committing_before_the_lock_moves_the_origin(pg_app, pg_db, m
         errors,
         finally_set=delivery_holds_the_order,
     )
-    move = _thread(
+    move = start_thread(
         "move",
         pg_app,
         lambda client: client.post(
@@ -485,11 +480,11 @@ def test_a_delivery_committing_before_the_lock_moves_the_origin(pg_app, pg_db, m
         assert errors == [], errors
         move.start()
         # The move passed its unlocked check (100 m from the only committed delivery) and queues on order 2's row.
-        assert _await_a_lock_waiter(pg_db), "the move did not wait: it never reached the order locks"
+        assert await_a_lock_waiter(pg_db), "the move did not wait: it never reached the order locks"
         assert move.is_alive(), "the move finished while the delivery held the order"
     finally:
         release_the_delivery.set()
-        _finish(deliver, *([move] if move.ident else []))
+        finish(deliver, *([move] if move.ident else []))
 
     assert errors == []
     (deliver_status, deliver_body), (move_status, move_body) = answers["deliver"], answers["move"]

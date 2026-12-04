@@ -40,7 +40,7 @@ from business_app.serializers.van_stock_serializers import StockCountListQuery, 
 from business_app.services.inventory_service import InventoryService
 from business_app.services.van_stock.alerts import VanStockAlerts
 from business_app.services.van_stock.ledger import CASE_KINDS_HOLDING_UNITS, StockBalances, StockLedger
-from business_app.services.van_stock_service import VanStockService, _names, vehicle_ref
+from business_app.services.van_stock_service import VanStockService, labels_by_id, vehicle_ref
 from business_app.services.vehicle_service import VehicleService
 from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError
@@ -79,7 +79,7 @@ def _vehicle(vehicle_id: Optional[int]) -> Optional[Vehicle]:
     return VehicleService.get(vehicle_id) if vehicle_id is not None else None
 
 
-def _count_lines(count_ids: Iterable[int]) -> Dict[int, List[Tuple[StockCountLine, Product]]]:
+def count_lines(count_ids: Iterable[int]) -> Dict[int, List[Tuple[StockCountLine, Product]]]:
     """`{count id: [(line, product)]}`, each count's lines in the page's product order."""
     ids = list(count_ids)
     found: Dict[int, List[Tuple[StockCountLine, Product]]] = {i: [] for i in ids}
@@ -111,10 +111,10 @@ def _line_row(line: StockCountLine, product: Product) -> Dict[str, Any]:
 def _rows(counts: List[StockCount]) -> List[Dict[str, Any]]:
     """The published counts: expected vs counted per product, whether every product matched the record
     (`counts_differing`, the one rule) and the cases each opened (after submit only)."""
-    lines = _count_lines(c.id for c in counts)
+    lines = count_lines(c.id for c in counts)
     differing = VanStockService.counts_differing(c.id for c in counts)
     vans = {v.id: v for v in Vehicle.query.filter(Vehicle.id.in_({c.vehicle_id for c in counts} - {None})).all()}
-    people = _names(
+    people = labels_by_id(
         User, (u for c in counts for u in (c.counter_user_id, c.answering_driver_id)), lambda u: u.full_name
     )
     cases: Dict[int, List[StockCase]] = {c.id: [] for c in counts}
@@ -157,7 +157,7 @@ def _driver_lines(count: StockCount) -> List[Dict[str, Any]]:
             "counted": line.counted,
             "expected_if_different": line.expected if line.expected != line.counted else None,
         }
-        for line, product in _count_lines([count.id])[count.id]
+        for line, product in count_lines([count.id])[count.id]
     ]
 
 
@@ -181,7 +181,7 @@ def _handover_payloads(count: StockCount) -> Tuple[Dict[str, Any], Dict[str, Any
     answered through `POST /staff/stock/counts/<id>/answer`), and its result to the incoming driver who counted
     (`handover_result`)."""
     vehicle = db.session.get(Vehicle, count.vehicle_id)
-    people = _names(User, (count.answering_driver_id, count.incoming_driver_id), lambda u: u.full_name)
+    people = labels_by_id(User, (count.answering_driver_id, count.incoming_driver_id), lambda u: u.full_name)
     lines = _driver_lines(count)
     return (
         {
@@ -560,10 +560,10 @@ class StockCounts:
                 StockCount.incoming_session_id.in_([row.trip_id for row in rows]),
             ).all()
         }
-        lines = _count_lines(count.id for count in counts.values())
+        lines = count_lines(count.id for count in counts.values())
         vans = {v.id: v for v in Vehicle.query.filter(Vehicle.id.in_({row.vehicle_id for row in rows})).all()}
         drivers = (i for row in rows for i in (row.driver_id, row.previous_driver_id))
-        people = _names(User, drivers, lambda u: u.full_name)
+        people = labels_by_id(User, drivers, lambda u: u.full_name)
         items = []
         for row in rows:
             count = counts.get(row.trip_id)

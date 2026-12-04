@@ -13,8 +13,8 @@ re-read the row it waited for (`populate_existing`) instead of trusting that cop
 `with_for_update` compiles to nothing on SQLite, so this runs on a fully-migrated Postgres (`pg_app`). The interleaving
 is forced, the way test_customer_cancel_races_pg.py forces its own: the first claimer holds its lock until the test
 releases it, and the second starts only then. Each claim runs on its own thread, app context, session and connection,
-as two gunicorn workers would; every wait is bounded. No route is involved, so each thread answers the way `_thread`
-records a route's answer: 200 with the id of the entry it took, or None.
+as two gunicorn workers would; every wait is bounded. No route is involved, so each thread answers the way
+`start_thread` records a route's answer: 200 with the id of the entry it took, or None.
 """
 
 import threading
@@ -36,9 +36,9 @@ from tests.integration.price_change_builders import (
     priced_line,
 )
 from tests.integration.reorder_reminder_builders import link, live_order, make_customer
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, start_thread
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 
 def _price(line, user_id, *, claim):
@@ -46,7 +46,7 @@ def _price(line, user_id, *, claim):
 
 
 def _ordering(pg_db, user_id, order_id, line, *, preview=None, holds=None, release=None):
-    """One phone's order taking the courtesy, as `_thread`'s call: the optional `preview` priced first in the same
+    """One phone's order taking the courtesy, as `start_thread`'s call: the optional `preview` priced first in the same
     session and its answer kept in hand, the claim, then (with `holds`) the lock held until `release`, `mark_used` on
     the phone's order when the claim answered an entry, and the commit."""
 
@@ -84,7 +84,7 @@ def test_two_linked_phones_claiming_at_once_get_one_courtesy(pg_app, pg_db, seco
 
     first_holds_the_lock, release_first = threading.Event(), threading.Event()
     answers, errors = {}, []
-    first = _thread(
+    first = start_thread(
         "a",
         pg_app,
         _ordering(pg_db, ali.id, order_a_id, line_a, holds=first_holds_the_lock, release=release_first),
@@ -92,16 +92,16 @@ def test_two_linked_phones_claiming_at_once_get_one_courtesy(pg_app, pg_db, seco
         errors,
         finally_set=first_holds_the_lock,
     )
-    second = _thread("b", pg_app, _ordering(pg_db, ali2.id, order_b.id, line_b, preview=preview), answers, errors)
+    second = start_thread("b", pg_app, _ordering(pg_db, ali2.id, order_b.id, line_b, preview=preview), answers, errors)
 
     first.start()
     try:
         assert first_holds_the_lock.wait(timeout=30), "the first claim never took the lock"
         second.start()
-        assert _await_a_lock_waiter(pg_db), "the second claim never waited on the courtesy's row lock"
+        assert await_a_lock_waiter(pg_db), "the second claim never waited on the courtesy's row lock"
     finally:
         release_first.set()
-        _finish(first, *([second] if second.ident else []))
+        finish(first, *([second] if second.ident else []))
 
     assert errors == []
     assert answers == {"a": (200, {"entry_id": entry_id}), "b": (200, {"entry_id": None})}

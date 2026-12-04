@@ -20,10 +20,10 @@ the DeliveryPerson write, the bottle scope, the trip).
 * An edit that commits while the Delivered waits on the order's row: the Delivered re-reads the order's lines under
   that lock, so its bottle tally, its stock and its cash are the edited ones.
 
-The interleaving is forced as test_bottle_lock_order_pg_e2e.py forces its own (`_double_tap`): the first request is
+The interleaving is forced as test_bottle_lock_order_pg_e2e.py forces its own (`double_tap`): the first request is
 held right after a call that returns with its locks taken, the second starts only then and must wait on a lock the
-first holds. Each request runs on its own thread, app context, session and connection. Celery publishing is the only
-thing faked (`enqueued`).
+first holds, and the database's deadlock counter must not move (`no_new_deadlocks`). Each request runs on its own
+thread, app context, session and connection. Celery publishing is the only thing faked (`enqueued`).
 """
 
 from datetime import UTC, datetime, timedelta
@@ -58,11 +58,10 @@ from tests.integration.test_bottle_lock_order_pg_e2e import (
     _stop,
     _water,
 )
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import admin_bearer, double_tap, make_user
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 PUMP_PRICE = Decimal("60000.00")
 
@@ -127,11 +126,6 @@ def _delivered_pumps(order_id):
     return [m.quantity for m in StockMovement.query.filter_by(order_id=order_id, movement_type="delivery")]
 
 
-def _no_deadlock(*bodies):
-    for body in bodies:
-        assert "deadlock" not in str(body), body
-
-
 # --------------------------------------------------------------------------- #
 # An edit and a Delivered in one customer's cluster
 # --------------------------------------------------------------------------- #
@@ -153,7 +147,7 @@ def test_an_edit_adding_a_pump_and_a_delivered_with_a_pump_same_cluster_do_not_d
 
     Held right after the edit's stock step, the Delivered must wait, and both must finish with every bottle, every
     unit of stock and every sum booked once."""
-    admin = _user(pg_db, "+998901263009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901263009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901263001", delivered=2 if edit == "adds_a_bottle" else 0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -184,7 +178,7 @@ def test_an_edit_adding_a_pump_and_a_delivered_with_a_pump_same_cluster_do_not_d
     b_stop_id, b_order_id = b_stop.id, b_stop.order_id
     b_total = int(Decimal("45000.00") + PUMP_PRICE)
 
-    (edit_status, edit_body), (delivered_status, delivered_body) = _double_tap(
+    (edit_status, edit_body), (delivered_status, delivered_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -194,7 +188,6 @@ def test_an_edit_adding_a_pump_and_a_delivered_with_a_pump_same_cluster_do_not_d
         second_tap=_cash_delivered(driver, b_stop_id, b_total),
     )
 
-    _no_deadlock(edit_body, delivered_body)
     assert edit_status == 200, edit_body
     assert delivered_status == 200, delivered_body
     assert delivered_body["data"]["status"] == "delivered"
@@ -236,7 +229,7 @@ def test_staff_and_orders_page_delivered_of_one_order_one_wins_no_deadlock(
     other must wait for it, then neither may deadlock: the first delivers the order, the second finds it delivered
     (the driver's tap is refused as a replay, the Orders page's move changes nothing), and every bottle, unit of stock
     and status row is booked once."""
-    admin = _user(pg_db, "+998901263019", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901263019", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901263011", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -246,7 +239,7 @@ def test_staff_and_orders_page_delivered_of_one_order_one_wins_no_deadlock(
     stop = _cash_stop_at_the_door(pg_db, driver, trip, water, _customer(pg_db, "+998901263012"), bottles=3, pump=pump)
     stop_id, order_id = stop.id, stop.order_id
     total = int(Decimal("45000.00") + PUMP_PRICE)
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
 
     def orders_page(client):
         """What Orders.js sends when the office picks Delivered for the order."""
@@ -255,7 +248,7 @@ def test_staff_and_orders_page_delivered_of_one_order_one_wins_no_deadlock(
     taps = {"staff": _cash_delivered(driver, stop_id, total), "orders_page": orders_page}
     second = "staff" if first == "orders_page" else "orders_page"
 
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -265,7 +258,6 @@ def test_staff_and_orders_page_delivered_of_one_order_one_wins_no_deadlock(
         second_tap=taps[second],
     )
 
-    _no_deadlock(first_body, second_body)
     assert first_status == 200, first_body
     if second == "staff":
         assert second_status == 400, second_body
@@ -294,7 +286,7 @@ def test_a_delivered_reads_the_lines_an_edit_committed_while_it_waited(
     """Dilshod is at a cash door with 2 bottles; the customer phoned for 3, and the office's edit holds the order when
     he taps Delivered. The Delivered must wait for the edit, then book 3: on the trip, on her bottle balance and off the
     stock, and settle the 45 000 he collects against the edited total."""
-    admin = _user(pg_db, "+998901263029", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901263029", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901263021", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -302,7 +294,7 @@ def test_a_delivered_reads_the_lines_an_edit_committed_while_it_waited(
     stop = _cash_stop_at_the_door(pg_db, driver, trip, water, _customer(pg_db, "+998901263022"), bottles=2)
     stop_id, order_id, line_id = stop.id, stop.order_id, stop.order.order_items[0].id
 
-    (edit_status, edit_body), (delivered_status, delivered_body) = _double_tap(
+    (edit_status, edit_body), (delivered_status, delivered_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -312,7 +304,6 @@ def test_a_delivered_reads_the_lines_an_edit_committed_while_it_waited(
         second_tap=_cash_delivered(driver, stop_id, 45000),
     )
 
-    _no_deadlock(edit_body, delivered_body)
     assert edit_status == 200, edit_body
     assert delivered_status == 200, delivered_body
     assert delivered_body["data"]["status"] == "delivered"

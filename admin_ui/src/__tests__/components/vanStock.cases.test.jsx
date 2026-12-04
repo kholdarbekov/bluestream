@@ -9,8 +9,6 @@
  * is the case row's (`VanStockService.case_rows`).
  */
 import React from 'react';
-import fs from 'node:fs';
-import path from 'node:path';
 import axios, { AxiosError } from 'axios';
 import toast from 'react-hot-toast';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
@@ -19,23 +17,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
 import { useAuthStore } from '../../stores/authStore';
+import { loadStaffCatalog, staffT } from '../../testing/seededStaffCatalog';
 
 vi.mock('react-hot-toast', () => ({
   __esModule: true,
   default: { error: vi.fn(), success: vi.fn() },
 }));
 
-const REPO = path.resolve(process.cwd(), '..');
-const SEED = fs.readFileSync(path.join(REPO, 'scripts/seed_ui_van_stock_translations.py'), 'utf8'); // eslint-disable-line security/detect-non-literal-fs-filename
-const EN_BLOCK = SEED.match(/\n {4}"en": \{\n([\s\S]*?)\n {4}\},/)[1];
-const SEEDED_EN = Object.fromEntries(
-  [...EN_BLOCK.matchAll(/"(van_stock_[a-z0-9_]+)":\s*"((?:[^"\\]|\\.)*)"/g)].map(([, key, value]) => [key, value.replace(/\\(.)/g, '$1')]),
-);
-const translate = (key, fallback, opts) => {
-  const bare = key.replace(/^staff:/, '');
-  const text = key.startsWith('staff:') && bare in SEEDED_EN ? SEEDED_EN[bare] : (typeof fallback === 'string' ? fallback : key);
-  return String(text).replace(/\{\{(\w+)\}\}/g, (_, name) => String(opts?.[name] ?? ''));
-};
+const CATALOG = loadStaffCatalog();
+const SEEDED_EN = CATALOG.en;
+const translate = staffT(CATALOG, 'en');
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 let api;

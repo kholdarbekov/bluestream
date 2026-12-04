@@ -8,19 +8,11 @@ see a route that forgot to publish one, and a green service suite is exactly how
 """
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
 
 import pytest
 from flask_jwt_extended import create_access_token
 from sqlalchemy import text
 
-from business_app.models.corporate import (
-    CorporateContract,
-    CorporateContractProductPrice,
-    CorporateContractStatus,
-    CorporatePrepaymentAccount,
-    CorporatePrepaymentBalance,
-)
 from business_app.models.order import Order
 from business_app.models.product import Product, ProductFiscalProfile
 from business_app.models.sales import Outlet, SalesAgentProfile
@@ -32,8 +24,9 @@ from business_app.services.sales import agent_order_confirmation_service as conf
 from business_app.services.sales.replenishment_service import ReplenishmentService
 from business_app.services.sales.visit_service import VisitService
 from business_app.utils.delivery_window import local_now
-from shared.enums import CorporateContractTrackingMode, OrderStatus, PaymentMethod
+from shared.enums import OrderStatus, PaymentMethod
 # `_approved_outlet` and `_start` keep their names here: other modules import them from this one.
+from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, fund_business_account
 from tests.integration.sales_route_builders import approved_outlet as _approved_outlet
 from tests.integration.sales_route_builders import start_visit as _start
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, OUTLETS
@@ -48,7 +41,7 @@ VISITS = "/api/v1/staff/sales/visits"
 STOCK_CHECK_PRODUCTS = "/api/v1/staff/sales/stock-check-products"
 # The thirteen-key superset the bot's stock screen renders: `serialize_stock_check` plus the
 # `last_order_qty` the "Same as last order" button is built from. Pinned as a SET so a route that
-# drops one -- or quietly adds a twelfth the bot ignores -- fails here rather than in Tashkent.
+# drops one -- or quietly adds a fourteenth the bot ignores -- fails here rather than in Tashkent.
 STOCK_CHECK_ROW_KEYS = {
     "product_id",
     "product_name",
@@ -87,17 +80,6 @@ INDIVIDUAL_PAYLOAD = {
     "district": "chilanzar",
     "class": "C",
 }
-WORKPLACE_PAYLOAD = {
-    "name": "Yashnobod ofis",
-    "outlet_type": "workplace",
-    "contact": {"name": "Dilnoza opa", "phone": "+998901112299", "role": "owner"},
-    "latitude": PIN[0],
-    "longitude": PIN[1],
-    "address_text": "Chilonzor 5-kvartal, 44",
-    "district": "chilanzar",
-    "class": "A",
-}
-
 
 @pytest.fixture
 def flagged_product(db, sample_product):
@@ -106,53 +88,6 @@ def flagged_product(db, sample_product):
     sample_product.in_sales_stock_check = True
     db.session.commit()
     return sample_product
-
-
-def _fund_business_account(db, user_id, product):
-    """An active workplace contract that covers `product` and has prepaid units behind it.
-
-    Mirrors tests/integration/test_order_create_business_account_default.py::covered_contract --
-    the repo's precedent for "this workplace may really settle on its business account". Outlet
-    approval mints the WORKPLACE customer but no contract (only grocery stores get the AMOUNT
-    one), so the coverage is set up here exactly as an admin would have.
-    """
-    contract = CorporateContract(
-        user_id=user_id,
-        contract_number=f"WP-{uuid4().hex[:10]}",
-        name="Workplace coverage",
-        status=CorporateContractStatus.ACTIVE,
-        start_date=datetime.now(UTC) - timedelta(days=1),
-        currency="UZS",
-        is_active=True,
-        tracking_mode=CorporateContractTrackingMode.UNITS,
-    )
-    db.session.add(contract)
-    db.session.flush()
-    db.session.add(
-        CorporateContractProductPrice(
-            contract_id=contract.id,
-            product_id=product.id,
-            business_account_unit_price=Decimal("15000.00"),
-            cash_unit_price=Decimal("15000.00"),
-            is_prepayment_eligible=True,
-            is_active=True,
-        )
-    )
-    account = CorporatePrepaymentAccount(contract_id=contract.id, is_active=True)
-    db.session.add(account)
-    db.session.flush()
-    db.session.add(
-        CorporatePrepaymentBalance(
-            account_id=account.id,
-            product_id=product.id,
-            prepaid_units=Decimal("50.00"),
-            reserved_units=Decimal("0.00"),
-            consumed_units=Decimal("0.00"),
-            is_active=True,
-        )
-    )
-    db.session.commit()
-    return contract
 
 
 def _at_order_step(client, headers, outlet_id, product, on_hand=3):
@@ -310,7 +245,7 @@ def test_a_workplace_outlet_orders_on_its_business_account(
     a route that hard-coded "cash" would still be green everywhere else in this file.
     """
     outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet["user_id"], flagged_product)
+    fund_business_account(db, outlet["user_id"], flagged_product)
 
     methods = client.get(f"{OUTLETS}/{outlet['id']}/payment-methods", headers=sales_agent_auth_headers)
     assert methods.status_code == 200, methods.get_data(as_text=True)
@@ -907,7 +842,7 @@ def test_the_quote_refuses_a_marking_code_product_on_a_non_cash_rail_exactly_as_
     )
     db.session.commit()
     outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet["user_id"], flagged_product)
+    fund_business_account(db, outlet["user_id"], flagged_product)
     visit_id = _at_order_step(client, sales_agent_auth_headers, outlet["id"], flagged_product)
     basket = [{"product_id": flagged_product.id, "quantity": 4}]
 

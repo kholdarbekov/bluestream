@@ -1,6 +1,4 @@
 import React from 'react';
-import fs from 'node:fs';
-import path from 'node:path';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -8,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import VanStock from '../../pages/VanStock';
 import vanStockService from '../../services/vanStockService';
 import { vanStockRefusalText } from '../../components/vanStock/refusalText';
+import { loadStaffCatalog, staffT } from '../../testing/seededStaffCatalog';
 
 vi.mock('../../services/vanStockService', () => ({
   __esModule: true,
@@ -22,20 +21,9 @@ vi.mock('../../services/vanStockService', () => ({
 
 // The seeded English, read out of the seed itself (scripts/seed_ui_van_stock_translations.py, the `en` block), so
 // "shows the seeded copy" means the row the admin will really see, not a string copied into this test.
-const REPO = path.resolve(process.cwd(), '..');
-const SEED = fs.readFileSync(path.join(REPO, 'scripts/seed_ui_van_stock_translations.py'), 'utf8'); // eslint-disable-line security/detect-non-literal-fs-filename
-const EN_BLOCK = SEED.match(/\n {4}"en": \{\n([\s\S]*?)\n {4}\},/)[1];
-const SEEDED_EN = Object.fromEntries(
-  [...EN_BLOCK.matchAll(/"(van_stock_[a-z0-9_]+)":\s*"((?:[^"\\]|\\.)*)"/g)].map(([, key, value]) => [key, value.replace(/\\(.)/g, '$1')]),
-);
-
-// The admin's language is English and the seed has landed: a `staff:` key resolves to its seeded row, anything else
-// to the call site's fallback.
-const translate = (key, fallback, opts) => {
-  const bare = key.replace(/^staff:/, '');
-  const text = key.startsWith('staff:') && bare in SEEDED_EN ? SEEDED_EN[bare] : (typeof fallback === 'string' ? fallback : key);
-  return String(text).replace(/\{\{(\w+)\}\}/g, (_, name) => String(opts?.[name] ?? ''));
-};
+const CATALOG = loadStaffCatalog();
+const SEEDED_EN = CATALOG.en;
+const translate = staffT(CATALOG, 'en');
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 // `VanStockService.overview` (business_app/services/van_stock_service.py), keys as

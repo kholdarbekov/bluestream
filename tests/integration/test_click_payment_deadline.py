@@ -66,11 +66,8 @@ from tests.integration.fake_gateways import (
 )
 from tests.integration.reorder_reminder_builders import seed_translations
 from tests.conftest import celery_default_app_current
-from tests.integration.test_customer_cancel_races_pg import (  # plain helpers, safe to import
-    DRIVER_STATUS_URL,
-    _finish,
-    _world,
-)
+from tests.integration.pg_race_harness import finish
+from tests.integration.test_customer_cancel_races_pg import DRIVER_STATUS_URL, _world  # plain helpers, safe to import
 from tests.integration.tier_discount_factory import post_order, verify_phone
 from tests.notification_send_fakes import BREVO_URL, live_send_path
 
@@ -987,7 +984,7 @@ class TestTheSweepDecidesOnLockedRows:
         try:
             result = _sweep()
         finally:
-            _finish(*([complete] if complete.ident else []))
+            finish(*([complete] if complete.ident else []))
 
         assert errors == []
         assert seen == {"complete": "queued"}, "the COMPLETE did not wait for the sweep's lock on the order"
@@ -1027,7 +1024,7 @@ class TestTheSweepDecidesOnLockedRows:
         try:
             result = _sweep()
         finally:
-            _finish(*([complete] if complete.ident else []))
+            finish(*([complete] if complete.ident else []))
 
         assert errors == []
         assert seen == {"complete": "committed"}, "the COMPLETE waited: the sweep held a lock before deciding"
@@ -1075,7 +1072,7 @@ class TestTheSweepDecidesOnLockedRows:
                 headers=world.admin_headers,
             )
         finally:
-            _finish(*([complete] if complete.ident else []))
+            finish(*([complete] if complete.ident else []))
 
         assert errors == []
         assert seen == {"complete": "committed"}
@@ -1152,7 +1149,7 @@ class TestTheSweepDecidesOnLockedRows:
             assert sweep.is_alive(), "the sweep finished while the pickup held the row"
         finally:
             release_the_pickup.set()
-            _finish(pickup, *([sweep] if sweep.ident else []))
+            finish(pickup, *([sweep] if sweep.ident else []))
 
         assert errors == []
         pickup_status, pickup_body = answers["pickup"]

@@ -7,7 +7,7 @@ Here two submits of choice D (own bottles) race: the first is held right after i
 wait on that lock. Both answer 200, one `in` leg is booked, and the place moves by the returned count once.
 
 `with_for_update` compiles to nothing on SQLite, so this runs on a real, fully-migrated Postgres database (`pg_app`),
-with the forced interleaving of test_bottle_transfer_races_pg_e2e.py's `_double_tap`.
+with the forced interleaving of pg_race_harness.py's `double_tap`.
 """
 
 from decimal import Decimal
@@ -21,11 +21,11 @@ from business_app.services.customer_link_service import CustomerLinkService
 from shared.enums import UserRole, UserType
 from tests.integration.reorder_reminder_builders import make_customer
 from tests.integration.shared_place_builders import BASE_LAT, BASE_LNG, customer, pinned_address
-from tests.integration.test_bottle_transfer_races_pg_e2e import _double_tap
+from tests.integration.pg_race_harness import double_tap
 from tests.integration.test_shared_place_admin_review_api import _delivered
 from tests.integration.test_staff_bot_place_full_e2e import _pair
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 RESOLVE = "/api/v1/admin/shared-place-cases/{}/resolve"
 
@@ -45,7 +45,7 @@ def test_concurrent_resolves_book_one_set_of_legs(pg_app, pg_db, monkeypatch):
     def resolves_d(client):
         return client.post(RESOLVE.format(case_id), json={"kind": "own_bottles", "reason": "his own"}, headers=headers)
 
-    first, second = _double_tap(
+    first, second = double_tap(
         pg_app,
         pg_db,
         monkeypatch,

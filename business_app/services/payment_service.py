@@ -52,7 +52,6 @@ from business_app.utils.payment_projection import (
     pay_refusal,
 )
 from business_app.utils.translations import get_translation
-from business_app.utils.state_validators import assert_cash_payment_collector
 from business_app.services.card_token_service import CardTokenService
 from business_app.services.customer_links import channel_for_order
 from business_app.services.customer_order_actions import money_value
@@ -261,7 +260,7 @@ class PaymentService:
                 }
             )
 
-        if context is not PaymentContext.SUBSCRIPTION:
+        if context != PaymentContext.SUBSCRIPTION:
             # `basket_restricted` is a staff-only flag; the customer menu never publishes a reason.
             available, _basket_restricted = filter_menu_for_items(available, items)
         return available
@@ -618,58 +617,6 @@ class PaymentService:
         payment_link = self.create_payment_link(payment.id, channel=channel)
         db.session.commit()
         return {"payment": payment, "payment_link": payment_link, "payment_url": payment_link.get("payment_url")}
-
-    def process_cash_payment(self, payment_id: int, collected_by: int = None) -> Payment:
-        """Process cash payment"""
-        payment = Payment.query.get(payment_id)
-        if not payment:
-            raise NotFoundError(get_translation("error.not_found"))
-
-        if payment.payment_method != PaymentMethod.CASH:
-            raise ValidationError(get_translation("error.payment.invalid_method"))
-
-        # ARCH-006: a cash payment cannot be processed without a collector identity.
-        assert_cash_payment_collector(
-            payment,
-            PaymentStatus.COMPLETED,
-            collected_by=collected_by,
-        )
-
-        from business_app.services.cash_collection_service import CashCollectionService
-
-        payment.collected_by = collected_by
-        CashCollectionService().post_collection(
-            customer_id=payment.user_id,
-            amount=payment.amount,
-            source="admin_adjustment",
-            collector_user_id=collected_by,
-            recorded_by_user_id=collected_by,
-            order_id=payment.order_id,
-            notes="Cash payment processed via payment service",
-            manual_allocations=[
-                {
-                    "payment_id": payment.id,
-                    "amount": payment.amount,
-                }
-            ],
-            allocation_mode="manual",
-        )
-        db.session.refresh(payment)
-
-        if payment.status == PaymentStatus.COMPLETED:
-            self._handle_successful_payment(payment)
-
-        self._create_transaction(
-            payment,
-            "payment_completed",
-            {
-                "collected_by": collected_by,
-                "collection_method": "cash_on_delivery",
-            },
-        )
-        db.session.commit()
-
-        return payment
 
     # NOTE: process_loyalty_points_payment() removed — loyalty points are spent
     # only on rewards (LoyaltyReward.points_cost), never as a direct payment method.
@@ -1407,7 +1354,7 @@ class PaymentService:
         # Settle the corporate contract for grocery-store customers paying
         # electronically (Click/Payme/Card). Cash & personal-card already settle via
         # CashCollectionService.post_collection; gating to electronic methods here
-        # prevents double-settlement (process_cash_payment also calls this hook).
+        # prevents double-settlement.
         # Runs in the completion transaction (owner-confirmed transactional+retryable);
         # idempotent per payment_id so a retried webhook re-settles at most once.
         if (

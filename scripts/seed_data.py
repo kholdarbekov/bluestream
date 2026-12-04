@@ -115,7 +115,6 @@ def seed_essential_translations():
 
         # Contact & Support
         "Password": {"en": "Password", "uz": "Parol", "ru": "Пароль"},
-        "Address": {"en": "Address", "uz": "Manzil", "ru": "Адрес"},
         "First Name": {"en": "First Name", "uz": "Ism", "ru": "Имя"},
         "Last Name": {"en": "Last Name", "uz": "Familiya", "ru": "Фамилия"},
 

@@ -10,7 +10,7 @@ the driver's Delivered on that stop takes the Delivery first and then the same O
 (`CashCollectionService.lock_settlement_entry`). A collection naming no stop takes no Delivery: it still queues on the
 Orders a Delivered of the same customer holds.
 
-The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`_double_tap`): the first
+The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`double_tap`): the first
 request is held right after a named step, the second must be seen waiting on a lock the first holds (and here, on
 which table), and the database's deadlock counter must not move (`no_new_deadlocks`). Each request runs the route the
 app calls, on its own thread, app context, session and connection. Celery publishing is faked (`enqueued`).
@@ -20,7 +20,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text
 
 from business_app.models.delivery import Delivery
 from business_app.models.payment import CashCollectionAllocation, CashCollectionEvent, Payment
@@ -35,7 +34,6 @@ from shared.enums import (
     UserRole,
     UserType,
 )
-from tests.integration import test_bottle_transfer_races_pg_e2e as transfer_races
 from tests.integration.test_bottle_lock_order_pg_e2e import (
     CASH_COLLECTIONS,
     _alone,
@@ -47,8 +45,7 @@ from tests.integration.test_bottle_lock_order_pg_e2e import (
     _stop,
     _water,
 )
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import admin_bearer, bearer, double_tap, make_user, tables_waited_on
 from tests.integration.test_order_death_lock_order_pg_e2e import _error_code, _in_order, _paid_once
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
@@ -105,48 +102,20 @@ def _collects_at_the_stop(driver, customer_id, delivery_id, amount):
         "source": "next_delivery",
         "notes": "Paid the old debt at the door",
     }
-    headers = _bearer(driver)
+    headers = bearer(driver)
     return lambda client: client.post(CASH_COLLECTIONS, json=body, headers=headers)
 
 
 def _edits_collected_cash(admin, order_id, new_amount, reason):
     """What Orders.js sends for Apply on the order's Edit collected cash dialog."""
     body = {"new_amount": new_amount, "reason": reason}
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     return lambda client: client.post(COLLECTED_CASH.format(order_id), json=body, headers=headers)
 
 
-def _tables_waited_on(pg_db):
-    """The tables whose rows the connections now waiting on a lock are queued for: a row-lock waiter holds (or queues
-    for) the row's tuple lock while it waits for the holder's transaction."""
-    with pg_db.engine.connect() as connection:
-        return sorted(
-            relname
-            for (relname,) in connection.execute(
-                text(
-                    "SELECT DISTINCT c.relname FROM pg_locks t JOIN pg_class c ON c.oid = t.relation "
-                    "WHERE t.locktype = 'tuple' "
-                    "AND t.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
-                    "AND t.pid IN (SELECT pid FROM pg_locks WHERE NOT granted)"
-                )
-            )
-        )
-
-
-def _record_what_the_second_waits_on(monkeypatch, pg_db):
-    """`_double_tap`'s lock-waiter poll, also recording the tables the second request is seen waiting on. Returns the
-    list each sighting is appended to."""
-    seen = []
-    original = transfer_races._await_a_lock_waiter
-
-    def await_and_name(db, *args, **kwargs):
-        waiting = original(db, *args, **kwargs)
-        if waiting:
-            seen.append(_tables_waited_on(db))
-        return waiting
-
-    monkeypatch.setattr(transfer_races, "_await_a_lock_waiter", await_and_name)
-    return seen
+def _record_what_the_second_waits_on(seen):
+    """`double_tap`'s `on_waiter_seen`: appends to `seen` the tables the second request is seen waiting on."""
+    return lambda db: seen.append(tables_waited_on(db))
 
 
 def _live_allocations(names):
@@ -209,11 +178,19 @@ def test_a_next_delivery_collection_and_the_delivered_of_that_stop_do_not_deadlo
         # The Delivered's entry: Z's Delivery, then Y's and Z's Order rows, then the product rows.
         "delivered": dict(owner=OrderService, held_method="lock_for_delivered"),
     }[first]
-    waited_on = _record_what_the_second_waits_on(monkeypatch, pg_db)
+    waited_on = []
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(
+            pg_app,
+            pg_db,
+            monkeypatch,
+            first_tap=taps[first],
+            second_tap=taps[second],
+            on_waiter_seen=_record_what_the_second_waits_on(waited_on),
+            **held,
+        ),
         ("collection", "delivered"),
     )
 
@@ -272,7 +249,7 @@ def test_a_collected_cash_edit_and_a_replayed_delivered_tap_on_that_stop_do_not_
     takes O's Delivery first, so whichever comes second waits on that Delivery. In both orders the edit applies (O's
     one collection is 30 000 and pays Y again, O is open for its full 30 000), the replay is refused as a status move
     the stop has already made, and the delivery says 30 000."""
-    admin = _user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901282001", delivered=2)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901282002")
@@ -301,11 +278,19 @@ def test_a_collected_cash_edit_and_a_replayed_delivered_tap_on_that_stop_do_not_
         # The replayed tap's entry: O's Delivery, then O's (and its batch's) Order rows, then the product rows.
         "replayed_tap": dict(owner=OrderService, held_method="lock_for_delivered"),
     }[first]
-    waited_on = _record_what_the_second_waits_on(monkeypatch, pg_db)
+    waited_on = []
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(
+            pg_app,
+            pg_db,
+            monkeypatch,
+            first_tap=taps[first],
+            second_tap=taps[second],
+            on_waiter_seen=_record_what_the_second_waits_on(waited_on),
+            **held,
+        ),
         ("cash_edit", "replayed_tap"),
     )
 
@@ -354,7 +339,7 @@ def test_a_reconciliation_adjust_of_a_collection_at_a_stop_and_that_stops_delive
     * adjust first: the 10 000 pays Y; the Delivered's 45 000 pays the rest of Y (20 000) and 25 000 of Z;
     * delivered first: the 45 000 pays the rest of Y (10 000) and 35 000 of Z; the correction takes E's 20 000 off Y
       and its 10 000 pays Y again."""
-    admin = _user(pg_db, "+998901284009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901284009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901284001", delivered=2)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901284002")
@@ -372,14 +357,14 @@ def test_a_reconciliation_adjust_of_a_collection_at_a_stop_and_that_stops_delive
     event_id = collected_body["data"]["cash_collection_event"]["id"]
     handed_in_status, handed_in_body = _alone(
         pg_app,
-        lambda client: client.post(SUBMIT_SESSION, json={"declared_cash": 20000}, headers=_bearer(driver)),
+        lambda client: client.post(SUBMIT_SESSION, json={"declared_cash": 20000}, headers=bearer(driver)),
     )
     assert handed_in_status == 200, handed_in_body
     original = pg_db.session.get(CashCollectionEvent, event_id)
     assert (original.delivery_id, original.amount) == (z_delivery_id, Decimal("20000.00"))
     assert original.driver_cash_session.status == DriverCashSessionStatus.SUBMITTED
     pg_db.session.rollback()
-    adjust_headers = _admin_bearer(admin)
+    adjust_headers = admin_bearer(admin)
     taps = {
         # What the reconciliation page sends for Adjust on the event's row.
         "adjust": lambda client: client.post(
@@ -396,11 +381,19 @@ def test_a_reconciliation_adjust_of_a_collection_at_a_stop_and_that_stops_delive
         # The Delivered's entry: Z's Delivery, then Y's and Z's Order rows, then the product rows.
         "delivered": dict(owner=OrderService, held_method="lock_for_delivered"),
     }[first]
-    waited_on = _record_what_the_second_waits_on(monkeypatch, pg_db)
+    waited_on = []
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(
+            pg_app,
+            pg_db,
+            monkeypatch,
+            first_tap=taps[first],
+            second_tap=taps[second],
+            on_waiter_seen=_record_what_the_second_waits_on(waited_on),
+            **held,
+        ),
         ("adjust", "delivered"),
     )
 
@@ -473,9 +466,9 @@ def test_a_collection_without_a_delivery_locks_no_delivery(
         pg_db, water, customer, driver, trip, bottles=3
     )
     pg_db.session.rollback()
-    waited_on = _record_what_the_second_waits_on(monkeypatch, pg_db)
+    waited_on = []
 
-    (delivered_status, delivered_body), (collection_status, collection_body) = _double_tap(
+    (delivered_status, delivered_body), (collection_status, collection_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -483,6 +476,7 @@ def test_a_collection_without_a_delivery_locks_no_delivery(
         held_method="lock_for_delivered",
         first_tap=_cash_delivered(driver, z_delivery_id, int(z_total)),
         second_tap=_collects_a_debt(driver, customer_id, 30000),
+        on_waiter_seen=_record_what_the_second_waits_on(waited_on),
     )
 
     assert delivered_status == 200, delivered_body

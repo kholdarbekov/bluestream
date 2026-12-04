@@ -87,6 +87,12 @@ def _post_payment(pg_db, payment_id) -> dict:
     return dict(pg_db.session.get(Payment, payment_id).provider_data["post_payment"])
 
 
+def _pooled_lock_timeout(pg_db) -> str:
+    """`SHOW lock_timeout` on a pooled connection: whatever the server and the pool give every session."""
+    with pg_db.engine.connect() as connection:
+        return connection.execute(text("SHOW lock_timeout")).scalar_one()
+
+
 def test_an_unmark_behind_a_held_payment_gives_up_within_its_bound(pg_app, pg_db, dispatch_errors):
     payment_id = _click_payment_marked(pg_db)
     # The test's own session holds the payment, as an outer transaction does under eager Celery.
@@ -119,6 +125,7 @@ def test_an_unmark_behind_a_held_payment_gives_up_within_its_bound(pg_app, pg_db
 
 def test_an_unmark_of_a_free_payment_is_unchanged_and_the_timeout_does_not_leak(pg_app, pg_db, dispatch_errors):
     payment_id = _click_payment_marked(pg_db)
+    lock_timeout_before = _pooled_lock_timeout(pg_db)
 
     _leave(pg_db.engine, payment_id)
 
@@ -127,5 +134,4 @@ def test_an_unmark_of_a_free_payment_is_unchanged_and_the_timeout_does_not_leak(
     assert "confirmation_enqueued_at" not in post_payment
     assert post_payment["confirmation_unsent_at"]
     # The bound was local to that one transaction: no pooled connection keeps it.
-    with pg_db.engine.connect() as connection:
-        assert connection.execute(text("SHOW lock_timeout")).scalar_one() == "0"
+    assert _pooled_lock_timeout(pg_db) == lock_timeout_before

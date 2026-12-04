@@ -22,7 +22,6 @@ import {
 
 const { Text } = Typography;
 
-export { CASES_KEY };
 const PER_PAGE = 20;
 
 const Status = ({ row }) => {

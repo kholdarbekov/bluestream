@@ -43,6 +43,7 @@ from shared.enums import (
     UserStatus,
 )
 from shared.staff_constants import BOTTLE_RETURN_COLUMN_CEILING, MAX_BOTTLES_PER_SESSION
+from business_app.utils import timezone_utils
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.exceptions import (
     ConfigurationError,
@@ -567,7 +568,8 @@ class BottleTrackingService:
 
     @staticmethod
     def _utc_now() -> datetime:
-        return datetime.now(timezone.utc)
+        """The one clock (`timezone_utils.get_utc_now`), looked up at call time; tests hook this name."""
+        return timezone_utils.get_utc_now()
 
     @staticmethod
     def latest_timestamp(*values: Optional[datetime]) -> Optional[datetime]:

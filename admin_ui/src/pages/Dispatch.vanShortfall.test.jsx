@@ -25,22 +25,8 @@ vi.mock('../services/api', () => ({
 }));
 // `staff:` keys read the seed's Uzbek rows (the second block of the seed); every other key its English fallback.
 vi.mock('react-i18next', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const seed = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/seed_ui_van_stock_translations.py');
-  const seen = {};
-  const uzbek = {};
-  for (const [, key, value] of fs.readFileSync(seed, 'utf8').matchAll(/"(van_stock_[a-z0-9_]+)": "((?:[^"\\]|\\.)*)"/g)) {
-    seen[key] = (seen[key] || 0) + 1;
-    if (seen[key] === 2) uzbek[key] = value.replace(/\\(.)/g, '$1'); // en, uz, ru: the uz row is the second
-  }
-  const t = (key, fallback, options) => {
-    const seeded = key.startsWith('staff:') ? uzbek[key.slice('staff:'.length)] : undefined;
-    const text = seeded ?? (typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key);
-    const values = (typeof fallback === 'object' ? fallback : options) || {};
-    return text.replace(/\{\{(\w+)\}\}/g, (_, token) => (values[token] !== undefined ? String(values[token]) : `{{${token}}}`));
-  };
+  const { loadStaffCatalog, staffT } = await import('../testing/seededStaffCatalog');
+  const t = staffT(loadStaffCatalog(), 'uz');
   return { useTranslation: () => ({ t }) };
 });
 

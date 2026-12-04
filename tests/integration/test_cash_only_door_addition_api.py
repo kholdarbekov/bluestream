@@ -710,6 +710,58 @@ def test_a_click_filing_on_a_business_account_record_stamps_its_used_codes_click
     assert click_fiscal_api == [(payment.id, 990001)]
 
 
+def test_a_forced_retry_from_the_admin_page_relabels_the_business_account_record_click(
+    client,
+    app,
+    db,
+    matrix_app,
+    admin_user,
+    admin_claim_headers,
+    water,
+    enqueued,
+    refiles,
+    click_fiscal_api,
+    monkeypatch,
+):
+    """B5 through the admin's Retry fiscalization (A3-10): a business-account order moved to Click and paid by Click,
+    whose queued filing failed (the record still `business_account`). The Retry button
+    (`POST /admin/payments/<id>/fiscalization/retry`) files the Click receipt in the request itself, forced, and the
+    record becomes Click's."""
+    order, payment = _business_account_order_moved_to_click_and_paid(
+        client, app, db, admin_claim_headers, water, enqueued, monkeypatch
+    )
+    files_a_receipt = ClickPaymentProviderService.fiscalize_payment  # `click_fiscal_api`'s answer: receipt R-1
+
+    def timed_out(self, payment, payload):
+        raise RuntimeError("Click fiscal API timed out")
+
+    monkeypatch.setattr(ClickPaymentProviderService, "fiscalize_payment", timed_out)
+    with pytest.raises(RuntimeError, match="Click fiscal API timed out"):
+        _run_the_published_filing(enqueued, payment)
+    db.session.expire_all()
+    record = PaymentFiscalization.query.filter_by(payment_id=payment.id).one()
+    assert (record.status, record.provider_name) == (FiscalizationStatus.FAILED, "business_account")
+    monkeypatch.setattr(ClickPaymentProviderService, "fiscalize_payment", files_a_receipt)
+    refiles.clear()
+
+    response = client.post(RETRY_FISCALIZATION.format(payment.id), headers=admin_claim_headers)
+
+    assert response.status_code == 200, response.get_json()
+    assert [call for call in refiles if call[0] == "process_click_fiscalization"] == [
+        ("process_click_fiscalization", payment.id, {"force": True, "actor_user_id": str(admin_user.id)})
+    ]
+    assert _fiscal_publishes(enqueued) == []  # filed in the request, not queued
+    assert click_fiscal_api == [(payment.id, 990001)]
+    assert response.get_json()["data"]["fiscalization"]["provider_name"] == "click"
+    db.session.expire_all()
+    record = PaymentFiscalization.query.filter_by(payment_id=payment.id).one()
+    assert (record.status, record.provider_name, record.provider_receipt_id) == (
+        FiscalizationStatus.COMPLETED,
+        "click",
+        "R-1",
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Rule 3: a grown card order's extra is paid from the balance first
 # (owner rules 2, 3, 5; plan 2026-12-03-b4-rework Task 17)

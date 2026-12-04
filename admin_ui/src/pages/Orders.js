@@ -79,25 +79,27 @@ import VanShortfallLines from '../components/vanStock/VanShortfallLines';
 import { DELIVERED_REFUSAL_CODES } from '../utils/vanStockRefusals';
 import { editReasonText, pairEditReasons } from '../utils/orderEditReasons';
 
+// The ONE builder of the basket lines: the create form's complete rows (a product and a quantity chosen), as the create
+// will post them. The pricing body and the payment menu (spec 2026-11-18 §6.4) both read it. Every line here is a paid
+// line; reward lines are the server's own and never enter the form.
+export const basketLines = (items) => (Array.isArray(items) ? items : [])
+  .filter((row) => row?.product_id && row?.quantity)
+  .map((row) => ({ product_id: row.product_id, quantity: row.quantity }));
+
 // The ONE builder of the pricing body: the quote asks it and the create's `expected_total` is drawn from the quote of
 // the same body, so the total the operator saw is the total of the basket that is sent. Null until a customer and
 // every row's product and quantity are chosen.
 export const orderPricingPayload = ({ user_id, delivery_address_id, payment_method, items }) => {
   if (!user_id || !Array.isArray(items) || items.length === 0) return null;
-  if (!items.every((row) => row?.product_id && row?.quantity)) return null;
+  const lines = basketLines(items);
+  if (lines.length !== items.length) return null;
   return {
     user_id,
     delivery_address_id,
     payment_method: payment_method || 'cash',
-    items: items.map((row) => ({ product_id: row.product_id, quantity: row.quantity })),
+    items: lines,
   };
 };
-
-// The basket the payment menu is asked for (spec 2026-11-18 §6.4): the create form's complete lines, as the create will
-// post them. Every line here is a paid line; reward lines are the server's own and never enter the form.
-const menuBasket = (items) => (Array.isArray(items) ? items : [])
-  .filter((row) => row?.product_id && row?.quantity)
-  .map((row) => ({ product_id: row.product_id, quantity: row.quantity }));
 
 const { Option } = Select;
 const { RangePicker } = DatePicker;
@@ -413,7 +415,7 @@ const Orders = () => {
   // The customer's payment menu for the basket being built (spec 2026-11-18 §6.4), asked again on every line change:
   // the menu the create accepts for these lines. The page shows it as published and filters nothing. While the next
   // basket's menu loads, the last one of the same customer stays on screen.
-  const basket = menuBasket(watchedItems);
+  const basket = basketLines(watchedItems);
   const paymentMenuQuery = useQuery({
     queryKey: ['admin-order-payment-menu', selectedUserId, basket],
     queryFn: () => adminService.getUserPaymentMethods(selectedUserId, { items: basket }),

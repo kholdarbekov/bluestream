@@ -35,13 +35,13 @@ from shared.enums import EntitySubtype, UserRole, UserType
 from tests.integration.address_guard_geometry import at
 from tests.integration.test_admin_order_address_change import address_fanout  # noqa: F401  fixture
 from tests.integration.test_admin_order_reschedule import audit_events  # noqa: F401  fixture
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, make_user, start_thread
 from tests.integration.test_outlet_create import GROCERY
 from tests.integration.test_sales_agent_order_hold_pg import _payload, _visit_at_order_step
 from tests.unit.test_outlet_dedupe import PIN, _customer
 from tests.unit.test_sales_agent_role import make_sales_agent_user
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 ORDER_URL = "/api/v1/staff/sales/visits/{visit_id}/order"
 
@@ -68,7 +68,7 @@ def _world(pg_db):
     )
     pg_db.session.add(product)
     pg_db.session.commit()
-    admin = _user(pg_db, "+998790000121", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998790000121", role=UserRole.ADMIN, user_type=UserType.STAFF)
     agent = make_sales_agent_user(pg_db, phone="+998790000122", staff_roles=["sales_agent"])
     pg_db.session.add(SalesAgentProfile(user_id=agent.id, districts=["chilanzar"]))
     customer = _customer(pg_db, "+998790000123", company="Bahor", subtype=EntitySubtype.GROCERY_STORE)
@@ -118,7 +118,7 @@ def _move(pg_app, pg_db, world, target, answers, errors, finally_set=None):
 
 def _order(pg_app, world, answers, errors, finally_set=None):
     """The agent's order at the outlet, as the staff bot posts it."""
-    return _thread(
+    return start_thread(
         "agent",
         pg_app,
         lambda client: client.post(
@@ -197,12 +197,12 @@ def test_a_pin_write_queues_behind_an_agent_order_holding_the_outlet(
         assert agent_holds_the_outlet.wait(timeout=30), "the agent never reached its outlet lock"
         assert errors == [], errors
         move.start()
-        assert _await_a_lock_waiter(pg_db), "the pin write did not wait on the outlet"
+        assert await_a_lock_waiter(pg_db), "the pin write did not wait on the outlet"
         assert move.is_alive(), "the pin write finished while the agent held the outlet"
         assert _address_is_free_for_an_order(pg_db, world.address_id), "the waiting pin write holds the address"
     finally:
         release_the_agent.set()
-        _finish(agent, *([move] if move.ident else []))
+        finish(agent, *([move] if move.ident else []))
 
     order = _assert_both_finished(pg_db, world, answers, errors, target)
     rows = OrderEditHistory.query.filter_by(order_id=order.id).all()
@@ -241,12 +241,12 @@ def test_a_pin_write_and_an_agent_order_each_holding_their_first_lock_both_finis
         assert move_holds_its_locks.wait(timeout=30), "the pin write never took its locks"
         assert errors == [], errors
         release_the_agent.set()
-        assert _await_a_lock_waiter(pg_db), "the agent did not wait on the outlet"
+        assert await_a_lock_waiter(pg_db), "the agent did not wait on the outlet"
         assert agent.is_alive(), "the agent finished while the pin write held the outlet"
     finally:
         release_the_agent.set()
         release_the_move.set()
-        _finish(agent, *([move] if move.ident else []))
+        finish(agent, *([move] if move.ident else []))
 
     order = _assert_both_finished(pg_db, world, answers, errors, target)
     # The order was placed after the move committed: nothing to redirect.

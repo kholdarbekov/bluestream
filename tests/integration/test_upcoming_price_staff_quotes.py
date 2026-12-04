@@ -13,7 +13,8 @@ import pytest
 from tests.integration.contract_pricing_factory import make_contract, make_workplace
 from tests.integration.price_change_builders import BLOCK, bottles, make_admin, make_price_change
 from tests.integration.reorder_reminder_builders import claim_headers
-from tests.integration.test_staff_sales_visits_api import OUTLETS, WORKPLACE_PAYLOAD, _approved_outlet, _fund_business_account
+from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, approved_outlet, fund_business_account
+from tests.integration.test_staff_sales_outlets_api import OUTLETS
 
 pytestmark = pytest.mark.integration
 
@@ -86,7 +87,7 @@ def test_the_operator_quote_of_a_business_account_line_states_none(db, client, a
 def test_the_sales_agent_quote_states_it(
     db, client, announced, sales_agent_auth_headers, operator_auth_headers
 ):
-    outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers)
+    outlet = approved_outlet(client, sales_agent_auth_headers, operator_auth_headers)
 
     response = client.post(
         f"{OUTLETS}/{outlet['id']}/order-estimate",
@@ -103,8 +104,8 @@ def test_the_sales_agent_quote_states_it(
 def test_a_contract_covered_outlet_quoted_with_no_method_states_none(
     db, client, announced, sales_agent_auth_headers, operator_auth_headers
 ):
-    outlet = _approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet["user_id"], announced.p19)
+    outlet = approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
+    fund_business_account(db, outlet["user_id"], announced.p19)
 
     response = client.post(
         f"{OUTLETS}/{outlet['id']}/order-estimate",

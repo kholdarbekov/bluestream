@@ -69,7 +69,7 @@ from shared.enums import (
 from shared.staff_constants import StockNoVanReason, StockTransferBlock, VehicleOpenBlock
 
 
-def _names(model, ids: Iterable[Optional[int]], label) -> Dict[int, str]:
+def labels_by_id(model, ids: Iterable[Optional[int]], label) -> Dict[int, str]:
     """`{id: label(row)}` for the non-null ids, one statement."""
     wanted = {i for i in ids if i is not None}
     if not wanted:
@@ -78,9 +78,9 @@ def _names(model, ids: Iterable[Optional[int]], label) -> Dict[int, str]:
 
 
 def _movement_rows(movements: List[StockMovement]) -> List[Dict[str, Any]]:
-    products = _names(Product, (m.product_id for m in movements), lambda p: p.name)
-    vans = _names(Vehicle, (v for m in movements for v in (m.from_vehicle_id, m.to_vehicle_id)), lambda v: v.name)
-    people = _names(
+    products = labels_by_id(Product, (m.product_id for m in movements), lambda p: p.name)
+    vans = labels_by_id(Vehicle, (v for m in movements for v in (m.from_vehicle_id, m.to_vehicle_id)), lambda v: v.name)
+    people = labels_by_id(
         User,
         (u for m in movements for u in (m.accountable_driver_id, m.delivering_driver_id, m.actor_user_id)),
         lambda u: u.full_name,
@@ -289,7 +289,7 @@ def _count_place(vehicle_id: Optional[int]):
     return StockCount.vehicle_id.is_(None) if vehicle_id is None else StockCount.vehicle_id == vehicle_id
 
 
-def _concerning(vehicle_id: int) -> List[Any]:
+def concerning(vehicle_id: int) -> List[Any]:
     """The conditions, any of which makes a case concern the van: it is on the van, or of a transfer sent from it or
     received onto it (a transfer case concerns both vans, spec §6.16; `to_vehicle_id` is written at the receiver's
     answer). The open-case refusals and the Cases tab's van filter both read it."""
@@ -299,17 +299,17 @@ def _concerning(vehicle_id: int) -> List[Any]:
     return [StockCase.vehicle_id == vehicle_id, StockCase.transfer_id.in_(transfers)]
 
 
-def _naming(driver_id: int) -> Any:
+def naming(driver_id: int) -> Any:
     """A case names a driver: the period's driver, or the other driver of a transfer case."""
     return or_(StockCase.driver_id == driver_id, StockCase.second_driver_id == driver_id)
 
 
 def _open_cases(vehicle_id: int, *, naming_driver_id: Optional[int] = None):
-    """The van's open cases (`_concerning`). With `naming_driver_id`, also every open case naming that driver
+    """The van's open cases (`concerning`). With `naming_driver_id`, also every open case naming that driver
     (`driver_id` or `second_driver_id`), on any van."""
-    concerns = _concerning(vehicle_id)
+    concerns = concerning(vehicle_id)
     if naming_driver_id is not None:
-        concerns.append(_naming(naming_driver_id))
+        concerns.append(naming(naming_driver_id))
     return StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, or_(*concerns))
 
 
@@ -407,8 +407,8 @@ class VanStockService:
             or _incoming_transfers(driver_user_id).first() is not None
         ):
             return True
-        naming = StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, _naming(driver_user_id))
-        return naming.first() is not None
+        named = StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, naming(driver_user_id))
+        return named.first() is not None
 
     # --- Who answers for a van, and which van a driver delivers from (spec §6.12) --------------------------------
 
@@ -539,7 +539,7 @@ class VanStockService:
         if query is None:
             return []
         rows = query.with_entities(Order.id, Delivery.delivery_person_id).distinct().order_by(Order.id).all()
-        names = _names(User, (driver_id for _order_id, driver_id in rows), lambda user: user.full_name)
+        names = labels_by_id(User, (driver_id for _order_id, driver_id in rows), lambda user: user.full_name)
         return [{"order_id": order_id, "driver_name": names.get(driver_id)} for order_id, driver_id in rows]
 
     @staticmethod
@@ -637,7 +637,7 @@ class VanStockService:
             "vehicle": vehicle_ref(vehicle),
             "reason": answer.reason,
             "is_accountable": accountable is not None and accountable == driver_user_id,
-            "accountable_driver_name": _names(User, [accountable], lambda u: u.full_name).get(accountable),
+            "accountable_driver_name": labels_by_id(User, [accountable], lambda u: u.full_name).get(accountable),
             "lines": lines,
             # The last count the driver answers or made: an office count or a handover count, never a recount.
             "last_count": (
@@ -702,7 +702,7 @@ class VanStockService:
         own = VanStockService.vehicle_for(driver_user_id).vehicle_id
         vans = Vehicle.query.filter(Vehicle.is_active.is_(True)).order_by(Vehicle.name, Vehicle.id).all()
         on_van = {v.id: VanStockService.drivers_on(v.id) for v in vans if v.id != own}
-        names = _names(User, (d for drivers in on_van.values() for d in drivers), lambda u: u.full_name)
+        names = labels_by_id(User, (d for drivers in on_van.values() for d in drivers), lambda u: u.full_name)
         return [
             {"driver_id": driver_id, "name": names.get(driver_id), "vehicle_name": vehicle.name}
             for vehicle in vans
@@ -831,7 +831,7 @@ class VanStockService:
         driver_user_id = int(driver_user_id)
         vans = Vehicle.query.filter(Vehicle.is_active.is_(True)).order_by(Vehicle.name, Vehicle.id).all()
         accountable = {vehicle.id: VanStockService.accountable_driver(vehicle.id) for vehicle in vans}
-        names = _names(User, accountable.values(), lambda u: u.full_name)
+        names = labels_by_id(User, accountable.values(), lambda u: u.full_name)
         rows, answers_for = [], set()
         for vehicle in vans:
             trip = VanStockService.open_trip(vehicle.id)
@@ -1180,7 +1180,7 @@ class VanStockService:
         accountable = VanStockService._accountable(vehicle.id)
         session = VanStockService.open_trip(vehicle.id)
         crew = BottleTrackingService.crew_driver_ids(session) if session is not None else []
-        names = _names(User, [accountable[0] if accountable else None, *crew], lambda u: u.full_name)
+        names = labels_by_id(User, [accountable[0] if accountable else None, *crew], lambda u: u.full_name)
         lines = VanStockService.van_lines(vehicle.id, [p.id for p in products])
         return {
             **vehicle_ref(vehicle),
@@ -1485,7 +1485,7 @@ class VanStockService:
         """The names of the vans a case concerns (`case_vans`), in order: one van, both vans of a transfer case, or
         none for a warehouse case. What every driver message names."""
         ids = [v for v in VanStockService.case_vans(case) if v is not None]
-        names = _names(Vehicle, ids, lambda v: v.name)
+        names = labels_by_id(Vehicle, ids, lambda v: v.name)
         return [names[v] for v in ids]
 
     @staticmethod
@@ -1510,9 +1510,13 @@ class VanStockService:
         """A case as the driver is asked about it: the ✍️ request (`case_opened`) and his 🚚 screen's list. Cases
         explained together (`explained_together`, two or more) are one brief: `case_id` is the lowest one (the ✍️
         target, the backend fans the text out) and `lines` names each product `[{case_id, product_name, quantity}]`."""
-        group = VanStockService.explained_together(case)
+        return VanStockService._brief(case, VanStockService.explained_together(case))
+
+    @staticmethod
+    def _brief(case: StockCase, group: List[StockCase]) -> Dict[str, Any]:
+        """`case_brief` of `case`, given its `explained_together` group (a caller that already has it asks once)."""
         first = group[0] if len(group) > 1 else case
-        products = _names(Product, (c.product_id for c in group + [first]), lambda p: p.name)
+        products = labels_by_id(Product, (c.product_id for c in group + [first]), lambda p: p.name)
         brief = {
             "case_id": first.id,
             "kind": first.kind,
@@ -1547,19 +1551,20 @@ class VanStockService:
         for case in cases:
             if case.id in covered:
                 continue
-            covered.update(c.id for c in VanStockService.explained_together(case))
-            briefs.append(VanStockService.case_brief(case))
+            group = VanStockService.explained_together(case)
+            covered.update(c.id for c in group)
+            briefs.append(VanStockService._brief(case, group))
         return briefs
 
     @staticmethod
     def case_rows(cases: List[StockCase], viewer: User) -> List[Dict[str, Any]]:
         """The Cases tab's rows: the case, what the decision dialog shows (explanation, price, value, discovered date,
         charge deadline and the days left to it, the lawyer line) and `case_rules` for `viewer`."""
-        products = _names(Product, (c.product_id for c in cases), lambda p: p.name)
+        products = labels_by_id(Product, (c.product_id for c in cases), lambda p: p.name)
         case_vans = VanStockService.case_vans_many(cases)
         van_ids = {c.vehicle_id for c in cases} | {v for pair in case_vans.values() for v in pair}
         vans = {v.id: v for v in Vehicle.query.filter(Vehicle.id.in_(van_ids - {None})).all()}
-        people = _names(
+        people = labels_by_id(
             User,
             (u for c in cases for u in (c.driver_id, c.second_driver_id, c.opened_by_user_id, c.decided_by_user_id)),
             lambda u: u.full_name,

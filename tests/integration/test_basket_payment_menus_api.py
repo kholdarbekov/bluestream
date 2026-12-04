@@ -12,9 +12,8 @@ from business_app.services.payment_service import PaymentService
 from business_app.utils.exceptions import ValidationError
 from shared.business_config import BASKET_ITEMS_MAX
 from shared.payment_methods import is_cod_rail
-from tests.integration._van_stock_helpers import make_accessory, pump  # noqa: F401  (`pump` is a fixture)
-from tests.integration.sales_route_builders import approved_outlet
-from tests.integration.test_staff_sales_visits_api import WORKPLACE_PAYLOAD, _fund_business_account
+from tests.integration._van_stock_helpers import pump  # noqa: F401  (`pump` is a fixture)
+from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, approved_outlet, fund_business_account
 
 pytestmark = pytest.mark.integration
 
@@ -145,7 +144,7 @@ def admin_menu(sample_user, admin_claim_headers):
 def sales_agent_menu(db, client, sales_agent_auth_headers, operator_auth_headers, sample_product):
     """A workplace outlet with a funded business account: the agent's menu is cash + business account."""
     outlet = approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet["user_id"], sample_product)
+    fund_business_account(db, outlet["user_id"], sample_product)
     return SALES_MENU.format(outlet["id"]), sales_agent_auth_headers
 
 

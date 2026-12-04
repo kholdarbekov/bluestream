@@ -74,27 +74,6 @@ class CartService:
             self._inventory_service = get_inventory_service()
         return self._inventory_service
 
-    @log_service_call(operation_type="cart_validate", track_performance=True)
-    def validate_cart_items(
-        self, items: List[Dict[str, Any]], user: Optional[User] = None, payment_method: Optional[str] = None
-    ) -> Tuple[List[Dict[str, Any]], List[str]]:
-        """
-        Validate cart items and check availability
-
-        Args:
-            items: List of cart items with product_id and quantity
-            user: Optional user for personalized validation
-            payment_method: The rail being quoted; None quotes the catalogue (spec 2026-10-09 D5).
-
-        Returns:
-            Tuple of (validated_items, error_messages)
-
-        Raises:
-            ValidationError: If cart validation fails
-        """
-        validated_items, errors, _codes = self._validate_cart_lines(items, user, payment_method)
-        return validated_items, errors
-
     # A cart line refused for stock: the code every create path refuses the same basket with.
     STOCK_REFUSAL_CODE = "ORDER_STOCK_UNAVAILABLE"
 
@@ -109,7 +88,9 @@ class CartService:
     def _validate_cart_lines(
         self, items: List[Dict[str, Any]], user: Optional[User], payment_method: Optional[str]
     ) -> Tuple[List[Dict[str, Any]], List[str], set]:
-        """`validate_cart_items`, plus the codes of the refusals among its errors."""
+        """Validate the cart's lines and check availability: `(validated_items, error_messages, codes)`, the codes of
+        the refusals among the errors. `payment_method` is the rail being quoted; None quotes the catalogue (spec
+        2026-10-09 D5). Raises `ValidationError` on an empty or oversized cart."""
         if not items:
             raise ValidationError("Cart cannot be empty")
 

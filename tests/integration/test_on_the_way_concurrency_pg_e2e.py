@@ -54,10 +54,10 @@ from shared.enums import (
     UserType,
 )
 from staff_bot.api_client import StaffAPIClient
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, make_user, start_thread
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 STATUS = "/api/v1/staff/delivery/{}/status"
 CLOSE_SESSION = "/api/v1/staff/bottles/session/close"
@@ -67,7 +67,7 @@ NEEDED = 8
 
 
 def _crew_member(pg_db, phone, first_name):
-    driver = _user(pg_db, phone, role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    driver = make_user(pg_db, phone, role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     pg_db.session.add(
         DeliveryPerson(
             user_id=driver.id, full_name=f"{first_name} Driver", phone=phone, is_active=True, is_available=True
@@ -128,7 +128,7 @@ def _stop_on_the_trip(pg_db, customer, product, driver, session, number, status=
 def _crew_world(pg_db, *, co_driver_stop=DeliveryStatus.PICKED_UP):
     """The owner's trip, loaded with 10 full bottles; his co-driver an ACTIVE member; one stop each. The owner's is
     picked up; the co-driver's is at ``co_driver_stop``."""
-    customer = _user(pg_db, "+998901242001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    customer = make_user(pg_db, "+998901242001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     owner = _crew_member(pg_db, "+998901242002", "Owner")
     co_driver = _crew_member(pg_db, "+998901242003", "Codriver")
     category = ProductCategory(name="Water", description="Water products", is_active=True)
@@ -215,19 +215,19 @@ def _race_two_on_the_way_taps(pg_app, pg_db, monkeypatch, first, second):
 
     monkeypatch.setattr(BottleTrackingService, "assert_driver_can_progress_delivery", held_after_the_check)
     answers, errors = {}, []
-    first_thread = _thread("first", pg_app, first, answers, errors, finally_set=first_passed_its_check)
-    second_thread = _thread("second", pg_app, second, answers, errors)
+    first_thread = start_thread("first", pg_app, first, answers, errors, finally_set=first_passed_its_check)
+    second_thread = start_thread("second", pg_app, second, answers, errors)
 
     first_thread.start()
     try:
         assert first_passed_its_check.wait(timeout=30), "the first tap never reached its bottle check"
         assert errors == [], errors
         second_thread.start()
-        assert _await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the crew's rows"
+        assert await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the crew's rows"
         assert second_thread.is_alive(), "the second tap finished while the first one held the crew's rows"
     finally:
         release_the_first.set()
-        _finish(first_thread, *([second_thread] if second_thread.ident else []))
+        finish(first_thread, *([second_thread] if second_thread.ident else []))
     assert errors == []
     return answers
 
@@ -429,7 +429,7 @@ def test_an_on_the_way_tap_that_queued_behind_a_co_drivers_delivery_counts_the_t
 
     monkeypatch.setattr(OrderService, "_record_delivery_bottles", held_after_booking_the_bottles)
     answers, errors = {}, []
-    delivery = _thread(
+    delivery = start_thread(
         "delivery",
         pg_app,
         _taps(co_driver, delivered_stop_id, "delivered"),
@@ -437,20 +437,20 @@ def test_an_on_the_way_tap_that_queued_behind_a_co_drivers_delivery_counts_the_t
         errors,
         finally_set=delivery_holds_its_rows,
     )
-    tap = _thread("tap", pg_app, _taps_on_the_way(owner, owner_stop_id), answers, errors)
+    tap = start_thread("tap", pg_app, _taps_on_the_way(owner, owner_stop_id), answers, errors)
 
     delivery.start()
     try:
         assert delivery_holds_its_rows.wait(timeout=30), "the delivery never booked its bottles"
         assert errors == [], errors
         tap.start()
-        assert _await_a_lock_waiter(pg_db), "the tap did not wait on the delivery"
+        assert await_a_lock_waiter(pg_db), "the tap did not wait on the delivery"
         waiting = _lock_waiting_statements(pg_db)
         assert len(waiting) == 1 and _is_the_crew_lock(waiting[0]), waiting
         assert tap.is_alive(), "the tap finished while the delivery held the co-driver's row"
     finally:
         release_the_delivery.set()
-        _finish(delivery, *([tap] if tap.ident else []))
+        finish(delivery, *([tap] if tap.ident else []))
 
     assert errors == []
     delivered_status, delivered_body = answers["delivery"]
@@ -473,14 +473,16 @@ def test_a_stop_closed_from_the_orders_page_just_before_the_tap_reads_the_stops_
     the first half only."""
     monkeypatch.setitem(pg_app.config, "BOTTLE_SESSION_ENFORCEMENT_STRICT", True)
     world = _crew_world(pg_db, co_driver_stop=DeliveryStatus.ARRIVED)
-    admin = _user(pg_db, "+998901242004", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901242004", role=UserRole.ADMIN, user_type=UserType.STAFF)
     owner, owner_stop = world.stops["owner"]
     _co_driver, delivered_stop = world.stops["co_driver"]
     owner_stop_id, delivered_stop_id, delivered_order_id = owner_stop.id, delivered_stop.id, delivered_stop.order_id
 
     answers, errors = {}, []
-    admin_closes_the_stop = _thread("admin", pg_app, _admin_marks_delivered(admin, delivered_order_id), answers, errors)
-    tap = _thread("tap", pg_app, _taps_on_the_way(owner, owner_stop_id), answers, errors)
+    admin_closes_the_stop = start_thread(
+        "admin", pg_app, _admin_marks_delivered(admin, delivered_order_id), answers, errors
+    )
+    tap = start_thread("tap", pg_app, _taps_on_the_way(owner, owner_stop_id), answers, errors)
     crew_locked = threading.Event()
     closed_before_the_stops_were_read = []
 
@@ -497,11 +499,11 @@ def test_a_stop_closed_from_the_orders_page_just_before_the_tap_reads_the_stops_
     event.listen(pg_db.engine, "before_cursor_execute", before_each_statement)
     try:
         tap.start()
-        _finish(tap)
+        finish(tap)
     finally:
         event.remove(pg_db.engine, "before_cursor_execute", before_each_statement)
         if admin_closes_the_stop.ident:
-            _finish(admin_closes_the_stop)
+            finish(admin_closes_the_stop)
 
     assert errors == []
     assert closed_before_the_stops_were_read == [True], "the admin's Delivered waited on the tap's rows"
@@ -550,7 +552,7 @@ def test_the_owners_close_and_a_co_drivers_delivered_never_change_the_sealed_fig
     `path` is how the Delivered arrives: the co-driver's bot tap (`staff_route`) or the office marking the stop on the
     Orders page (`orders_page`, an admin token, the body `adminService.updateOrderStatus` sends). Same stop, same close,
     same sealed figures."""
-    from tests.integration.test_bottle_transfer_races_pg_e2e import _double_tap
+    from tests.integration.pg_race_harness import double_tap
     from tests.integration.trip_unit_builders import (
         bind,
         delivery_for,
@@ -578,7 +580,7 @@ def test_the_owners_close_and_a_co_drivers_delivered_never_change_the_sealed_fig
     stop_id = delivery_for(pg_db, order, co_driver, DeliveryStatus.ARRIVED).id
     bind(pg_db, session, order, co_driver)
     order_id = order.id
-    admin = _user(pg_db, "+998901242005", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901242005", role=UserRole.ADMIN, user_type=UserType.STAFF)
 
     def delivers(client):
         """The Delivered of the co-driver's stop, by the path under test."""
@@ -587,7 +589,7 @@ def test_the_owners_close_and_a_co_drivers_delivered_never_change_the_sealed_fig
         return _taps(co_driver, stop_id, "delivered")(client)
 
     if first == "close":
-        (close_status, close_body), (delivered_status, delivered_body) = _double_tap(
+        (close_status, close_body), (delivered_status, delivered_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -596,7 +598,7 @@ def test_the_owners_close_and_a_co_drivers_delivered_never_change_the_sealed_fig
             second_tap=delivers,
         )
     else:
-        (delivered_status, delivered_body), (close_status, close_body) = _double_tap(
+        (delivered_status, delivered_body), (close_status, close_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -634,7 +636,7 @@ def test_two_delivered_taps_add_to_one_line(
 ):
     """The owner and his co-driver each hand over a 10 L stop, 4 and 3, at once. The second Delivered waits for the
     first, then adds to what it wrote: the trip's one 10 L line counts both."""
-    from tests.integration.test_bottle_transfer_races_pg_e2e import _double_tap
+    from tests.integration.pg_race_harness import double_tap
     from tests.integration.trip_unit_builders import (
         bind,
         delivery_for,
@@ -661,7 +663,7 @@ def test_two_delivered_taps_add_to_one_line(
         stops[who] = delivery_for(pg_db, order, driver, DeliveryStatus.ARRIVED).id
         bind(pg_db, session, order, driver)
 
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,

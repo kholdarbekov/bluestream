@@ -2,10 +2,10 @@ import React from 'react';
 import { Alert } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { PAY_HANDLED_CODES } from '../../../services/salesPayService';
-import { apiErrorCode, extractApiErrorMessage } from '../../../utils/apiError';
+import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../../../utils/apiError';
 import { instant, monthLabel } from './payFormat';
 
-const payErrorDetails = (error) => error?.response?.data?.details ?? error?.response?.data?.data?.details ?? {};
+const payErrorDetails = (error) => apiErrorDetails(error) ?? {};
 
 export const isHandledPayError = (error) => PAY_HANDLED_CODES.includes(apiErrorCode(error));
 

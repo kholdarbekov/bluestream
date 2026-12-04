@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, List, Dict, Any, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, List, Dict, Any, NamedTuple, Optional, Sequence, Tuple
 from flask import current_app
 from sqlalchemy import and_, desc, exists, func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
@@ -135,6 +135,13 @@ ADMIN_REASON_REQUIRED_STATUSES = frozenset({OrderStatus.CANCELLED, OrderStatus.R
 # A subscription order with no delivery window may be paid until its delivery day is over (spec 2026-10-23
 # §4.5): the last minute of that day, local, which reads as the end of the day wherever it is quoted.
 _END_OF_DELIVERY_DAY = time(23, 59)
+
+
+def inventory_check_failed_message(unavailable: Sequence[str]) -> str:
+    """THE "Inventory check failed" sentence an `ORDER_STOCK_UNAVAILABLE` refusal carries: every short product as
+    `<name>: <reason>`, joined by "; ". `create_order`'s stock gate and the operator's phone order
+    (`StaffService._raise_phone_order_refusal`) both refuse with it."""
+    return "Inventory check failed: " + "; ".join(unavailable)
 
 
 @dataclass(frozen=True)
@@ -2205,9 +2212,11 @@ class OrderService:
         all contract-covered defaults to business-account settlement. Everyone
         else must state a method explicitly.
 
-        Whatever the method, the basket's rule decides first whether it may carry it (spec 2026-11-18 §6.5 W1): a
-        basket whose paid lines hold a cash-only product takes only the cash rail. Every create and quote of an
-        order resolves its method here, so this is the one guard for all of them.
+        The checks run in this order. A stated method is first parsed (an unknown one is refused) and must pass
+        `assert_customer_selectable`. Then the basket's rule decides whether it may carry that method (spec 2026-11-18
+        §6.5 W1): a basket whose paid lines hold a cash-only product takes only the cash rail. The defaulted
+        business-account method meets the same basket rule. Every create and quote of an order resolves its method
+        here, so this is the one guard for all of them.
         """
         from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
         from business_app.services.corporate_contract_service import CorporateContractService
@@ -2375,7 +2384,7 @@ class OrderService:
 
         if unavailable_items:
             raise ValidationError(
-                f"Inventory check failed: {'; '.join(unavailable_items)}",
+                inventory_check_failed_message(unavailable_items),
                 error_code="ORDER_STOCK_UNAVAILABLE",
             )
 

@@ -45,8 +45,8 @@ from business_app.services.van_stock.ledger import StockLedger
 from business_app.services.van_stock_service import (
     VanStockService,
     _incoming_transfers,
-    _names,
     _outgoing_transfers,
+    labels_by_id,
     vehicle_ref,
 )
 from business_app.utils import timezone_utils
@@ -89,7 +89,7 @@ def _lines(transfer_id: int) -> List[Tuple[Product, StockTransferLine]]:
 
 
 def _name(user_id: Optional[int]) -> Optional[str]:
-    return _names(User, [user_id], lambda u: u.full_name).get(user_id)
+    return labels_by_id(User, [user_id], lambda u: u.full_name).get(user_id)
 
 
 def _van_name(vehicle_id: Optional[int]) -> Optional[str]:
@@ -293,7 +293,7 @@ class StockTransfers:
             .limit(params.per_page)
             .all()
         )
-        people = _names(
+        people = labels_by_id(
             User, (u for t in transfers for u in (t.sender_user_id, t.receiver_user_id)), lambda u: u.full_name
         )
         vans = {

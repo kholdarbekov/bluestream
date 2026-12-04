@@ -31,26 +31,8 @@ vi.mock('../../services/api', () => ({
 // shows that copy, never the backend's sentence. Plus i18next's `{{token}}` interpolation.
 const copy = vi.hoisted(() => ({ lang: 'en' }));
 vi.mock('react-i18next', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const seed = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../scripts/seed_ui_van_stock_translations.py');
-  const source = fs.readFileSync(seed, 'utf8');
-  const catalog = {};
-  for (const lang of ['en', 'uz', 'ru']) {
-    const start = source.indexOf(`\n    "${lang}": {\n`);
-    const block = source.slice(start, source.indexOf('\n    },', start));
-    catalog[lang] = {};
-    for (const [, key, value] of block.matchAll(/"(van_stock_[a-z0-9_]+)": "((?:[^"\\]|\\.)*)"/g)) {
-      catalog[lang][key] = value.replace(/\\(.)/g, '$1');
-    }
-  }
-  const t = (key, fallback, options) => {
-    const seeded = key.startsWith('staff:') ? catalog[copy.lang][key.slice('staff:'.length)] : undefined;
-    const text = seeded ?? (typeof fallback === 'string' ? fallback : key);
-    const values = (typeof fallback === 'object' ? fallback : options) || {};
-    return text.replace(/\{\{(\w+)\}\}/g, (_, token) => (values[token] !== undefined ? String(values[token]) : `{{${token}}}`));
-  };
+  const { loadStaffCatalog, staffT } = await import('../../testing/seededStaffCatalog');
+  const t = staffT(loadStaffCatalog(), () => copy.lang);
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('antd', async () => {

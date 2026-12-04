@@ -90,8 +90,8 @@ def door_cash_addition_allowed(order: Order) -> bool:
     It reads that record only, never `payment.status`: an earlier door addition leaves the payment PARTIALLY_PAID
     while the receipt stays filed, and a COMPLETED payment's receipt may still be in flight. Once the receipt is
     filed it is never re-filed (W9: `queue_click_fiscalization` keeps a filed Click receipt), so the added line is
-    collected in cash on the order's open receivable and is never fiscalized. A business-account marking-code record
-    is not a Click receipt."""
+    collected in cash on the order's open receivable and is never fiscalized. A business-account record becomes a
+    Click receipt once the Click filing relabels it (`click_receipt_filed`, B5)."""
     payment = order.payment
     return PaymentFiscalizationService.click_receipt_filed(payment.fiscalization if payment is not None else None)
 

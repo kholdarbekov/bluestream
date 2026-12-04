@@ -177,12 +177,14 @@ describe('Orders edit items preview: the extra of a grown card order paid from t
     expect(paymentImpact(dialog)).toBe("Paid from the customer's balance: 15,000 UZS");
   });
 
-  it('asks to collect the residual, not the whole extra, when the balance pays nothing', async () => {
+  it('asks to collect the whole extra in cash when the balance pays nothing', async () => {
+    // The backend's figures for "the balance pays nothing" (PaidEditMoney: covered 0, so to_pay == owed; the
+    // business-account case of tests/integration/test_cash_only_door_addition_api.py): the residual IS the extra.
     setupMocks({
       action: 'manual_cash_collection_required',
       additional_charge: 15000,
       prepayment_credit_applied: 0,
-      additional_cash_required: 5000,
+      additional_cash_required: 15000,
       balance_returned: 0,
       balance_spent: 0,
       prepayment_amount: 0,
@@ -191,7 +193,7 @@ describe('Orders edit items preview: the extra of a grown card order paid from t
     const dialog = await openThePreview(user);
 
     expect(paymentImpact(dialog)).toBe(
-      'Collect 5,000 UZS extra in CASH via Personal Card Payment (card will not be re-charged)',
+      'Collect 15,000 UZS extra in CASH via Personal Card Payment (card will not be re-charged)',
     );
   });
 

@@ -80,14 +80,14 @@ from tests.integration.test_click_payment_deadline import (  # plain helpers, sa
 )
 from tests.integration.customer_notice_builders import BOT_BLOCKED, BOT_DOWN  # the bot's answers, as received
 from tests.integration.reorder_reminder_builders import event_rows  # plain helper, safe to import
-from tests.integration.test_customer_cancel_races_pg import _finish, _user  # plain helpers, safe to import
+from tests.integration.pg_race_harness import finish, make_user
 from tests.integration.test_payment_confirmation_one_per_payment import (  # plain helpers, safe to import
     _customer,
     _pay_by_click,
     _push,
 )
 from tests.integration.payment_builders import seed_click_payment
-from tests.integration.test_staff_sales_visits_api import _fund_business_account  # plain helper, safe to import
+from tests.integration.sales_route_builders import fund_business_account
 from tests.integration.test_sales_agent_order_hold_pg import (  # plain helpers, safe to import
     HELD,
     _payload,
@@ -255,11 +255,11 @@ def _order(pg_db, customer, *, status, method, provider_data=None):
 
 
 def _customer_pg(pg_db, phone):
-    return _user(pg_db, phone, role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    return make_user(pg_db, phone, role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
 
 
 def _admin_headers(pg_db, phone):
-    admin = _user(pg_db, phone, role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, phone, role=UserRole.ADMIN, user_type=UserType.STAFF)
     token = create_access_token(identity=str(admin.id), additional_claims={"role": "admin"})
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
@@ -282,7 +282,7 @@ def _held_agent_order_on_click(pg_app, pg_db):
     world = _agent_world(pg_db)
     pg_db.session.get(User, world.customer_id).entity_subtype = EntitySubtype.WORKPLACE
     pg_db.session.commit()
-    _fund_business_account(pg_db, world.customer_id, pg_db.session.get(Product, world.product_id))
+    fund_business_account(pg_db, world.customer_id, pg_db.session.get(Product, world.product_id))
     on_account = {**_payload(world.product_id), "payment_method": "business_account"}
     states = [
         VisitService.place_order(
@@ -391,7 +391,7 @@ def _cash_settled_click_order(pg_db):
     keeps the Click identifiers handle_prepare stamped. Nothing is collected yet."""
     customer = _customer_pg(pg_db, "+998901251011")
     _reach(pg_db, customer, "email")
-    driver = _user(pg_db, "+998901251013", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    driver = make_user(pg_db, "+998901251013", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     profile = DeliveryPerson(user_id=driver.id, full_name="Commit Driver", phone=driver.phone, is_active=True)
     pg_db.session.add(profile)
     pg_db.session.flush()
@@ -634,7 +634,7 @@ class TestAReconcileOverlappingAComplete:
         try:
             result = reconcile_pending_payments.run()
         finally:
-            _finish(*([world.complete] if world.complete.ident else []))
+            finish(*([world.complete] if world.complete.ident else []))
 
         assert world.seen == {"complete": "committed"}
         assert world.answers["click-complete"]["error"] == 0
@@ -658,7 +658,7 @@ class TestAReconcileOverlappingAComplete:
         try:
             result = reconcile_pending_payments.run()
         finally:
-            _finish(*([world.complete] if world.complete.ident else []))
+            finish(*([world.complete] if world.complete.ident else []))
 
         assert world.seen == {"complete": "queued"}, "the COMPLETE did not wait for the reconcile's lock on the order"
         assert world.answers["click-complete"]["error"] == -4
@@ -688,7 +688,7 @@ class TestAReconcileOverlappingAComplete:
         try:
             result = reconcile_pending_payments.run()
         finally:
-            _finish(*([world.complete] if world.complete.ident else []))
+            finish(*([world.complete] if world.complete.ident else []))
 
         assert world.errors == []
         assert world.seen == {"complete": "committed"}
@@ -1063,7 +1063,7 @@ def test_a_reconcile_holding_a_stale_copy_never_overwrites_what_the_webhook_comm
         if endpoint_label == "payment_status_by_mti":
             if not webhook.ident:
                 webhook.start()
-                _finish(webhook)
+                finish(webhook)
             return {"error_code": 0, "payment_id": 967001001}
         if endpoint_label == "payment_status":
             return {"error_code": 0, "payment_status": click_status, "payment_id": 967001001}
@@ -1137,7 +1137,7 @@ def test_a_verification_never_fails_a_payment_a_complete_committed_behind_its_re
     try:
         result = process_payment_verification.run(world.payment_id)
     finally:
-        _finish(*([world.complete] if world.complete.ident else []))
+        finish(*([world.complete] if world.complete.ident else []))
 
     assert world.errors == []
     assert world.seen == {"complete": "committed"}

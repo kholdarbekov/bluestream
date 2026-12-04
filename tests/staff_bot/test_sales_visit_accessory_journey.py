@@ -27,8 +27,8 @@ from staff_bot.handlers.sales.visit import V_CONFIRM, V_DAY, V_NOTES, V_ORDER, V
 from staff_bot.keyboards.sales import ORDER_LINE_NAME_MAX
 
 from tests.integration._van_stock_helpers import make_van, pump, put_on_van  # noqa: F401  (`pump` is a fixture)
-from tests.integration.sales_route_builders import approved_outlet, start_visit
-from tests.integration.test_staff_sales_visits_api import VISITS, WORKPLACE_PAYLOAD, _fund_business_account
+from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, approved_outlet, fund_business_account, start_visit
+from tests.integration.test_staff_sales_visits_api import VISITS
 from tests.staff_bot.ptb_harness import staff_backend_failure
 from tests.staff_bot.sales_visit_payloads import WATER_ID
 from tests.staff_bot.sales_visit_payloads import stock_row as _stock_row
@@ -261,7 +261,7 @@ def test_the_real_routes_publish_what_the_visit_reads(
     pump.in_sales_stock_check = True
     db.session.commit()
     outlet = approved_outlet(client, sales_agent_auth_headers, operator_auth_headers, WORKPLACE_PAYLOAD)
-    _fund_business_account(db, outlet["user_id"], sample_product)
+    fund_business_account(db, outlet["user_id"], sample_product)
     visit_id = start_visit(client, sales_agent_auth_headers, outlet["id"])["id"]
     assert (
         client.post(

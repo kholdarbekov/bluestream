@@ -135,7 +135,7 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
-            except (ConflictError,) as e:
+            except ConflictError as e:
                 # An expected refusal (a driver who holds van stock): this user is untouched, the rest go on, and
                 # the code reaches the page.
                 db.session.rollback()

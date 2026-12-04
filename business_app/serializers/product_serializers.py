@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator, ConfigDict
 from pydantic.alias_generators import to_camel
 from business_app.models.product import Product
 from business_app.serializers.types import MoneyFloat
+from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.stock_ownership import customer_stock_quantity, is_van_stock_owned, stock_status
 
 logger = logging.getLogger(__name__)
@@ -357,7 +358,7 @@ def serialize_product(product: Product, language: str = "uz", user=None, quantit
                 # (spec 2026-11-18 §6.6); `is_low_stock` is the answer a client reads.
                 "is_low_stock": is_product_low_stock(product),
                 "is_in_stock": is_product_in_stock(product),
-                "is_tryout_eligible": bool(getattr(product, "is_tryout_eligible", True)),
+                "is_tryout_eligible": bool(product.tryout_eligible),
                 "tracks_returnable_bottles": bool(getattr(product, "tracks_returnable_bottles", False)),
                 "returnable_bottles_per_unit": float(getattr(product, "returnable_bottles_per_unit", 0) or 0),
                 # The SSOT answer, so no client re-derives it from the pair above.
@@ -545,13 +546,6 @@ def resolve_product_pricing(product, user, quantity: int) -> Dict[str, Any]:
     }
 
 
-def _stock_is_derived(product) -> bool:
-    from business_app.services.product_fiscal_service import ProductFiscalService
-
-    # An accessory's stock is its van-stock answer, whatever its fiscal profile says (`stock_ownership.stock_owner`).
-    return not product.is_accessory and ProductFiscalService.is_stock_derived(product)
-
-
 def is_product_low_stock(product) -> bool:
     """The customer surfaces' "only a few left": the one rule (`stock_status`), with two customer exceptions.
 
@@ -559,14 +553,14 @@ def is_product_low_stock(product) -> bool:
     figure for it. An accessory is never "low" to a customer: low means at or under its "Alert at", an internal
     setting a customer must not be able to infer (spec §6.6). Admin screens read `stock_status` itself.
     """
-    if _stock_is_derived(product) or is_van_stock_owned(product):
+    if ProductFiscalService.is_stock_derived(product) or is_van_stock_owned(product):
         return False
     return stock_status(product) == "low_stock"
 
 
 def is_product_in_stock(product) -> bool:
     """Check if product is in stock"""
-    if _stock_is_derived(product):
+    if ProductFiscalService.is_stock_derived(product):
         return True
     return stock_status(product) != "out_of_stock"
 

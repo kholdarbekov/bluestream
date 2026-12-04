@@ -10,21 +10,21 @@ its stored `stock_quantity` is a projection that goes stale) against the same fi
 
 import itertools
 from datetime import UTC, datetime
-from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
 from flask_jwt_extended import create_access_token
 
-from business_app.models.order import Order, OrderItem
 from business_app.models.product import Product, ProductFiscalProfile, ProductMarkingCode
 from business_app.models.van_stock import StockTransfer, StockTransferLine
+from business_app.serializers.product_serializers import is_product_in_stock
 from business_app.services.notification_service import NotificationService
-from business_app.services.stock_ownership import stock_owner, stock_status, stock_status_clause
+from business_app.services.stock_ownership import stock_status, stock_status_clause
 from business_app.services.van_stock_service import VanStockService
 from business_app.tasks import inventory_tasks
-from shared.enums import MarkingCodeStatus, OrderStatus, PaymentMethod, StockTransferStatus, UserStatus
+from shared.enums import MarkingCodeStatus, OrderStatus, StockTransferStatus, UserStatus
 from tests.integration._van_stock_helpers import make_accessory, make_van, put_on_van
+from tests.integration.stock_rule_builders import order_for, water_product
 from tests.integration.trip_unit_builders import trip_driver
 
 pytestmark = pytest.mark.integration
@@ -33,27 +33,10 @@ _PLATES = itertools.count(100)
 STATUSES = ("not_tracked", "out_of_stock", "low_stock", "in_stock")
 
 
-def _water(db, category, name, *, stock, alert, tracked=True):
-    product = Product(
-        name=name,
-        category_id=category.id,
-        size="19L",
-        base_price=Decimal("15000.00"),
-        stock_quantity=stock,
-        min_stock_level=alert,
-        max_stock_level=500,
-        track_inventory=tracked,
-        is_active=True,
-    )
-    db.session.add(product)
-    db.session.commit()
-    return product
-
-
 def _marked(db, category, name, *, stock, alert, available, reserved=0, tracked=True):
     """Water sold with marking codes: its stored `stock_quantity` is `stock` (a projection that may lie), its live pool
     is `available` AVAILABLE codes, and `reserved` more codes are already drawn by orders (not in the pool)."""
-    product = _water(db, category, name, stock=stock, alert=alert, tracked=tracked)
+    product = water_product(db, category, name, stock=stock, alert=alert, tracked=tracked)
     db.session.add(
         ProductFiscalProfile(
             product_id=product.id, fiscalization_enabled=True, requires_marking_codes=True, spic=f"SPIC-{product.id}"
@@ -74,38 +57,6 @@ def _marked(db, category, name, *, stock, alert, available, reserved=0, tracked=
     return product
 
 
-def _order_for(db, user, product, quantity):
-    order = Order(
-        user_id=user.id,
-        status=OrderStatus.CONFIRMED,
-        subtotal=Decimal("1.00"),
-        discount_amount=Decimal("0.00"),
-        delivery_fee=Decimal("0.00"),
-        loyalty_discount=Decimal("0.00"),
-        tier_discount=Decimal("0.00"),
-        total_amount=Decimal("1.00"),
-        payment_method=PaymentMethod.CASH,
-        is_paid=False,
-        created_at=datetime.now(UTC),
-    )
-    db.session.add(order)
-    db.session.flush()
-    db.session.add(
-        OrderItem.from_priced_line(
-            order.id,
-            {
-                "product_id": product.id,
-                "quantity": quantity,
-                "unit_price": Decimal("1.00"),
-                "discount_amount": Decimal("0.00"),
-                "total_price": Decimal("1.00") * quantity,
-            },
-        )
-    )
-    db.session.commit()
-    return order
-
-
 def _accessory(db, name, *, on_van, alert, promised=0, user=None, in_transit=0, transfer=None):
     """An accessory with `on_van` units on a van, `promised` units on an open order, `in_transit` units on a pending
     transfer, and `alert` as its "Alert at"."""
@@ -115,7 +66,7 @@ def _accessory(db, name, *, on_van, alert, promised=0, user=None, in_transit=0, 
     if on_van:
         put_on_van(db, make_van(db, f"V-{name}", f"01{next(_PLATES):03d}AA"), product, on_van)
     if promised:
-        _order_for(db, user, product, promised)
+        order_for(db, user, product, promised)
     if in_transit:
         db.session.add(StockTransferLine(transfer_id=transfer.id, product_id=product.id, sent=in_transit))
         db.session.commit()
@@ -145,13 +96,13 @@ def mixed_catalogue(db, sample_category, sample_user):
     db.session.add(transfer)
     db.session.commit()
     return {
-        "water_out": _water(db, sample_category, "W out", stock=0, alert=10),
-        "water_at_alert": _water(db, sample_category, "W at", stock=10, alert=10),
-        "water_below": _water(db, sample_category, "W below", stock=3, alert=10),
-        "water_above": _water(db, sample_category, "W above", stock=11, alert=10),
-        "water_no_alert_zero": _water(db, sample_category, "W no alert 0", stock=0, alert=0),
-        "water_no_alert_some": _water(db, sample_category, "W no alert 5", stock=5, alert=0),
-        "water_untracked": _water(db, sample_category, "W untracked", stock=0, alert=10, tracked=False),
+        "water_out": water_product(db, sample_category, "W out", stock=0, alert=10),
+        "water_at_alert": water_product(db, sample_category, "W at", stock=10, alert=10),
+        "water_below": water_product(db, sample_category, "W below", stock=3, alert=10),
+        "water_above": water_product(db, sample_category, "W above", stock=11, alert=10),
+        "water_no_alert_zero": water_product(db, sample_category, "W no alert 0", stock=0, alert=0),
+        "water_no_alert_some": water_product(db, sample_category, "W no alert 5", stock=5, alert=0),
+        "water_untracked": water_product(db, sample_category, "W untracked", stock=0, alert=10, tracked=False),
         "acc_zero": _accessory(db, "A zero", on_van=0, alert=5),
         "acc_at_alert": _accessory(db, "A at alert", on_van=5, alert=5),
         "acc_above": _accessory(db, "A above", on_van=9, alert=5),
@@ -269,8 +220,25 @@ def test_dashboard_report_list_and_field_agree(client, admin_claim_headers, mixe
     assert body["summary"]["out_of_stock_count"] == len(out_ids)
 
 
+def test_the_inventory_report_counts_an_accessory_at_what_is_left_to_sell(
+    client, admin_claim_headers, db, sample_user
+):
+    """A3-07: the report's `current_stock` of an accessory is its sellable (`VanStockService.sellable`: on the vans
+    less what open orders hold), never its stored projection. 4 on a van, 1 held by an open order: 3 left to sell."""
+    held = _accessory(db, "A held", on_van=4, alert=0, promised=1, user=sample_user)
+    assert held.stock_quantity == 4  # the stored projection: what is on the van
+
+    report = client.post(
+        "/api/v1/admin/reports/generate", json={"report_type": "inventory_report"}, headers=admin_claim_headers
+    )
+
+    assert report.status_code == 200, report.get_json()
+    [row] = [item for item in report.get_json()["data"]["report"]["inventory"] if item["product_id"] == held.id]
+    assert row["current_stock"] == 3
+
+
 def test_a_water_product_at_zero_is_out_not_low(client, admin_claim_headers, db, sample_category):
-    zero = _water(db, sample_category, "Zero water", stock=0, alert=10)
+    zero = water_product(db, sample_category, "Zero water", stock=0, alert=10)
 
     assert stock_status(zero) == "out_of_stock"
     low = client.get("/api/v1/admin/products?low_stock_only=true&per_page=100", headers=admin_claim_headers)
@@ -283,7 +251,7 @@ def test_a_water_product_at_zero_is_out_not_low(client, admin_claim_headers, db,
 
 def test_the_old_ten_unit_line_no_longer_decides_the_inventory_report(client, admin_claim_headers, db, sample_category):
     """The report used to call every product under 10 units low whatever its own Alert at said."""
-    _water(db, sample_category, "Few but fine", stock=4, alert=2)
+    water_product(db, sample_category, "Few but fine", stock=4, alert=2)
 
     body = client.post(
         "/api/v1/admin/reports/generate", json={"report_type": "inventory_report"}, headers=admin_claim_headers
@@ -293,7 +261,7 @@ def test_the_old_ten_unit_line_no_longer_decides_the_inventory_report(client, ad
 
 
 def test_customer_surfaces_publish_only_in_stock_or_low(db, mixed_catalogue):
-    from business_app.serializers.product_serializers import is_product_in_stock, is_product_low_stock
+    from business_app.serializers.product_serializers import is_product_low_stock
 
     seen = {
         key: (is_product_in_stock(mixed_catalogue[key]), is_product_low_stock(mixed_catalogue[key]))
@@ -391,7 +359,7 @@ def test_the_web_catalog_in_stock_filter_is_the_one_rule(client, mixed_catalogue
     its empty pool gates only orders that draw a code, so it stays findable."""
     shown = _catalogue_ids(client, in_stock_only="true")
     everything = _catalogue_ids(client)
-    out = {p.id for p in Product.query if stock_status(p) == "out_of_stock" and stock_owner(p) != "marking_codes"}
+    out = {p.id for p in Product.query if not is_product_in_stock(p)}
 
     assert out and out <= everything
     assert shown == everything - out
@@ -407,7 +375,7 @@ def test_your_usual_suggestions_use_the_one_rule(client, db, app, sample_user, m
     neither accessory is suggested, whatever its stock."""
     keys = ("water_out", "acc_over_promised", "water_above", "acc_above")
     for key in keys:
-        _order_for(db, sample_user, mixed_catalogue[key], 1).status = OrderStatus.DELIVERED
+        order_for(db, sample_user, mixed_catalogue[key], 1).status = OrderStatus.DELIVERED
     db.session.commit()
     with app.app_context():
         token = create_access_token(identity=str(sample_user.id))
@@ -503,7 +471,7 @@ def test_the_inventory_status_route_answers_a_marking_code_product_from_its_pool
     from tests.unit.test_inventory_service import _FakeRedis
 
     marked = _marked(db, sample_category, "Route MC", stock=50, alert=10, available=3)
-    manual = _water(db, sample_category, "Route manual", stock=10, alert=2)
+    manual = water_product(db, sample_category, "Route manual", stock=10, alert=2)
     holds = _FakeRedis()
     holds.setex(RedisKeyspace.inventory_reservation(7001, marked.id), 1800, "2")
     holds.setex(RedisKeyspace.inventory_reservation(7002, manual.id), 1800, "4")

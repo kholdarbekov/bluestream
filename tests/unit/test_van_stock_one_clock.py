@@ -24,6 +24,7 @@ BANNED = (
     r"\blocal_now\(",
     r"\blocal_date\(\)",
     r"func\.now\(",
+    r"text\([\"']now\(\)[\"']\)",
     r"from business_app\.utils\.timezone_utils import[^\n]*\bget_utc_now\b",
 )
 
@@ -46,8 +47,37 @@ def test_the_guard_bites():
         BANNED[2]: "x = local_now()",
         BANNED[3]: "x = local_date()",
         BANNED[4]: "default=func.now()",
-        BANNED[5]: "from business_app.utils.timezone_utils import local_date, get_utc_now",
+        BANNED[5]: 'default=text("now()")',
+        BANNED[6]: "from business_app.utils.timezone_utils import local_date, get_utc_now",
     }
     for pattern, text in samples.items():
         assert pattern in _offences(text), pattern
     assert _offences("x = timezone_utils.get_utc_now()") == []
+
+
+def test_the_handover_clock_reads_like_the_one_clock():
+    """`BottleTrackingService._utc_now` (the handover rule's clock) gives what `timezone_utils.get_utc_now()` gives:
+    an aware datetime in UTC, the same instant (AC-38)."""
+    from datetime import timezone
+
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+    from business_app.utils import timezone_utils
+
+    before = timezone_utils.get_utc_now()
+    value = BottleTrackingService._utc_now()
+    after = timezone_utils.get_utc_now()
+    assert type(value) is type(before)
+    assert value.tzinfo is timezone.utc and value.tzinfo is before.tzinfo
+    assert before <= value <= after
+
+
+def test_the_handover_clock_is_the_one_clock(monkeypatch):
+    """It reads `timezone_utils.get_utc_now` at call time, so pinning the one clock pins the handover rule too."""
+    from datetime import datetime, timezone
+
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+    from business_app.utils import timezone_utils
+
+    pinned = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(timezone_utils, "get_utc_now", lambda: pinned)
+    assert BottleTrackingService._utc_now() is pinned

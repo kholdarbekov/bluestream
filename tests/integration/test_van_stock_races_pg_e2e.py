@@ -8,8 +8,9 @@ and the van's row. A count, load, transfer send or answer takes every accessory 
 
 Each race below runs both requests through the route the app calls, with the body its client sends, on its own thread,
 app context, session and connection (two gunicorn workers). The first is held right after the lock it takes first
-(`_double_tap`), the second starts only then and must be seen waiting on a lock (`_await_a_lock_waiter`); every wait is
-bounded. Each asserts no 500, no deadlock (40P01) and the business outcome:
+(`double_tap`), the second starts only then and must be seen waiting on a lock (`await_a_lock_waiter`); every wait is
+bounded. Each asserts each side's exact status and the business outcome; the database's deadlock counter must not
+move (40P01, the `no_new_deadlocks` fixture):
 
 * Two creates for the last unit (the bot's `POST /orders/` twice, and the bot against the operator's phone order,
   `POST /staff/operator/orders`, either first): one is placed, the other refused `ORDER_STOCK_UNAVAILABLE`.
@@ -121,7 +122,6 @@ from tests.integration.test_accessory_lock_order_pg_e2e import (
     PUMP_PRICE,
     _cash_stop_at_the_door,
     _delivered_pumps,
-    _no_deadlock,
     _pending_cod_payment,
     _trip_on_a_van_with,
 )
@@ -140,8 +140,16 @@ from tests.integration.test_bottle_lock_order_pg_e2e import (
     _taps,
     _water,
 )
-from tests.integration.test_bottle_transfer_races_pg_e2e import APPROVE_JOIN, _admin_bearer, _bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import (
+    admin_bearer,
+    await_a_lock_waiter,
+    bearer,
+    double_tap,
+    finish,
+    make_user,
+    start_thread,
+)
+from tests.integration.test_bottle_transfer_races_pg_e2e import APPROVE_JOIN
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import (
     delivery_for,
@@ -173,7 +181,7 @@ def _redis():
 
 def _office(pg_db, phone, role):
     """An office person (admin or manager) and the headers the admin pages send: the role CLAIM."""
-    user = _user(pg_db, phone, role=role, user_type=UserType.STAFF)
+    user = make_user(pg_db, phone, role=role, user_type=UserType.STAFF)
     return user, claim_headers(current_app, user, role.value)
 
 
@@ -205,7 +213,7 @@ def _at_the_door(pg_db, driver, lines):
 def _bot_delivered(driver, delivery_id, address_id, cash):
     """The staff bot's Delivered with the cash the driver typed, the body `StaffAPIClient` builds."""
     body = StaffAPIClient.delivery_status_body("delivered", {"cash_collected": cash}, delivery_address_id=address_id)
-    headers = _bearer(driver)
+    headers = bearer(driver)
     return lambda client: client.put(f"/api/v1/staff/delivery/{delivery_id}/status", json=body, headers=headers)
 
 
@@ -224,7 +232,7 @@ def _opens_on(driver, van_id, *, counted=None, lines=None):
         "vehicle_id": van_id,
         "handover_lines": None if counted is None else [{"product_id": p, "counted": n} for p, n in counted],
     }
-    headers = _bearer(driver)
+    headers = bearer(driver)
     return lambda client: client.post(OPEN_TRIP, json=body, headers=headers)
 
 
@@ -243,20 +251,20 @@ def _loads(headers, van_id, count_id, lines):
 def _sends(sender, receiver_id, lines):
     """The 🚚 Give's Send, with the sender's own token: `[(product id, n)]`."""
     body = {"receiver_id": receiver_id, "lines": [{"product_id": p, "quantity": n} for p, n in lines]}
-    headers = _bearer(sender)
+    headers = bearer(sender)
     return lambda client: client.post(TRANSFERS, json=body, headers=headers)
 
 
 def _answers(receiver, transfer_id, counted):
     """The receiver's blind count of a van-stock transfer: `[(product id, n)]`."""
     body = {"lines": [{"product_id": p, "counted": n} for p, n in counted]}
-    headers = _bearer(receiver)
+    headers = bearer(receiver)
     return lambda client: client.post(f"{TRANSFERS}/{transfer_id}/answer", json=body, headers=headers)
 
 
 def _approves(owner, session_id, requester_id):
     """The trip owner's ✅ on a join request, as the staff bot sends it."""
-    headers = _bearer(owner)
+    headers = bearer(owner)
     return lambda client: client.post(
         APPROVE_JOIN, json={"session_id": session_id, "requester_id": requester_id}, headers=headers
     )
@@ -271,7 +279,7 @@ def _now(tap):
 def _hold_after_first_product_lock(pg_app, pg_db, monkeypatch, first_tap, second_tap):
     """The first request held right after its first `InventoryService.lock_product_rows` (its product step: a create's
     basket, an edit's changed rows, a Delivered's rows, a trip open's accessories, a count, load, send or answer)."""
-    return _double_tap(
+    return double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -285,7 +293,7 @@ def _hold_after_first_product_lock(pg_app, pg_db, monkeypatch, first_tap, second
 def _hold_after_first_delivery_person_lock(pg_app, pg_db, monkeypatch, first_tap, second_tap):
     """The first request held right after its first `BottleTrackingService._lock_delivery_persons`: a trip open's
     step 2, a close's crew lock, an accessory stop's crew lock on its way into On the way."""
-    return _double_tap(
+    return double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -297,7 +305,7 @@ def _hold_after_first_delivery_person_lock(pg_app, pg_db, monkeypatch, first_tap
 
 
 def _in_order(first, answers, names):
-    """`{name: (status, body)}` from `_double_tap`'s `(first answer, second answer)`, `names` = `(a, b)` with `first`
+    """`{name: (status, body)}` from `double_tap`'s `(first answer, second answer)`, `names` = `(a, b)` with `first`
     one of them."""
     a, b = names
     second = b if first == a else a
@@ -390,7 +398,6 @@ def test_two_creates_for_the_last_unit_place_one(pg_app, pg_db, monkeypatch, enq
         pg_app, pg_db, monkeypatch, orders(first, ali), orders(second, vali)
     )
 
-    _no_deadlock(first_answer, second_answer)
     assert first_status == 201, first_answer
     assert second_status == 400, second_answer
     assert _code_of(second_answer) == STOCK_REFUSED
@@ -438,7 +445,6 @@ def test_a_create_and_an_edit_adding_the_last_unit_one_wins(pg_app, pg_db, monke
     )
 
     (create_status, create_body), (edit_status, edit_body) = answers["create"], answers["edit"]
-    _no_deadlock(create_body, edit_body)
     pg_db.session.expire_all()
     if first == "create":
         assert create_status == 201, create_body
@@ -475,7 +481,7 @@ def test_an_edit_and_a_cash_delivered_with_ten_litre_on_one_trip_do_not_deadlock
 
     Whichever is first is held after its product lock; the other waits on it, and both finish with every 10 L unit,
     every pump and every sum booked once."""
-    admin = _user(pg_db, "+998901440209", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901440209", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901440201", delivered=0)
     trip_id = the_trip.id
     small = ten_litre(pg_db, trip_category(pg_db))
@@ -529,7 +535,6 @@ def test_an_edit_and_a_cash_delivered_with_ten_litre_on_one_trip_do_not_deadlock
     )
 
     (edit_status, edit_body), (delivered_status, delivered_body) = answers["edit"], answers["delivered"]
-    _no_deadlock(edit_body, delivered_body)
     assert edit_status == 200, edit_body
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -572,7 +577,7 @@ def test_a_delivered_settling_an_older_debt_and_an_edit_of_that_debt_do_not_dead
 
     * Delivered first: her 45 000 pays A's 30 000, then 15 000 of B; the edit then raises A to 45 000;
     * edit first: A is 45 000 when the Delivered settles, so her 45 000 pays A in full and B stays owed."""
-    admin = _user(pg_db, "+998901440309", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901440309", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901440301", delivered=2)
     trip_id = the_trip.id
     water = _water(pg_db)
@@ -596,7 +601,6 @@ def test_a_delivered_settling_an_older_debt_and_an_edit_of_that_debt_do_not_dead
     )
 
     (delivered_status, delivered_body), (edit_status, edit_body) = answers["delivered"], answers["edit"]
-    _no_deadlock(delivered_body, edit_body)
     assert delivered_status == 200, delivered_body
     assert edit_status == 200, edit_body
     pg_db.session.expire_all()
@@ -662,7 +666,7 @@ def _cash_conserved():
 def _hold_after_first_order_lock(pg_app, pg_db, monkeypatch, first_tap, second_tap):
     """The first request held right after its first `CashCollectionService.lock_order_rows`: a settlement's Order rows
     (the Delivered's entry, a collection's, the collected-cash edit's, the Click COMPLETE's)."""
-    return _double_tap(
+    return double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -683,7 +687,7 @@ def _office_collects(kind, admin, customer_id, order_id, amount):
         "source": "personal_card_transfer" if kind == "admin_card_transfer" else "standalone_meeting",
         "notes": "Paid her debt at the office",
     }
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     return lambda client: client.post("/api/v1/admin/staff/cash-reconciliation/collections", json=body, headers=headers)
 
 
@@ -698,7 +702,7 @@ def test_a_collection_paying_a_debt_and_a_delivered_settling_it_do_not_deadlock(
     transfer for A). Every settlement takes the Order rows it writes (A's, B's) in one ascending statement before any
     Payment row, so the second waits for the first on an Order row, never holding a Payment the first needs. Both
     finish, and her 75 000 pays A and B in full, whichever came first."""
-    admin = _user(pg_db, "+998901441309", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441309", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901441301", delivered=2)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901441302")
@@ -725,7 +729,6 @@ def test_a_collection_paying_a_debt_and_a_delivered_settling_it_do_not_deadlock(
         answers["collection"],
         answers["delivered"],
     )
-    _no_deadlock(collection_body, delivered_body)
     assert collection_status in (200, 201), collection_body
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -750,7 +753,7 @@ def test_a_collected_cash_edit_and_a_delivered_in_one_cluster_do_not_deadlock(
     and every row its reversal and replay
     write in one ascending statement, as the Delivered takes B's and its batch's, before any credit event or Payment
     row: the second waits for the first. Both finish; her 85 000 is booked once over A, B and C."""
-    admin = _user(pg_db, "+998901441409", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441409", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901441401", delivered=4)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901441402")
@@ -779,7 +782,7 @@ def test_a_collected_cash_edit_and_a_delivered_in_one_cluster_do_not_deadlock(
     assert pg_db.session.get(Payment, a_payment_id).amount_collected == 10000
     b_stop = _cash_stop_at_the_door(pg_db, driver, the_trip, water, customer, bottles=3)
     b_stop_id, b_order_id = b_stop.id, b_stop.order_id
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     taps = {
         "cash_edit": lambda client: client.post(
             f"/api/v1/admin/orders/{a_order_id}/collected-cash",
@@ -797,7 +800,6 @@ def test_a_collected_cash_edit_and_a_delivered_in_one_cluster_do_not_deadlock(
     )
 
     (edit_status, edit_body), (delivered_status, delivered_body) = answers["cash_edit"], answers["delivered"]
-    _no_deadlock(edit_body, delivered_body)
     assert edit_status == 200, edit_body
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -889,7 +891,6 @@ def test_a_late_click_debit_credited_onto_a_debt_and_a_delivered_do_not_deadlock
     )
 
     (click_status, click_body), (delivered_status, delivered_body) = answers["click"], answers["delivered"]
-    _no_deadlock(click_body, delivered_body)
     assert (click_status, click_body["error"]) == (200, -4), click_body
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -961,7 +962,6 @@ def test_a_trip_open_and_the_outgoing_drivers_delivered_never_book_into_the_new_
     )
 
     (delivered_status, delivered_body), open_answer = answers["delivered"], answers["open"]
-    _no_deadlock(delivered_body, open_answer[1])
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
     assert _deliveries(order_id) == [(van_id, aziz_id, aziz_id, 1)]
@@ -1016,7 +1016,7 @@ def test_a_join_and_the_joiners_booking_name_the_van_read(pg_app, pg_db, monkeyp
 
     answers = _in_order(
         first,
-        _double_tap(
+        double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1029,7 +1029,6 @@ def test_a_join_and_the_joiners_booking_name_the_van_read(pg_app, pg_db, monkeyp
     )
 
     (delivered_status, delivered_body), (join_status, join_body) = answers["delivered"], answers["join"]
-    _no_deadlock(delivered_body, join_body)
     assert delivered_status == 200, delivered_body
     assert join_status == 200, join_body
     pg_db.session.expire_all()
@@ -1086,7 +1085,6 @@ def test_a_delivered_and_a_count_of_the_same_van_expect_before_or_after(
     )
 
     (delivered_status, delivered_body), (count_status, count_body) = answers["delivered"], answers["count"]
-    _no_deadlock(delivered_body, count_body)
     assert delivered_status == 200, delivered_body
     if first == "delivered":
         assert count_status == 201, count_body
@@ -1133,7 +1131,6 @@ def test_two_loads_for_the_last_warehouse_unit_one_is_refused(pg_app, pg_db, mon
         _loads(second_headers, van_2_id, counts[1], [(pump_id, 1)]),
     )
 
-    _no_deadlock(first_body, second_answer[1])
     assert first_status == 201, first_body
     _blocked(second_answer, "warehouse_short")
     assert second_answer[1]["details"]["product_id"] == pump_id
@@ -1179,8 +1176,7 @@ def test_a_transfer_send_and_a_delivered_of_the_same_unit_one_is_refused(
         ("send", "delivered"),
     )
 
-    send_body, (delivered_status, delivered_body) = answers["send"][1], answers["delivered"]
-    _no_deadlock(send_body, delivered_body)
+    delivered_status, delivered_body = answers["delivered"]
     _blocked(answers["send"], "promised_to_stops", "STOCK_TRANSFER_BLOCKED")
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -1229,7 +1225,6 @@ def test_a_transfer_answer_and_a_count_of_the_receiving_van_serialize(
     )
 
     (answer_status, answer_body), (count_status, count_body) = answers["answer"], answers["count"]
-    _no_deadlock(answer_body, count_body)
     assert answer_status == 200, answer_body
     assert answer_body["data"]["status"] == "received"
     if first == "answer":
@@ -1292,7 +1287,6 @@ def test_the_owners_close_and_a_co_drivers_on_the_way_tap_do_not_deadlock(
     )
 
     (close_status, close_body), (tap_status, tap_body) = answers["close"], answers["tap"]
-    _no_deadlock(close_body, tap_body)
     assert tap_status == 200, tap_body
     pg_db.session.expire_all()
     assert pg_db.session.get(Delivery, delivery_id).status == DeliveryStatus.IN_TRANSIT
@@ -1343,7 +1337,6 @@ def test_a_trip_open_and_the_outgoing_drivers_on_the_way_tap_serialize(
     )
 
     open_answer, (tap_status, tap_body) = answers["open"], answers["tap"]
-    _no_deadlock(open_answer[1], tap_body)
     assert tap_status == 200, tap_body
     pg_db.session.expire_all()
     assert pg_db.session.get(Delivery, delivery_id).status == DeliveryStatus.IN_TRANSIT
@@ -1398,7 +1391,6 @@ def test_a_trip_open_and_a_transfer_answer_to_the_outgoing_driver_serialize(
     )
 
     (answer_status, answer_body), open_answer = answers["answer"], answers["open"]
-    _no_deadlock(answer_body, open_answer[1])
     assert answer_status == 200, answer_body
     assert answer_body["data"]["status"] == "received"
     pg_db.session.expire_all()
@@ -1450,7 +1442,6 @@ def test_a_trip_open_and_a_load_serialize(pg_app, pg_db, monkeypatch, enqueued, 
     )
 
     load_answer, open_answer = answers["load"], answers["open"]
-    _no_deadlock(load_answer[1], open_answer[1])
     assert open_answer[0] == 201, open_answer[1]
     pg_db.session.expire_all()
     if first == "load":
@@ -1481,7 +1472,7 @@ def test_a_setting_change_and_a_trip_open_on_a_van_serialize(
     so the open first locks its row, then his DeliveryPerson row, then the trips table) while an admin ticks or unticks
     10 L's "counted on the bottle trip". The save locks the 10 L row, then the trips table in SHARE mode: they meet only
     on the trips table, in the new lock order, and whichever is second waits and reads what the first committed."""
-    admin = _user(pg_db, "+998901441001", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441001", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver = trip_driver(pg_db, "Dilshod", telegram_id="900004501")
     driver_id = driver.id
     make_accessory(pg_db)
@@ -1494,7 +1485,7 @@ def test_a_setting_change_and_a_trip_open_on_a_van_serialize(
         "vehicle_id": van_id,
         "handover_lines": None,
     }
-    headers = _bearer(driver)
+    headers = bearer(driver)
 
     def opens(client):
         return client.post(OPEN_TRIP, json=body, headers=headers)
@@ -1502,7 +1493,7 @@ def test_a_setting_change_and_a_trip_open_on_a_van_serialize(
     def saves(client):
         """What Products.js sends when the admin saves the ticked or unticked box."""
         return client.put(
-            ADMIN_PRODUCT.format(small_id), json={"counted_on_bottle_trip": tick}, headers=_admin_bearer(admin)
+            ADMIN_PRODUCT.format(small_id), json={"counted_on_bottle_trip": tick}, headers=admin_bearer(admin)
         )
 
     (first_status, first_body), (second_status, second_body) = _held_at_the_trips_table_lock(
@@ -1519,7 +1510,6 @@ def test_a_setting_change_and_a_trip_open_on_a_van_serialize(
         else ((first_status, first_body), (second_status, second_body))
     )
 
-    _no_deadlock(open_body, save_body)
     assert open_status == 201, open_body
     assert open_body["data"]["vehicle"]["id"] == van_id
     pg_db.session.expire_all()
@@ -1556,7 +1546,7 @@ def test_an_edit_adding_a_pump_and_the_orders_own_delivered_book_what_committed(
       and the pump off the van;
     * Delivered first: it books 2 bottles and no pump; the edit, behind it, finds the order delivered and is refused
       (`accessory_after_delivery`: no pump is added to a delivered order)."""
-    admin = _user(pg_db, "+998901441109", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441109", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901441101", delivered=0)
     driver_id, trip_id = driver.id, the_trip.id
     water = _water(pg_db)
@@ -1570,7 +1560,7 @@ def test_an_edit_adding_a_pump_and_the_orders_own_delivered_book_what_committed(
     if path == "staff":
         delivers = _cash_delivered(driver, stop_id, 45000 + int(PUMP_PRICE) if first == "edit" else 30000)
     else:
-        delivers = _orders_page_delivered(order_id, _admin_bearer(admin))
+        delivers = _orders_page_delivered(order_id, admin_bearer(admin))
     taps = {"edit": edits, "delivered": delivers}
     second = "delivered" if first == "edit" else "edit"
 
@@ -1581,7 +1571,6 @@ def test_an_edit_adding_a_pump_and_the_orders_own_delivered_book_what_committed(
     )
 
     (edit_status, edit_body), (delivered_status, delivered_body) = answers["edit"], answers["delivered"]
-    _no_deadlock(edit_body, delivered_body)
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
     assert pg_db.session.get(Order, order_id).status == OrderStatus.DELIVERED
@@ -1688,7 +1677,7 @@ def test_a_delivered_locks_the_accessory_rows_and_only_a_cash_orders_water(
 
     monkeypatch.setattr(InventoryService, "lock_rows_for_delivered", staticmethod(held))
     answers, errors = {}, []
-    first = _thread("first", pg_app, delivers, answers, errors, finally_set=holds)
+    first = start_thread("first", pg_app, delivers, answers, errors, finally_set=holds)
     first.start()
     try:
         assert holds.wait(timeout=30), "the Delivered never reached its product step"
@@ -1696,7 +1685,7 @@ def test_a_delivered_locks_the_accessory_rows_and_only_a_cash_orders_water(
         locked = {product_id: _row_is_locked(pg_db, product_id) for product_id in (pump_id, water_id)}
     finally:
         release.set()
-        _finish(first)
+        finish(first)
 
     assert errors == []
     assert locked == {pump_id: True, water_id: method == "cash"}
@@ -1728,8 +1717,8 @@ def _runs_through_while_held(pg_app, pg_db, monkeypatch, *, owner, held_method, 
     is_static = isinstance(inspect.getattr_static(owner, held_method), staticmethod)
     monkeypatch.setattr(owner, held_method, staticmethod(held) if is_static else held)
     answers, errors = {}, []
-    first = _thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
-    second = _thread("second", pg_app, second_tap, answers, errors)
+    first = start_thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
+    second = start_thread("second", pg_app, second_tap, answers, errors)
     first.start()
     try:
         assert first_holds.wait(timeout=30), "the first tap never reached its hold point"
@@ -1739,7 +1728,7 @@ def _runs_through_while_held(pg_app, pg_db, monkeypatch, *, owner, held_method, 
         assert not second.is_alive(), "the second tap waited on a lock the first holds"
     finally:
         release_the_first.set()
-        _finish(first, second)
+        finish(first, second)
     assert errors == []
     return answers["first"], answers["second"]
 
@@ -1799,7 +1788,7 @@ def test_a_surplus_collections_sweep_and_the_delivered_of_the_pending_order_do_n
       the sweep skips Z, and the 45 000 stays her prepaid balance;
     * collection first (held inside the sweep, Z's rows held): the Delivered waits on Z's Order row, then finds Z
       settled by the reservation, and the 45 000 it collects becomes her prepaid balance."""
-    admin = _user(pg_db, "+998901441609", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441609", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, the_trip = _drivers_trip(pg_db, "+998901441601", delivered=0)
     water = _water(pg_db)
     customer = _customer(pg_db, "+998901441602")
@@ -1820,7 +1809,7 @@ def test_a_surplus_collections_sweep_and_the_delivered_of_the_pending_order_do_n
             second_tap=collects,
         )
     else:
-        (collection_status, collection_body), (delivered_status, delivered_body) = _double_tap(
+        (collection_status, collection_body), (delivered_status, delivered_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1830,7 +1819,6 @@ def test_a_surplus_collections_sweep_and_the_delivered_of_the_pending_order_do_n
             second_tap=delivers,
         )
 
-    _no_deadlock(collection_body, delivered_body)
     assert collection_status == 201, collection_body
     assert delivered_status == 200, delivered_body
     pg_db.session.expire_all()
@@ -1897,7 +1885,6 @@ def test_a_click_complete_and_the_cash_delivered_of_the_same_order_do_not_deadlo
     )
 
     (complete_status, complete_body), (delivered_status, delivered_body) = answers["complete"], answers["delivered"]
-    _no_deadlock(complete_body, delivered_body)
     assert complete_status == 200, complete_body
     assert complete_body["error"] in (0, -4), complete_body
     assert delivered_status == 200, delivered_body
@@ -1920,13 +1907,13 @@ def test_the_customers_pay_and_an_office_edit_of_the_same_order_do_not_deadlock(
     from business_app.services import payment_service as payment_service_module
 
     _gateways(pg_app, monkeypatch)
-    admin = _user(pg_db, "+998901441809", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901441809", role=UserRole.ADMIN, user_type=UserType.STAFF)
     water = _water(pg_db)
     water_id = water.id
     customer = _customer(pg_db, "+998901441802")
     x_order, _x_payment = _unpaid_click_order(pg_db, customer, water)
     x_order_id, x_line_id = x_order.id, x_order.order_items[0].id
-    customer_headers = _bearer(customer)
+    customer_headers = bearer(customer)
 
     def pays(client):
         return client.post(
@@ -1937,7 +1924,7 @@ def test_the_customers_pay_and_an_office_edit_of_the_same_order_do_not_deadlock(
 
     edits = _admin_edits(admin, x_order_id, [(x_line_id, water_id, 3)], "Customer wants one more")
     if first == "pay":
-        (pay_status, pay_body), (edit_status, edit_body) = _double_tap(
+        (pay_status, pay_body), (edit_status, edit_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1951,7 +1938,6 @@ def test_the_customers_pay_and_an_office_edit_of_the_same_order_do_not_deadlock(
             pg_app, pg_db, monkeypatch, edits, pays
         )
 
-    _no_deadlock(pay_body, edit_body)
     assert edit_status == 200, edit_body
     pg_db.session.expire_all()
     assert pg_db.session.get(Order, x_order_id).total_amount == 45000
@@ -1976,7 +1962,7 @@ def test_a_click_prepare_and_the_customers_cancel_of_the_same_order_do_not_deadl
     customer = _customer(pg_db, "+998901441902")
     x_order, x_payment = _unpaid_click_order(pg_db, customer, water)
     x_order_id = x_order.id
-    customer_headers = _bearer(customer)
+    customer_headers = bearer(customer)
     prepares = _click_callback(x_order, x_payment, action="0", click_trans_id="946001")
 
     def cancels(client):
@@ -1989,7 +1975,7 @@ def test_a_click_prepare_and_the_customers_cancel_of_the_same_order_do_not_deadl
             pg_app, pg_db, monkeypatch, prepares, cancels
         )
     else:
-        (cancel_status, cancel_body), (prepare_status, prepare_body) = _double_tap(
+        (cancel_status, cancel_body), (prepare_status, prepare_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -1999,7 +1985,6 @@ def test_a_click_prepare_and_the_customers_cancel_of_the_same_order_do_not_deadl
             second_tap=prepares,
         )
 
-    _no_deadlock(prepare_body, cancel_body)
     assert prepare_status == 200, prepare_body
     assert cancel_status == 200, cancel_body
     pg_db.session.expire_all()
@@ -2109,12 +2094,12 @@ def test_the_reconciles_held_discovery_and_a_click_complete_crediting_that_debt_
     delivers_x = _cash_delivered(SimpleNamespace(id=driver.id), x_stop.id, 10000)
 
     answers, errors, waited, calls = {}, [], [], []
-    complete = _thread("complete", pg_app, completes_y, answers, errors)
+    complete = start_thread("complete", pg_app, completes_y, answers, errors)
     complete_holds, release_the_complete = threading.Event(), threading.Event()
 
     def release_once_the_reconcile_waits():
         with pg_app.app_context():
-            waited.append(_await_a_lock_waiter(pg_db))
+            waited.append(await_a_lock_waiter(pg_db))
         release_the_complete.set()
 
     releaser = threading.Thread(target=release_once_the_reconcile_waits, name="releaser")
@@ -2133,9 +2118,9 @@ def test_the_reconciles_held_discovery_and_a_click_complete_crediting_that_debt_
     def on_call(endpoint, number):
         if not calls:
             # The run's first Click call: the reconcile has loaded both payments and locked nothing yet.
-            delivered = _thread("delivered", pg_app, delivers_x, answers, errors)
+            delivered = start_thread("delivered", pg_app, delivers_x, answers, errors)
             delivered.start()
-            _finish(delivered)
+            finish(delivered)
             if first == "complete":
                 complete.start()
                 assert complete_holds.wait(timeout=30), "the COMPLETE never reached its Order rows"
@@ -2144,21 +2129,20 @@ def test_the_reconciles_held_discovery_and_a_click_complete_crediting_that_debt_
         if first == "reconcile" and (endpoint, number) == ("payment_status", x_number):
             # X's id is discovered and flushed: the reconcile holds X's Order and Payment rows.
             complete.start()
-            waited.append(_await_a_lock_waiter(pg_db))
+            waited.append(await_a_lock_waiter(pg_db))
 
     _click_merchant_api(monkeypatch, {x_number: 948001001, y_number: 77947001}, on_call)
     try:
         result = reconcile_pending_payments.run()
     finally:
         release_the_complete.set()
-        _finish(*[thread for thread in (complete, releaser) if thread.ident])
+        finish(*[thread for thread in (complete, releaser) if thread.ident])
 
     assert errors == []
     assert result["errors"] == 0, result
     assert waited == [True], "the second side never waited on a lock the first holds"
     assert answers["delivered"][0] == 200, answers["delivered"]
     complete_status, complete_body = answers["complete"]
-    _no_deadlock(complete_body)
     assert (complete_status, complete_body["error"]) == (200, 0), complete_body
     pg_db.session.expire_all()
     y_payment = pg_db.session.get(Payment, y_payment_id)

@@ -347,7 +347,7 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
                 "weight": float(self.weight) if self.weight else None,
                 "images": self.images or [],
                 "nutrition_facts": self.nutrition_facts or {},
-                "is_tryout_eligible": bool(self.is_tryout_eligible),
+                "is_tryout_eligible": bool(self.tryout_eligible),
                 "tracks_returnable_bottles": bool(self.tracks_returnable_bottles),
                 "returnable_bottles_per_unit": float(self.returnable_bottles_per_unit or 0),
                 "is_returnable_bottle": self.is_returnable_bottle,

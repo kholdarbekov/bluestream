@@ -22,10 +22,11 @@ from business_app.models.van_stock import StockTransferLine
 from business_app.services.inventory_service import InventoryService
 from business_app.services.van_stock.ledger import StockLedger
 from business_app.utils.local_windows import local_date
-from shared.enums import OrderStatus, StockMovementType, StockPlace
+from shared.enums import StockMovementType, StockPlace
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures are used by name)
     aziz,
     bobur,
+    held_open,
     make_van,
     office_count,
     pending_transfer,
@@ -36,7 +37,6 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures are 
 from tests.integration.price_courtesy_builders import person
 from tests.integration.sales_route_builders import approved_outlet, start_visit
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
-from tests.integration.trip_unit_builders import order_with_lines, trip_customer
 
 pytestmark = pytest.mark.integration
 
@@ -163,12 +163,6 @@ def _orders_of(*customers):
     return Order.query.filter(Order.user_id.in_([c.user.id for c in customers])).count()
 
 
-def _held_open(db, product, quantity=1):
-    """SETUP ONLY: another customer's open (confirmed) order holding `quantity` units, written as a row so no Redis
-    hold stands behind it: only the order itself holds the units."""
-    return order_with_lines(db, trip_customer(db), [(product, quantity)], status=OrderStatus.CONFIRMED)
-
-
 # --- Published -----------------------------------------------------------------------------------------------------
 
 
@@ -194,12 +188,12 @@ def test_units_on_open_orders_are_not_published_as_available(client, db, pump, m
     """The stored projection (`stock_quantity` = 5) still counts the units promised; every surface publishes what is
     left to sell."""
     receipt(client, manager_claim_headers, pump.id, 5)
-    _held_open(db, pump, 3)
+    held_open(db, pump, 3)
 
     assert _listed(client, pump)["inventory"]["stock_quantity"] == 2
     assert _stepper_cap(client, pump) == 2
 
-    _held_open(db, pump, 2)
+    held_open(db, pump, 2)
 
     inventory = _listed(client, pump)["inventory"]
     assert (inventory["stock_quantity"], inventory["is_in_stock"]) == (0, False)
@@ -208,7 +202,7 @@ def test_units_on_open_orders_are_not_published_as_available(client, db, pump, m
 
 def test_an_over_promised_accessory_publishes_zero_never_a_negative(client, db, pump, manager_claim_headers):
     receipt(client, manager_claim_headers, pump.id, 1)
-    _held_open(db, pump, 3)  # e.g. a returned order moved back to pending
+    held_open(db, pump, 3)  # e.g. a returned order moved back to pending
 
     inventory = _listed(client, pump)["inventory"]
     assert (inventory["stock_quantity"], inventory["is_in_stock"], inventory["is_low_stock"]) == (0, False, False)
@@ -229,7 +223,7 @@ def test_the_last_unit_is_refused_on_every_create_path(
     sales_agent_auth_headers,
 ):
     receipt(client, manager_claim_headers, pump.id, 1)
-    _held_open(db, pump)  # the only unit is promised: available 0, stored projection still 1
+    held_open(db, pump)  # the only unit is promised: available 0, stored projection still 1
     ali = person(app, db, "+998935550101")
     one = [(pump, 1)]
     before = _orders_of(ali)
@@ -481,12 +475,12 @@ def test_the_web_cart_publishes_what_is_left_to_sell(client, app, db, pump, mana
     ali = person(app, db, "+998935550110")
     added = client.post(CART_ITEMS, json={"product_id": pump.id, "quantity": 2}, headers=ali.headers)
     assert added.status_code == 200, added.get_json()
-    _held_open(db, pump, 1)
+    held_open(db, pump, 1)
 
     [line] = client.get(CART, headers=ali.headers).get_json()["data"]["cart"]["cart_items"]
     assert (line["stock_quantity"], line["available_quantity"], line["in_stock"]) == (2, 2, True)
 
-    _held_open(db, pump, 1)
+    held_open(db, pump, 1)
     [line] = client.get(CART, headers=ali.headers).get_json()["data"]["cart"]["cart_items"]
     assert (line["stock_quantity"], line["in_stock"]) == (1, False)
     _refused(client.put(f"{CART_ITEMS}/{pump.id}", json={"quantity": 2}, headers=ali.headers))

@@ -34,18 +34,8 @@ vi.mock('../../hooks/useResponsive', () => ({
 }));
 // The page's English fallbacks (or its keys), except `staff:` keys, which read the van-stock seed's English rows.
 vi.mock('react-i18next', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const seed = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../scripts/seed_ui_van_stock_translations.py');
-  const english = {};
-  for (const [, key, value] of fs.readFileSync(seed, 'utf8').matchAll(/"(van_stock_[a-z0-9_]+)": "((?:[^"\\]|\\.)*)"/g)) {
-    if (!(key in english)) english[key] = value.replace(/\\(.)/g, '$1');
-  }
-  const t = (key, fallback) => {
-    const seeded = key.startsWith('staff:') ? english[key.slice('staff:'.length)] : undefined;
-    return seeded ?? ((typeof fallback === 'string' ? fallback : fallback?.defaultValue) || key);
-  };
+  const { loadStaffCatalog, staffT } = await import('../../testing/seededStaffCatalog');
+  const t = staffT(loadStaffCatalog(), 'en');
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('antd', async () => {

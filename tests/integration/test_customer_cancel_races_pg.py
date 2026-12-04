@@ -24,13 +24,13 @@ What each test pins:
 The interleavings are forced, not hoped for: one side is held at a named point by an event, and
 the other is started only then. Each thread pushes its own app context, so each has its own
 session and its own Postgres connection, as two gunicorn workers would. Every wait is bounded
-(30 s for an event, `LOCK_WAIT_BOUND_S` to be seen waiting on a lock, twice that for a thread), so a
-broken lock fails the test instead of hanging it.
+(`LOCK_WAIT_BOUND_S` for a side to reach its hold and to be seen waiting on a lock, three times that for a
+held side to be released, twice that for a thread, as `pg_race_harness.double_tap` bounds its own), so a broken lock
+fails the test instead of hanging it.
 """
 
 import os
 import threading
-import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -46,13 +46,12 @@ from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.order import Order
 from business_app.models.payment import Payment
 from business_app.models.subscription import Subscription, SubscriptionLog
-from business_app.models.user import User, UserAddress
+from business_app.models.user import UserAddress
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.services.order_service import OrderService
 from business_app.services.subscription_service import SubscriptionService
 from business_app.utils.local_windows import local_date
-from business_app.utils.password_security import hash_password
 from shared.enums import (
     DeliveryStatus,
     OrderStatus,
@@ -61,10 +60,15 @@ from shared.enums import (
     SubscriptionFrequency,
     SubscriptionStatus,
     UserRole,
-    UserStatus,
     UserType,
 )
-from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
+from tests.integration.pg_race_harness import (
+    LOCK_WAIT_BOUND_S,
+    await_a_lock_waiter,
+    finish,
+    make_user,
+    start_thread,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
@@ -76,29 +80,11 @@ CANCEL_URL = "/api/v1/orders/{order_id}/cancel"
 CANCEL_BODY = {"expected_via": "cancel"}
 
 
-def _user(pg_db, phone, *, role, user_type):
-    user = User(
-        email=f"cancel-pickup-{uuid.uuid4().hex[:8]}@example.com",
-        phone=phone,
-        password_hash=hash_password("TestPassword123!"),
-        first_name="Race",
-        last_name=role.value.title(),
-        user_type=user_type,
-        role=role,
-        status=UserStatus.ACTIVE,
-        is_verified=True,
-        created_at=datetime.now(UTC),
-    )
-    pg_db.session.add(user)
-    pg_db.session.commit()
-    return user
-
-
 def _world(pg_db):
     """An unpaid Click order a driver has accepted, not yet picked up: the customer may cancel it."""
-    customer = _user(pg_db, "+998901241001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    driver = _user(pg_db, "+998901241002", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
-    admin = _user(pg_db, "+998901241003", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901241001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    driver = make_user(pg_db, "+998901241002", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901241003", role=UserRole.ADMIN, user_type=UserType.STAFF)
     address = UserAddress(
         user_id=customer.id,
         title="Home",
@@ -166,54 +152,6 @@ def _world(pg_db):
     )
 
 
-def _lock_waiters(pg_db) -> int:
-    """How many connections to this database are waiting on a lock right now. A fresh connection
-    per read: `pg_stat_activity` is a snapshot taken once per transaction."""
-    with pg_db.engine.connect() as connection:
-        return connection.execute(
-            text(
-                "SELECT count(*) FROM pg_stat_activity "
-                "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            )
-        ).scalar_one()
-
-
-def _await_a_lock_waiter(pg_db, timeout: float = LOCK_WAIT_BOUND_S) -> bool:
-    """Whether a connection is seen waiting on a lock within `timeout` (THE bound, `pg_race_harness`). The bound is
-    generous because the side under test may meet the held row only after a whole request of its own."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _lock_waiters(pg_db):
-            return True
-        time.sleep(0.05)
-    return False
-
-
-def _thread(name, pg_app, call, answers, errors, finally_set=None):
-    """`call(client)` on its own thread, app context, session and connection. Its answer lands in
-    `answers[name]`; anything it raises lands in `errors`. `finally_set` is set however it ends,
-    so the other side is never left waiting."""
-
-    def run():
-        with pg_app.app_context():
-            try:
-                response = call(pg_app.test_client())
-                answers[name] = (response.status_code, response.get_json())
-            except Exception as exc:  # noqa: BLE001 -- named by the assertion that reads `errors`
-                errors.append(f"{name}: {exc!r}")
-            finally:
-                if finally_set is not None:
-                    finally_set.set()
-
-    return threading.Thread(target=run, name=name)
-
-
-def _finish(*threads):
-    for thread in threads:
-        thread.join(timeout=2 * LOCK_WAIT_BOUND_S)
-    assert not any(thread.is_alive() for thread in threads), "a thread is still waiting: a lock was never released"
-
-
 # What Delivery.js `handleUpdateSubmit` sends: the picked status beside the row's notes, plus the
 # internal reason a move to returned asks for.
 ADMIN_MOVES = {
@@ -238,12 +176,12 @@ def test_an_admin_move_arriving_while_the_customer_cancel_is_in_flight_is_refuse
     def held_inside_the_cancel(self, order):
         if threading.current_thread().name == "customer":
             cancel_holds_its_locks.set()
-            assert release_the_cancel.wait(timeout=30), "the test never released the cancel"
+            assert release_the_cancel.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the cancel"
         return cascade(self, order)
 
     monkeypatch.setattr(OrderService, "_cancel_delivery_for_cancelled_order", held_inside_the_cancel)
     answers, errors = {}, []
-    customer = _thread(
+    customer = start_thread(
         "customer",
         pg_app,
         lambda client: client.post(
@@ -253,7 +191,7 @@ def test_an_admin_move_arriving_while_the_customer_cancel_is_in_flight_is_refuse
         errors,
         finally_set=cancel_holds_its_locks,
     )
-    admin = _thread(
+    admin = start_thread(
         "admin",
         pg_app,
         lambda client: client.put(
@@ -267,13 +205,13 @@ def test_an_admin_move_arriving_while_the_customer_cancel_is_in_flight_is_refuse
 
     customer.start()
     try:
-        assert cancel_holds_its_locks.wait(timeout=30), "the cancel never reached its cascade"
+        assert cancel_holds_its_locks.wait(timeout=LOCK_WAIT_BOUND_S), "the cancel never reached its cascade"
         admin.start()
         # The admin request is queued behind the cancel's row lock before the cancel commits.
-        assert _await_a_lock_waiter(pg_db), "the admin request never waited on the cancel's lock"
+        assert await_a_lock_waiter(pg_db), "the admin request never waited on the cancel's lock"
     finally:
         release_the_cancel.set()
-        _finish(customer, *([admin] if admin.ident else []))
+        finish(customer, *([admin] if admin.ident else []))
 
     assert errors == []
     (cancel_status, cancel_body), (admin_status, admin_body) = answers["customer"], answers["admin"]
@@ -317,14 +255,14 @@ def test_a_customer_cancel_arriving_while_a_pickup_holds_the_row_waits_and_is_re
     def held_after_the_locked_read(cls, order):
         if threading.current_thread().name == "pickup" and not pickup_holds_the_row.is_set():
             pickup_holds_the_row.set()
-            assert release_the_pickup.wait(timeout=30), "the test never released the pickup"
+            assert release_the_pickup.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the pickup"
         return predicate(order)
 
     monkeypatch.setattr(
         CashCollectionService, "is_offline_settleable_electronic", classmethod(held_after_the_locked_read)
     )
     answers, errors = {}, []
-    pickup = _thread(
+    pickup = start_thread(
         "pickup",
         pg_app,
         lambda client: client.put(
@@ -334,7 +272,7 @@ def test_a_customer_cancel_arriving_while_a_pickup_holds_the_row_waits_and_is_re
         errors,
         finally_set=pickup_holds_the_row,
     )
-    customer = _thread(
+    customer = start_thread(
         "customer",
         pg_app,
         lambda client: client.post(
@@ -346,14 +284,14 @@ def test_a_customer_cancel_arriving_while_a_pickup_holds_the_row_waits_and_is_re
 
     pickup.start()
     try:
-        assert pickup_holds_the_row.wait(timeout=30), "the pickup never reached its locked read"
+        assert pickup_holds_the_row.wait(timeout=LOCK_WAIT_BOUND_S), "the pickup never reached its locked read"
         assert errors == [], errors
         customer.start()
-        assert _await_a_lock_waiter(pg_db), "the cancel did not wait: nothing holds the Delivery row"
+        assert await_a_lock_waiter(pg_db), "the cancel did not wait: nothing holds the Delivery row"
         assert customer.is_alive(), "the cancel finished while the pickup held the row"
     finally:
         release_the_pickup.set()
-        _finish(pickup, *([customer] if customer.ident else []))
+        finish(pickup, *([customer] if customer.ident else []))
 
     assert errors == []
     (pickup_status, pickup_body), (cancel_status, cancel_body) = answers["pickup"], answers["customer"]
@@ -375,7 +313,7 @@ def test_a_customer_cancel_arriving_while_a_pickup_holds_the_row_waits_and_is_re
 def _subscription_world(pg_db):
     """An ACTIVE weekly Click subscription with its unpaid order for tomorrow, no delivery yet: the customer's
     Cancel of that order is "Skip this delivery" (spec 2026-10-27 §5.1)."""
-    customer = _user(pg_db, "+998901241011", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    customer = make_user(pg_db, "+998901241011", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     address = UserAddress(
         user_id=customer.id,
         title="Home",
@@ -456,14 +394,14 @@ def test_a_skip_arriving_while_a_pause_holds_the_subscription_row_waits_and_is_r
     def held_after_the_locked_read(cls, subscription, *, orders=None):
         if threading.current_thread().name == "pause" and not pause_holds_the_row.is_set():
             pause_holds_the_row.set()
-            assert release_the_pause.wait(timeout=30), "the test never released the pause"
+            assert release_the_pause.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the pause"
         return settle_plan(subscription, orders=orders)
 
     monkeypatch.setattr(SubscriptionService, "_settle_plan", classmethod(held_after_the_locked_read))
     # The state the customer's pause confirm was drawn from (spec 2026-10-27 §16 M2).
     shown = SubscriptionService.state_token(pg_db.session.get(Subscription, world.subscription_id))
     answers, errors = {}, []
-    pause = _thread(
+    pause = start_thread(
         "pause",
         pg_app,
         lambda client: client.post(
@@ -475,7 +413,7 @@ def test_a_skip_arriving_while_a_pause_holds_the_subscription_row_waits_and_is_r
         errors,
         finally_set=pause_holds_the_row,
     )
-    skip = _thread(
+    skip = start_thread(
         "skip",
         pg_app,
         lambda client: client.post(
@@ -487,14 +425,14 @@ def test_a_skip_arriving_while_a_pause_holds_the_subscription_row_waits_and_is_r
 
     pause.start()
     try:
-        assert pause_holds_the_row.wait(timeout=30), "the pause never reached its locked read"
+        assert pause_holds_the_row.wait(timeout=LOCK_WAIT_BOUND_S), "the pause never reached its locked read"
         assert errors == [], errors
         skip.start()
-        assert _await_a_lock_waiter(pg_db), "the skip did not wait: nothing holds the subscription row"
+        assert await_a_lock_waiter(pg_db), "the skip did not wait: nothing holds the subscription row"
         assert skip.is_alive(), "the skip finished while the pause held the row"
     finally:
         release_the_pause.set()
-        _finish(pause, *([skip] if skip.ident else []))
+        finish(pause, *([skip] if skip.ident else []))
 
     assert errors == []
     (pause_status, pause_body), (skip_status, skip_body) = answers["pause"], answers["skip"]
@@ -552,12 +490,12 @@ def test_bulk_process_releases_a_refused_items_order_lock_before_the_next_item(p
     def held_on_the_next_item(cls, order):
         if threading.current_thread().name == "bulk" and not on_the_next_item.is_set():
             on_the_next_item.set()
-            assert release_the_bulk.wait(timeout=30), "the test never released the bulk request"
+            assert release_the_bulk.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the bulk request"
         return can_advance(order)
 
     monkeypatch.setattr(OrderScheduleService, "assert_can_advance", classmethod(held_on_the_next_item))
     answers, errors = {}, []
-    bulk = _thread(
+    bulk = start_thread(
         "bulk",
         pg_app,
         # The four keys `adminService.performBulkAction` sends.
@@ -578,7 +516,7 @@ def test_bulk_process_releases_a_refused_items_order_lock_before_the_next_item(p
 
     bulk.start()
     try:
-        assert on_the_next_item.wait(timeout=30), "the bulk request never reached its second item"
+        assert on_the_next_item.wait(timeout=LOCK_WAIT_BOUND_S), "the bulk request never reached its second item"
         assert errors == [], errors
         assert _locked_by_someone_else(pg_db, world.order_id), "the item being processed holds no Order lock"
         assert not _locked_by_someone_else(pg_db, refused_id), (
@@ -586,7 +524,7 @@ def test_bulk_process_releases_a_refused_items_order_lock_before_the_next_item(p
         )
     finally:
         release_the_bulk.set()
-        _finish(bulk)
+        finish(bulk)
 
     assert errors == []
     status, body = answers["bulk"]

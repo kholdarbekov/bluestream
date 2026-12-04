@@ -165,6 +165,7 @@ from business_app.utils.exceptions import ValidationError
 from business_app.utils.password_security import hash_password
 from shared.enums import OrderStatus, UserRole, UserStatus, UserType
 from tests.integration.conftest import transient_pg_database
+from tests.integration.pg_race_harness import deadlock_count_on
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
@@ -6060,34 +6061,6 @@ class TestTheAutouseWiringItselfCanGoRed:
 # --------------------------------------------------------------------------- #
 
 
-def _deadlock_count(conn) -> int:
-    """`pg_stat_database.deadlocks` for THIS database, as an integer.
-
-    Two details that decide whether this number means anything:
-
-    * `pg_stat_clear_snapshot()` — statistics are snapshotted per transaction
-      and the snapshot is CACHED, so re-reading inside one transaction returns
-      the first value forever. The caller polls; without this the poll is a
-      loop over a constant.
-    * `datname = current_database()` — the module's ephemeral database, not the
-      whole cluster. Every other test in this container has its own database,
-      so their deadlocks (if any) cannot leak into this delta, and ours cannot
-      leak into theirs.
-
-    A missing row would make `.fetchone()` None and the assertion vacuous; the
-    caller asserts on an int, and 13.2 below proves the number actually moves.
-    """
-    with conn.cursor() as cur:
-        cur.execute("SELECT pg_stat_clear_snapshot()")
-        cur.execute("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
-        row = cur.fetchone()
-    assert row is not None, (
-        "pg_stat_database has no row for the current database — the deadlock "
-        "oracle would be reading nothing at all"
-    )
-    return int(row[0])
-
-
 def _settled_deadlock_count(conn, *, at_least: int | None = None, timeout: float = 6.0) -> int:
     """Poll the counter until it stops moving (or reaches ``at_least``).
 
@@ -6098,13 +6071,13 @@ def _settled_deadlock_count(conn, *, at_least: int | None = None, timeout: float
     a decoration, so this waits for the number to settle instead.
     """
     deadline = time.monotonic() + timeout
-    seen = _deadlock_count(conn)
+    seen = deadlock_count_on(conn)
     stable_since = time.monotonic()
     while time.monotonic() < deadline:
         if at_least is not None and seen >= at_least:
             return seen
         time.sleep(0.25)
-        now = _deadlock_count(conn)
+        now = deadlock_count_on(conn)
         if now != seen:
             seen, stable_since = now, time.monotonic()
         elif at_least is None and time.monotonic() - stable_since >= 1.5:
@@ -6126,7 +6099,7 @@ class TestTheDeadlockOracleCanActuallyGoRed:
         lo, hi = sorted((a.id, b.id))
 
         meter = raw(autocommit=True)
-        before = _deadlock_count(meter)
+        before = deadlock_count_on(meter)
 
         one, two = raw(), raw()
         took_lo, took_hi = threading.Event(), threading.Event()
@@ -6411,7 +6384,7 @@ class TestTheRandomisedSoak:
             meter = psycopg2.connect(place_pg_url)
             meter.autocommit = True
             try:
-                deadlocks_before = _deadlock_count(meter)
+                deadlocks_before = deadlock_count_on(meter)
                 baseline = _reachability_report(_db)
                 opening_total = _soak_sigma(_db, pool)
 

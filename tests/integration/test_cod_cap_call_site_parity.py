@@ -239,13 +239,12 @@ def _every_site_says(
     assert created.status_code in (201, 400), created.get_json()
     if created.status_code == 400:
         # Guard against a false-positive "restricted" reading caused by some
-        # unrelated 400 (stock, zone, ...): the COD guard's message always
-        # starts with this phrase and ends with the card clause (Q-B11b, see
-        # validate_customer_can_use_cod) -- and, as customer copy, never names cash.
-        msg = (created.get_json() or {}).get("message") or ""
-        assert msg.lower().startswith("pay-on-delivery returns once"), created.get_json()
-        assert "card payment is ready for this order." in msg.lower(), created.get_json()
-        assert "cash" not in msg.lower(), created.get_json()
+        # unrelated 400 (stock, zone, ...): the refusal is the COD guard's own
+        # (its error code, see validate_customer_can_use_cod), whose message
+        # names the card rail (Q-B11b) -- and, as customer copy, never names cash.
+        body = created.get_json() or {}
+        assert (body.get("data") or {}).get("error_code") == "COD_DEBT_LIMIT_REACHED", body
+        assert "cash" not in (body.get("message") or "").lower(), body
     answers["create_order_refuses_cash"] = created.status_code == 400
 
     # 8 -- the admin map pin (consumes get_cod_restricted_flags, address-less).

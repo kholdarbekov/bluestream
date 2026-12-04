@@ -23,6 +23,7 @@ from business_app.models.translation import Translation
 from scripts.seed_web_ui_shop_translations import CATEGORY as SHOP_CATEGORY
 from scripts.seed_web_ui_shop_translations import TRANSLATIONS as SHOP
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures are used by name)
+    held_open,
     make_accessory,
     make_van,
     pump,
@@ -32,8 +33,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures are 
 )
 from tests.integration.price_courtesy_builders import person
 from tests.integration.public_page_builders import flat, jsonld, offer_skus, seed_copy  # noqa: F401  (fixture)
-from tests.integration.trip_unit_builders import order_with_lines, trip_customer, trip_driver
-from shared.enums import OrderStatus
+from tests.integration.trip_unit_builders import trip_driver
 
 pytestmark = pytest.mark.integration
 
@@ -93,11 +93,6 @@ def _soup(client, url, lang="uz"):
 def _on_sale(db, pump, client, manager_claim_headers, n=3):
     """The pump received into the warehouse, `n` units: what is left to sell."""
     assert receipt(client, manager_claim_headers, pump.id, n).status_code == 201
-
-
-def _held_open(db, product, quantity):
-    """SETUP ONLY: another customer's open order holding `quantity` units."""
-    return order_with_lines(db, trip_customer(db), [(product, quantity)], status=OrderStatus.CONFIRMED)
 
 
 # --- Privacy ---------------------------------------------------------------------------------------------------------
@@ -236,7 +231,7 @@ def test_public_accessory_facts_are_the_accessories_on_sale_and_read_what_is_lef
         True,
     )
 
-    _held_open(db, pump, 1)  # the last unit is promised: nothing left to sell
+    held_open(db, pump, 1)  # the last unit is promised: nothing left to sell
     with app.test_request_context():
         [facts] = public_accessory_facts()
     assert facts["available"] is False
@@ -246,7 +241,7 @@ def test_a_sold_out_accessory_is_marked_on_the_shop_and_cannot_be_added(
     app, db, client, offer_skus, shop_copy, pump, manager_claim_headers
 ):
     _on_sale(db, pump, client, manager_claim_headers, n=1)
-    _held_open(db, pump, 1)
+    held_open(db, pump, 1)
 
     soup = _soup(client, "/shop", "en")
 
@@ -290,7 +285,7 @@ def test_the_product_page_caps_at_the_published_sellable(
     app, db, client, offer_skus, shop_copy, pump, manager_claim_headers
 ):
     _on_sale(db, pump, client, manager_claim_headers, n=3)
-    _held_open(db, pump, 1)
+    held_open(db, pump, 1)
     listed = client.get(f"/api/v1/products/{pump.id}").get_json()["data"]["product"]["inventory"]["stock_quantity"]
 
     html = _get(client, f"/product/{pump.id}", "en")
@@ -303,7 +298,7 @@ def test_the_product_page_caps_at_the_published_sellable(
     assert not soup.select_one('[data-action="add-to-cart-qty"]').has_attr("disabled")
     assert [word for word in INTERNAL if word in html] == []
 
-    _held_open(db, pump, 2)
+    held_open(db, pump, 2)
     soup = _soup(client, f"/product/{pump.id}", "en")
     assert soup.select_one('[data-action="add-to-cart-qty"]').has_attr("disabled")
     (product_schema,) = jsonld(soup, "Product")

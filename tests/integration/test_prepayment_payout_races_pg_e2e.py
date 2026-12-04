@@ -55,20 +55,20 @@ from business_app.services.notification_service import NotificationService
 from business_app.tasks import payment_tasks
 from business_app.tasks.customer_link_tasks import reconcile_customer_link_invariants
 from shared.enums import DriverCashSessionStatus, OrderStatus, UserRole, UserType
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, make_user, start_thread
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.unit._scope_money_helpers import delivered_cod_order, make_address
 from tests.unit.test_order_cash_edit_service import _make_grocery_amount_contract
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 APPLY = "/api/v1/admin/staff/cash-reconciliation/customers/{}/prepayment-payouts"
 
 
 def _world(pg_db, *, debt):
     """A customer holding 50 000 of free credit and, booked after it, a delivered COD debt of `debt`."""
-    customer = _user(pg_db, "+998901261001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998901261002", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901261001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998901261002", role=UserRole.ADMIN, user_type=UserType.STAFF)
     CashCollectionService().post_collection(
         customer_id=customer.id,
         amount=Decimal("50000.00"),
@@ -144,11 +144,11 @@ def _race(
     try:
         assert holds.wait(timeout=30), "the first side never reached its hold point"
         second_thread.start()
-        assert _await_a_lock_waiter(pg_db), f"the second side did not wait: nothing holds the lock {name} takes"
+        assert await_a_lock_waiter(pg_db), f"the second side did not wait: nothing holds the lock {name} takes"
         assert second_thread.is_alive(), f"the second side finished while the first held the lock {name} takes"
     finally:
         release.set()
-        _finish(first_thread, *([second_thread] if second_thread.ident else []))
+        finish(first_thread, *([second_thread] if second_thread.ident else []))
 
 
 def _ledger(pg_db, customer_id, payment_id):
@@ -172,7 +172,7 @@ def test_a_delivery_spending_the_credit_and_a_return_draw_it_once(pg_app, pg_db,
         monkeypatch,
         holder="delivery",
         first=lambda holds: _delivery_applies_credit(pg_app, payment_id, answers, errors, finally_set=holds),
-        second=lambda: _thread(
+        second=lambda: start_thread(
             "return",
             pg_app,
             lambda client: client.post(
@@ -209,7 +209,7 @@ def test_a_return_holding_the_credit_leaves_the_delivery_nothing(pg_app, pg_db, 
         pg_db,
         monkeypatch,
         holder="return",
-        first=lambda holds: _thread(
+        first=lambda holds: start_thread(
             "return",
             pg_app,
             lambda client: client.post(
@@ -241,7 +241,7 @@ def test_set_balance_under_a_concurrent_spend_never_overshoots(pg_app, pg_db, mo
         monkeypatch,
         holder="delivery",
         first=lambda holds: _delivery_applies_credit(pg_app, payment_id, answers, errors, finally_set=holds),
-        second=lambda: _thread(
+        second=lambda: start_thread(
             "return",
             pg_app,
             lambda client: client.post(
@@ -284,9 +284,9 @@ def _for_update(kwargs):
 def _trip_world(pg_db):
     """A driver carrying 100 000 that a customer paid him ahead on his current trip: owed nothing, it is the
     customer's free credit and it is in the driver's cash session."""
-    customer = _user(pg_db, "+998901261101", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998901261102", role=UserRole.ADMIN, user_type=UserType.STAFF)
-    driver = _user(pg_db, "+998901261103", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901261101", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998901261102", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    driver = make_user(pg_db, "+998901261103", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     pg_db.session.add(DeliveryPerson(user_id=driver.id, full_name="Race Driver", phone=driver.phone, is_active=True))
     pg_db.session.commit()
     event = CashCollectionService().post_collection(
@@ -316,7 +316,7 @@ def _trip_world(pg_db):
 
 def _trip_return(pg_app, world, answers, errors, amount, finally_set=None):
     """The admin records a return of `amount` from the driver's current trip cash, on its own thread."""
-    return _thread(
+    return start_thread(
         "return",
         pg_app,
         lambda client: client.post(
@@ -338,7 +338,7 @@ def _trip_return(pg_app, world, answers, errors, amount, finally_set=None):
 
 def _hand_in(pg_app, world, answers, errors, amount, finally_set=None, name="handoff"):
     """The driver's "hand in" tap for `amount` (None: the "settle everything" figure), on its own thread."""
-    return _thread(
+    return start_thread(
         name,
         pg_app,
         lambda client: client.post(HAND_IN, json={"declared_cash": amount}, headers=world.driver_headers),
@@ -448,7 +448,7 @@ def test_a_force_close_behind_a_return_writes_the_lower_on_hand(pg_app, pg_db, m
         lock=SESSION_LOCK,
         takes_the_lock=_for_update,
         first=lambda holds: _trip_return(pg_app, world, answers, errors, 40000, finally_set=holds),
-        second=lambda: _thread(
+        second=lambda: start_thread(
             "force_close",
             pg_app,
             lambda client: client.post(
@@ -603,7 +603,7 @@ def test_the_same_key_twice_at_once_records_one_return_and_replays_it(
     answers, errors = {}, []
 
     def tap(name, finally_set=None):
-        return _thread(
+        return start_thread(
             name,
             pg_app,
             lambda client: client.post(
@@ -653,8 +653,8 @@ def _held_credit_world(pg_db):
     # The cancel releases stock reservations in Redis; `pg_app` is built without the suite's REDIS_URL
     # (the precedent of test_customer_cancel_races_pg.py).
     current_app.config["REDIS_URL"] = os.environ["REDIS_URL"]
-    customer = _user(pg_db, "+998901261201", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998901261202", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901261201", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998901261202", role=UserRole.ADMIN, user_type=UserType.STAFF)
     order, payment = delivered_cod_order(
         pg_db, customer, address=make_address(pg_db, customer), total=Decimal("30000.00"), status=OrderStatus.CONFIRMED
     )
@@ -687,7 +687,7 @@ def _held_credit_world(pg_db):
 
 def _admin_cancels(pg_app, world, answers, errors):
     """The Orders page's status change to Cancelled, on its own thread."""
-    return _thread(
+    return start_thread(
         "cancel",
         pg_app,
         lambda client: client.put(
@@ -723,7 +723,7 @@ def test_a_cancel_behind_a_return_on_the_same_event_keeps_the_return(
         pg_db,
         monkeypatch,
         holder="return",
-        first=lambda holds: _thread(
+        first=lambda holds: start_thread(
             "return",
             pg_app,
             lambda client: client.post(
@@ -766,7 +766,7 @@ def test_a_cancel_behind_an_undo_on_the_same_event_loses_nothing(pg_app, pg_db, 
         pg_db,
         monkeypatch,
         holder="undo",
-        first=lambda holds: _thread(
+        first=lambda holds: start_thread(
             "undo",
             pg_app,
             lambda client: client.post(
@@ -803,7 +803,7 @@ def test_a_collection_behind_a_trip_return_stores_the_lower_on_hand(
     pg_app, pg_db, monkeypatch, enqueued  # noqa: F811
 ):
     world = _trip_world(pg_db)
-    other = _user(pg_db, "+998901261104", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    other = make_user(pg_db, "+998901261104", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     answers, errors = {}, []
 
     _race(
@@ -814,7 +814,7 @@ def test_a_collection_behind_a_trip_return_stores_the_lower_on_hand(
         lock=SESSION_LOCK,
         takes_the_lock=_for_update,
         first=lambda holds: _trip_return(pg_app, world, answers, errors, 60000, finally_set=holds),
-        second=lambda: _thread(
+        second=lambda: start_thread(
             "collection",
             pg_app,
             lambda client: client.post(
@@ -909,11 +909,11 @@ def test_the_overdue_sweep_behind_a_trip_return_stores_the_lower_on_hand(
 def _drivers_on_trips(pg_db, *, overdue):
     """Two drivers on Telegram, each carrying 100 000 a customer paid him ahead on his current trip. `overdue`: both
     trips eight days old and past their warning, so the reminder run messages both; otherwise neither is due."""
-    customer = _user(pg_db, "+998901261501", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998901261502", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901261501", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998901261502", role=UserRole.ADMIN, user_type=UserType.STAFF)
     drivers = []
     for phone, telegram_id in (("+998901261503", "7000001"), ("+998901261504", "7000002")):
-        driver = _user(pg_db, phone, role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+        driver = make_user(pg_db, phone, role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
         driver.telegram_id = telegram_id
         pg_db.session.add(
             DeliveryPerson(user_id=driver.id, full_name="Race Driver", phone=driver.phone, is_active=True)
@@ -1009,7 +1009,7 @@ def test_a_reminder_run_holds_no_session_row_while_telegram_answers(
     driver records a payment at a door and the second driver hands in everything he holds: both taps go through at
     once, and the second driver, whose trip is now closed, is not reminded about it."""
     first, second = _drivers_on_trips(pg_db, overdue=True)
-    other = _user(pg_db, "+998901261505", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    other = make_user(pg_db, "+998901261505", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     answers, errors, messaged, waited, taps = {}, [], [], {}, []
     real_telegram = NotificationService.send_staff_telegram_message
 
@@ -1019,7 +1019,7 @@ def test_a_reminder_run_holds_no_session_row_while_telegram_answers(
         if len(messaged) == 1:
             taps.extend(
                 [
-                    _thread(
+                    start_thread(
                         "collection",
                         pg_app,
                         lambda client: client.post(
@@ -1030,7 +1030,7 @@ def test_a_reminder_run_holds_no_session_row_while_telegram_answers(
                         answers,
                         errors,
                     ),
-                    _thread(
+                    start_thread(
                         "handoff",
                         pg_app,
                         lambda client: client.post(HAND_IN, json={"declared_cash": None}, headers=second.headers),
@@ -1051,7 +1051,7 @@ def test_a_reminder_run_holds_no_session_row_while_telegram_answers(
     try:
         reminded = payment_tasks.send_cod_reconciliation_reminders.run()
     finally:
-        _finish(*taps)
+        finish(*taps)
 
     assert waited == {"collection": False, "handoff": False}
     assert errors == []
@@ -1084,8 +1084,8 @@ def test_a_reminder_run_holds_no_session_row_while_telegram_answers(
 def test_a_contract_adjustment_behind_a_grocery_return_posts_on_the_returned_balance(
     pg_app, pg_db, monkeypatch, enqueued  # noqa: F811
 ):
-    store = _user(pg_db, "+998901261301", role=UserRole.CUSTOMER, user_type=UserType.ENTITY)
-    admin = _user(pg_db, "+998901261302", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    store = make_user(pg_db, "+998901261301", role=UserRole.CUSTOMER, user_type=UserType.ENTITY)
+    admin = make_user(pg_db, "+998901261302", role=UserRole.ADMIN, user_type=UserType.STAFF)
     headers = {
         "Authorization": "Bearer " + create_access_token(identity=str(admin.id), additional_claims={"role": "admin"}),
         "Content-Type": "application/json",
@@ -1118,7 +1118,7 @@ def test_a_contract_adjustment_behind_a_grocery_return_posts_on_the_returned_bal
         holder="return",
         lock=(CorporateContractService, "payout_mirror_plan"),
         takes_the_lock=lambda kwargs: bool(kwargs.get("lock")),
-        first=lambda holds: _thread(
+        first=lambda holds: start_thread(
             "return",
             pg_app,
             lambda client: client.post(
@@ -1128,7 +1128,7 @@ def test_a_contract_adjustment_behind_a_grocery_return_posts_on_the_returned_bal
             errors,
             finally_set=holds,
         ),
-        second=lambda: _thread(
+        second=lambda: start_thread(
             "adjustment",
             pg_app,
             lambda client: client.post(
@@ -1180,9 +1180,9 @@ def test_a_grocery_trip_return_holds_the_contract_account_before_it_takes_the_se
 ):
     """The lock order, observed from outside: with the return stopped right after lock 2 (the contract account),
     the credit events (lock 1) and the account are held, and the driver's session row (lock 3) is NOT yet."""
-    store = _user(pg_db, "+998901261401", role=UserRole.CUSTOMER, user_type=UserType.ENTITY)
-    admin = _user(pg_db, "+998901261402", role=UserRole.ADMIN, user_type=UserType.STAFF)
-    driver = _user(pg_db, "+998901261403", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    store = make_user(pg_db, "+998901261401", role=UserRole.CUSTOMER, user_type=UserType.ENTITY)
+    admin = make_user(pg_db, "+998901261402", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    driver = make_user(pg_db, "+998901261403", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     pg_db.session.add(DeliveryPerson(user_id=driver.id, full_name="Race Driver", phone=driver.phone, is_active=True))
     pg_db.session.commit()
     contract, _account = _make_grocery_amount_contract(pg_db, store)
@@ -1221,7 +1221,7 @@ def test_a_grocery_trip_return_holds_the_contract_account_before_it_takes_the_se
 
     monkeypatch.setattr(CorporateContractService, "payout_mirror_plan", held)
     answers, errors = {}, []
-    thread = _thread(
+    thread = start_thread(
         "return",
         pg_app,
         lambda client: client.post(
@@ -1253,7 +1253,7 @@ def test_a_grocery_trip_return_holds_the_contract_account_before_it_takes_the_se
         }
     finally:
         release.set()
-        _finish(thread)
+        finish(thread)
 
     assert probed == {
         "credit events (lock 1)": "refused",

@@ -2,9 +2,32 @@
 the approval path that normally sets a stage is driven elsewhere, a row inserted directly. Nothing here decides a
 rule."""
 
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import uuid4
+
+from business_app.models.corporate import (
+    CorporateContract,
+    CorporateContractProductPrice,
+    CorporateContractStatus,
+    CorporatePrepaymentAccount,
+    CorporatePrepaymentBalance,
+)
 from business_app.models.sales import Outlet, OutletContact
+from shared.enums import CorporateContractTrackingMode
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, OUTLETS
 from tests.unit.test_outlet_dedupe import PIN
+
+WORKPLACE_PAYLOAD = {
+    "name": "Yashnobod ofis",
+    "outlet_type": "workplace",
+    "contact": {"name": "Dilnoza opa", "phone": "+998901112299", "role": "owner"},
+    "latitude": PIN[0],
+    "longitude": PIN[1],
+    "address_text": "Chilonzor 5-kvartal, 44",
+    "district": "chilanzar",
+    "class": "A",
+}
 
 
 def outlet_row(db, agent, *, name, stage="prospect", phone="+998901112266"):
@@ -48,3 +71,50 @@ def start_visit(client, headers, outlet_id):
     started = client.post(f"{OUTLETS}/{outlet_id}/visits", headers=headers)
     assert started.status_code == 201, started.get_data(as_text=True)
     return started.get_json()["data"]["visit"]
+
+
+def fund_business_account(db, user_id, product):
+    """An active workplace contract that covers `product` and has prepaid units behind it.
+
+    Mirrors tests/integration/test_order_create_business_account_default.py::covered_contract --
+    the repo's precedent for "this workplace may really settle on its business account". Outlet
+    approval mints the WORKPLACE customer but no contract (only grocery stores get the AMOUNT
+    one), so the coverage is set up here exactly as an admin would have.
+    """
+    contract = CorporateContract(
+        user_id=user_id,
+        contract_number=f"WP-{uuid4().hex[:10]}",
+        name="Workplace coverage",
+        status=CorporateContractStatus.ACTIVE,
+        start_date=datetime.now(UTC) - timedelta(days=1),
+        currency="UZS",
+        is_active=True,
+        tracking_mode=CorporateContractTrackingMode.UNITS,
+    )
+    db.session.add(contract)
+    db.session.flush()
+    db.session.add(
+        CorporateContractProductPrice(
+            contract_id=contract.id,
+            product_id=product.id,
+            business_account_unit_price=Decimal("15000.00"),
+            cash_unit_price=Decimal("15000.00"),
+            is_prepayment_eligible=True,
+            is_active=True,
+        )
+    )
+    account = CorporatePrepaymentAccount(contract_id=contract.id, is_active=True)
+    db.session.add(account)
+    db.session.flush()
+    db.session.add(
+        CorporatePrepaymentBalance(
+            account_id=account.id,
+            product_id=product.id,
+            prepaid_units=Decimal("50.00"),
+            reserved_units=Decimal("0.00"),
+            consumed_units=Decimal("0.00"),
+            is_active=True,
+        )
+    )
+    db.session.commit()
+    return contract

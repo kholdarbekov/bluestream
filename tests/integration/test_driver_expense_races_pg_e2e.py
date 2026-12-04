@@ -44,11 +44,11 @@ from business_app.services.driver_reconciliation_service import DriverReconcilia
 from shared.enums import UserRole, UserType
 from tests.integration._driver_expense_helpers import ADMIN, EXPENSES, WITHDRAW, claim, door_cash_on_trip, options
 from tests.integration._prepayment_payout_helpers import BASE, collect_on_trip, hand_in, session_detail
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, make_user, start_thread
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.unit._scope_money_helpers import delivered_cod_order, make_address
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 FORCE_CLOSE = BASE + "/sessions/{}/force-close"
 ADJUST = BASE + "/events/{}/adjust"
@@ -74,9 +74,9 @@ OTHERS_HOLD = (DriverReconciliationService, "lock_session", lambda kwargs: True)
 
 def _world(pg_db, pg_app):
     """A customer, an admin and a driver with his DeliveryPerson row, with the headers their screens send."""
-    customer = _user(pg_db, "+998901281001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    admin = _user(pg_db, "+998901281002", role=UserRole.ADMIN, user_type=UserType.STAFF)
-    driver = _user(pg_db, "+998901281003", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    customer = make_user(pg_db, "+998901281001", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    admin = make_user(pg_db, "+998901281002", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    driver = make_user(pg_db, "+998901281003", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     pg_db.session.add(DeliveryPerson(user_id=driver.id, full_name="Race Driver", phone=driver.phone, is_active=True))
     pg_db.session.commit()
     return SimpleNamespace(
@@ -105,7 +105,7 @@ def _send(name, pg_app, world, answers, errors, amount, key, finally_set=None):
     """The staff bot's Send on a fuel claim of `amount` under the draft's `key`, with the body it posts, on its own
     thread."""
     body = {"category": "fuel", "amount": amount, "note": None, "receipt_file_id": None, "idempotency_key": key}
-    return _thread(
+    return start_thread(
         name,
         pg_app,
         lambda client: client.post(EXPENSES, json=body, headers=world.driver_headers),
@@ -117,7 +117,7 @@ def _send(name, pg_app, world, answers, errors, amount, key, finally_set=None):
 
 def _admin_post(name, pg_app, world, url, body, answers, errors, finally_set=None):
     """An admin screen's POST of `body` to `url`, on its own thread."""
-    return _thread(
+    return start_thread(
         name,
         pg_app,
         lambda client: client.post(url, json=body, headers=world.admin_headers),
@@ -147,11 +147,11 @@ def _race(pg_db, monkeypatch, *, holder, hold_at, first, second):
     try:
         assert holds.wait(timeout=30), "the first side never reached its hold point"
         second_thread.start()
-        assert _await_a_lock_waiter(pg_db), f"the second side did not wait: nothing holds the lock {name} takes"
+        assert await_a_lock_waiter(pg_db), f"the second side did not wait: nothing holds the lock {name} takes"
         assert second_thread.is_alive(), f"the second side finished while the first held the lock {name} takes"
     finally:
         release.set()
-        _finish(first_thread, *([second_thread] if second_thread.ident else []))
+        finish(first_thread, *([second_thread] if second_thread.ident else []))
 
 
 def _outcome(answer):
@@ -398,7 +398,7 @@ def test_withdraw_and_approve_on_one_claim(pg_app, pg_db, monkeypatch, enqueued,
     other_id = body["data"]["expense"]["id"]
     answers, errors = {}, []
     sides = {
-        "withdraw": lambda holds=None: _thread(
+        "withdraw": lambda holds=None: start_thread(
             "withdraw",
             pg_app,
             lambda client: client.post(WITHDRAW.format(expense_id), headers=world.driver_headers),

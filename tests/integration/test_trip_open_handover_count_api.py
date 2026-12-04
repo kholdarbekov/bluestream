@@ -430,14 +430,13 @@ def test_a_handover_count_on_REAL_POSTGRES(pg_app, pg_db, enqueued):  # noqa: F8
     """The open re-requests the product rows its step 1 took (FOR NO KEY UPDATE), writes the count and the case in
     its own transaction, and the Handovers tab's `lag()` window reads the change of driver."""
     from tests.integration._van_stock_helpers import trip_on_van
-    from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _bearer
-    from tests.integration.test_customer_cancel_races_pg import _user
+    from tests.integration.pg_race_harness import admin_bearer, bearer, make_user
     from tests.integration.trip_unit_builders import trip_driver
     from shared.enums import UserType
 
     ali = trip_driver(pg_db, "Ali", telegram_id="900000291")
     vali = trip_driver(pg_db, "Vali", telegram_id="900000292")
-    admin = _user(pg_db, "+998901251291", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901251291", role=UserRole.ADMIN, user_type=UserType.STAFF)
     van = make_van(pg_db)
     pump = make_accessory(pg_db)
     trip_on_van(pg_db, ali, van, status="closed")
@@ -448,7 +447,7 @@ def test_a_handover_count_on_REAL_POSTGRES(pg_app, pg_db, enqueued):  # noqa: F8
     r = client.post(
         "/api/v1/staff/bottles/session/open",
         json={"lines": [], "vehicle_id": van.id, "handover_lines": _counted((pump, 2))},
-        headers=_bearer(vali),
+        headers=bearer(vali),
     )
 
     assert r.status_code == 201, r.get_json()
@@ -466,7 +465,7 @@ def test_a_handover_count_on_REAL_POSTGRES(pg_app, pg_db, enqueued):  # noqa: F8
         (PUSH, "handover_count"),
         (PUSH, "handover_result"),
     ]
-    listed = client.get(HANDOVERS, headers=_admin_bearer(admin))
+    listed = client.get(HANDOVERS, headers=admin_bearer(admin))
     assert listed.status_code == 200, listed.get_json()
     [row] = listed.get_json()["data"]["items"]
     assert (row["trip_id"], row["previous_driver"], row["count"]["id"], row["nothing_on_record"]) == (

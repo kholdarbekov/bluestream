@@ -24,7 +24,7 @@ from business_app.models.van_stock import StockCase, StockCount, StockLoad, Stoc
 from business_app.models.vehicle import Vehicle
 from business_app.services.van_stock.alerts import VanStockAlerts
 from business_app.services.van_stock.ledger import StockBalances, StockLedger
-from business_app.services.van_stock_service import VanStockService, _names, vehicle_ref
+from business_app.services.van_stock_service import VanStockService, labels_by_id, vehicle_ref
 from business_app.services.vehicle_service import VehicleService
 from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError
@@ -181,7 +181,7 @@ class StockLoads:
             "kind": stock_load.kind,
             "vehicle": vehicle_ref(db.session.get(Vehicle, stock_load.vehicle_id)),
             "count_id": stock_load.count_id,
-            "accountable_driver_name": _names(User, [driver], lambda u: u.full_name).get(driver),
+            "accountable_driver_name": labels_by_id(User, [driver], lambda u: u.full_name).get(driver),
             "answer": stock_load.answer,
             "lines": [{"product_id": p.id, "name": p.name, "quantity": n} for p, n in _lines(stock_load)],
         }

@@ -35,7 +35,7 @@ from business_app.models.vehicle import Vehicle
 from business_app.services.bottle_notifications import _slack_text
 from business_app.services.stock_ownership import stock_status
 from business_app.services.van_stock.ledger import StockBalances
-from business_app.services.van_stock_service import VanStockService, _names
+from business_app.services.van_stock_service import VanStockService, labels_by_id
 from business_app.utils import slack_alerts, timezone_utils
 from business_app.utils.local_windows import local_date
 from shared.business_config import STOCK_TRANSFER_ALERT_HOURS, STOCK_ZERO_ALERT_KEY_TTL_HOURS
@@ -68,11 +68,11 @@ CASE_KIND_LABELS = {
 _WAREHOUSE = "warehouse"
 
 
-def _admin_site() -> str:
+def admin_site() -> str:
     return (current_app.config.get("ADMIN_UI_BASE_URL") or "").rstrip("/")
 
 
-def _local(value) -> Any:
+def local_time(value) -> Any:
     return timezone_utils.ensure_utc(value).astimezone(ZoneInfo(DISPLAY_TIMEZONE))
 
 
@@ -89,14 +89,14 @@ def chat_id(user_id: Optional[int]) -> Optional[int]:
         return None
 
 
-def _van_text(vehicle: Optional[Vehicle]) -> str:
+def van_text(vehicle: Optional[Vehicle]) -> str:
     return _WAREHOUSE if vehicle is None else _slack_text(" ".join(filter(None, (vehicle.name, vehicle.plate_number))))
 
 
 def _van_of(vehicle_id: Optional[int]) -> str:
     """A van by id as Slack names it, or "no van"."""
     vehicle = db.session.get(Vehicle, vehicle_id) if vehicle_id is not None else None
-    return "no van" if vehicle is None else _van_text(vehicle)
+    return "no van" if vehicle is None else van_text(vehicle)
 
 
 def _person_text(user_id: Optional[int], fallback: str) -> str:
@@ -140,7 +140,7 @@ class VanStockAlerts:
         from_id, to_id = VanStockService.case_vans(case)
         vehicle = db.session.get(Vehicle, from_id) if from_id is not None else None
         driver = db.session.get(User, case.driver_id) if case.driver_id is not None else None
-        van = _van_text(vehicle) if to_id is None else f"{_van_of(from_id)} → {_van_of(to_id)}"
+        van = van_text(vehicle) if to_id is None else f"{_van_of(from_id)} → {_van_of(to_id)}"
         if driver is None:
             who = _WAREHOUSE if vehicle is None else "none"
         elif case.second_driver_id is None:
@@ -148,14 +148,14 @@ class VanStockAlerts:
         else:
             # A transfer case names both drivers (spec §6.16).
             who = f"{_person_text(case.driver_id, 'driver')} → {_person_text(case.second_driver_id, 'driver')}"
-        discovered = _local(case.discovered_at).strftime("%Y-%m-%d %H:%M")
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        discovered = local_time(case.discovered_at).strftime("%Y-%m-%d %H:%M")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         return (
             f"🚨 *Van stock case* — #{case.id} {CASE_KIND_LABELS[case.kind]}\n"
             f"Van: {van} | Driver: {who}\n"
             f"{_slack_text(product.name)}: {case.quantity} | Discovered: {discovered}\n"
             f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}\n"
-            f"Action: {_admin_site()}{ADMIN_CASE_PATH}{case.id}"
+            f"Action: {admin_site()}{ADMIN_CASE_PATH}{case.id}"
         )
 
     @staticmethod
@@ -186,18 +186,18 @@ class VanStockAlerts:
     def load_disputed_text(load: StockLoad, cases: List[StockCase]) -> str:
         """One Slack post for a disputed load: the van, its driver, when, and one line per product with the admin
         link that decides that product's case."""
-        products = _names(Product, (c.product_id for c in cases), lambda p: p.name)
+        products = labels_by_id(Product, (c.product_id for c in cases), lambda p: p.name)
         vehicle = db.session.get(Vehicle, load.vehicle_id) if load.vehicle_id is not None else None
-        discovered = _local(cases[0].discovered_at).strftime("%Y-%m-%d %H:%M")
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        discovered = local_time(cases[0].discovered_at).strftime("%Y-%m-%d %H:%M")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         lines = [
-            f"{_slack_text(products[c.product_id])}: {c.quantity} — #{c.id} {_admin_site()}{ADMIN_CASE_PATH}{c.id}"
+            f"{_slack_text(products[c.product_id])}: {c.quantity} — #{c.id} {admin_site()}{ADMIN_CASE_PATH}{c.id}"
             for c in cases
         ]
         return "\n".join(
             [
                 f"🚨 *Van stock case* — {CASE_KIND_LABELS[StockCaseKind.LOAD_DISPUTED.value]}, load #{load.id}",
-                f"Van: {_van_text(vehicle)} | Driver: {_person_text(load.accountable_driver_id, 'driver')}",
+                f"Van: {van_text(vehicle)} | Driver: {_person_text(load.accountable_driver_id, 'driver')}",
                 f"Discovered: {discovered}",
                 *lines,
                 f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}",
@@ -252,14 +252,14 @@ class VanStockAlerts:
     @staticmethod
     def _count_text(count: StockCount, headline: str, counter_label: str) -> str:
         vehicle = db.session.get(Vehicle, count.vehicle_id) if count.vehicle_id is not None else None
-        counted = _local(count.counted_at).strftime("%Y-%m-%d %H:%M")
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        counted = local_time(count.counted_at).strftime("%Y-%m-%d %H:%M")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         return (
             f"{headline}\n"
-            f"Van: {_van_text(vehicle)} | Driver: {_person_text(count.answering_driver_id, 'driver')}\n"
+            f"Van: {van_text(vehicle)} | Driver: {_person_text(count.answering_driver_id, 'driver')}\n"
             f"{counter_label}: {_person_text(count.counter_user_id, 'unknown')} | Counted: {counted}\n"
             f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}\n"
-            f"Action: {_admin_site()}{ADMIN_COUNT_PATH}{count.id}"
+            f"Action: {admin_site()}{ADMIN_COUNT_PATH}{count.id}"
         )
 
     @staticmethod
@@ -308,16 +308,16 @@ class VanStockAlerts:
             f"({_slack_text(stop['driver_name'] or 'driver')})"
             for stop in stops
         )
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         return (
             f"🚧 *Trip force-closed with crew stops under way* — {session.session_ref}\n"
-            f"Van: {_van_text(vehicle) if vehicle is not None else 'none'} | "
+            f"Van: {van_text(vehicle) if vehicle is not None else 'none'} | "
             f"Owner: {_person_text(session.driver_user_id, 'driver')}\n"
             f"On the way or Arrived with an accessory: {listed}\n"
             "Their Delivered is refused until the driver is on a van again; the Orders page can mark it delivered "
             "anyway.\n"
             f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}\n"
-            f"Action: {_admin_site()}{ADMIN_ORDERS_PATH}"
+            f"Action: {admin_site()}{ADMIN_ORDERS_PATH}"
         )
 
     @staticmethod
@@ -349,8 +349,8 @@ class VanStockAlerts:
             .all()
         )
         sent = ", ".join(f"{_slack_text(name)}: {units}" for name, units in lines)
-        sent_at = _local(transfer.sent_at).strftime("%Y-%m-%d %H:%M")
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        sent_at = local_time(transfer.sent_at).strftime("%Y-%m-%d %H:%M")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         return (
             f"{headline} — #{transfer.id}\n"
             f"From: {_person_text(transfer.sender_user_id, 'driver')} ({_van_of(transfer.from_vehicle_id)}) → "
@@ -358,7 +358,7 @@ class VanStockAlerts:
             f"Sent: {sent} | Sent at: {sent_at}\n"
             f"{outcome}\n"
             f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}\n"
-            f"Action: {_admin_site()}{ADMIN_TRANSFER_PATH}{transfer.id}"
+            f"Action: {admin_site()}{ADMIN_TRANSFER_PATH}{transfer.id}"
         )
 
     @staticmethod
@@ -436,13 +436,13 @@ class VanStockAlerts:
         vans = StockBalances.held([pid], StockPlace.VEHICLE)[pid]
         transit = StockBalances.in_transit([pid])[pid]
         promised = StockBalances.on_open_orders([pid])[pid]
-        timestamp = _local(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
+        timestamp = local_time(timezone_utils.get_utc_now()).strftime("%Y-%m-%d %H:%M:%S %z")
         return (
             f"🚫 *Accessory sold out* — {_slack_text(product.name)}\n"
             f"Available: {available} | Warehouse: {warehouse} | On vans: {vans} | "
             f"In transit: {transit} | On open orders: {promised}\n"
             f"Time: {timestamp} | Env: {os.environ.get('FLASK_ENV', 'unknown')}\n"
-            f"Action: {_admin_site()}{ADMIN_STOCK_PATH}"
+            f"Action: {admin_site()}{ADMIN_STOCK_PATH}"
         )
 
     @staticmethod

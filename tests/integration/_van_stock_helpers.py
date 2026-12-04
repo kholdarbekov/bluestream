@@ -17,13 +17,16 @@ from business_app.utils import timezone_utils
 from shared.constants import DISPLAY_TIMEZONE
 from tests.integration._prepayment_payout_helpers import driver_headers
 from tests.integration.trip_unit_builders import (  # noqa: F401  (slack: fixture re-exported to van-stock tests)
+    order_with_lines,
     slack,
     trip,
+    trip_customer,
     trip_driver,
 )  # noqa: F401  (`slack` is re-exported, never redefined)
 from shared.enums import (
     DriverBottleSessionStatus,
     DriverSessionMembershipStatus,
+    OrderStatus,
     ProductCategoryKind,
     StockCaseKind,
     StockCaseStatus,
@@ -458,3 +461,9 @@ def delivered_with_lines(db, user, when, lines=(), *, reward_lines=(), address=N
         order.paid_at = when
         db.session.commit()
     return order
+
+
+def held_open(db, product, quantity=1):
+    """SETUP ONLY: another customer's open (confirmed) order holding `quantity` units, written as a row so no Redis
+    hold stands behind it: only the order itself holds the units."""
+    return order_with_lines(db, trip_customer(db), [(product, quantity)], status=OrderStatus.CONFIRMED)

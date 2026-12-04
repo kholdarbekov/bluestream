@@ -264,15 +264,15 @@ def test_the_admin_row_shows_the_number_its_stock_status_judges(
     client, db, admin_claim_headers, sample_user, sample_category
 ):
     from tests.integration._van_stock_helpers import receipt
-    from tests.integration.test_stock_status_one_rule import _order_for, _water
+    from tests.integration.stock_rule_builders import order_for, water_product
 
     pump = make_accessory(db, name="Pump")
     pump.min_stock_level = 2
     db.session.commit()
     assert receipt(client, admin_claim_headers, pump.id, 5).status_code == 201
-    _order_for(db, sample_user, pump, 3)  # SETUP ONLY: an open order promising 3 of the 5
-    tracked = _water(db, sample_category, "Tracked 19L", stock=7, alert=0)
-    untracked = _water(db, sample_category, "Untracked 19L", stock=4, alert=0, tracked=False)
+    order_for(db, sample_user, pump, 3)  # SETUP ONLY: an open order promising 3 of the 5
+    tracked = water_product(db, sample_category, "Tracked 19L", stock=7, alert=0)
+    untracked = water_product(db, sample_category, "Untracked 19L", stock=4, alert=0, tracked=False)
 
     # On hand 5 (the ledger's projection), 3 promised: 2 left to sell, at its "Alert at" of 2.
     assert _row_stock(_product_row(client, admin_claim_headers, pump.id)) == {

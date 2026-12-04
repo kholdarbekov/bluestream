@@ -13,7 +13,6 @@ import json
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
-from math import ceil
 
 import pytest
 from bs4 import BeautifulSoup
@@ -146,8 +145,11 @@ def test_an_accessory_publishes_its_own_minimum(app, db, offer_skus, minimum):
     )
     # Water under the floor is still raised to clear it.
     floor = Decimal(str(app.config["MIN_ORDER_AMOUNT"]))
+    assert floor == Decimal("20000")
     set_price(db, offer_skus.p19, base=Decimal(int(floor) // 3 - 1))
-    assert product_offer_facts(offer_skus.p19)["smallest_order_quantity"] == ceil(floor / offer_skus.p19.base_price)
+    # 20 000 / 6 665 is 3.0008: three bottles (19 995) fall 5 short of the floor, so four, above its own minimum of 2.
+    assert offer_skus.p19.base_price == Decimal("6665")
+    assert product_offer_facts(offer_skus.p19)["smallest_order_quantity"] == 4
 
 
 def test_the_accessory_page_and_its_shop_card_add_its_own_minimum(app, db, offer_skus, manager_claim_headers):

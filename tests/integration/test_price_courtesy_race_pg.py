@@ -51,9 +51,9 @@ from tests.integration.price_courtesy_builders import (
     water,
 )
 from tests.integration.reorder_reminder_builders import claim_headers
-from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread
+from tests.integration.pg_race_harness import await_a_lock_waiter, finish, start_thread
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 ORDERS = "/api/v1/orders/"
 OPERATOR_CREATE = "/api/v1/staff/operator/orders"
@@ -160,7 +160,7 @@ def test_two_linked_phones_ordering_at_once_get_one_courtesy(pg_app, pg_db, monk
     monkeypatch.setattr(courtesy_module, "mark_used", mark_used)
 
     answers, errors = {}, []
-    first = _thread(
+    first = start_thread(
         "first",
         pg_app,
         lambda client: client.post(ORDERS, json=a_body, headers=a_headers),
@@ -168,7 +168,7 @@ def test_two_linked_phones_ordering_at_once_get_one_courtesy(pg_app, pg_db, monk
         errors,
         finally_set=first_holds_the_courtesy,
     )
-    second_thread = _thread(
+    second_thread = start_thread(
         "second", pg_app, lambda client: client.post(route, json=b_body, headers=b_headers), answers, errors
     )
 
@@ -176,10 +176,10 @@ def test_two_linked_phones_ordering_at_once_get_one_courtesy(pg_app, pg_db, monk
     try:
         assert first_holds_the_courtesy.wait(timeout=30), "the first order never reached mark_used"
         second_thread.start()
-        assert _await_a_lock_waiter(pg_db), "the second order never waited on the courtesy's row lock"
+        assert await_a_lock_waiter(pg_db), "the second order never waited on the courtesy's row lock"
     finally:
         release_first.set()
-        _finish(first, *([second_thread] if second_thread.ident else []))
+        finish(first, *([second_thread] if second_thread.ident else []))
 
     assert errors == [] and answers["first"][0] == 201, (errors, answers.get("first"))
     status, body = answers["second"]

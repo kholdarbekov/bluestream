@@ -18,7 +18,7 @@ update_delivery_status`), so whichever comes second waits on the Delivery:
   reads it there, cannot deliver it and fails, writing nothing (no binding). Before, it failed the same way one retry
   later: its first run's claim found the order no longer OUT_FOR_DELIVERY (a ConflictError, retried in 180 s).
 
-The interleaving is forced with `_double_tap` (test_bottle_transfer_races_pg_e2e.py), and the database's deadlock
+The interleaving is forced with `double_tap` (pg_race_harness.py), and the database's deadlock
 counter must not move (`no_new_deadlocks`). The reschedule runs the route the Reschedule modal calls; the task runs as
 its worker runs it, on its own thread, app context, session and connection. Celery publishing (`enqueued`) and the
 customer notification are faked.
@@ -41,8 +41,7 @@ from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.tasks.delivery_tasks import process_delivery_confirmation_task
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, UserRole, UserType
 from tests.integration.test_bottle_lock_order_pg_e2e import _customer, _drivers_trip, _stop, _water
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _user
+from tests.integration.pg_race_harness import admin_bearer, double_tap, make_user
 from tests.integration.test_order_death_lock_order_pg_e2e import _error_code, _in_order, _redis
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
@@ -59,7 +58,7 @@ def _confirmation(notes=None):
 
 
 def _confirmation_task_runs(delivery_id, confirmation):
-    """The task's run on its worker, answered in the shape `_double_tap`'s threads read. `run`, in the thread's own
+    """The task's run on its worker, answered in the shape `double_tap`'s threads read. `run`, in the thread's own
     app context (this test's Postgres app), as test_order_death_lock_order_pg_e2e.py runs its beat task."""
 
     def runs(_client):
@@ -71,7 +70,7 @@ def _confirmation_task_runs(delivery_id, confirmation):
 
 def _office_reschedules(admin, order_id, day):
     """What the Reschedule modal (Orders.js / Delivery.js) sends: the new day, no window, the reason."""
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     body = {"delivery_date": day.isoformat(), "reason": "Customer away"}
     return lambda client: client.patch(RESCHEDULE.format(order_id), json=body, headers=headers)
 
@@ -85,7 +84,7 @@ def test_the_confirmation_task_late_binding_its_order_and_a_reschedule_do_not_de
     tomorrow. Whichever comes second waits on X's Delivery, and the database detects no deadlock."""
     _redis()
     monkeypatch.setattr(NotificationService, "send_notification", lambda *a, **k: None)
-    admin = _user(pg_db, "+998901281009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901281009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901281001", delivered=0)
     trip_id = trip.id
     stop = _stop(
@@ -118,7 +117,7 @@ def test_the_confirmation_task_late_binding_its_order_and_a_reschedule_do_not_de
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("task", "reschedule"),
     )
 
@@ -166,7 +165,7 @@ def test_a_duplicate_confirmation_of_a_delivered_order_and_a_reschedule_do_not_d
     bound once to the trip, and nothing is delivered twice (no history row, no stock)."""
     _redis()
     monkeypatch.setattr(NotificationService, "send_notification", lambda *a, **k: None)
-    admin = _user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901282001", delivered=1)
     trip_id = trip.id
     stop = _stop(
@@ -200,7 +199,7 @@ def test_a_duplicate_confirmation_of_a_delivered_order_and_a_reschedule_do_not_d
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("task", "reschedule"),
     )
 

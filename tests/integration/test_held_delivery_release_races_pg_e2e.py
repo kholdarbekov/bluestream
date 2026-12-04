@@ -16,7 +16,7 @@ as it is and the release answers None, as for a row that is not due yet:
 * a writer that holds the row and never re-decides it (the Deliveries page's notes edit) leaves it to the release
   sweep, `release_due_scheduled_orders`, within `SCHEDULED_RELEASE_SWEEP_MINUTES` (owner yes, 2026-12-03).
 
-The interleaving is forced with `_double_tap` (test_bottle_transfer_races_pg_e2e.py), or, where the second side must
+The interleaving is forced with `double_tap` (pg_race_harness.py), or, where the second side must
 NOT wait, with a hold of its own. Each request runs the route the app calls on its own thread, app context, session
 and connection. The database's deadlock counter must not move (`no_new_deadlocks`). Celery publishing is faked
 (`enqueued`), and on the Click path the fiscal-receipt queue and the notification sender (`_click_rail`). The clock is
@@ -28,7 +28,7 @@ import threading
 from datetime import UTC, datetime, time
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.order import Order
@@ -39,11 +39,16 @@ from business_app.services.order_service import OrderService
 from business_app.tasks.order_tasks import release_due_scheduled_orders
 from business_app.utils.delivery_window import window_slot_label
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus, UserRole, UserType
-from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
+from tests.integration.pg_race_harness import (
+    LOCK_WAIT_BOUND_S,
+    admin_bearer,
+    double_tap,
+    finish,
+    make_user,
+    start_thread,
+)
 from tests.integration.payment_builders import seed_click_payment
 from tests.integration.test_bottle_lock_order_pg_e2e import _customer, _water
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import _finish, _thread, _user
 from tests.integration.test_order_death_lock_order_pg_e2e import (
     _click_complete,
     _click_rail,
@@ -105,7 +110,7 @@ def _held_click_order(pg_db, phone, today):
 
 def _orders_page_reschedules(admin, order_id, today):
     """What the Reschedule modal (Orders.js / Delivery.js) sends: today, the afternoon window, the reason."""
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     body = {
         "delivery_date": today.isoformat(),
         "delivery_window_start": AFTERNOON[0],
@@ -117,7 +122,7 @@ def _orders_page_reschedules(admin, order_id, today):
 
 def _deliveries_page_saves_notes(admin, delivery_id, notes):
     """What Delivery.js `handleUpdateSubmit` sends when the office only edits the row's notes: its own status."""
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     body = {"status": "rescheduled", "notes": notes}
     return lambda client: client.put(ADMIN_DELIVERY.format(delivery_id), json=body, headers=headers)
 
@@ -150,7 +155,7 @@ def test_a_payment_confirming_an_order_whose_held_delivery_is_being_rescheduled_
     _redis()
     _click_rail(pg_app, monkeypatch)
     today = local_noon.date()
-    admin = _user(pg_db, "+998901281009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901281009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     admin_id = admin.id
     order, payment, delivery = _held_click_order(pg_db, "+998901281002", today)
     order_id, payment_id, delivery_id = order.id, payment.id, delivery.id
@@ -168,7 +173,7 @@ def test_a_payment_confirming_an_order_whose_held_delivery_is_being_rescheduled_
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("complete", "reschedule"),
     )
 
@@ -220,7 +225,7 @@ def test_a_payment_confirming_an_order_the_office_is_cancelling_does_not_deadloc
     _redis()
     _click_rail(pg_app, monkeypatch)
     today = local_noon.date()
-    admin = _user(pg_db, "+998901283009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901283009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     order, payment, delivery = _held_click_order(pg_db, "+998901283002", today)
     order_id, payment_id, delivery_id, customer_id = order.id, payment.id, delivery.id, order.user_id
     taps = {
@@ -237,7 +242,7 @@ def test_a_payment_confirming_an_order_the_office_is_cancelling_does_not_deadloc
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("complete", "cancel"),
     )
 
@@ -295,7 +300,7 @@ def test_a_held_delivery_busy_when_its_order_is_confirmed_is_released_by_the_swe
     _redis()
     _click_rail(pg_app, monkeypatch)
     today = local_noon.date()
-    admin = _user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901282009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     order, payment, delivery = _held_click_order(pg_db, "+998901282002", today)
     order_id, payment_id, delivery_id = order.id, payment.id, delivery.id
 
@@ -313,11 +318,11 @@ def test_a_held_delivery_busy_when_its_order_is_confirmed_is_released_by_the_swe
 
     monkeypatch.setattr(AdminDeliveryService, "_normalize_status", staticmethod(held))
     answers, errors = {}, []
-    notes = _thread(
+    notes = start_thread(
         "notes", pg_app, _deliveries_page_saves_notes(admin, delivery_id, "Gate code 4512"), answers, errors,
         finally_set=notes_holds,
     )
-    complete = _thread(
+    complete = start_thread(
         "complete", pg_app, _click_complete(order.order_number, payment_id, order.total_amount, "958101"), answers,
         errors,
     )
@@ -342,7 +347,7 @@ def test_a_held_delivery_busy_when_its_order_is_confirmed_is_released_by_the_swe
         assert pg_db.session.get(Delivery, delivery_id).status == DeliveryStatus.RESCHEDULED
     finally:
         release_the_notes.set()
-        _finish(notes, *([complete] if complete.ident else []))
+        finish(notes, *([complete] if complete.ident else []))
         schedule_logger.removeHandler(caplog.handler)
 
     assert errors == [], errors
@@ -407,7 +412,7 @@ def test_a_child_row_insert_naming_the_held_delivery_does_not_make_the_release_s
     schedule_logger.addHandler(caplog.handler)
     caplog.set_level(logging.INFO, logger=SCHEDULE_LOGGER)
     answers, errors = {}, []
-    complete = _thread(
+    complete = start_thread(
         "complete", pg_app, _click_complete(order.order_number, payment_id, order.total_amount, "958301"), answers,
         errors,
     )
@@ -444,7 +449,7 @@ def test_a_child_row_insert_naming_the_held_delivery_does_not_make_the_release_s
     finally:
         child_insert.rollback()
         child.close()
-        _finish(*([complete] if complete.ident else []))
+        finish(*([complete] if complete.ident else []))
         schedule_logger.removeHandler(caplog.handler)
 
     complete_status, complete_body = answers["complete"]
@@ -458,4 +463,119 @@ def test_a_child_row_insert_naming_the_held_delivery_does_not_make_the_release_s
     assert delivery.estimated_delivery_time is not None
     assert _history_after_the_hold(delivery_id) == [(DeliveryStatus.RESCHEDULED, DeliveryStatus.SCHEDULED, *RELEASED)]
     assert [r.getMessage() for r in caplog.records if r.name == SCHEDULE_LOGGER and "busy" in r.getMessage()] == []
+    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+
+
+# --------------------------------------------------------------------------- #
+# The release sweep ticks while Click confirms the held order
+# --------------------------------------------------------------------------- #
+
+
+def _sweep_tick(pg_app, results, errors, finally_set):
+    """One tick of the release sweep: the Celery task body `release_due_scheduled_orders`, called directly on a thread
+    of its own (its own app context, session and connection), as a worker runs it. Celery publishing is faked
+    (`enqueued`). `finally_set` is set however it ends, as `start_thread`'s."""
+
+    def run():
+        with pg_app.app_context():
+            try:
+                results.append(release_due_scheduled_orders.run())
+            except Exception as exc:  # noqa: BLE001 -- named by the assertion that reads `errors`
+                errors.append(f"sweep: {exc!r}")
+            finally:
+                finally_set.set()
+
+    return threading.Thread(target=run, name="sweep")
+
+
+@pytest.mark.parametrize("first", ["sweep", "confirm"])
+def test_the_held_slot_sweep_and_a_confirm_of_the_same_order_serialize(
+    pg_app, pg_db, monkeypatch, enqueued, local_noon, first  # noqa: F811 -- `enqueued` is the fixture
+):
+    """Aziza's unpaid Click order X is for today, its delivery held (`rescheduled`) because X is PENDING. She pays
+    (Click COMPLETE) while a tick of the release sweep runs. The two never take the same row: the sweep picks its
+    orders with a plain read of the committed rows, and only a CONFIRMED or PREPARING order is one of them
+    (`held_order_candidates_filter`); the confirm's claim (X's Order row) and its release of the held row
+    (`_release_held_delivery`) commit together. So a tick that reads X before the confirm commits leaves X alone,
+    and neither side waits for the other:
+
+    * sweep first: held right after its candidate read, in which X is PENDING. The confirm, run to its end meanwhile,
+      releases the row itself; the tick resumes and releases nothing;
+    * confirm first: held right after its claim (X's Order row taken, CONFIRMED not committed). The tick, run to its
+      end meanwhile, reads X PENDING and releases nothing; the confirm then releases the row.
+
+    Either way exactly one release, the confirm's: the payment is answered 0, X is CONFIRMED and paid, its row is back
+    in today's pool (`scheduled`, driverless, an ETA) with one automatic release history row, the tick counts
+    nothing, and the next tick finds nothing left."""
+    _redis()
+    _click_rail(pg_app, monkeypatch)
+    today = local_noon.date()
+    order, payment, delivery = _held_click_order(pg_db, "+998901285002", today)
+    order_id, payment_id, delivery_id = order.id, payment.id, delivery.id
+    answers, errors, ticks = {}, [], []
+    holds = {"sweep": threading.Event(), "confirm": threading.Event()}
+    # Set only at the hold point. `holds[side]` is also its thread's `finally_set`, so it alone cannot tell a side
+    # that reached its hold from one that just ended -- and two sides run one after the other would still pass.
+    reached = {"sweep": threading.Event(), "confirm": threading.Event()}
+    release_the_first = threading.Event()
+
+    def hold_here(side):
+        if threading.current_thread().name == side and not holds[side].is_set():
+            reached[side].set()
+            holds[side].set()
+            assert release_the_first.wait(timeout=3 * LOCK_WAIT_BOUND_S), f"the test never released the {side}"
+
+    claim = OrderService._claim_status_transition
+
+    def held_claim(self, *args, **kwargs):
+        result = claim(self, *args, **kwargs)
+        if first == "confirm":
+            hold_here("confirm")
+        return result
+
+    def held_after_the_candidate_read(conn, cursor, statement, parameters, context, executemany):
+        if first == "sweep" and "FROM orders LEFT OUTER JOIN deliveries" in statement:
+            hold_here("sweep")
+
+    monkeypatch.setattr(OrderService, "_claim_status_transition", held_claim)
+    event.listen(pg_db.engine, "after_cursor_execute", held_after_the_candidate_read)
+    threads = {
+        "sweep": _sweep_tick(pg_app, ticks, errors, holds["sweep"]),
+        "confirm": start_thread(
+            "confirm",
+            pg_app,
+            _click_complete(order.order_number, payment_id, order.total_amount, "958401"),
+            answers,
+            errors,
+            finally_set=holds["confirm"],
+        ),
+    }
+    second = "confirm" if first == "sweep" else "sweep"
+    threads[first].start()
+    try:
+        assert holds[first].wait(timeout=LOCK_WAIT_BOUND_S), f"the {first} never reached its hold point"
+        assert reached[first].is_set(), f"the {first} ended without reaching its hold point: the two never overlapped"
+        assert errors == [], errors
+        threads[second].start()
+        threads[second].join(timeout=LOCK_WAIT_BOUND_S)
+        assert not threads[second].is_alive(), f"the {second} waited for the {first}"
+        assert threads[first].is_alive(), f"the {first} did not stay held while the {second} ran"
+        assert errors == [], errors
+    finally:
+        release_the_first.set()
+        finish(*(thread for thread in threads.values() if thread.ident))
+        event.remove(pg_db.engine, "after_cursor_execute", held_after_the_candidate_read)
+
+    assert errors == [], errors
+    complete_status, complete_body = answers["confirm"]
+    assert (complete_status, complete_body["error"]) == (200, 0), complete_body
+    assert ticks == [{"released": 0, "failed": 0, "awaiting": 0}]
+    pg_db.session.expire_all()
+    order = pg_db.session.get(Order, order_id)
+    delivery = pg_db.session.get(Delivery, delivery_id)
+    assert (order.status, order.is_paid) == (OrderStatus.CONFIRMED, True)
+    assert pg_db.session.get(Payment, payment_id).status == PaymentStatus.COMPLETED
+    assert (delivery.status, delivery.delivery_person_id) == (DeliveryStatus.SCHEDULED, None)
+    assert delivery.estimated_delivery_time is not None
+    assert _history_after_the_hold(delivery_id) == [(DeliveryStatus.RESCHEDULED, DeliveryStatus.SCHEDULED, *RELEASED)]
     assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}

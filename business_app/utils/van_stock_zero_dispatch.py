@@ -40,7 +40,7 @@ from sqlalchemy.orm.util import identity_key
 from business_app.models.order import Order, OrderItem
 from business_app.models.product import Product, ProductCategory
 from business_app.models.van_stock import StockMovement
-from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES, _coerce_order_status
+from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES, coerce_order_status
 from shared.enums import StockPlace
 
 logger = logging.getLogger(__name__)
@@ -89,9 +89,9 @@ def _raised(item: OrderItem) -> bool:
 def _reactivated(order: Order) -> bool:
     """The order moved into the open statuses (back from Returned, say). An old status never loaded counts."""
     history = sa_inspect(order).attrs.status.history
-    if not history.added or _coerce_order_status(history.added[0]) not in ACTIVE_ORDER_STATUSES:
+    if not history.added or coerce_order_status(history.added[0]) not in ACTIVE_ORDER_STATUSES:
         return False
-    return not history.deleted or _coerce_order_status(history.deleted[0]) not in ACTIVE_ORDER_STATUSES
+    return not history.deleted or coerce_order_status(history.deleted[0]) not in ACTIVE_ORDER_STATUSES
 
 
 def _order_product_ids(session, order: Order) -> Set[int]:

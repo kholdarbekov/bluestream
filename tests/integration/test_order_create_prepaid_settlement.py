@@ -182,19 +182,25 @@ def test_an_admin_create_with_a_null_user_id_is_still_refused_as_not_found(
     app, db, sample_product, delivery_address, admin_claim_headers
 ):
     """Review Minor 6: the C1 cast in `create_order` must not turn the admin create's missing customer into a 500.
-    The admin Create order body with `"user_id": null` is refused 404 (User), as before, and no order is written."""
+    The admin Create order body with `"user_id": null` is refused 404 (User), as before, and no order is written.
+
+    B4-08: the refusal carries no error code or details (`{"success": false, "message": "User not found"}`), so the
+    test proves the 404 is the missing customer's with a control: the same body for the address's owner is placed."""
     from business_app.models.order import Order
 
-    response = app.test_client().post(
-        "/api/v1/admin/orders",
-        json={
-            "user_id": None,
-            "items": [{"product_id": sample_product.id, "quantity": 2}],
-            "delivery_address_id": delivery_address.id,
-            "payment_method": "cash",
-        },
-        headers=admin_claim_headers,
-    )
+    body = {
+        "user_id": None,
+        "items": [{"product_id": sample_product.id, "quantity": 2}],
+        "delivery_address_id": delivery_address.id,
+        "payment_method": "cash",
+    }
+    response = app.test_client().post("/api/v1/admin/orders", json=body, headers=admin_claim_headers)
 
     assert response.status_code == 404, response.get_json()
     assert Order.query.count() == 0
+
+    control = app.test_client().post(
+        "/api/v1/admin/orders", json={**body, "user_id": delivery_address.user_id}, headers=admin_claim_headers
+    )
+    assert control.status_code == 201, control.get_json()
+    assert Order.query.count() == 1

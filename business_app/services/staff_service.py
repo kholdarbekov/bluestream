@@ -3207,8 +3207,10 @@ class StaffService:
                 details={"product_id": inactive.id, "product_name": inactive.name},
                 error_code="ORDER_PRODUCT_UNAVAILABLE",
             )
+        from business_app.services.order_service import inventory_check_failed_message
+
         raise ValidationError(
-            f"Inventory check failed: {'; '.join(f'{products[r.product_id].name}: {r.reason}' for r in refused)}",
+            inventory_check_failed_message([f"{products[r.product_id].name}: {r.reason}" for r in refused]),
             error_code="ORDER_STOCK_UNAVAILABLE",
             details={
                 "products": [

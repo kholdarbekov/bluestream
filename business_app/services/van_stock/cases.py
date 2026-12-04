@@ -30,7 +30,7 @@ from business_app.services.self_decision import check_self_decision
 from business_app.services.van_stock.alerts import VanStockAlerts
 from business_app.services.van_stock.ledger import StockLedger
 from business_app.services.van_stock.loads import StockLoads
-from business_app.services.van_stock_service import VanStockService, _concerning, _naming
+from business_app.services.van_stock_service import VanStockService, concerning, naming
 from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError, UnprocessableError, ValidationError
 from business_app.utils.local_windows import month_bounds, parse_month
@@ -265,9 +265,9 @@ class StockCases:
         if params.id is not None:
             query = query.filter(StockCase.id == params.id)
         if params.vehicle_id is not None:
-            query = query.filter(or_(*_concerning(params.vehicle_id)))
+            query = query.filter(or_(*concerning(params.vehicle_id)))
         if params.driver_id is not None:
-            query = query.filter(_naming(params.driver_id))
+            query = query.filter(naming(params.driver_id))
         if params.month is not None:
             start, end = month_bounds(parse_month(params.month))
             query = query.filter(StockCase.decided_at >= start, StockCase.decided_at < end)

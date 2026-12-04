@@ -876,7 +876,7 @@ class FlaskBackend:
             path, method=method, headers=headers, query_string=params, follow_redirects=True, **body
         )
         self.seen.append((method, path, resp.status_code, (headers or {}).get("Authorization")))
-        return _FlaskResponse(resp, method)
+        return FlaskResponse(resp, method)
 
     async def get(self, url, **kwargs):
         return await self.request("GET", url, **kwargs)
@@ -885,7 +885,7 @@ class FlaskBackend:
         return await self.request("POST", url, **kwargs)
 
 
-class _FlaskResponse:
+class FlaskResponse:
     """The parts of an `httpx.Response` the bots read."""
 
     def __init__(self, resp, method):

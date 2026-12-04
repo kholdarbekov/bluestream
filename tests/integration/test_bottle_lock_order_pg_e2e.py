@@ -76,7 +76,7 @@ the trip row. Each race below breaks that order in one place, or loses a write:
   receiver a trip (he had nothing open) is a trip open like any other.
 
 `with_for_update` compiles to nothing on SQLite, so this runs on a real, fully-migrated Postgres database (`pg_app`).
-The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`_double_tap`): the first
+The interleaving is forced the way test_bottle_transfer_races_pg_e2e.py forces its own (`double_tap`): the first
 request is held right after the locks it takes, before it commits, and the second starts only then. It must wait on
 the first, except the assignment behind a send, which must not. Each request
 runs on its own thread, app context, session and connection, as two gunicorn workers would. Every wait is bounded, so a
@@ -135,19 +135,21 @@ from shared.enums import (
 )
 from staff_bot.api_client import StaffAPIClient
 from staff_bot.handlers.delivery.bottle_collection import BottleCollectionHandler
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _bearer, _double_tap
-from tests.integration.test_customer_cancel_races_pg import (
-    _await_a_lock_waiter,
-    _finish,
-    _lock_waiters,
-    _thread,
-    _user,
+from tests.integration.pg_race_harness import (
+    admin_bearer,
+    await_a_lock_waiter,
+    bearer,
+    double_tap,
+    finish,
+    lock_waiters,
+    make_user,
+    start_thread,
 )
 from tests.integration.test_on_the_way_concurrency_pg_e2e import _crew_member
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import order_with_lines, ten_litre, trip, trip_category, trip_driver
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 CLOSE_SESSION = "/api/v1/staff/bottles/session/close"
 TRANSFERS = "/api/v1/staff/bottles/transfers"
@@ -188,7 +190,7 @@ def _water(pg_db):
 
 
 def _customer(pg_db, phone):
-    return _user(pg_db, phone, role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    return make_user(pg_db, phone, role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
 
 
 def _stop(pg_db, product, customer, *, bottles, status, driver=None, trip=None, payment_method=None):
@@ -288,13 +290,13 @@ def _close_body(shape, returned, *, water_id=None, units=None):
 def _closes(driver, returned, *, shape="legacy", water_id=None):
     """The staff bot's Close trip, with the count he typed, in the old body or the new one (`_close_body`)."""
     body = _close_body(shape, returned, water_id=water_id)
-    return lambda client: client.post(CLOSE_SESSION, json=body, headers=_bearer(driver))
+    return lambda client: client.post(CLOSE_SESSION, json=body, headers=bearer(driver))
 
 
 def _taps(driver, delivery_id, status, metadata=None):
     """The staff bot's status tap, with the body `StaffAPIClient` sends."""
     body = StaffAPIClient.delivery_status_body(status, metadata)
-    return lambda client: client.put(STATUS.format(delivery_id), json=body, headers=_bearer(driver))
+    return lambda client: client.put(STATUS.format(delivery_id), json=body, headers=bearer(driver))
 
 
 def _binding_of(delivery_id):
@@ -314,7 +316,7 @@ def test_a_close_and_an_admin_assignment_to_the_same_driver_both_finish(
     """Ali is back at the depot with his 6 full bottles and closes his trip, while an admin assigns him a 3-bottle pool
     order from the Deliveries page. The close holds Ali's row and his trip; the assignment waits for both, finds the
     trip closed, and assigns the order without binding it to a trip that has ended."""
-    admin = _user(pg_db, "+998901261009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver = _crew_member(pg_db, "+998901261003", "Ali")
     trip = DriverBottleSession(driver_user_id=driver.id, bottles_loaded=6, status=DriverBottleSessionStatus.OPEN)
     pg_db.session.add(trip)
@@ -328,11 +330,11 @@ def test_a_close_and_an_admin_assignment_to_the_same_driver_both_finish(
     def admin_assigns(client):
         """What Delivery.js sends for Assign."""
         return client.post(
-            ADMIN_ASSIGN.format(pool_stop_id), json={"delivery_person_id": driver.id}, headers=_admin_bearer(admin)
+            ADMIN_ASSIGN.format(pool_stop_id), json={"delivery_person_id": driver.id}, headers=admin_bearer(admin)
         )
 
     # Held inside the close, after it has locked the trip and released its open orders, before it marks anything.
-    (close_status, close_body), (assign_status, assign_body) = _double_tap(
+    (close_status, close_body), (assign_status, assign_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -378,7 +380,7 @@ def test_a_close_and_a_co_drivers_late_binding_on_the_way_both_finish(
     stop_id = stop.id
     assert _binding_of(stop_id) == []
 
-    (close_status, close_body), (tap_status, tap_body) = _double_tap(
+    (close_status, close_body), (tap_status, tap_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -420,7 +422,7 @@ def test_a_close_leaves_a_stop_its_former_co_driver_moved_onto_his_own_trip(
     monkeypatch.setitem(pg_app.config, "BOTTLE_SESSION_ENFORCEMENT_STRICT", True)
     owner = trip_driver(pg_db, "Olim", telegram_id="900000062")
     co_driver = trip_driver(pg_db, "Kamol", telegram_id="900000063")
-    admin = _user(pg_db, "+998901269801", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901269801", role=UserRole.ADMIN, user_type=UserType.STAFF)
     unit = ten_litre(pg_db, trip_category(pg_db))
     unit_id = unit.id
     olims_trip_id = trip(pg_db, owner, units={unit_id: 4}).id
@@ -435,7 +437,7 @@ def test_a_close_leaves_a_stop_its_former_co_driver_moved_onto_his_own_trip(
         _taps(co_driver, stop_id, "in_transit") if path == "on_the_way" else _admin_marks_delivered(admin, order_id)
     )
 
-    (move_status, move_body), (close_status, close_body) = _double_tap(
+    (move_status, move_body), (close_status, close_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -464,7 +466,7 @@ def test_an_assignment_binds_to_a_trip_while_a_transfer_send_holds_it(
     """Ali (6 full + 2 empties) sends Vali 2 full + 2 empties while an admin assigns Ali a 3-bottle pool order. The send
     holds Ali's trip row; the assignment binds the order to that trip, and the binding's key check must not queue
     behind the send. It finishes while the send still holds the trip."""
-    admin = _user(pg_db, "+998901261029", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261029", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = _crew_member(pg_db, "+998901261021", "Ali")
     receiver = _crew_member(pg_db, "+998901261022", "Vali")
     trip = DriverBottleSession(
@@ -494,23 +496,23 @@ def test_an_assignment_binds_to_a_trip_while_a_transfer_send_holds_it(
 
     monkeypatch.setattr(BottleTrackingService, "_transfer_recipients_query", held_after_the_trip_lock)
     answers, errors = {}, []
-    send = _thread(
+    send = start_thread(
         "send",
         pg_app,
         lambda client: client.post(
             TRANSFERS,
             json={"receiverDriverId": receiver.id, "fullQuantity": 2, "emptyQuantity": 2},
-            headers=_bearer(sender),
+            headers=bearer(sender),
         ),
         answers,
         errors,
         finally_set=send_holds_the_trip,
     )
-    assign = _thread(
+    assign = start_thread(
         "assign",
         pg_app,
         lambda client: client.post(
-            ADMIN_ASSIGN.format(pool_stop_id), json={"delivery_person_id": sender.id}, headers=_admin_bearer(admin)
+            ADMIN_ASSIGN.format(pool_stop_id), json={"delivery_person_id": sender.id}, headers=admin_bearer(admin)
         ),
         answers,
         errors,
@@ -523,11 +525,11 @@ def test_an_assignment_binds_to_a_trip_while_a_transfer_send_holds_it(
         assign.start()
         assign.join(timeout=15)
         assert not assign.is_alive(), "the assignment queued behind the send's lock on the trip"
-        assert _lock_waiters(pg_db) == 0
+        assert lock_waiters(pg_db) == 0
         assert send.is_alive(), "the send finished before the assignment ran"
     finally:
         release_the_send.set()
-        _finish(send, *([assign] if assign.ident else []))
+        finish(send, *([assign] if assign.ident else []))
 
     assert errors == []
     assign_status, assign_body = answers["assign"]
@@ -575,7 +577,7 @@ def test_two_crew_delivered_taps_on_one_trip_both_reach_its_tallies(
     )
 
     # Held right after the co-driver's Delivered booked its bottles and wrote the trip's tallies.
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -636,11 +638,11 @@ def test_a_doorstep_collection_and_a_crew_delivered_on_one_trip_both_reach_its_e
                 "notes": None,
                 "idempotency_key": BottleCollectionHandler._new_intent_token(),
             },
-            headers=_bearer(crew.owner),
+            headers=bearer(crew.owner),
         )
 
     # Held right after the co-driver's Delivered booked its bottles and wrote the trip's tallies.
-    (delivered_status, delivered_body), (collected_status, collected_body) = _double_tap(
+    (delivered_status, delivered_body), (collected_status, collected_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -669,7 +671,7 @@ def test_a_reassignment_between_co_drivers_and_an_on_the_way_tap_both_finish(
     4-bottle stop. The reassignment holds both drivers' rows, taken in user-id order as the crew lock takes them; the
     tap waits for them, then goes through. (Cash, so the reassignment runs the COD check, where it is held.)"""
     monkeypatch.setitem(pg_app.config, "BOTTLE_SESSION_ENFORCEMENT_STRICT", True)
-    admin = _user(pg_db, "+998901261019", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261019", role=UserRole.ADMIN, user_type=UserType.STAFF)
     crew = _crew(pg_db)
     moved = _stop(
         pg_db,
@@ -697,11 +699,11 @@ def test_a_reassignment_between_co_drivers_and_an_on_the_way_tap_both_finish(
         return client.put(
             ADMIN_REASSIGN.format(moved_id),
             json={"new_delivery_person_id": crew.co_driver.id},
-            headers=_admin_bearer(admin),
+            headers=admin_bearer(admin),
         )
 
     # Held at the COD check, right after the reassignment has locked the drivers' rows.
-    (reassign_status, reassign_body), (tap_status, tap_body) = _double_tap(
+    (reassign_status, reassign_body), (tap_status, tap_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -758,7 +760,7 @@ def _admin_edits(admin, order_id, lines, reason):
         ],
         "reason": reason,
     }
-    return lambda client: client.post(ADMIN_EDIT.format(order_id), json=body, headers=_admin_bearer(admin))
+    return lambda client: client.post(ADMIN_EDIT.format(order_id), json=body, headers=admin_bearer(admin))
 
 
 @pytest.mark.parametrize("product", ["nineteen", "ten_litre", "mixed"])
@@ -780,7 +782,7 @@ def test_an_edit_and_a_cash_delivered_on_one_trip_never_deadlock(
 
     The edit's stock step re-reads the stock under its lock, so B's stock decrement, committed while the edit waited,
     is kept."""
-    admin = _user(pg_db, "+998901261049", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261049", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261041", delivered=0 if product == "ten_litre" else 2)
     trip_id = trip.id
     water = _water(pg_db)
@@ -833,7 +835,7 @@ def test_an_edit_and_a_cash_delivered_on_one_trip_never_deadlock(
 
     # Held right after the Delivered added B's 3 to the trip (its `add_to_session_tallies`, the last write
     # `_record_delivery_bottles` makes), before it takes B's stock.
-    (delivered_status, delivered_body), (edit_status, edit_body) = _double_tap(
+    (delivered_status, delivered_body), (edit_status, edit_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -871,7 +873,7 @@ def test_a_tryout_handoff_and_a_cash_delivered_never_deadlock(
     bottle. The hand-off writes the water's stock, then adds its bottle to the trip; a Delivered that tallied the trip
     before it locked the product row for its stock deadlocked with it. Holding the Delivered right after its tally, the
     hand-off must wait, and both must finish with every bottle and every unit of stock counted once."""
-    admin = _user(pg_db, "+998901261059", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261059", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261051", delivered=2)
     trip_id = trip.id
     water = _water(pg_db)
@@ -908,10 +910,10 @@ def test_a_tryout_handoff_and_a_cash_delivered_never_deadlock(
 
     def completes_the_handoff(client):
         """What the bot sends for Handed over (`StaffAPIClient.complete_tryout_handoff`)."""
-        return client.post(HANDOFF.format(handoff_task_id), json={}, headers=_bearer(driver))
+        return client.post(HANDOFF.format(handoff_task_id), json={}, headers=bearer(driver))
 
     # Held right after the Delivered added B's 3 bottles to the trip, before it takes B's stock.
-    (delivered_status, delivered_body), (handoff_status, handoff_body) = _double_tap(
+    (delivered_status, delivered_body), (handoff_status, handoff_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -972,18 +974,18 @@ def _held_in_the_stock_step(pg_app, pg_db, monkeypatch, *, first_tap, second_tap
     monkeypatch.setattr(InventoryService, "confirm_reservations", confirm_reservations)
     monkeypatch.setattr(inventory_service_module, "stock_owner", stock_owner)
     answers, errors = {}, []
-    first = _thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
-    second = _thread("second", pg_app, second_tap, answers, errors)
+    first = start_thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
+    second = start_thread("second", pg_app, second_tap, answers, errors)
     first.start()
     try:
         assert first_holds.wait(timeout=30), "the first tap never reached its stock step"
         assert errors == [], errors
         second.start()
-        assert _await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
+        assert await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
         assert second.is_alive(), "the second tap finished while the first one held the row"
     finally:
         release_the_first.set()
-        _finish(first, *([second] if second.ident else []))
+        finish(first, *([second] if second.ident else []))
     assert errors == []
     return answers["first"], answers["second"]
 
@@ -998,14 +1000,14 @@ def test_two_confirmations_taking_stock_of_the_same_two_products_never_deadlock(
     one statement, in product-id order, before it takes any stock. Held after Aziza's took its first row, Bekzod's must
     wait, and both must finish with the stock taken once per line."""
     current_app.config["REDIS_URL"] = os.environ["REDIS_URL"]  # the confirmation releases stock reservations in Redis
-    admin = _user(pg_db, "+998901262209", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262209", role=UserRole.ADMIN, user_type=UserType.STAFF)
     water = _water(pg_db)
     small = ten_litre(pg_db, trip_category(pg_db))
     water_id, small_id = water.id, small.id
     assert water_id < small_id
     water_first = _paid_card_order(pg_db, _customer(pg_db, "+998901262201"), [(water, 2), (small, 3)])
     small_first = _paid_card_order(pg_db, _customer(pg_db, "+998901262202"), [(small, 1), (water, 4)])
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
 
     def confirms(order_id):
         """What Orders.js sends when the office picks Confirmed for the order."""
@@ -1039,7 +1041,7 @@ def _an_edit_commits_while_the_delivered_waits(pg_app, pg_db, monkeypatch, *, de
     """Start the office's edit and hold it right after its stock step, holding the order's row and not yet committed;
     start the driver's Delivered, which must wait on that row (it takes it right after its Delivery row, before its
     progress guard), then release the edit. Returns `{"delivered": (status, body), "edit": (status, body)}`."""
-    edit, delivered = _double_tap(
+    edit, delivered = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1060,7 +1062,7 @@ def test_a_pre_delivery_edit_committed_before_the_claim_is_counted_at_its_new_qu
     edited total, 75 000, and the cash must settle the order at that total: the payment is 75 000, all of it collected,
     nothing outstanding and nothing left over as the customer's credit (settled against the 45 000 read before the
     edit committed, 30 000 of his cash became credit)."""
-    admin = _user(pg_db, "+998901261069", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261069", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261061", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -1133,7 +1135,7 @@ def test_a_pre_delivery_edit_of_the_orders_lines_committed_before_the_claim_is_b
     exactly those lines. Booked from the lines read before, an added line was missing from the trip and the stock, and
     a removed one was tallied on the trip and the balance, its stock taken (its product row locked after the trip row).
     He collects the edited total, and the cash settles the order at it."""
-    admin = _user(pg_db, "+998901261068", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261068", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261066", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -1254,7 +1256,7 @@ def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
     * ten_litre: 10 x 18.9 L and 10 x 10 L loaded, the order is 2 of the 10 L (no product is returnable here, so the
       new body answers the 10 L line and the empties only, ruling 11).
     Each in the old Close body and the new one (`CLOSE_BODIES`)."""
-    admin = _user(pg_db, "+998901261079", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261079", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261071", delivered=2 if product == "nineteen" else 0)
     trip_id, driver_id = trip.id, driver.id
     goods = _water(pg_db) if product == "nineteen" else ten_litre(pg_db, trip_category(pg_db))
@@ -1268,14 +1270,14 @@ def test_an_edit_behind_the_drivers_close_reopens_the_trip_it_sealed(
         close_body = _close_body(shape, LOADED, units={goods_id: LOADED - 2})
     else:
         close_body = _close_body(shape, 0, units={goods_id: LOADED - 2})
-    driver_headers = _bearer(driver)
+    driver_headers = bearer(driver)
 
     def closes(client):
         """The bot's Close trip: the 18.9 L count and one return per line on the trip."""
         return client.post(CLOSE_SESSION, json=close_body, headers=driver_headers)
 
     # Held inside the close after it has locked the trip, before it seals anything.
-    (close_status, close_body_out), (edit_status, edit_body) = _double_tap(
+    (close_status, close_body_out), (edit_status, edit_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1315,7 +1317,7 @@ def test_a_close_behind_an_edit_seals_what_the_edit_added(
     """The same two taps the other way round: the office's edit (a 3rd bottle on the delivered order) holds the trip
     when Dilshod closes it returning 8 of his 10. The close waits for the edit and seals the trip from the edited
     tally: 3 delivered, so 7 should have come back and 8 did (discrepancy -1), in the old body and the new one."""
-    admin = _user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261081", delivered=2)
     trip_id = trip.id
     water = _water(pg_db)
@@ -1323,7 +1325,7 @@ def test_a_close_behind_an_edit_seals_what_the_edit_added(
     order_id, line_id = _delivered_on_the_trip(pg_db, driver, trip, water, "+998901261082")
 
     # Held right after the edit added its bottle to the trip, before it commits.
-    (edit_status, edit_body), (close_status, close_body) = _double_tap(
+    (edit_status, edit_body), (close_status, close_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1356,7 +1358,7 @@ def test_a_new_body_close_behind_an_edit_that_lands_on_a_ten_litre_line_counts_t
     10 L line now carries 1 delivered. No 10 L came in, so the close does not ask it (spec 2026-11-25 §16.3, B-27): it
     seals the trip with that line 0 returned and its discrepancy -1, read from the edit's tally (a stale read would
     seal 0, losing the delivery)."""
-    admin = _user(pg_db, "+998901261099", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261099", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261091", delivered=2)
     trip_id = trip.id
     water = _water(pg_db)
@@ -1369,7 +1371,7 @@ def test_a_new_body_close_behind_an_edit_that_lands_on_a_ten_litre_line_counts_t
     order_id, line_id = _delivered_on_the_trip(pg_db, driver, trip, water, "+998901261092")
 
     # Held right after the edit added its 10 L to the trip's line, before it commits.
-    (edit_status, edit_body), (close_status, close_body) = _double_tap(
+    (edit_status, edit_body), (close_status, close_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1401,7 +1403,7 @@ def test_two_edits_of_orders_on_one_closed_trip_reopen_it_once(
     (another customer, another product: nothing else to wait for) waits on the trip, then sees it open and only adds
     its bottle: no second reopen, and no refusal (it was answered 400 BOTTLE_SESSION_NOT_REOPENABLE, with no code, when
     the second decided on the status it read before the first committed)."""
-    admin = _user(pg_db, "+998901261099", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261099", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901261091", delivered=4)
     trip_id, driver_id = trip.id, driver.id
     water, other_water = _water(pg_db), _water(pg_db)
@@ -1417,7 +1419,7 @@ def test_two_edits_of_orders_on_one_closed_trip_reopen_it_once(
     pg_db.session.commit()
 
     # Held right after the first edit reopened the trip and added its bottle, before it commits.
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1449,9 +1451,9 @@ def _alone(pg_app, tap):
     """`tap` on a thread of its own (its own app context, session and connection), run to the end: setup through a
     real route. Returns its `(status, body)`."""
     answers, errors = {}, []
-    alone = _thread("alone", pg_app, tap, answers, errors)
+    alone = start_thread("alone", pg_app, tap, answers, errors)
     alone.start()
-    _finish(alone)
+    finish(alone)
     assert errors == [], errors
     return answers["alone"]
 
@@ -1465,7 +1467,7 @@ def test_an_edit_and_a_delivered_at_one_place_on_one_trip_never_deadlock(
     that locked the trip before the balance row deadlocked with the Delivered (40P01). Holding the edit right after
     it locks the trip, the Delivered must wait on the balance row the edit already holds, and both must finish with
     every bottle counted once, on the trip and on her balance."""
-    admin = _user(pg_db, "+998901262009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262009", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901262001", delivered=0)
     trip_id = trip.id
     water = _water(pg_db)
@@ -1482,7 +1484,7 @@ def test_an_edit_and_a_delivered_at_one_place_on_one_trip_never_deadlock(
     assert status == 200, body
 
     # Held right after the edit's first trip lock, before it commits.
-    (edit_status, edit_body), (delivered_status, delivered_body) = _double_tap(
+    (edit_status, edit_body), (delivered_status, delivered_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1513,7 +1515,7 @@ def test_an_edit_and_a_delivered_at_one_place_on_one_trip_never_deadlock(
 
 def _approves(owner, session_id, requester_id):
     """What the staff bot sends when the trip's owner taps Approve on a join request."""
-    headers = _bearer(owner)
+    headers = bearer(owner)
     return lambda client: client.post(
         APPROVE_JOIN, json={"session_id": session_id, "requester_id": requester_id}, headers=headers
     )
@@ -1521,7 +1523,7 @@ def _approves(owner, session_id, requester_id):
 
 def _loads(driver, bottles):
     """The staff bot's Load: the one open call, 18.9 L only."""
-    headers = _bearer(driver)
+    headers = bearer(driver)
     return lambda client: client.post(OPEN_SESSION, json={"bottles_loaded": bottles}, headers=headers)
 
 
@@ -1539,7 +1541,7 @@ def test_an_edit_reopening_a_trip_and_its_drivers_join_or_load_serialize(
     row too, before the order, so whichever comes second waits for the first and is refused for it. Read unlocked,
     both saw Kamol on no trip: he ended on his reopened trip and on Olim's at once, or the open met the reopened row
     at the one-open-trip index and answered 500."""
-    admin = _user(pg_db, "+998901262019", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262019", role=UserRole.ADMIN, user_type=UserType.STAFF)
     owner = trip_driver(pg_db, "Olim", telegram_id="900000141")
     kamol = trip_driver(pg_db, "Kamol", telegram_id="900000142")
     kamol_id = kamol.id
@@ -1562,7 +1564,7 @@ def test_an_edit_reopening_a_trip_and_its_drivers_join_or_load_serialize(
     # the edit right after it reopened his trip, the join after its rules passed, the open on its trips-table lock.
     held = {"edit": "reopen_session", "join": "_assert_can_join", "load": "lock_trip_table"}
 
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1664,7 +1666,7 @@ def _collects_a_debt(driver, customer_id, amount):
         "delivery_address_id": None,
         "proof_data": {"channel": "staff_bot", "flow": "standalone_cod_collection"},
     }
-    headers = _bearer(driver)
+    headers = bearer(driver)
     return lambda client: client.post(CASH_COLLECTIONS, json=body, headers=headers)
 
 
@@ -1688,7 +1690,7 @@ def test_an_edit_of_a_delivered_cod_order_and_a_debt_payment_to_its_driver_never
     waited for the row, and Postgres aborted one of them (40P01). FOR KEY SHARE still queues his Load and join (FOR
     UPDATE) and never a counter write. Held right after the debt batch is locked, the edit must wait for X's payment,
     and both must finish with every figure booked."""
-    admin = _user(pg_db, "+998901262109", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262109", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901262101", delivered=4)
     driver_id, trip_id = driver.id, trip.id
     water = _water(pg_db)
@@ -1732,7 +1734,7 @@ def test_an_edit_of_a_delivered_cod_order_and_a_debt_payment_to_its_driver_never
         DeliveryPerson.query.filter_by(user_id=driver_id).one().current_active_deliveries = 1  # Y, his one stop
         pg_db.session.commit()
         card_order_id = card_order.id
-        admin_headers = _admin_bearer(admin)
+        admin_headers = admin_bearer(admin)
         current_app.config["REDIS_URL"] = os.environ["REDIS_URL"]  # the cancel releases stock reservations in Redis
 
         def other_tap(client):
@@ -1742,7 +1744,7 @@ def test_an_edit_of_a_delivered_cod_order_and_a_debt_payment_to_its_driver_never
 
         paid = Decimal("15000.00")
 
-    (other_status, other_body), (edit_status, edit_body) = _double_tap(
+    (other_status, other_body), (edit_status, edit_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1797,7 +1799,7 @@ def test_an_edit_that_waited_for_a_debt_payment_to_its_order_keeps_what_was_paid
     commit, and priced the 45 000 as if nothing had been paid: it stored 45 000 outstanding (part), or 45 000
     outstanding on a payment still marked paid in full (all). The edit now re-reads the payment under its row lock,
     where it writes it: X is 45 000, what Dilshod collected stays collected, and the rest is owed."""
-    admin = _user(pg_db, "+998901262509", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262509", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901262501", delivered=2)
     driver_id, trip_id = driver.id, trip.id
     water = _water(pg_db)
@@ -1809,7 +1811,7 @@ def test_an_edit_that_waited_for_a_debt_payment_to_its_order_keeps_what_was_paid
     )
 
     # Held once the payment's allocation to X is written (the query right after it flushes it), before it commits.
-    (collection_status, collection_body), (edit_status, edit_body) = _double_tap(
+    (collection_status, collection_body), (edit_status, edit_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -1844,7 +1846,7 @@ def test_a_first_timers_loyalty_page_is_not_held_up_by_an_edit_of_his_order(
     inside the edit's transaction, so her unique user id was held until the edit committed: her page waited for the
     edit, then failed on the duplicate. The estimate now creates nothing. Held right before it commits, the edit must
     not hold up her page, and both must finish with one account."""
-    admin = _user(pg_db, "+998901262309", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262309", role=UserRole.ADMIN, user_type=UserType.STAFF)
     program = LoyaltyProgram(name="Default", is_active=True, is_default=True, uzs_per_point=250)
     pg_db.session.add(program)
     pg_db.session.commit()
@@ -1854,7 +1856,7 @@ def test_a_first_timers_loyalty_page_is_not_held_up_by_an_edit_of_his_order(
     customer_id = customer.id
     order = order_with_lines(pg_db, customer, [(water, 2)], status=OrderStatus.CONFIRMED)
     order_id, line_id = order.id, order.order_items[0].id
-    customer_headers = _bearer(customer)
+    customer_headers = bearer(customer)
     edit_holds, release_the_edit = threading.Event(), threading.Event()
     recompute = OrderEditService._recompute_totals
 
@@ -1871,7 +1873,7 @@ def test_a_first_timers_loyalty_page_is_not_held_up_by_an_edit_of_his_order(
 
     monkeypatch.setattr(OrderEditService, "_recompute_totals", held_before_the_commit)
     answers, errors = {}, []
-    edit = _thread(
+    edit = start_thread(
         "edit",
         pg_app,
         _admin_edits(admin, order_id, [(line_id, water_id, 3)], "Customer took one more"),
@@ -1879,7 +1881,7 @@ def test_a_first_timers_loyalty_page_is_not_held_up_by_an_edit_of_his_order(
         errors,
         finally_set=edit_holds,
     )
-    page = _thread("page", pg_app, opens_her_aquacoins, answers, errors)
+    page = start_thread("page", pg_app, opens_her_aquacoins, answers, errors)
     edit.start()
     try:
         assert edit_holds.wait(timeout=30), "the edit never reached its last step"
@@ -1890,7 +1892,7 @@ def test_a_first_timers_loyalty_page_is_not_held_up_by_an_edit_of_his_order(
         assert edit.is_alive(), "the edit finished before her page was answered"
     finally:
         release_the_edit.set()
-        _finish(edit, *([page] if page.ident else []))
+        finish(edit, *([page] if page.ident else []))
 
     assert errors == []
     page_status, page_body = answers["page"]
@@ -1940,7 +1942,7 @@ def test_an_edit_of_a_first_timers_delivered_order_that_fails_late_leaves_nothin
     created her account. Nothing of it may stay: the line at 4, the total at 36 000, the stock as it was, no refund
     credit, no account, no history row. The AquaCoins step committed the first half (the line, the stock, the refund
     credit, the account) and only the rest rolled back."""
-    admin = _user(pg_db, "+998901262411", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262411", role=UserRole.ADMIN, user_type=UserType.STAFF)
     customer_id, order_id, line_id, unit_id = _first_timers_delivered_card_order(pg_db, "+998901262412")
     recompute_totals = OrderEditService._recompute_totals
 
@@ -1975,12 +1977,12 @@ def test_a_second_edit_of_a_first_timers_delivered_order_waits_for_the_whole_fir
     totals for 3 overwriting Bobur's for 1). Held right before its AquaCoins step, Malika's edit holds the order and
     Bobur waits. Then Malika's edit must finish whole before Bobur's starts on what she left: 3 to 1 is a refund of
     18 000 and 108 - 36 = 72 AquaCoins back."""
-    malika = _user(pg_db, "+998901262401", role=UserRole.ADMIN, user_type=UserType.STAFF)
-    bobur = _user(pg_db, "+998901262402", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    malika = make_user(pg_db, "+998901262401", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    bobur = make_user(pg_db, "+998901262402", role=UserRole.ADMIN, user_type=UserType.STAFF)
     customer_id, order_id, line_id, unit_id = _first_timers_delivered_card_order(pg_db, "+998901262403")
 
     # Held right after the cash step, the last one before the AquaCoins step (`_cascade_loyalty`).
-    (first_status, first_body), (second_status, second_body) = _double_tap(
+    (first_status, first_body), (second_status, second_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -2023,7 +2025,7 @@ def test_a_tryout_handoff_and_the_close_of_its_trip_never_change_what_the_close_
     small = ten_litre(pg_db, trip_category(pg_db))
     small_id = small.id
     _ten_litre_line(pg_db, trip_id, small_id, delivered=0)
-    admin = _user(pg_db, "+998901262029", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262029", role=UserRole.ADMIN, user_type=UserType.STAFF)
     tryout = TryoutService.create_tryout(
         {
             "trial_contact": {"first_name": "Trial", "phone": "+998901262023", "preferred_language": "uz"},
@@ -2041,7 +2043,7 @@ def test_a_tryout_handoff_and_the_close_of_its_trip_never_change_what_the_close_
         source="admin",
     )
     (handoff_task_id,) = [task.id for task in tryout.tasks if task.task_type is TryoutTaskType.HANDOFF]
-    co_driver_headers, owner_headers = _bearer(co_driver), _bearer(owner)
+    co_driver_headers, owner_headers = bearer(co_driver), bearer(owner)
     returned = LOADED if first == "close" else LOADED - 2
 
     def hands_over(client):
@@ -2058,7 +2060,7 @@ def test_a_tryout_handoff_and_the_close_of_its_trip_never_change_what_the_close_
 
     if first == "close":
         # Held inside the close after it has locked the trip, before it seals anything.
-        (close_status, close_body), (handoff_status, handoff_body) = _double_tap(
+        (close_status, close_body), (handoff_status, handoff_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -2069,7 +2071,7 @@ def test_a_tryout_handoff_and_the_close_of_its_trip_never_change_what_the_close_
         )
     else:
         # Held right after the hand-off added its 2 x 10 L to the trip, before it commits.
-        (handoff_status, handoff_body), (close_status, close_body) = _double_tap(
+        (handoff_status, handoff_body), (close_status, close_body) = double_tap(
             pg_app,
             pg_db,
             monkeypatch,
@@ -2101,7 +2103,7 @@ def test_the_driver_and_the_office_completing_one_handoff_book_it_once(
     task open, and the stock went down twice and the trip took the 10 L twice. The completions now queue on the
     try-out's row and the later one finds the hand-off done: the stock goes down once, the trip of the driver who
     handed it over takes it once, and both answer 200."""
-    admin = _user(pg_db, "+998901262039", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901262039", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver, trip = _drivers_trip(pg_db, "+998901262031", delivered=0)
     trip_id, driver_id = trip.id, driver.id
     small = ten_litre(pg_db, trip_category(pg_db))
@@ -2125,7 +2127,7 @@ def test_the_driver_and_the_office_completing_one_handoff_book_it_once(
     )
     tryout_id = tryout.id
     (handoff_task_id,) = [task.id for task in tryout.tasks if task.task_type is TryoutTaskType.HANDOFF]
-    driver_headers, admin_headers = _bearer(driver), _admin_bearer(admin)
+    driver_headers, admin_headers = bearer(driver), admin_bearer(admin)
 
     def driver_hands_over(client):
         """What the bot sends for Handed over (`StaffAPIClient.complete_tryout_handoff`)."""
@@ -2136,7 +2138,7 @@ def test_the_driver_and_the_office_completing_one_handoff_book_it_once(
         return client.post(ADMIN_COMPLETE_TASK.format(handoff_task_id), json={}, headers=admin_headers)
 
     # Held right after the driver's completion locked the product rows, before it takes the stock.
-    (driver_status, driver_body), (office_status, office_body) = _double_tap(
+    (driver_status, driver_body), (office_status, office_body) = double_tap(
         pg_app,
         pg_db,
         monkeypatch,
@@ -2180,19 +2182,19 @@ def _held_at_the_trips_table_lock(pg_app, pg_db, monkeypatch, *, held_mode, firs
 
     monkeypatch.setattr(BottleTrackingService, "lock_trip_table", staticmethod(held))
     answers, errors = {}, []
-    first = _thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
-    second = _thread("second", pg_app, second_tap, answers, errors)
+    first = start_thread("first", pg_app, first_tap, answers, errors, finally_set=first_holds)
+    second = start_thread("second", pg_app, second_tap, answers, errors)
 
     first.start()
     try:
         assert first_holds.wait(timeout=30), "the first tap never reached its trips-table lock"
         assert errors == [], errors
         second.start()
-        assert _await_a_lock_waiter(pg_db), "the second tap did not wait on the trips table"
+        assert await_a_lock_waiter(pg_db), "the second tap did not wait on the trips table"
         assert second.is_alive(), "the second tap finished while the first one held the trips table"
     finally:
         release_the_first.set()
-        _finish(first, *([second] if second.ident else []))
+        finish(first, *([second] if second.ident else []))
 
     assert errors == []
     return answers["first"], answers["second"]
@@ -2211,7 +2213,7 @@ def test_a_setting_change_and_a_trip_open_serialize(
     mode until it commits; the open takes it in ROW EXCLUSIVE mode before it reads the setting. Whichever is first, the
     other waits for it and reads what it committed: a save first gives the new trip a line for the newly counted
     product; an open first leaves a trip open, so the save is refused with that trip named. Neither deadlocks."""
-    admin = _user(pg_db, "+998901261079", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261079", role=UserRole.ADMIN, user_type=UserType.STAFF)
     driver = trip_driver(pg_db, "Dilshod", telegram_id="900000071")
     driver_id = driver.id
     product = ten_litre(pg_db, trip_category(pg_db), counted=counted_before)
@@ -2222,12 +2224,12 @@ def test_a_setting_change_and_a_trip_open_serialize(
 
     def opens(client):
         """What the staff bot sends for its Load (`StaffAPIClient.open_bottle_session`)."""
-        return client.post(OPEN_SESSION, json=load, headers=_bearer(driver))
+        return client.post(OPEN_SESSION, json=load, headers=bearer(driver))
 
     def saves(client):
         """What Products.js sends when the admin saves the ticked or unticked box."""
         return client.put(
-            ADMIN_PRODUCT.format(product_id), json={"counted_on_bottle_trip": tick}, headers=_admin_bearer(admin)
+            ADMIN_PRODUCT.format(product_id), json={"counted_on_bottle_trip": tick}, headers=admin_bearer(admin)
         )
 
     (first_status, first_body), (second_status, second_body) = _held_at_the_trips_table_lock(
@@ -2288,7 +2290,7 @@ def test_a_setting_change_and_a_transfer_opened_trip_serialize(
     reads what it committed: a save first gives the new trip a row at 0 for the newly counted product (not published:
     none came onto it, dev drive O2); a count first leaves a trip open, so the save is refused with that trip named,
     and the trip keeps the line the hand-off carried. Neither deadlocks."""
-    admin = _user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    admin = make_user(pg_db, "+998901261089", role=UserRole.ADMIN, user_type=UserType.STAFF)
     sender = trip_driver(pg_db, "Aziz", telegram_id="900000081")
     receiver = trip_driver(pg_db, "Bobur", telegram_id="900000082")
     sender_id, receiver_id = sender.id, receiver.id
@@ -2299,7 +2301,7 @@ def test_a_setting_change_and_a_transfer_opened_trip_serialize(
     transfer_id = service.initiate_bottle_transfer(sender_id, receiver_id, full_quantity=5, units=carried).id
     service.close_bottle_session(sender_id, 0, units_returned={pid: 0 for pid in carried})
     pg_db.session.commit()
-    receiver_headers, admin_headers = _bearer(receiver), _admin_bearer(admin)
+    receiver_headers, admin_headers = bearer(receiver), admin_bearer(admin)
 
     def counts(client):
         """The receiver's one-tap Confirm, as the staff bot sends it."""

@@ -28,25 +28,8 @@ vi.mock('../../services/staffService', () => ({
 // test switches it).
 const copy = vi.hoisted(() => ({ lang: 'en' }));
 vi.mock('react-i18next', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const seed = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../scripts/seed_ui_van_stock_translations.py');
-  const source = fs.readFileSync(seed, 'utf8');
-  const catalog = {};
-  for (const lang of ['en', 'uz', 'ru']) {
-    const start = source.indexOf(`\n    "${lang}": {\n`);
-    const block = source.slice(start, source.indexOf('\n    },', start));
-    catalog[lang] = {};
-    for (const [, key, value] of block.matchAll(/"(van_stock_[a-z0-9_]+)": "((?:[^"\\]|\\.)*)"/g)) {
-      catalog[lang][key] = value.replace(/\\(.)/g, '$1');
-    }
-  }
-  const t = (key, fallback, vars) => {
-    const seeded = key.startsWith('staff:') ? catalog[copy.lang][key.slice('staff:'.length)] : undefined;
-    const text = seeded ?? (typeof fallback === 'string' ? fallback : key);
-    return text.replace(/{{\s*(\w+)\s*}}/g, (_, name) => String(vars?.[name]));
-  };
+  const { loadStaffCatalog, staffT } = await import('../../testing/seededStaffCatalog');
+  const t = staffT(loadStaffCatalog(), () => copy.lang);
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('antd', async () => {
@@ -145,6 +128,7 @@ const confirmOverride = async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   copy.lang = 'en';
+  useAuthStore.setState({ user: null, permissions: {} });
 });
 
 it('can_override true: the seeded copy and "Mark delivered anyway", which re-sends with override_missing_units', async () => {

@@ -144,7 +144,7 @@ ACTIVE_ORDER_STATUSES: FrozenSet[OrderStatus] = frozenset(
 DRIVER_HELD_ORDER_STATUSES: FrozenSet[OrderStatus] = ACTIVE_ORDER_STATUSES - {OrderStatus.PENDING}
 
 
-def _coerce_order_status(value) -> Optional[OrderStatus]:
+def coerce_order_status(value) -> Optional[OrderStatus]:
     if value is None or isinstance(value, OrderStatus):
         return value
     try:
@@ -191,13 +191,13 @@ def assert_order_address_for_status(
     ``delivery_address_id`` overrides ``order.delivery_address_id`` when the
     caller is about to assign one in the same unit of work.
     """
-    target = _coerce_order_status(target_status)
+    target = coerce_order_status(target_status)
     if target not in ORDER_REQUIRES_ADDRESS_STATES:
         return
 
     address_id = delivery_address_id if delivery_address_id is not None else getattr(order, "delivery_address_id", None)
     if address_id is None:
-        current = _coerce_order_status(getattr(order, "status", None))
+        current = coerce_order_status(getattr(order, "status", None))
         raise InvalidStateTransition(
             f"Order cannot transition to {target.value} without a delivery address",
             entity="order",

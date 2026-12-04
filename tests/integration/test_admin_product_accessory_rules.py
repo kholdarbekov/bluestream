@@ -664,6 +664,34 @@ def test_a_prepayment_eligible_contract_row_blocks_the_flip(client, db, admin_cl
     assert _stored(db, product.id).cash_only is False
 
 
+def test_a_row_with_both_a_bank_price_and_prepayment_names_the_bank_price(
+    client, db, admin_claim_headers, sample_category
+):
+    """A3-05: one contract row holding both a bank-transfer price and prepayment is named for its bank price, the
+    first contract reason `_fact_change_blocker` checks."""
+    product = _water(db, sample_category)
+    contract = _contract(db, product, prepayment=True)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"cash_only": True}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_bank_price", [contract])
+    assert _stored(db, product.id).cash_only is False
+
+
+def test_a_prepayment_eligible_contract_row_blocks_the_move_into_accessories(
+    client, db, admin_claim_headers, sample_category
+):
+    """A3-06: owner default Q-B7 holds the move into Accessories too, not only the cash-only flip."""
+    product = _water(db, sample_category, stock=0)
+    contract = _contract(db, product, bank=None, prepayment=True)
+    accessories = _accessory_category(db)
+
+    r = client.put(f"{PRODUCTS}/{product.id}", json={"category_id": accessories.id}, headers=admin_claim_headers)
+
+    _assert_held_by_contracts(r, "contract_prepayment_line", [contract])
+    assert _stored(db, product.id).category_id == sample_category.id
+
+
 # --- Turning cash only off -------------------------------------------------------------------------------------------
 
 

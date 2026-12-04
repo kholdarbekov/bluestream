@@ -17,7 +17,7 @@ The price switch locks products, then the plans holding them; an item writer hol
 switch now locks the plans first (`SubscriptionService.lock_live_plans_for_products`): Subscription -> products
 everywhere, and the switch and an admin's item add at the switch instant serialize on the plan.
 
-The interleaving is forced with `_double_tap` (test_bottle_transfer_races_pg_e2e.py): the first side is held right
+The interleaving is forced with `double_tap` (pg_race_harness.py): the first side is held right
 after the read its lock protects, the second must be seen waiting, and the database's deadlock counter must not move
 (`no_new_deadlocks`). Every write goes through the route the admin page or the website calls, with the body it sends;
 the switch runs as its beat task runs it. Celery publishing (`enqueued`) is the only thing faked.
@@ -51,14 +51,21 @@ from shared.enums import (
     UserType,
 )
 from tests.integration.contract_pricing_factory import make_contract, make_workplace
-from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
+from tests.integration.pg_race_harness import (
+    LOCK_WAIT_BOUND_S,
+    admin_bearer,
+    bearer,
+    double_tap,
+    finish,
+    lock_waiters,
+    make_user,
+    start_thread,
+    tables_waited_on,
+)
 from tests.integration.price_change_builders import make_price_change
 from tests.integration.reorder_reminder_builders import home_address
 from tests.integration.test_admin_product_accessory_rules import _subscription
 from tests.integration.test_bottle_lock_order_pg_e2e import _cash_delivered, _drivers_trip, _stop, _water
-from tests.integration.test_bottle_transfer_races_pg_e2e import _admin_bearer, _bearer, _double_tap
-from tests.integration.test_collection_delivery_lock_order_pg_e2e import _tables_waited_on
-from tests.integration.test_customer_cancel_races_pg import _finish, _lock_waiters, _thread, _user
 from tests.integration.test_order_death_lock_order_pg_e2e import _error_code, _in_order, _redis
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 
@@ -106,7 +113,7 @@ def _accessories(pg_db):
 
 
 def _admin(pg_db):
-    return _user(pg_db, "+998901291009", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    return make_user(pg_db, "+998901291009", role=UserRole.ADMIN, user_type=UserType.STAFF)
 
 
 def _form_row(pg_app, headers, product_id):
@@ -193,7 +200,7 @@ def test_a_cash_only_flip_and_a_contract_bank_price_never_both_land(
     comes second waits on P's row and is refused for what the first saved: never a cash-only product with a bank
     price."""
     admin = _admin(pg_db)
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     water = _product(pg_db, "Water 5 L")
     water_id = water.id
     contract_id = _contract_without(pg_db, _product(pg_db, "Water 10 L", size="10L"))
@@ -223,7 +230,7 @@ def test_a_cash_only_flip_and_a_contract_bank_price_never_both_land(
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("product_save", "contract_save"),
     )
 
@@ -256,9 +263,9 @@ def test_a_cash_only_flip_and_a_new_subscription_never_both_land(
     Subscriptions page. Whichever comes second waits on P's row and is refused: never a cash-only product on a live
     subscription."""
     admin = _admin(pg_db)
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     water_id = _product(pg_db, "Water 5 L").id
-    customer = _user(pg_db, "+998901291002", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    customer = make_user(pg_db, "+998901291002", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     customer_id = customer.id
     # What the page's create form submits (buildSubscriptionPayload, isEdit false;
     # tests/integration/test_admin_ui_subscription_payloads.py `_create_body`).
@@ -292,7 +299,7 @@ def test_a_cash_only_flip_and_a_new_subscription_never_both_land(
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("product_save", "subscription_create"),
     )
 
@@ -323,7 +330,7 @@ def test_entering_accessories_and_a_prepayment_line_never_both_land(
     prepayment, at the catalogue bank price. Behind the move the contract keeps P's line off prepayment (the rule for a
     cash-only product); behind the contract the move is refused. Never an accessory on a prepayment line."""
     admin = _admin(pg_db)
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     water_id = _product(pg_db, "Water 5 L").id
     accessories_id = _accessories(pg_db).id
     contract_id = _contract_without(pg_db, _product(pg_db, "Water 10 L", size="10L"))
@@ -357,7 +364,7 @@ def test_entering_accessories_and_a_prepayment_line_never_both_land(
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("product_save", "contract_save"),
     )
 
@@ -383,7 +390,7 @@ def test_entering_accessories_and_a_prepayment_line_never_both_land(
 
 def _switch_runs(price_change_id, now):
     """The beat task's run of one due change (`apply_due_price_changes` -> `_apply_one`), answered in the shape
-    `_double_tap`'s threads read."""
+    `double_tap`'s threads read."""
 
     def runs(_client):
         applied = switch._apply_one(price_change_id, now)
@@ -401,14 +408,14 @@ def test_the_price_switch_and_an_admin_item_add_do_not_deadlock(
     products before the products, and the add holds the plan before the 10 L: whichever comes second waits on the plan.
     Both finish, and the plan ends at the new prices (the added line too), repriced once."""
     admin = _admin(pg_db)
-    headers = _admin_bearer(admin)
+    headers = admin_bearer(admin)
     category = ProductCategory(name="Price change water", is_active=True)
     pg_db.session.add(category)
     pg_db.session.flush()
     big = _product(pg_db, "Water 18.9 L", size="19L", price=Decimal("15000.00"), category=category)
     small = _product(pg_db, "Water 10 L", size="10L", price=Decimal("11000.00"), category=category)
     big_id, small_id = big.id, small.id
-    customer = _user(pg_db, "+998901291012", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    customer = make_user(pg_db, "+998901291012", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     plan_id = _subscription(pg_db, customer, big, SubscriptionStatus.ACTIVE).id
     today = local_date()
     price_change = make_price_change(
@@ -440,7 +447,7 @@ def test_the_price_switch_and_an_admin_item_add_do_not_deadlock(
 
     answers = _in_order(
         first,
-        _double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
+        double_tap(pg_app, pg_db, monkeypatch, first_tap=taps[first], second_tap=taps[second], **held),
         ("switch", "item_add"),
     )
 
@@ -500,20 +507,20 @@ def test_two_item_saves_listing_products_in_opposite_order_and_a_delivered_do_no
     stop_id = _stop(
         pg_db,
         p1,
-        _user(pg_db, "+998901291022", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL),
+        make_user(pg_db, "+998901291022", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL),
         bottles=2,
         status=DeliveryStatus.ARRIVED,
         driver=driver,
         trip=trip,
         payment_method=PaymentMethod.CASH,
     ).id
-    aziza = _user(pg_db, "+998901291023", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
-    bobur = _user(pg_db, "+998901291024", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    aziza = make_user(pg_db, "+998901291023", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
+    bobur = make_user(pg_db, "+998901291024", role=UserRole.CUSTOMER, user_type=UserType.INDIVIDUAL)
     p2 = pg_db.session.get(Product, p2_id)
     aziza_plan, bobur_plan = _subscription(pg_db, aziza, p1, SubscriptionStatus.ACTIVE).id, _subscription(
         pg_db, bobur, p2, SubscriptionStatus.ACTIVE
     ).id
-    aziza_headers, bobur_headers = _bearer(aziza), _bearer(bobur)
+    aziza_headers, bobur_headers = bearer(aziza), bearer(bobur)
     reader = pg_app.test_client()
     saves = {
         "aziza": _saves_items(aziza_plan, aziza_headers, [p2_id, p1_id], _state(reader, aziza_plan, aziza_headers)),
@@ -533,10 +540,10 @@ def test_two_item_saves_listing_products_in_opposite_order_and_a_delivered_do_no
 
     monkeypatch.setattr(OrderService, "lock_for_delivered", staticmethod(held))
     answers, errors = {}, []
-    delivered = _thread(
+    delivered = start_thread(
         "delivered", pg_app, _cash_delivered(driver, stop_id, 30000), answers, errors, finally_set=delivered_holds
     )
-    savers = [_thread(name, pg_app, call, answers, errors) for name, call in saves.items()]
+    savers = [start_thread(name, pg_app, call, answers, errors) for name, call in saves.items()]
     delivered.start()
     started = [delivered]
     try:
@@ -546,14 +553,14 @@ def test_two_item_saves_listing_products_in_opposite_order_and_a_delivered_do_no
             saver.start()
             started.append(saver)
         deadline = datetime.now(UTC) + timedelta(seconds=LOCK_WAIT_BOUND_S)
-        while _lock_waiters(pg_db) < 2 and datetime.now(UTC) < deadline:
+        while lock_waiters(pg_db) < 2 and datetime.now(UTC) < deadline:
             threading.Event().wait(0.05)
-        assert _lock_waiters(pg_db) == 2, "both saves must be seen waiting on the Delivered"
-        assert _tables_waited_on(pg_db) == ["products"]
+        assert lock_waiters(pg_db) == 2, "both saves must be seen waiting on the Delivered"
+        assert tables_waited_on(pg_db) == ["products"]
         assert all(saver.is_alive() for saver in savers)
     finally:
         release_the_delivered.set()
-        _finish(*started)
+        finish(*started)
 
     assert errors == [], errors
     assert answers["delivered"][0] == 200, answers["delivered"]

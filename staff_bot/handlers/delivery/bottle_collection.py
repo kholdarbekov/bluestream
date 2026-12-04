@@ -18,8 +18,6 @@ from telegram.ext import ContextTypes, ConversationHandler
 from shared.staff_constants import (
     BOTTLE_RETURN_COLUMN_CEILING,
     MAX_BOTTLES_PER_SESSION,
-    VEHICLE_OPEN_BLOCK_KEYS,
-    VehicleOpenBlock,
 )
 from staff_bot.api_client import TRANSPORT_AMBIGUOUS_ERROR_CODE, api_client
 from staff_bot.handlers.base import BaseHandler, ack_with_toast
@@ -1393,12 +1391,11 @@ class BottleCollectionHandler(BaseHandler):
     # The van line at Load (spec 2026-11-18 §6.18): 🔄, the van list, "I'm not in this van", 🤝 Join
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _van_block_text(language: str, code) -> str:
-        """The sentence for a published van block code (`VehicleOpenBlock`), or the generic one for an unknown code."""
-        if code in {block.value for block in VehicleOpenBlock}:
-            return i18n.get(f"{VEHICLE_OPEN_BLOCK_KEYS}.{code}", language)
-        return i18n.get("staff.error.api.bottle_session_vehicle_blocked", language)
+    @classmethod
+    def _van_block_text(cls, language: str, code) -> str:
+        """The sentence for a published van block code (`VehicleOpenBlock`), or the generic one for an unknown code:
+        the refusal's own reading (`refusal_copy`), so the list row and the refused tap say it the same way."""
+        return cls.refusal_copy(language, "BOTTLE_SESSION_VEHICLE_BLOCKED", {"block_code": code})
 
     @require_auth
     @require_delivery_driver
@@ -2470,7 +2467,8 @@ class BottleCollectionHandler(BaseHandler):
             if transfers and await self._van_free_to_open(token):
                 rows.extend(["", i18n.get("staff.trip.receive_open_on_van_first", language)])
             if outgoing:
-                rows.extend([""] if rows else [])
+                if rows:
+                    rows.append("")
                 rows.append(i18n.get("staff.stock.inbox.outgoing_title", language))
                 rows.extend(DeliveryKeyboards.stock_outgoing_row(language, t) for t in outgoing)
             # One half could not be read: the other half's rows stay, and the failed half says why, once.

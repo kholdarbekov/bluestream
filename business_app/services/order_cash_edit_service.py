@@ -378,18 +378,20 @@ class OrderCashEditService:
         )
 
     def _lock_settlement_orders(self, order_id: int) -> None:
-        """The edit's Order rows, before anything else it locks: this order's row and every Order row the correction
-        (`adjust_event_amount` of the order's one cash event: its reversal and its replay) writes, in one ascending
-        statement (`CashCollectionService.adjustment_order_ids` and `lock_order_rows`, THE settlement lock order:
-        Orders before credit events and Payments). Taking this order's row first and an older debt's only at the
-        replay deadlocked with a Delivered or a collection holding that debt's row. The order is then re-read under
-        its own lock. The rows are read unlocked; a no-op on SQLite."""
+        """The edit's entry rows, before anything else it locks (`CashCollectionService.lock_settlement_entry`; THE
+        lock order is the block above `CashCollectionService.lock_order_rows`): the Delivery of the order's one cash
+        event, which the correction's projections write (the stop's `cash_collected`), then this order's row and every
+        Order row the correction (`adjust_event_amount` of that event: its reversal and its replay) writes
+        (`CashCollectionService.adjustment_order_ids`). The order is then re-read under its own lock. The rows are read
+        unlocked; a no-op on SQLite."""
         unlocked = Order.query.get(order_id)
         if unlocked is None:
             return
         event = self._resolve_event(unlocked, [])
         adjusted = self.cash_service.adjustment_order_ids(event.id) if event is not None else []
-        self.cash_service.lock_order_rows([order_id, *adjusted])
+        self.cash_service.lock_settlement_entry(
+            [order_id, *adjusted], delivery_ids=[event.delivery_id if event is not None else None]
+        )
 
     # ---- apply (transactional) ----
     def apply_edit(self, *, order_id: int, new_amount: Any, reason: str, actor_user_id: int) -> CashEditResult:

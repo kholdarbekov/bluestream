@@ -205,9 +205,9 @@ class AdminBulkActionService:
                     # Locked and re-read before the `confirmed` check: a customer may cancel a
                     # confirmed order a driver has accepted (F5, amended 2026-10-21), and the read
                     # above may predate that cancel's commit. The ORDER only: this arm writes the
-                    # order and only reads the delivery (F18), and a Delivery-then-Order lock could
-                    # deadlock against the Order-then-Delivery cancel cascade (spec §10 of
-                    # docs/superpowers/specs/2026-09-25-failed-delivery-awaits-new-date-design.md).
+                    # order and only reads the delivery (F18), so it holds one row and meets a
+                    # cancel (Delivery, then Order) in a queue, not a cycle. THE lock order: the
+                    # block above `CashCollectionService.lock_order_rows`.
                     order = db.session.get(Order, order.id, with_for_update=True, populate_existing=True)
                     # Both refusals are this arm's own failed item, not the loop's except, which
                     # would log an expected refusal as a crash.

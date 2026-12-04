@@ -1059,9 +1059,16 @@ class CorporateContractService:
         A cash-only product is sold on the cash rail alone (spec 2026-11-18 §6.8): its bank-transfer
         price is refused (CONTRACT_BANK_PRICE_CASH_ONLY), its cash price is kept, and its line is
         never prepayment eligible, whatever the entry says.
+
+        Every entry's product is held first (`ProductService.hold_product_facts`, one statement, before any is read):
+        a product save turning `cash_only` on, or moving the product into Accessories, judges this contract's rows
+        (`_fact_change_blocker`), so whichever of the two comes second waits and reads what the first committed.
         """
+        from business_app.services.product_service import ProductService
+
         contract = self.get_contract_by_id(contract_id)
         updated: List[CorporateContractProductPrice] = []
+        ProductService.hold_product_facts(entry.get("product_id") for entry in prices or [])
 
         for entry in prices or []:
             product_id = entry.get("product_id")
@@ -1072,7 +1079,7 @@ class CorporateContractService:
                     "unit_price is no longer accepted: send business_account_unit_price and "
                     "cash_unit_price (either may be null for the catalogue price)"
                 )
-            product = Product.query.get(product_id)
+            product = Product.query.get(product_id)  # the held instance, from the identity map
             if not product:
                 raise NotFoundError(f"Product {product_id} not found")
             business_account_unit_price = self._optional_contract_price(

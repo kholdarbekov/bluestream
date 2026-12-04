@@ -260,7 +260,11 @@ class AgentOrderConfirmationService:
 
         order_service = OrderService()
         order_service.get_order(order_id, user_id)
-        _delivery, order = OrderScheduleService.lock_delivery_then_order(order_id)
+        # The Order's strength is the one its branch keeps to the end, so neither upgrades a lock it holds. A Decline:
+        # FOR NO KEY UPDATE (`key_share=True`), the strength the store's Cancel already holds when it declines through
+        # here (`remove_customer_order` -> `lock_for_dead_transition`) and the one the claim's UPDATE takes. A Confirm:
+        # FOR UPDATE, the strength `ensure_delivery_if_due` re-requests for it.
+        _delivery, order = OrderScheduleService.lock_delivery_then_order(order_id, key_share=(action == "decline"))
 
         request_row = AgentOrderConfirmationService.pending_request(order)
         if request_row is None:

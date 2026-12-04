@@ -424,6 +424,15 @@ class AdminDeliveryService:
 
             reason = OrderService.require_admin_reason(reason)
 
+        # The order dies: its Delivery (held since `update_delivery`'s entry), then its Order row with the Order rows
+        # its credit may write, before this method's first write (`lock_for_dead_transition`, lock audit L2). The
+        # driver's counters, the route row, the order and the credit are all written after them, as a Delivered of
+        # the same customer writes them after its own Order rows.
+        if new_status == DeliveryStatus.RETURNED and delivery.order_id is not None:
+            from business_app.services.order_service import OrderService
+
+            OrderService.lock_for_dead_transition(delivery.order_id)
+
         now = datetime.now(UTC)
         old_status = delivery.status
         previous_driver_id = delivery.delivery_person_id

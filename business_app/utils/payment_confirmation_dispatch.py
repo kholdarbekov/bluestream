@@ -50,14 +50,22 @@ failure was the error. The completed-payment side-effect sweep
 then re-sends an unmarked one, but the sweep scans Click and card payments only
 (``FISCALIZED_RAILS``): a failed Payme or business-account confirmation is logged at
 ERROR, with its payment and rail, for a person to follow up.
+
+The unmark waits at most ``UNMARK_LOCK_TIMEOUT_MS`` (5 s, Postgres only) for the Payment row. Under eager Celery its
+caller's own transaction can hold that row, and in production another worker can; without a bound the thread waited
+for it indefinitely. When the bound is hit the payment keeps its mark, so the side-effect sweep does not re-send that
+confirmation, and ``_leave_for_the_sweep`` logs "Failed to unmark payment <id>" at ERROR (ids only).
 """
 
 import logging
 from typing import Any, Dict, Optional
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 logger = logging.getLogger(__name__)
+
+# How long `_unmark_for_the_sweep` waits for the Payment row (Postgres `lock_timeout`, local to its one transaction).
+UNMARK_LOCK_TIMEOUT_MS = 5000
 
 PENDING_KEY = "pending_payment_confirmations"
 PENDING_ONLINE_KEY = "pending_online_payment_confirmations"
@@ -172,6 +180,9 @@ def _unmark_for_the_sweep(engine, payment_id: int, mark: str) -> None:
     from business_app.services.payment_service import PaymentService
 
     with Session(bind=engine) as fresh:
+        if engine.dialect.name == "postgresql":
+            # Local to this transaction (it ends with the session), so the pooled connection keeps no bound.
+            fresh.execute(text(f"SET LOCAL lock_timeout = '{UNMARK_LOCK_TIMEOUT_MS}ms'"))
         payment = fresh.get(Payment, payment_id, with_for_update=True)
         if payment is not None and PaymentService.unmark_payment_confirmation(payment, mark=mark):
             fresh.commit()

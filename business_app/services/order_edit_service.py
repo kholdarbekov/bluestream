@@ -363,14 +363,18 @@ class OrderEditService:
             self._apply_items(order, plan, actor_user_id)
             self._cascade_inventory(order, plan)
             self._cascade_corporate(order, plan, actor_user_id)
-            # Lock order (spec section 5.2): the bottle scope row is a PLACE-wide
-            # lock shared by every member, so it must be taken AFTER every payment
-            # lock — matching the delivery path, which holds the id-ordered
-            # settlement batch first (staff_service.py:1283). Swapping these two
-            # re-opens a cross-resource deadlock between an admin edit and a
-            # concurrent delivery at the same place.
-            self._cascade_cash(order, plan, actor_user_id)
+            # Payments, then bottle scope and trip, then credit events (THE lock order: the block above
+            # `CashCollectionService.lock_order_rows`, rungs 6, 7, 8), the order a Delivered takes them in.
+            # * `_lock_payment_rows` first: the bottle scope row is a PLACE-wide lock shared by every member, so it
+            #   must be taken AFTER every payment lock, as the delivery path holds its id-ordered settlement batch
+            #   first (spec section 5.2). Pinned by test_bottle_place_lock_order.py.
+            # * `_cascade_bottle` before `_cascade_cash` and `_recompute_totals`: the hand-back, the refund post and
+            #   the credit spend write the customer's credit events, which a Delivered writes after its trip tally.
+            #   The other way round the edit took credit -> trip against the Delivered's trip -> credit (40P01).
+            #   Pinned by test_order_edit_trip_credit_order_pg_e2e.py.
+            self._lock_payment_rows(order)
             self._cascade_bottle(order, plan, actor_user_id)
+            self._cascade_cash(order, plan, actor_user_id)
             self._cascade_loyalty(order, plan)
             self._recompute_totals(order, plan, actor_user_id)
 
@@ -1046,6 +1050,10 @@ class OrderEditService:
         keeps all collected money. What is held is never more than the order's total before the edit: a paid order
         edited down keeps its payment at what was paid (audit) while the difference was already booked back as
         credit, so it is never counted twice.
+
+        Lock note: this reads the payment under the Order row lock only, before the payment's own lock. The apply
+        re-reads its figures under `_lock_payment_to_write`, and the hand-back re-reads the allocations, so a
+        concurrent write to the payment cannot leave the apply on these numbers.
         """
         payment = order.payment
         zero = Decimal("0.00")
@@ -1503,8 +1511,8 @@ class OrderEditService:
 
         # RUNG 1 of the bottle ladder, taken HERE — at the start of the bottle
         # work — and never at the top of `apply_edit`. Hoisting it above
-        # `_cascade_cash` builds a brand-new cross-resource deadlock against the
-        # delivery path; see the comment in `apply_edit` and the pins in
+        # `_lock_payment_rows` builds a brand-new cross-resource deadlock against
+        # the delivery path; see the comment in `apply_edit` and the pins in
         # tests/integration/test_bottle_place_lock_order.py.
         #
         # THE FUNNEL GOES FIRST, and the order is load-bearing. When the frozen
@@ -1666,8 +1674,8 @@ class OrderEditService:
         cash_summary["amount"] = float(money.credit_back if total_delta < 0 else total_delta)
 
         if money.balance_returned > 0:
-            # The Order rows are already held (`_lock_settlement_orders`); the payment, then its allocations, is the
-            # Payments/balances rung of the lock order.
+            # The Order rows (`_lock_settlement_orders`) and the payment (`_lock_payment_rows`) are already held:
+            # this re-reads the payment under its lock, then takes its allocations.
             payment = self._lock_payment_to_write(order.payment)
             # Each reversal writes its event row (`_add_unapplied`), so they go in the order events are locked
             # everywhere (`_lock_credit_events_by_ids`: event id ascending); every allocation is reversed, so the
@@ -1812,6 +1820,16 @@ class OrderEditService:
         }
         plan.cascade_summary["loyalty"] = loyalty_summary
 
+    def _lock_payment_rows(self, order: Order) -> None:
+        """The Payment rows the cash cascade and `_recompute_totals` of an order whose payment holds money
+        (`_settled_before_edit`) may write, before `_cascade_bottle` takes the bottle scope and the trip: the refund's
+        batch (`lock_order_settlement_candidates` with ADMIN_ADJUSTMENT, the batch `_cascade_cash`'s refund post walks,
+        this order's own payment in it), in one id-ordered statement. Every later lock of these rows (the hand-back's,
+        the refund post's, the re-price's) is then a re-request. An unpaid order's payment is locked by
+        `_recompute_totals` alone, after the trip, under this order's row held since the entry. A no-op on SQLite."""
+        if order.payment is not None and self._settled_before_edit(order):
+            self.cash_service.lock_order_settlement_candidates(order, source=CashCollectionSource.ADMIN_ADJUSTMENT)
+
     @staticmethod
     def _lock_payment_to_write(payment: Payment) -> Payment:
         """Re-read the edited order's payment under its row lock, where `_recompute_totals` writes it.
@@ -1822,7 +1840,8 @@ class OrderEditService:
         figure computed from it re-bills what the driver just collected. `populate_existing` makes the lock refresh
         the object the order already holds. Taken only when the edit re-prices the payment (an unpaid order whose
         total changed, a paid one whose new total exceeds what was collected), where that UPDATE took the row's lock,
-        so the edit's lock order is unchanged (payment last) and an edit that leaves the row alone locks nothing new.
+        and by the hand-back. On a paid order it re-requests the row `_lock_payment_rows` took before the trip; an
+        unpaid order's edit that leaves the row alone locks nothing new.
         FOR NO KEY UPDATE (`key_share=True`), the mode that UPDATE takes: a plain FOR UPDATE would also block the
         foreign-key checks of rows inserted under this payment (allocations, transactions, fiscalizations).
         """

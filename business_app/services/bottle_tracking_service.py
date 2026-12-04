@@ -5052,12 +5052,11 @@ class BottleTrackingService:
 
     @staticmethod
     def _lock_delivery_persons(user_ids: Iterable[int], *, key_share: bool = False) -> None:
-        """Lock one row per driver until this transaction ends, in user-id order: DeliveryPerson rows before the trip
-        (after any accessory product row; before Order rows only with `key_share`; the global order is stated at
-        `CashCollectionService.lock_order_rows`). It is his DeliveryPerson row, FOR UPDATE. A driver with none (a
-        staff account given the driver role without a delivery profile, whom the staff bot still lets in) has his users
-        row locked instead, FOR NO KEY UPDATE, so rows that only point at him never wait on it: his open, his join and
-        a count or resolve that opens him a trip still queue on one row. A no-op on SQLite.
+        """Lock one row per driver until this transaction ends, in user-id order (its place in THE lock order: the
+        block above `CashCollectionService.lock_order_rows`). It is his DeliveryPerson row, FOR UPDATE. A driver with
+        none (a staff account given the driver role without a delivery profile, whom the staff bot still lets in) has
+        his users row locked instead, FOR NO KEY UPDATE, so rows that only point at him never wait on it: his open, his
+        join and a count or resolve that opens him a trip still queue on one row. A no-op on SQLite.
 
         `key_share=True` takes the DeliveryPerson row FOR KEY SHARE instead (the users row is unchanged): it still
         queues behind, and holds off, the FOR UPDATE above, but never a plain UPDATE of the row (his counters, his

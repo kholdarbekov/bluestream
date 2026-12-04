@@ -227,15 +227,25 @@ class AgentOrderApprovalService:
     # ------------------------------------------------------------------ decisions (OA2, OA3)
 
     @staticmethod
-    def _lock(order_id: int) -> AgentOrderApproval:
-        """Order row FIRST, then the hold row, both FOR UPDATE + populate_existing: the order every
-        cancel path takes (it holds the order before `close_on_cancel` touches the hold), so a
-        decision racing a cancel waits instead of deadlocking. `populate_existing` because
+    def _lock(order_id: int, *, dying: bool = False) -> AgentOrderApproval:
+        """The order's Delivery, then its Order row, then the hold row, each re-read (populate_existing): the order
+        every cancel path takes (its entry lock, `OrderService.lock_for_dead_transition`, holds the Delivery and the
+        order before `close_on_cancel` touches the hold), so a decision racing a cancel waits instead of deadlocking
+        (lock audit L1). `dying` (a Reject, which cancels the order) takes that same entry lock here, with the Order
+        rows the cancel's credit may write: a held order can hold Click money (the admin's payment-method change moves
+        a business-account order to Click with no hold check, and Pay has no approval refusal), so the credit's batch
+        must be held before the hold row and the cancel, never after the order. Otherwise
+        (`OrderScheduleService.lock_delivery_then_order`) the Order is taken FOR UPDATE. `populate_existing` because
         `with_for_update` alone hands back the identity map's stale instance (the
         `OrderScheduleService.ensure_delivery_if_due` note). 404 when either row is missing."""
-        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+        from business_app.services.order_schedule_service import OrderScheduleService
+
         row = None
-        if order is not None:
+        if db.session.get(Order, order_id) is not None:
+            if dying:
+                OrderService.lock_for_dead_transition(order_id)
+            else:
+                OrderScheduleService.lock_delivery_then_order(order_id)
             row = (
                 AgentOrderApproval.query.filter(AgentOrderApproval.order_id == order_id)
                 .with_for_update()
@@ -377,7 +387,7 @@ class AgentOrderApprovalService:
         store gets its ordinary `status_changed_cancelled`). The reason is the hold row's and the
         cancel history row's staff-only `reason`; the customer-visible `notes` stays empty."""
         reason = OrderService.require_admin_reason(reason)  # F6: ADMIN_REASON_REQUIRED / _TOO_LONG
-        row = AgentOrderApprovalService._lock(order_id)
+        row = AgentOrderApprovalService._lock(order_id, dying=True)
         actor = db.session.get(User, actor_id)
         self_decided = AgentOrderApprovalService._check_subjects(row, actor)
         AgentOrderApprovalService._assert_pending(row)

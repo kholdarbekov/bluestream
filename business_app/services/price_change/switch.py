@@ -89,6 +89,11 @@ def _apply_one(price_change_id: int, now: datetime) -> Optional[_Applied]:
 
         items = sorted(price_change.items, key=lambda item: item.product_id)
         product_ids = [item.product_id for item in items]
+        # The live plans holding these products before the products themselves (THE lock order,
+        # cash_collection_service.py "THE settlement lock order"), so an admin's item add at the switch instant waits
+        # on the plan instead of crossing the switch (lock audit L8). `reprice_items_for_products` below re-runs the
+        # plan lock; what it can add after the products is in its docstring.
+        get_subscription_service().lock_live_plans_for_products(product_ids)
         products = {
             product.id: product
             for product in Product.query.filter(Product.id.in_(product_ids))

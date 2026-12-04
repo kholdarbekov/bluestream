@@ -32,6 +32,7 @@ from sqlalchemy.exc import OperationalError
 from tests.app_configs import postgres_app_config
 from tests.integration.celery_task_harness import publish_for_real
 from tests.integration.fake_gateways import apply_test_provider_secrets
+from tests.integration.pg_race_harness import assert_no_new_deadlocks, deadlock_count
 
 
 REQUIRES_PG_REASON = (
@@ -153,6 +154,16 @@ def pg_db(pg_app):
     from business_app import db
 
     return db
+
+
+@pytest.fixture
+def no_new_deadlocks(pg_db):
+    """THE no-deadlock assertion of a Postgres race test: this test's database detected no deadlock (40P01) while it
+    ran (`pg_race_harness.assert_no_new_deadlocks`). A race file applies it to every test through
+    `pytestmark = [..., pytest.mark.usefixtures("no_new_deadlocks")]`."""
+    before = deadlock_count(pg_db)
+    yield
+    assert_no_new_deadlocks(pg_db, before)
 
 
 # --------------------------------------------------------------------------- #

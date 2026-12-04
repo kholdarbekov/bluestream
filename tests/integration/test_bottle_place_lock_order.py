@@ -39,14 +39,16 @@ from business_app.services.order_edit_service import OrderEditService
 _SOURCE_ROOTS = ("business_app", "telegram_bot", "staff_bot", "shared", "scripts")
 
 
-def test_cash_cascade_runs_before_bottle_cascade():
+def test_payment_locks_run_before_bottle_cascade():
     src = inspect.getsource(OrderEditService.apply_edit)
-    cash_pos = src.index("self._cascade_cash(")
+    payments_pos = src.index("self._lock_payment_rows(")
     bottle_pos = src.index("self._cascade_bottle(")
-    assert cash_pos < bottle_pos, (
+    cash_pos = src.index("self._cascade_cash(")
+    assert payments_pos < bottle_pos < cash_pos, (
         "The bottle scope row is a place-wide lock and must be taken AFTER every "
-        "payment lock, matching the delivery path (staff_service.py:1283). "
-        "Reordering these re-opens the cross-resource deadlock."
+        "payment lock, matching the delivery path; the cash cascade's credit-event "
+        "writes come after the trip, as a Delivered's do. Reordering these re-opens "
+        "a cross-resource deadlock."
     )
 
 

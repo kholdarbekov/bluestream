@@ -1520,6 +1520,13 @@ class OrderService:
         # waited makes this one an idempotent no-op, not a refused transition.
         if new_status == OrderStatus.DELIVERED:
             self.lock_for_delivered(order_id)
+        # Every death (the Orders page's Cancelled and Returned, bulk, Payme, the customer's cancel, the store's
+        # decline, the deadline sweep) takes the Delivery row, then its Order row with the Order rows its credit may
+        # write, the same way and for the same reason (`lock_for_dead_transition`, lock audit L1): before the claim,
+        # so the claim compares against the pre-image and a transition committed while this one waited is answered
+        # as a conflict, never a deadlock.
+        elif new_status in (OrderStatus.CANCELLED, OrderStatus.RETURNED):
+            self.lock_for_dead_transition(order_id)
 
         # SERIALISE THE TRANSITION ITSELF. Everything below — the delivery
         # completion, the COD settlement, the loyalty award, the bottle write
@@ -1824,11 +1831,12 @@ class OrderService:
         """The customer's POST /orders/<id>/cancel (spec 2026-10-27 §5.2): skip, cancel or decline the order, by
         `customer_cancel_via`, decided on locked rows.
 
-        The rows are locked subscription, then Delivery, then Order: the order Skip-next and the pause/cancel
-        cascade take them in, so a pause and this write queue on the subscription row instead of deadlocking.
-        Then the rule answers first and the screen second: a refusal raises ValidationError
-        (ORDER_NOT_CUSTOMER_CANCELLABLE, `_refuse_customer_cancel`), and a `via` other than `expected_via` (the
-        screen is out of date, or sent none) raises StateChangedError. Either writes nothing.
+        The rows are locked subscription, then Delivery, then Order with the Order rows its credit may write
+        (`lock_for_dead_transition`): the order Skip-next and the pause/cancel cascade take them in, so a pause and
+        this write queue on the subscription row instead of deadlocking. Then the rule answers first and the screen
+        second: a refusal raises ValidationError (ORDER_NOT_CUSTOMER_CANCELLABLE, `_refuse_customer_cancel`), and a
+        `via` other than `expected_via` (the screen is out of date, or sent none) raises StateChangedError. Either
+        writes nothing.
 
         - skip: `SubscriptionService.skip_order_for_user` cancels the order and records one customer
           `delivery_skipped` log; the customer is sent the "delivery_skipped" notice.
@@ -1837,7 +1845,6 @@ class OrderService:
 
         Raises NotFoundError for a missing or foreign order. Returns the order, the `via` taken, the
         customer's sentence and the notification for the route to send (None when nothing else is owed)."""
-        from business_app.services.order_schedule_service import OrderScheduleService
         from business_app.services.sales.agent_order_confirmation_service import AgentOrderConfirmationService
         from business_app.services.subscription_service import SubscriptionService
         from business_app.utils import display_labels
@@ -1849,7 +1856,7 @@ class OrderService:
             raise NotFoundError("Order not found")
         if order.subscription_id is not None:
             SubscriptionService._fetch(Subscription.query.filter_by(id=order.subscription_id), lock=True)
-        _delivery, order = OrderScheduleService.lock_delivery_then_order(order_id)
+        order = self.lock_for_dead_transition(order_id)
         block_code = self.customer_cancel_block_code(order)
         if block_code is not None:
             self._refuse_customer_cancel(order, block_code)
@@ -1929,21 +1936,13 @@ class OrderService:
         (ORDER_NOT_CUSTOMER_CANCELLABLE, with `details["reason_code"]` one of the
         CUSTOMER_CANCEL_* codes). Nothing is written when it raises.
         """
-        from business_app.services.order_schedule_service import OrderScheduleService
-
-        delivery = OrderScheduleService._lock_delivery(order_id)
-        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
-        if order is None or order.user_id != user_id:
+        # Delivery, then Order with its credit's batch (`lock_for_dead_transition`). `lock_delivery_then_order`
+        # re-reads a Delivery a release created after its first read, and expires `order.delivery`, so the
+        # predicate reads the rows locked here.
+        order = self.lock_for_dead_transition(order_id)
+        if order.user_id != user_id:
             db.session.rollback()
             raise NotFoundError("Order not found")
-        if delivery is None:
-            # A release may have committed after the first read and before the Order
-            # lock. With the Order held, nothing else can create the row, so this read
-            # is final.
-            OrderScheduleService._lock_delivery(order_id)
-        # `order.delivery` may still hold what an earlier read saw. Expire it so the
-        # predicate reads the row locked above.
-        db.session.expire(order, ["delivery"])
 
         block_code = self.customer_cancel_block_code(order)
         if block_code is not None:
@@ -2027,11 +2026,15 @@ class OrderService:
         the delivery row + dispatching auto-assign (mirroring the main
         create_order endpoint).
         """
+        from business_app.services.cash_collection_service import CashCollectionService
+
         cancelled = self.get_order(cancelled_order_id, user_id=user_id)
-        # The payment row, then the order, locked and re-read, in the order the payment webhooks take them: a second
-        # rescue of the same order waits here until the first one's commit, and then reads its mark.
+        # The order, then its payment row (THE settlement lock order, `lock_gateway_orders`, as Click PREPARE and
+        # COMPLETE take them; lock audit L6), then both re-read under the locks: a second rescue of the same order
+        # waits on the order row until the first one's commit, and then reads its mark.
+        CashCollectionService().lock_gateway_orders(cancelled.id)
         payment = Payment.query.filter_by(order_id=cancelled.id).with_for_update().populate_existing().first()
-        cancelled = Order.query.filter_by(id=cancelled.id).with_for_update().populate_existing().one()
+        cancelled = Order.query.filter_by(id=cancelled.id).with_for_update(key_share=True).populate_existing().one()
 
         current_status = cancelled.status
         if isinstance(current_status, str):
@@ -2554,6 +2557,39 @@ class OrderService:
         InventoryService.lock_rows_for_delivered(order)
         return order
 
+    @staticmethod
+    def lock_for_dead_transition(order_id: int) -> Order:
+        """The one lock pass every order death takes first, the CANCELLED/RETURNED twin of `lock_for_delivered` (lock
+        audit L1/L2; THE lock order, `cash_collection_service.py` "THE settlement lock order"): the order's Delivery
+        row, then, in ONE ascending statement, its own Order row and the Order rows its dead-order credit may write
+        (`CashCollectionService.dead_order_credit_order_ids`: the customer's BACKFILL batch, only when a Click/card
+        payment holds money), both re-read (`OrderScheduleService.lock_delivery_then_order`). Returns the locked order.
+
+        Before its claim, its Payment row, its credit's batch, its delivery cascade and any DeliveryPerson write: a
+        cancel that held the Order and then waited for the Delivery deadlocked with the driver's Picked up (Delivery,
+        then Order), and one that held the Order and then waited for a lower debt's Order row deadlocked with a Click
+        COMPLETE and a Delivered of the same customer (that row first). `update_order_status` takes it at its top for
+        CANCELLED and RETURNED, the customer's cancel paths and an agent order's Reject
+        (`AgentOrderApprovalService._lock`) take it instead of their own locks, and the Deliveries page's Returned
+        takes it right after its Delivery lock: on those, the call in `update_order_status` re-requests rows already
+        held. Two callers hold the Delivery and the Order but NOT the batch when they reach it: the store's Decline
+        (`AgentOrderConfirmationService.respond`) and the deadline sweep (`cancel_unpaid_order_past_deadline`). Each
+        is safe only because its order's batch is empty: each cancels an unpaid order alone (the Decline is refused
+        for a paid one by the customer-cancel rule; the sweep cancels only what Pay's rule refuses as
+        DEADLINE_PASSED, which an order holding money never is).
+
+        The Order row is taken FOR NO KEY UPDATE, the strength the claim's UPDATE takes. The batch is read unlocked
+        first: a debt delivered, or a payment completed, between that read and the credit's own read has its row taken
+        at the credit's settlement (the residual `lock_for_delivered` accepts too).
+        """
+        from business_app.services.cash_collection_service import CashCollectionService
+        from business_app.services.order_schedule_service import OrderScheduleService
+
+        unlocked = db.session.get(Order, order_id)
+        batch = CashCollectionService().dead_order_credit_order_ids(unlocked) if unlocked is not None else []
+        _delivery, order = OrderScheduleService.lock_delivery_then_order(order_id, key_share=True, also_order_ids=batch)
+        return order
+
     def _claim_status_transition(self, order: Order, old_status, new_status: OrderStatus) -> bool:
         """Take the transition with a compare-and-set UPDATE, not a bare write.
 
@@ -2867,8 +2903,6 @@ class OrderService:
             if commit:
                 db.session.commit()
         elif new_status in {OrderStatus.CANCELLED, OrderStatus.RETURNED}:
-            settled = self.settle_dead_order_side_effects(order, new_status, updated_by=updated_by)
-
             # Cascade an order cancellation onto its delivery so a cancelled
             # order never leaves a live/scheduled delivery behind. Centralised
             # here (not only in cancel_order) so EVERY path that moves an order
@@ -2880,10 +2914,18 @@ class OrderService:
             # called BY the admin delivery surface, which is itself the thing
             # setting the delivery status. Cascading back onto the delivery from
             # there would fight the caller.
+            #
+            # BEFORE the money settles, as the Deliveries page's Returned does: the cascade locks the driver's
+            # DeliveryPerson row (and writes his counters), and the settlement writes the customer's credit events (a
+            # freed reservation), which a Delivered by the same driver takes in that order (his row, then her credit).
+            # The other way round the two deadlocked (40P01). THE lock order: the block above
+            # `CashCollectionService.lock_order_rows`.
             delivery_cancelled = False
             hold_closed = False
             if new_status == OrderStatus.CANCELLED:
                 delivery_cancelled = self._cancel_delivery_for_cancelled_order(order)
+            settled = self.settle_dead_order_side_effects(order, new_status, updated_by=updated_by)
+            if new_status == OrderStatus.CANCELLED:
                 # C14 (S-28): any cancellation ends a pending same-day hold and records the
                 # canceller. Here and not in `cancel_order` for the delivery cascade's reason: the
                 # admin dropdown calls `update_order_status(CANCELLED)` directly. A no-op for OA3,
@@ -3067,18 +3109,17 @@ class OrderService:
 
         Returns True if a delivery was cancelled (so the caller commits).
 
-        Decides on the delivery as the database has it. The admin, bulk and
-        system cancel paths hold only the Order here, so a driver's accept that
-        committed after this session first read the delivery would otherwise be
-        missed: no route drop, no counter sync and no card refresh for the
-        driver who now holds the stop. So the row is re-read fresh, unlocked,
-        and a final row (delivered, cancelled, failed, returned) is left as it
-        is with no lock taken: a FAILED stop that a reschedule holds (Delivery,
-        then Order) never waits on this cancel (Order, then Delivery). Only a
-        row this cancel will write is locked (`OrderScheduleService._lock_delivery`)
-        and decided on again, and its driver is read from that locked row. On
-        the customer path the Delivery is already locked in this transaction,
-        so the lock is a no-op there.
+        Decides on the delivery as the database has it. Every cancel path
+        already holds the Delivery here: `update_order_status` took it at its
+        entry, before the Order (`lock_for_dead_transition`, lock audit L1), so
+        the re-read below sees a driver's accept or tap that committed before
+        this cancel's entry, and none can commit after it. The row is re-read
+        fresh, and a final row (delivered, cancelled, failed, returned) is left
+        as it is. A row this cancel will write is locked again
+        (`OrderScheduleService._lock_delivery`, a re-request of the row this
+        transaction holds, or a lock on a row a release created after the
+        entry's read) and decided on again, and its driver is read from that
+        locked row.
         """
         from business_app.models.delivery import Delivery
         from business_app.services.order_schedule_service import OrderScheduleService
@@ -3128,8 +3169,20 @@ class OrderService:
         if driver_id:
             from business_app.services.route_optimization_service import RouteOptimizationService
             from business_app.services.staff_service import StaffService
+            from business_app.models.delivery import DeliveryPerson
             from business_app.utils import route_card_refresh_dispatch
 
+            # His DeliveryPerson row, FOR NO KEY UPDATE (the lock his counter UPDATE takes), whatever the count:
+            # an unchanged count emits no UPDATE and so took no lock, and the cancel then wrote his route row and
+            # the customer's credit with nothing held against a Delivered of his (which writes this row, then her
+            # credit, then his route row): 40P01. Held here, a Delivered of his and this cancel queue on this row.
+            # THE lock order: the block above `CashCollectionService.lock_order_rows`.
+            (
+                db.session.query(DeliveryPerson.user_id)
+                .filter(DeliveryPerson.user_id == driver_id)
+                .with_for_update(key_share=True)
+                .all()
+            )
             StaffService.sync_active_delivery_counters([driver_id])
             # A cancelled stop is out of the driver's active set, so it must
             # also leave their planned sequence — otherwise it keeps a numbered

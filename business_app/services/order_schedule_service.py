@@ -682,18 +682,29 @@ class OrderScheduleService:
 
         Re-decided under lock, because the caller's "due" came from unlocked
         reads: the sweep's candidate select, or any caller's stale instance.
-        The Delivery is locked first, then the Order. That is the order every
-        other writer of a delivery takes (`update_delivery_status`,
-        `return_delivery_to_pool`, `assign_driver`, `reschedule`). One caller
-        breaks it: confirming a PENDING order reaches here through
-        `update_order_status`, whose compare-and-set UPDATE already holds the
-        Order lock, so a confirm racing a reschedule of the same order is
-        Order-then-Delivery against Delivery-then-Order. Postgres aborts one
-        side rather than hanging -- the same shape as the order-cancel
-        inversion in spec §10. Both reads use `populate_existing`, for
-        the reason spelled out in `ensure_delivery_if_due`: without it the
-        lock is taken and the decision is still made on the stale instances
-        handed in.
+        The Delivery is locked first, then the Order, the order every other
+        writer of a delivery takes (`lock_delivery_then_order`; the global lock
+        order is stated once, above `CashCollectionService.lock_order_rows`).
+        Confirming a PENDING order reaches here already holding the
+        Order (its compare-and-set claim in `update_order_status`), so the
+        Delivery is taken SKIP LOCKED and never waited for (lock audit L3): a
+        row another writer holds is left as it is and this answers None, as
+        for a row not yet due. That holder re-decides the row itself once the
+        confirm commits (a reschedule of a now-CONFIRMED order lands it
+        `scheduled` when due), or, when it does not (a notes edit, a writer
+        refused after the confirm, e.g. a cancel that finds the order
+        CONFIRMED), the release sweep `release_due_scheduled_orders` retries
+        it within `SCHEDULED_RELEASE_SWEEP_MINUTES`. The strength is FOR NO
+        KEY UPDATE, not `_lock_delivery`'s FOR UPDATE: the release writes no
+        key column. Every real writer of the row takes FOR UPDATE, or FOR NO
+        KEY UPDATE at a settlement entry
+        (`CashCollectionService.lock_settlement_entry`); both conflict with
+        this strength, so a row either holds is skipped, while a transaction
+        that only inserts a child row naming the delivery (an FK check, FOR
+        KEY SHARE) does not make it skip. Both reads use
+        `populate_existing`, for the reason spelled out in
+        `ensure_delivery_if_due`: without it the lock is taken and the
+        decision is still made on the stale instances handed in.
 
         The status is written directly, the way `_pull_back_delivery` writes
         it. RESCHEDULED's only edge in DELIVERY_STATUS_TRANSITIONS is
@@ -705,9 +716,18 @@ class OrderScheduleService:
         from business_app.utils.state_validators import assert_unassigned_for_pool_status
         from business_app.utils.transactions import atomic_transaction
 
-        delivery = Delivery.query.filter_by(id=delivery_id).with_for_update().populate_existing().one_or_none()
+        delivery = (
+            Delivery.query.filter_by(id=delivery_id)
+            .with_for_update(skip_locked=True, key_share=True)
+            .populate_existing()
+            .one_or_none()
+        )
+        if delivery is None:
+            if db.session.get(Delivery, delivery_id) is not None:
+                logger.info("Held delivery %s for order %s busy; left for the release sweep", delivery_id, order_id)
+            return None
         order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
-        if delivery is None or order is None:
+        if order is None:
             return None
         if delivery.status != DeliveryStatus.RESCHEDULED:
             # Moved while we were unlocked. A reschedule to today already put it
@@ -854,11 +874,11 @@ class OrderScheduleService:
     ) -> Tuple[Optional[Delivery], Order]:
         """The order's delivery (or None) and the order, both locked and re-read from the database.
 
-        Delivery first, then Order: the order `update_delivery_status`,
-        `return_delivery_to_pool` and `assign_driver` take them in, so a
-        driver's tap and a reschedule or an address change queue on the row
-        instead of deadlocking. Call it inside the caller's transaction, which
-        holds both locks until it ends.
+        Delivery first, then Order (rung 3 of THE lock order, the block above
+        `CashCollectionService.lock_order_rows`), so a driver's tap and a
+        reschedule or an address change queue on the row instead of
+        deadlocking. Call it inside the caller's transaction, which holds both
+        locks until it ends.
 
         `key_share=True` takes the Order row FOR NO KEY UPDATE instead of FOR UPDATE: it still queues behind (and
         holds off) every FOR UPDATE and NO KEY UPDATE of the row, but not the FOR KEY SHARE a foreign-key check takes,

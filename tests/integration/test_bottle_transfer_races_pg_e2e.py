@@ -54,7 +54,8 @@ The receiver's Reject (spec 2026-11-18 §6.7) locks the transfer row, then the s
 the shared harness in tests/integration/conftest.py). The interleaving is forced, the way
 test_on_the_way_concurrency_pg_e2e.py forces its own: the first tap is held right after the read its lock protects,
 before it commits, and the second tap starts only then. Each runs on its own thread, app context, session and
-connection, as two gunicorn workers would. Every wait is bounded, so a broken lock fails instead of hanging. Celery
+connection, as two gunicorn workers would. Every wait is bounded (`pg_race_harness.LOCK_WAIT_BOUND_S`), so a broken
+lock fails instead of hanging. Every test asserts its database detected no deadlock (`no_new_deadlocks`). Celery
 publishing (`enqueued`) and, for a reject, the Slack post are the only things faked.
 
 Run: docker run --rm --network bluestream_default --env-file .env -v "$(pwd):/app" -w /app -e FLASK_ENV=testing
@@ -64,7 +65,9 @@ pytest tests/integration/test_bottle_transfer_races_pg_e2e.py -n0 --no-cov --no-
 
 import inspect
 import threading
+import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from flask_jwt_extended import create_access_token
@@ -90,6 +93,7 @@ from shared.enums import (
     UserType,
 )
 from staff_bot.api_client import StaffAPIClient
+from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
 from tests.integration.test_customer_cancel_races_pg import _await_a_lock_waiter, _finish, _thread, _user
 from tests.integration.test_on_the_way_concurrency_pg_e2e import _crew_member
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
@@ -107,7 +111,7 @@ from tests.integration.trip_unit_builders import (
 )
 from tests.unit.test_sales_agent_tasks import _spy
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 TRANSFERS = "/api/v1/staff/bottles/transfers"
 CONFIRM = TRANSFERS + "/{}/confirm"
@@ -150,7 +154,8 @@ def _double_tap(pg_app, pg_db, monkeypatch, *, held_method, first_tap, second_ta
         result = original(*args, **kwargs)
         if threading.current_thread().name == "first" and not first_holds.is_set():
             first_holds.set()
-            assert release_the_first.wait(timeout=30), "the test never released the first tap"
+            # Above the lock-wait poll, so the first never lets go while the second may still be on its way to the row.
+            assert release_the_first.wait(timeout=3 * LOCK_WAIT_BOUND_S), "the test never released the first tap"
         return result
 
     is_static = isinstance(inspect.getattr_static(owner, held_method), staticmethod)
@@ -161,7 +166,7 @@ def _double_tap(pg_app, pg_db, monkeypatch, *, held_method, first_tap, second_ta
 
     first.start()
     try:
-        assert first_holds.wait(timeout=30), "the first tap never reached its hold point"
+        assert first_holds.wait(timeout=LOCK_WAIT_BOUND_S), "the first tap never reached its hold point"
         assert errors == [], errors
         second.start()
         assert _await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
@@ -1181,16 +1186,9 @@ def test_reject_and_the_senders_close(pg_app, pg_db, monkeypatch, enqueued, firs
     assert reoffers(enqueued) == (0 if trip_was_closed else 1)
 
 
-@pytest.mark.parametrize("first", ["reject", "auto_close"])
-def test_reject_of_one_and_confirm_of_another_from_the_same_trip(
-    pg_app, pg_db, monkeypatch, enqueued, first  # noqa: F811
-):
-    """Aziz (10 full, 4 x 10 L) handed 5 full + 2 x 10 L to Bobur and the rest to Kamol, so his truck reads empty.
-    Bobur rejects his while Kamol confirms his; that confirm would close Aziz's emptied trip on its own (T4). The
-    auto-close judges the trip under its lock: behind the reject it reads Bobur's units back on board, and ahead of the
-    reject (which waits for the trip lock) it still reads Bobur's transfer pending. Either way the trip stays open, with
-    Bobur's units back on it. Every answer is asserted exactly: none is a 500, and no deadlock (40P01)."""
-    slack = _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
+def _same_trip_world(pg_db):
+    """Aziz (10 full, 4 x 10 L) handed 5 full + 2 x 10 L to Bobur and the rest to Kamol, so his truck reads empty; Kamol
+    is on a trip of his own. The two taps are Bobur's Reject (`rejects`) and Kamol's one-tap Confirm (`confirms`)."""
     sender = trip_driver(pg_db, "Aziz", telegram_id="900000191")
     rejecter = trip_driver(pg_db, "Bobur", telegram_id="900000192")
     confirmer = trip_driver(pg_db, "Kamol", telegram_id="900000193")
@@ -1210,28 +1208,26 @@ def test_reject_of_one_and_confirm_of_another_from_the_same_trip(
         """The receiver's one-tap Confirm."""
         return client.post(CONFIRM.format(confirmed_id), json={"confirmAsDeclared": True}, headers=confirmer_headers)
 
-    if first == "reject":
-        # Held right after the reject has locked its transfer, then the trip; the confirm's count commits, and its
-        # auto-close then waits for the trip.
-        (reject_status, reject_body), (confirm_status, confirm_body) = _double_tap(
-            pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=rejects, second_tap=confirms
-        )
-    else:
-        # The confirm's count takes no trip lock through `_lock_session`; its auto-close does, after the count has
-        # committed. Held right there, before it judges the trip; the reject then waits for the trip.
-        (confirm_status, confirm_body), (reject_status, reject_body) = _double_tap(
-            pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=confirms, second_tap=rejects
-        )
+    return SimpleNamespace(
+        sender_telegram_id=900000191,
+        sender_trip_id=sender_trip_id,
+        small_id=small_id,
+        rejects=rejects,
+        confirms=confirms,
+    )
 
-    assert "deadlock" not in str(reject_body), reject_body
-    assert "deadlock" not in str(confirm_body), confirm_body
+
+def _assert_the_same_trip_stays_open(pg_db, enqueued, slack, world, reject, confirm):  # noqa: F811
+    """Either order: both taps answered 200, Aziz's trip open with Bobur's units back on it, Aziz told of both with his
+    trip closed in neither, one Slack post (the reject's)."""
+    (reject_status, reject_body), (confirm_status, confirm_body) = reject, confirm
     assert reject_status == 200, reject_body
     assert (reject_body["data"]["status"], reject_body["data"]["sender_trip_was_closed"]) == ("rejected", False)
     assert confirm_status == 200, confirm_body
     assert confirm_body["data"]["status"] == "confirmed"
     pg_db.session.expire_all()
-    still_open = pg_db.session.get(DriverBottleSession, sender_trip_id)
-    line = DriverBottleSessionUnit.query.filter_by(session_id=sender_trip_id, product_id=small_id).one()
+    still_open = pg_db.session.get(DriverBottleSession, world.sender_trip_id)
+    line = DriverBottleSessionUnit.query.filter_by(session_id=world.sender_trip_id, product_id=world.small_id).one()
     assert (still_open.status, still_open.bottles_transferred_out, line.transferred_out, line.on_board) == (
         DriverBottleSessionStatus.OPEN,
         5,
@@ -1241,7 +1237,68 @@ def test_reject_of_one_and_confirm_of_another_from_the_same_trip(
     # Aziz hears of both, his trip closed in neither. Both threads publish once the hold is released, in either order.
     told = [
         (event, payload["auto_closed"] if event == "transfer_confirmed" else payload["sender_trip_was_closed"])
-        for event, payload in _sender_events(enqueued, 900000191)
+        for event, payload in _sender_events(enqueued, world.sender_telegram_id)
     ]
     assert sorted(told) == [("transfer_confirmed", False), ("transfer_rejected", False)]
     assert len(slack) == 1
+
+
+@pytest.mark.parametrize("first", ["reject", "auto_close"])
+def test_reject_of_one_and_confirm_of_another_from_the_same_trip(
+    pg_app, pg_db, monkeypatch, enqueued, first  # noqa: F811
+):
+    """Aziz (10 full, 4 x 10 L) handed 5 full + 2 x 10 L to Bobur and the rest to Kamol, so his truck reads empty.
+    Bobur rejects his while Kamol confirms his; that confirm would close Aziz's emptied trip on its own (T4). The
+    auto-close judges the trip under its lock: behind the reject it reads Bobur's units back on board, and ahead of the
+    reject (which waits for the trip lock) it still reads Bobur's transfer pending. Either way the trip stays open, with
+    Bobur's units back on it. Every answer is asserted exactly: none is a 500, and no deadlock (40P01)."""
+    slack = _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
+    world = _same_trip_world(pg_db)
+
+    if first == "reject":
+        # Held right after the reject has locked its transfer, then the trip; the confirm's count commits, and its
+        # auto-close then waits for the trip.
+        reject, confirm = _double_tap(
+            pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.rejects, second_tap=world.confirms
+        )
+    else:
+        # The confirm's count takes no trip lock through `_lock_session`; its auto-close does, after the count has
+        # committed. Held right there, before it judges the trip; the reject then waits for the trip.
+        confirm, reject = _double_tap(
+            pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.confirms, second_tap=world.rejects
+        )
+
+    assert "deadlock" not in str(reject[1]), reject[1]
+    assert "deadlock" not in str(confirm[1]), confirm[1]
+    _assert_the_same_trip_stays_open(pg_db, enqueued, slack, world, reject, confirm)
+
+
+def test_a_second_tap_that_meets_the_held_trip_only_after_its_own_commit_is_seen_waiting(
+    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811
+):
+    """The [reject] case of test_reject_of_one_and_confirm_of_another_from_the_same_trip, with the confirm's post-commit
+    'line head' step slowed past the old 10 s poll: its auto-close still meets the held trip and is seen waiting.
+
+    That confirm meets the trip the reject holds only in its auto-close, after its count has committed and the "line
+    head" step has run, so its wait starts a whole request after it was started. A loaded run once stretched that past
+    the 10 s `_await_a_lock_waiter` used to give it (lock audit L10); the 11 s here forces it. The trip lock order is
+    unchanged: only the bound on the wait is pinned."""
+    slack = _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
+    world = _same_trip_world(pg_db)
+    line_head = BottleTrackingService.returnable_line_head
+    slowed = threading.Event()
+
+    def late(*args, **kwargs):
+        if threading.current_thread().name == "second" and not slowed.is_set():
+            slowed.set()
+            time.sleep(11)
+        return line_head(*args, **kwargs)
+
+    monkeypatch.setattr(BottleTrackingService, "returnable_line_head", staticmethod(late))
+
+    reject, confirm = _double_tap(
+        pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.rejects, second_tap=world.confirms
+    )
+
+    assert slowed.is_set(), "the confirm never reached its line-head step"
+    _assert_the_same_trip_stays_open(pg_db, enqueued, slack, world, reject, confirm)

@@ -1044,18 +1044,20 @@ class SubscriptionService:
         still priced when they are created."""
         return product.catalogue_unit_price
 
-    def reprice_items_for_products(self, product_ids: Iterable[int]) -> int:
-        """Bring the stored prices of live plans (ACTIVE, PAUSED) holding any of `product_ids` to the product's
-        customer price, after a price change moved it: the item's unit and total, then the plan's billing amount
-        (its discount stays in), the three steps an item edit takes. Cancelled and expired plans keep their figures.
+    @staticmethod
+    def lock_live_plans_for_products(product_ids: Iterable[int]) -> List[Subscription]:
+        """THE lock of the live plans (ACTIVE, PAUSED) holding any of `product_ids`: FOR UPDATE, by id, one statement,
+        re-read (`populate_existing`); `[]` for no ids. Postgres refuses FOR UPDATE with DISTINCT, so the plans are
+        picked by an id subquery.
 
-        The plans are locked FOR UPDATE by id (Postgres refuses FOR UPDATE with DISTINCT), and the caller commits.
-        Returns the number of plans refreshed."""
+        The price switch takes it before its products' FOR UPDATE (`price_change/switch.py` `_apply_one`; THE lock
+        order: the block above `CashCollectionService.lock_order_rows`); the switch's `reprice_items_for_products`
+        runs it again after the products (what that re-run can add: its docstring)."""
         ids = {int(product_id) for product_id in product_ids}
         if not ids:
-            return 0
+            return []
         holding = db.session.query(SubscriptionItem.subscription_id).filter(SubscriptionItem.product_id.in_(ids))
-        plans = (
+        return (
             Subscription.query.filter(
                 Subscription.id.in_(holding.distinct()), Subscription.status.in_(LIVE_SUBSCRIPTION_STATUSES)
             )
@@ -1064,6 +1066,28 @@ class SubscriptionService:
             .populate_existing()
             .all()
         )
+
+    def reprice_items_for_products(self, product_ids: Iterable[int]) -> int:
+        """Bring the stored prices of live plans (ACTIVE, PAUSED) holding any of `product_ids` to the product's
+        customer price, after a price change moved it: the item's unit and total, then the plan's billing amount
+        (its discount stays in), the three steps an item edit takes. Cancelled and expired plans keep their figures.
+
+        The plans are locked by `lock_live_plans_for_products`, and the caller commits. Returns the number of plans
+        refreshed.
+
+        On the switch this runs after the products' FOR UPDATE, and is a re-request of the plans the switch locked
+        before them, with one exception it must keep: a plan that began holding a switched product between the
+        switch's plan statement and its product statement. Every item writer holds the product FOR SHARE before it
+        writes the line, so such a writer committed before the switch got the product, and no new line can be
+        written while the switch holds it; this statement (fresh under READ COMMITTED) is what reprices that plan.
+        Its lock is free unless a second write on the same plan is in flight, waiting on a product the switch holds:
+        that narrow case is a Product -> Subscription wait, a 40P01 the switch catches, leaving the change due for
+        its next run (`apply_due_price_changes`). Locking only the earlier set would leave that plan at the old
+        price instead."""
+        ids = {int(product_id) for product_id in product_ids}
+        if not ids:
+            return 0
+        plans = self.lock_live_plans_for_products(ids)
         now = datetime.now(UTC)
         for plan in plans:
             for item in plan.subscription_items:
@@ -2220,6 +2244,7 @@ class SubscriptionService:
         if len(items) > self.max_items:
             raise self._too_many_items()
         kept = {item.product_id for item in subscription.subscription_items}
+        held = self._hold_item_products(line["product_id"] for line in items)
         lines: List[Tuple[Product, int]] = []
         seen = set()
         for line in items:
@@ -2227,7 +2252,7 @@ class SubscriptionService:
             if product_id in seen:
                 raise ValidationError("api.subscriptions.error.product_already_exists")
             seen.add(product_id)
-            product = db.session.get(Product, product_id)
+            product = held.get(product_id)
             if product is None or not (product.is_active or product_id in kept):
                 raise NotFoundError("api.subscriptions.error.product_not_found")
             self._ensure_subscribable(product)
@@ -3033,8 +3058,8 @@ class SubscriptionService:
         subscription = self._get_subscription_or_raise(subscription_id, lock=True)
         self._require(subscription, "edit", actor=ADMIN)
 
-        product = Product.query.filter_by(id=product_id, is_active=True).first()
-        if not product:
+        product = self._hold_item_products([product_id]).get(product_id)
+        if not product or not product.is_active:
             raise NotFoundError("Product not found or inactive")
         self._ensure_subscribable(product)
         self._ensure_meets_min_order_quantity(product, quantity)
@@ -3085,6 +3110,7 @@ class SubscriptionService:
         item = SubscriptionItem.query.filter_by(id=item_id, subscription_id=subscription_id).first()
         if not item:
             raise NotFoundError("Subscription item not found")
+        self._hold_item_products([item.product_id])  # `item.product` is the held instance
         if item.product is not None:
             self._ensure_subscribable(item.product)
             self._ensure_meets_min_order_quantity(item.product, quantity)
@@ -3197,11 +3223,12 @@ class SubscriptionService:
         if len(items) > self.max_items:
             raise self._too_many_items()
 
+        self._hold_item_products(item.get("product_id") for item in items)
         for item in items:
             if "product_id" not in item or "quantity" not in item:
                 raise ValidationError("Each item must have product_id and quantity")
 
-            product = Product.query.get(item["product_id"])
+            product = Product.query.get(item["product_id"])  # the held instance, from the identity map
             if not product or not product.is_active:
                 raise ValidationError(f"Product {item['product_id']} not found or inactive")
 
@@ -3210,6 +3237,17 @@ class SubscriptionService:
 
             self._ensure_subscribable(product)
             self._ensure_meets_min_order_quantity(product, item["quantity"])
+
+    @staticmethod
+    def _hold_item_products(product_ids: Iterable[Any]) -> Dict[int, Product]:
+        """An item write's products, held (`ProductService.hold_product_facts`: FOR SHARE, one ascending statement,
+        re-read) before `_ensure_subscribable` reads them, so a product save turning `cash_only` on or moving the
+        product into Accessories, which reads the live subscriptions after its own row lock, cannot pass both checks
+        with this write (lock audit L8). Its place in THE lock order: the block above
+        `CashCollectionService.lock_order_rows`."""
+        from business_app.services.product_service import ProductService
+
+        return ProductService.hold_product_facts(product_ids)
 
     @staticmethod
     def _ensure_subscribable(product: Product) -> None:

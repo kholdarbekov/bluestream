@@ -2239,8 +2239,9 @@ class CashCollectionService:
             payment.order.paid_at = payment.order.paid_at or payment.paid_at
         db.session.flush()
 
-        # The gateway remainder: Click/card only. Payme's money stays with its protocol cancel.
-        if method_value not in ONLINE_PAYABLE_METHOD_VALUES:
+        # The gateway remainder: Click/card only (`dead_order_credit_posts`). Payme's money stays with its protocol
+        # cancel.
+        if not self.dead_order_credit_posts(payment):
             return None
         if creditable <= Decimal("0.00"):
             return None
@@ -3730,13 +3731,15 @@ class CashCollectionService:
             manual_allocations=manual_allocations,
             bypass_driver_block_check=bypass_driver_block_check,
         )
-        # THE settlement lock order (`lock_order_rows`): the Order rows this collection may write (its order's, its
-        # batch's and its manual targets'), in one ascending statement, before its first Payment row.
+        # Entry lock (`lock_settlement_entry`; THE lock order above `lock_order_rows`): the stop's Delivery, when
+        # it names one, and the Order rows this collection may write (its order's, its batch's, its manual targets').
         batch_payment_ids = self._combine_candidate_ids(
             *self._scoped_candidate_payment_ids(scope=scope, order_id=order_id)
         )
         manual_payment_ids = {a["payment_id"] for a in (manual_allocations or []) if a.get("payment_id") is not None}
-        self.lock_order_rows([order_id], payment_ids=batch_payment_ids | manual_payment_ids)
+        self.lock_settlement_entry(
+            [order_id], payment_ids=batch_payment_ids | manual_payment_ids, delivery_ids=[delivery_id]
+        )
         if source_enum == CashCollectionSource.PERSONAL_CARD_TRANSFER:
             # Acquire the WHOLE id-ordered candidate set — the transfer's target
             # included — BEFORE resolving it and before the target-first
@@ -4551,14 +4554,17 @@ class CashCollectionService:
         # The anchor is read column-only, so the ORM row for the target is first
         # materialised BY the locking query and its state (voided_at below) is
         # therefore the post-lock version, not an identity-map leftover.
-        anchor_customer_id = (
-            db.session.query(CashCollectionEvent.customer_id).filter(CashCollectionEvent.id == event_id).scalar()
+        anchor = (
+            db.session.query(CashCollectionEvent.customer_id, CashCollectionEvent.delivery_id)
+            .filter(CashCollectionEvent.id == event_id)
+            .one_or_none()
         )
+        anchor_customer_id = anchor.customer_id if anchor is not None else None
         if anchor_customer_id is None:
             raise NotFoundError("Cash collection event not found")
-        # THE settlement lock order (`lock_order_rows`): every Order row the reversal and the replay write, in one
-        # ascending statement, before the credit events and any Payment row.
-        self.lock_order_rows(self.adjustment_order_ids(event_id))
+        # Entry lock (`lock_settlement_entry`; THE lock order above `lock_order_rows`): the Delivery of the event's
+        # stop, when it has one, and every Order row the reversal and the replay write.
+        self.lock_settlement_entry(self.adjustment_order_ids(event_id), delivery_ids=[anchor.delivery_id])
         cluster_candidate_ids = [
             r[0]
             for r in db.session.query(CashCollectionEvent.id)
@@ -4962,29 +4968,60 @@ class CashCollectionService:
         return self._lock_payments_by_ids(self._settlement_candidate_payment_ids(order, source=source))
 
     # ------------------------------------------------------------------ #
-    # THE settlement lock order: Order rows (ascending), then Payment rows
+    # THE lock order ("THE settlement lock order"), stated once for every write path
     # ------------------------------------------------------------------ #
     #
-    # Allocating a payment writes its order (``is_paid``, ``paid_at``:
-    # ``sync_payment_projection``), so a settlement writes the Order row of every
-    # debt it pays. Every settlement takes those Order rows, its own order's row
-    # with them, in ONE ascending statement BEFORE any Payment row (and, on the
-    # Delivered and the order edit, before any product row). The global lock order
-    # (spec 2026-11-18 §6.20, as built):
-    #   * accessory product rows before any DeliveryPerson row taken FOR UPDATE
-    #     (the trip open locks the accessories its count boxes, then the drivers);
-    #   * a DeliveryPerson row before Order rows only FOR KEY SHARE (the order edit's
-    #     bound driver, `OrderEditService._lock_bound_driver`), never FOR UPDATE;
-    #   * Orders (ascending, one statement) -> products -> Payments / credit events
-    #     and balances -> trip.
-    # A Delivered that took the debt's Order row only at its settlement, after
-    # its product rows, deadlocked with an office edit of that debt (Order ->
-    # product); one that took it before its Payment rows deadlocked with every
-    # payment-first collection. ``_lock_payments_by_ids`` therefore takes the
-    # batch's Order rows first, and every entry that holds another row before it
-    # reaches a payment batch (the Delivered, the order edit, the collected-cash
-    # edit, the adjustment, ``post_collection``, the Click COMPLETE) takes its
-    # own row and its batch's rows here, at its entry.
+    # Every other docstring points here and does not restate it (spec 2026-11-18 §6.20, amended by lock audit
+    # 2026-12-03). A transaction takes only the rungs it needs, in this order:
+    #
+    #   1. Subscription rows: the customer's cancel and Skip-next, the pause/cancel cascade, daily billing, the item
+    #      writers; the price switch's live plans after its PriceChange row
+    #      (`SubscriptionService.lock_live_plans_for_products`).
+    #   2. DeliveryPerson (DP) rows. FOR UPDATE (trip open, count, load, transfer, the taps into On the way /
+    #      Arrived) only on paths that take no Order row, after their accessory product rows. Before Order rows only
+    #      FOR KEY SHARE (`OrderEditService._lock_bound_driver`).
+    #   3. The Delivery row of an order whose Delivery the transaction writes, before that order's row and the Order
+    #      rows taken with it, FOR UPDATE (`OrderScheduleService._lock_delivery`) unless stated otherwise:
+    #      `OrderScheduleService.lock_delivery_then_order` (reschedule, address change, agent approval, the store's
+    #      confirm/decline, the pin move order by order in id order; the staff tap takes its Delivery FOR UPDATE too,
+    #      first); `OrderService.lock_for_delivered` (every Delivered, the legacy confirmation task before its trip
+    #      guard); `OrderService.lock_for_dead_transition` (every cancel and Returned, Payme's CancelTransaction
+    #      included, which waits for the Delivery at its entry); `lock_settlement_entry` (a collection naming a stop,
+    #      its correction, the collected-cash edit; FOR NO KEY UPDATE). Each of these entry helpers takes rung 3 and
+    #      then rung 4, which is why rung 4 lists the same helpers again.
+    #   4. Order rows, ascending, in ONE statement, FOR NO KEY UPDATE (`lock_order_rows`): the transaction's own
+    #      order with every Order row its settlement may write, at its entry (`lock_for_delivered`,
+    #      `lock_for_dead_transition`, `lock_settlement_entry`, `OrderEditService._lock_settlement_orders`,
+    #      `lock_gateway_orders`). Gateway writers start here (`lock_gateway_orders`: the Pay tap, Click PREPARE and
+    #      COMPLETE, Payme Perform, the reconcile, the webhook task, the PSP cash rescue
+    #      `OrderService.rescue_order_after_psp_failure`) and never wait for a Delivery: a confirm reaching a held
+    #      one takes it FOR NO KEY UPDATE SKIP LOCKED (`OrderScheduleService._release_held_delivery`).
+    #   5. Product rows, one ascending statement: readers FOR SHARE (`ProductService.hold_product_facts`, item
+    #      writes via `SubscriptionService._hold_item_products`), writers FOR NO KEY UPDATE (`PRODUCT_ROW_LOCK`:
+    #      `InventoryService.lock_product_rows`, the product save's `_check_product_facts`), the price switch
+    #      FOR UPDATE.
+    #   6. DP writes (counters, position, cash collected: a plain UPDATE, which does not conflict with rung 2's
+    #      KEY SHARE) and Payment rows (`_lock_payments_by_ids`, id order, its Order rows re-requested first).
+    #   7. Bottle scope and bottle balances, then trip rows.
+    #   8. Customer credit events (reservations, prepaid credit) after the trip: no path takes a credit event and
+    #      then a trip row. The Delivered takes DP -> Payments -> scope -> trip -> credit. The order edit takes its
+    #      Payments (`OrderEditService._lock_payment_rows`) before `_cascade_bottle`, and writes credit in
+    #      `_cascade_cash` (the hand-back, the refund post) and `_recompute_totals` after it. A cancel of a stop with
+    #      a driver locks his DP row FOR NO KEY UPDATE in its delivery cascade, whether or not his counters change,
+    #      before it writes his route row and before its settlement frees or posts credit
+    #      (`OrderService._handle_status_change_actions`, `_cancel_delivery_for_cancelled_order`), so a Delivered of
+    #      his (DP -> credit -> route row) and the cancel queue on his DP row.
+    #
+    # Accepted residuals: `lock_delivery_then_order` takes a Delivery created an instant ago after the Order; the
+    # order edit's `_load_order` and the collected-cash edit's `apply_edit` re-read their own Order FOR UPDATE after
+    # `lock_order_rows` (an upgrade of a row they hold); the price switch's `reprice_items_for_products` re-runs the
+    # plan lock after the products; the order edit of an unpaid order first locks its own Payment in
+    # `_recompute_totals`, after the trip, under its own Order row held since the entry.
+    #
+    # Why the Order rows are taken at the entry: allocating a payment writes its order (``is_paid``, ``paid_at``:
+    # ``sync_payment_projection``), so a settlement writes the Order row of every debt it pays. A Delivered that took
+    # a debt's row only at its settlement, after its product rows, deadlocked with an office edit of that debt, and
+    # one that took it after its Payment rows deadlocked with every payment-first collection.
 
     @staticmethod
     def lock_order_rows(order_ids: Iterable[Optional[int]] = (), *, payment_ids: Iterable[int] = ()) -> None:
@@ -5012,13 +5049,40 @@ class CashCollectionService:
             .all()
         )
 
+    @staticmethod
+    def lock_settlement_entry(
+        order_ids: Iterable[Optional[int]] = (),
+        *,
+        payment_ids: Iterable[int] = (),
+        delivery_ids: Iterable[Optional[int]] = (),
+    ) -> None:
+        """THE entry lock of a settlement that writes a Delivery row (a collection naming a stop, its correction, the
+        collected-cash edit): the Delivery rows of ``delivery_ids`` (None dropped) its projections write
+        (``_refresh_legacy_cash_projections``: the stop's ``cash_collected``), in ONE statement, ``ORDER BY
+        deliveries.id``, FOR NO KEY UPDATE (the strength that UPDATE takes), and then its Order rows
+        (``lock_order_rows``). A Delivery before its Orders (rung 3 of THE lock order above): the driver's Delivered
+        holds the stop's Delivery and then wants the same Orders (``OrderService.lock_for_delivered``), so a settlement
+        that took the Delivery only at its projection, after its Orders, deadlocked with it (lock audit L4). On the
+        Delivered's own collection the Delivery is a re-request of the row the tap holds; a settlement naming no stop
+        takes its Orders only. Ids only; a no-op on SQLite."""
+        deliveries = sorted({int(delivery_id) for delivery_id in delivery_ids if delivery_id is not None})
+        if deliveries:
+            (
+                db.session.query(Delivery.id)
+                .filter(Delivery.id.in_(deliveries))
+                .order_by(Delivery.id)
+                .with_for_update(key_share=True)
+                .all()
+            )
+        CashCollectionService.lock_order_rows(order_ids, payment_ids=payment_ids)
+
     def lock_gateway_orders(self, order_id: Optional[int], *, debts_of_customer_id: Optional[int] = None) -> None:
-        """A payment-gateway writer's Order rows, before the order's Payment row (THE settlement lock order: Orders,
-        then Payments): the order's own row (the completion writes `is_paid`, `paid_at`, its status), and with
-        `debts_of_customer_id` the customer's debts a late debit can be credited onto (the BACKFILL batch,
-        `settlement_payment_ids`), in one ascending statement (`lock_order_rows`). Every Payment writer on the rails
-        (the Pay tap, Click PREPARE and COMPLETE, Payme Perform, the reconcile, the webhook task) takes it first, as
-        the Delivered, the order edit, the cancel and the collected-cash edit take the Order before its Payment."""
+        """A payment-gateway writer's Order rows, before the order's Payment row (rung 4 of THE lock order above): the
+        order's own row (the completion writes `is_paid`, `paid_at`, its status), and with `debts_of_customer_id` the
+        customer's debts a late debit can be credited onto (the BACKFILL batch, `settlement_payment_ids`), in one
+        ascending statement (`lock_order_rows`). Every Payment writer on the rails (the Pay tap, Click PREPARE and
+        COMPLETE, Payme Perform, the reconcile, the webhook task) and the PSP cash rescue
+        (`OrderService.rescue_order_after_psp_failure`) takes it first."""
         payment_ids = (
             self.settlement_payment_ids(debts_of_customer_id, source=CashCollectionSource.BACKFILL)
             if debts_of_customer_id is not None
@@ -5055,6 +5119,27 @@ class CashCollectionService:
         What an entry passes to ``lock_order_rows`` before its first Payment row
         (and, on a Delivered or an order edit, before its first product row)."""
         return sorted({order.id, *self.payment_order_ids(self._settlement_candidate_payment_ids(order, source=source))})
+
+    @staticmethod
+    def dead_order_credit_posts(payment: Optional[Payment]) -> bool:
+        """THE posting gate of the dead-order credit (`credit_customer_for_dead_order_prepayment`): the payment is on
+        an online-payable rail (Click, card; never Payme, whose money goes back by its protocol cancel) and holds
+        money (COMPLETED, PARTIALLY_PAID). Only then does a cancel or a Returned post a BACKFILL collection, whose
+        batch Order rows `dead_order_credit_order_ids` names."""
+        if payment is None:
+            return False
+        method = payment.payment_method
+        method_value = method.value if hasattr(method, "value") else str(method)
+        return method_value in ONLINE_PAYABLE_METHOD_VALUES and payment.status in MONEY_HELD_PAYMENT_STATUSES
+
+    def dead_order_credit_order_ids(self, order: Order) -> List[int]:
+        """The Order rows the dead-order credit of ``order`` may write: the orders of the customer's BACKFILL batch
+        (``settlement_payment_ids``, the batch ``post_collection`` walks for it and ``lock_gateway_orders`` takes), or
+        ``[]`` when no credit posts (``dead_order_credit_posts``). Phase 1 only: no lock is taken. What
+        ``OrderService.lock_for_dead_transition`` takes with the order's own row at its entry."""
+        if not self.dead_order_credit_posts(order.payment):
+            return []
+        return self.payment_order_ids(self.settlement_payment_ids(order.user_id, source=CashCollectionSource.BACKFILL))
 
     def adjustment_order_ids(self, event_id: int) -> List[int]:
         """The orders ``adjust_event_amount(event_id)`` writes, phase 1 (no lock):

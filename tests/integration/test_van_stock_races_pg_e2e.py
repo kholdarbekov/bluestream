@@ -57,7 +57,6 @@ Celery publishing is the only thing faked (`enqueued`); Slack is reached only th
 import inspect
 import os
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -154,33 +153,7 @@ from tests.integration.trip_unit_builders import (
     trip_driver,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.e2e]
-
-
-def _deadlocks(pg_db) -> int:
-    """`pg_stat_database.deadlocks` of this test's own database: every 40P01 Postgres detected in it."""
-    with pg_db.engine.connect() as connection:
-        return connection.execute(
-            text("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
-        ).scalar_one()
-
-
-@pytest.fixture(autouse=True)
-def no_deadlock_in_this_database(pg_db):
-    """THE no-deadlock assertion of every race here: the database's deadlock counter does not move across the test,
-    whatever any response said (a 40P01 caught and retried, or swallowed into a 200, still counts). Each test has a
-    database of its own. A backend's counters reach `pg_stat_database` when it flushes its statistics, at the latest
-    when it exits: the pool is disposed first, then the counter is read until it moves or 2 s pass."""
-    before = _deadlocks(pg_db)
-    yield
-    pg_db.session.remove()
-    pg_db.engine.dispose()
-    deadline = time.monotonic() + 2
-    after = _deadlocks(pg_db)
-    while after == before and time.monotonic() < deadline:
-        time.sleep(0.2)
-        after = _deadlocks(pg_db)
-    assert after == before, f"{after - before} deadlock(s) (40P01) were detected in this test's database"
+pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures("no_new_deadlocks")]
 
 
 TRANSFERS = "/api/v1/staff/stock/transfers"

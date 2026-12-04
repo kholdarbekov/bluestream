@@ -2832,12 +2832,10 @@ class StaffService:
         # order a driver has accepted (F5, amended 2026-10-21): an unlocked read taken before
         # that cancel committed wrote PREPARING over it and queued a "being prepared" notice for
         # a cancelled order. Under the lock it meets the cancel and is refused below.
-        # The ORDER only: this method writes the order and only reads the delivery. Taking the
-        # Delivery first and then waiting for the Order could deadlock against the
-        # Order-then-Delivery cancel cascade (admin, bulk, gateway and abandoned-order cancels);
-        # see spec §10 of docs/superpowers/specs/2026-09-25-failed-delivery-awaits-new-date-design.md.
-        # Order alone meets neither the customer's cancel (Delivery, then Order) nor that cascade
-        # in a cycle, and the driver-counter sync below locks DeliveryPerson last on every path.
+        # The ORDER only: this method writes the order and only reads the delivery, so it holds
+        # one row and meets every cancel (Delivery, then Order) in a queue, not a cycle; the
+        # driver-counter sync below writes DeliveryPerson last. THE lock order: the block above
+        # `CashCollectionService.lock_order_rows`.
         order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
         if not order:
             raise NotFoundError("Order not found", error_code="STAFF_ORDER_NOT_FOUND")

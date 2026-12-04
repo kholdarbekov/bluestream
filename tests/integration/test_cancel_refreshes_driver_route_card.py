@@ -254,14 +254,16 @@ def test_an_admin_cancel_decides_on_the_delivery_as_the_database_has_it(
 
 
 @pytest.mark.integration
-def test_the_cascade_locks_the_delivery_only_when_it_will_write_it(
+def test_the_cancel_locks_the_delivery_at_its_entry_and_the_cascade_writes_only_a_live_one(
     client, db, sample_user, delivery_driver, admin_claim_headers, customer_told, staff_told, monkeypatch
 ):
-    """The cascade decides on a fresh read first and takes the Delivery lock only for a row it is
-    about to cancel. A FAILED delivery (its order awaiting a new date) is final: cancelling the
-    order leaves it as it is, so no lock is taken on it, and a reschedule holding it
-    (Delivery, then Order) never waits on this cancel (Order, then Delivery). SQLite takes no row
-    locks, so the lock is observed at its one helper: the real `_lock_delivery`, recorded."""
+    """Every cancel takes the order's Delivery at its entry, before the Order
+    (`OrderService.lock_for_dead_transition`, lock audit L1), so a reschedule or a driver's tap
+    holding it (Delivery, then Order) is waited for, never deadlocked with. The cascade then
+    decides on a fresh read: a FAILED delivery (its order awaiting a new date) is final and is left
+    as it is, with no second lock; a live one is locked again (a re-request of the held row) and
+    cancelled. SQLite takes no row locks, so the lock is observed at its one helper: the real
+    `_lock_delivery`, recorded."""
     from business_app.services.order_schedule_service import OrderScheduleService
 
     real_lock = OrderScheduleService._lock_delivery
@@ -282,13 +284,13 @@ def test_the_cascade_locks_the_delivery_only_when_it_will_write_it(
     held_order_id, held_delivery_id = held_order.id, held_delivery.id
 
     assert _orders_page_cancel(client, admin_claim_headers, failed_order_id).status_code == 200
-    assert locked == []
+    assert locked == [failed_order_id]
     db.session.expire_all()
     assert db.session.get(Delivery, failed_delivery_id).status is DeliveryStatus.FAILED
     assert staff_told.everything() == []
 
     assert _orders_page_cancel(client, admin_claim_headers, held_order_id).status_code == 200
-    assert locked == [held_order_id]
+    assert locked == [failed_order_id, held_order_id, held_order_id]
     db.session.expire_all()
     assert db.session.get(Delivery, held_delivery_id).status is DeliveryStatus.CANCELLED
     assert staff_told.everything() == [_card_refresh(delivery_driver.id, held_delivery_id)]

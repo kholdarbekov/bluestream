@@ -686,20 +686,27 @@ def process_delivery_confirmation_task(self, delivery_id: int, confirmation_data
         notes = confirmation_data.get("notes")
         customer_present = confirmation_data.get("customer_present", True)
 
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+        from business_app.services.order_service import OrderService
+
+        # A Delivered's entry locks first (lock audit L5), as the driver's tap takes them
+        # (`StaffService.update_delivery_status`, staff_service.py:1969-1978): the guard below may late-bind the order
+        # onto the driver's trip, and that INSERT's key check holds the Order row, which a reschedule holding the
+        # Delivery waits on while this task would wait on its Delivery (to deliver it, or, on a duplicate run for an
+        # order already delivered, to write the confirmation artifacts below). Taken on every run, as the tap takes it
+        # on every Delivered. The lock re-reads the Delivery and the Order (`lock_delivery_then_order`,
+        # populate_existing, the same instances), so every check below reads them as committed under the lock.
+        OrderService.lock_for_delivered(delivery.order_id)
+
         # Verify bottle-session continuity early so we fail fast instead of
         # retrying through the full OrderService path. Strict mode raises;
         # legacy mode logs a warning. Same guard runs again inside
         # delivery_service.update_delivery_status as a safety net.
-        from business_app.services.bottle_tracking_service import BottleTrackingService
-
         BottleTrackingService().assert_driver_can_progress_delivery(delivery, to_status=DeliveryStatus.DELIVERED)
 
         # Always transition through OrderService so cash-order inventory deduction
         # and status history run consistently.
-        order_status = delivery.order.status.value if hasattr(delivery.order.status, "value") else delivery.order.status
-        if order_status != OrderStatus.DELIVERED.value:
-            from business_app.services.order_service import OrderService
-
+        if delivery.order.status != OrderStatus.DELIVERED:
             # Pass the delivering driver as the actor so COD cash settled at
             # delivery always has a collector fallback.
             OrderService().update_order_status(

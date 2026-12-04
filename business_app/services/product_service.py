@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Iterable, Optional, Tuple
 from sqlalchemy import or_, func, desc, literal, exists
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import selectinload
@@ -302,6 +302,11 @@ class ProductService:
                     error_code="PRODUCT_NAMED_BY_REWARD",
                 )
         if had and (cash_only_on or entering_accessories):
+            # The writer half of the fact pairing (`hold_product_facts`): the product row FOR NO KEY UPDATE before the
+            # blockers are read, so a contract price save or a subscription item write that holds the row FOR SHARE
+            # is waited for (and then seen), and one that comes second waits and reads this save's facts. No
+            # populate_existing, so the values this save set stay on it (the trip-line lock below re-requests it).
+            db.session.get(Product, product.id, with_for_update=PRODUCT_ROW_LOCK)
             block = ProductService._fact_change_blocker(product.id)
             if block:
                 raise ConflictError(
@@ -380,6 +385,36 @@ class ProductService:
         if PriceChangeService().blocks_direct_price_edit(product_id):
             return FactChangeBlock("pending_price_change")
         return None
+
+    @staticmethod
+    def hold_product_facts(product_ids: Iterable[int]) -> Dict[int, Product]:
+        """Hold these products' facts (`cash_only`, the category) for the rest of the transaction and re-read them:
+        `{product id: Product}`, `{}` for no ids.
+
+        The reader half of the fact pairing (lock audit L8): a write that judges a product by those facts (a contract
+        price save's bank price and prepayment line, a subscription item write's `_ensure_subscribable`) takes this
+        first, and a product save that changes them takes the row FOR NO KEY UPDATE before its `_fact_change_blocker`
+        (`_check_product_facts`): whichever comes second waits and reads what the first committed, so a cash-only
+        product never gains a bank price, a prepayment line or a live subscription.
+
+        FOR SHARE conflicts with every FOR NO KEY UPDATE on the row, not only that save's: every `PRODUCT_ROW_LOCK`
+        holder (`InventoryService.lock_product_rows`: the Delivered, the order edit, the trip open, the van-stock
+        ledger, the try-out hand-over) queues it and is queued by it. It is compatible only with another FOR SHARE and
+        with a foreign-key check (FOR KEY SHARE), so a price row's or an item's insert never waits on it. Its place
+        in THE lock order: the block above `CashCollectionService.lock_order_rows`. One statement, ascending ids (two
+        writers listing products in opposite orders cannot cross); `populate_existing`, so the facts read after the
+        lock are the last committed ones. A no-op on SQLite."""
+        ids = {product_id for product_id in product_ids if product_id}  # a missing id is its caller's refusal
+        if not ids:
+            return {}
+        products = (
+            Product.query.filter(Product.id.in_(ids))
+            .order_by(Product.id)
+            .with_for_update(read=True)
+            .populate_existing()
+            .all()
+        )
+        return {product.id: product for product in products}
 
     @staticmethod
     def save_product(data: Dict[str, Any], *, product: Optional[Product], actor_user_id) -> Product:

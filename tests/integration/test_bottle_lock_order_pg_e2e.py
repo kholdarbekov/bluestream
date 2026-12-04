@@ -1979,13 +1979,13 @@ def test_a_second_edit_of_a_first_timers_delivered_order_waits_for_the_whole_fir
     bobur = _user(pg_db, "+998901262402", role=UserRole.ADMIN, user_type=UserType.STAFF)
     customer_id, order_id, line_id, unit_id = _first_timers_delivered_card_order(pg_db, "+998901262403")
 
-    # Held right after the bottle step, the last one before the AquaCoins step (`_cascade_loyalty`).
+    # Held right after the cash step, the last one before the AquaCoins step (`_cascade_loyalty`).
     (first_status, first_body), (second_status, second_body) = _double_tap(
         pg_app,
         pg_db,
         monkeypatch,
         owner=OrderEditService,
-        held_method="_cascade_bottle",
+        held_method="_cascade_cash",
         first_tap=_admin_edits(malika, order_id, [(line_id, unit_id, 3)], "Customer kept 3 of 4"),
         second_tap=_admin_edits(bobur, order_id, [(line_id, unit_id, 1)], "Customer kept 1"),
     )

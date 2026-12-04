@@ -1045,9 +1045,11 @@ class TestTheSweepDecidesOnLockedRows:
     def test_an_admin_cancel_never_overwrites_a_click_payment_that_completed_behind_it(
         self, pg_app, pg_db, pg_world, monkeypatch, lock_point
     ):
-        """The admin's Cancel (`PUT /admin/orders/<id>/status`, as `adminService.updateOrderStatus` sends it) holds
-        only the Order. A COMPLETE that commits after it read the payment keeps its COMPLETED row, and the cancelled
-        order's money becomes the customer's balance (owner ruling 2026-08-24)."""
+        """The admin's Cancel (`PUT /admin/orders/<id>/status`, as `adminService.updateOrderStatus` sends it) reads
+        the order and its payment unlocked, then takes the Delivery and the Order at its entry
+        (`OrderService.lock_for_dead_transition`). A COMPLETE that commits after that read and before those locks
+        keeps its COMPLETED row, and the cancelled order's money becomes the customer's balance (owner ruling
+        2026-08-24)."""
         world = pg_world
         form = _click_complete_form(pg_db, world)
         answers, errors, seen = {}, [], {}
@@ -1055,15 +1057,17 @@ class TestTheSweepDecidesOnLockedRows:
             "click-complete", pg_app, lambda: PaymentService().handle_click_webhook(dict(form)), answers, errors
         )
         payment_lock = lock_point("click-complete", "payments")
-        claim = OrderService._claim_status_transition
+        entry_lock = OrderService.lock_for_dead_transition
 
-        def the_payment_lands_now(self, order, old_status, new_status):
-            if new_status is OrderStatus.CANCELLED and not complete.ident:
+        def the_payment_lands_now(order_id):
+            if not complete.ident:
+                # What the cancel's session read before its locks: the order and its payment, still PENDING.
+                assert pg_db.session.get(Order, order_id).payment.status is PaymentStatus.PENDING
                 complete.start()
                 seen["complete"] = _committed_or_queued(complete, payment_lock)
-            return claim(self, order, old_status, new_status)
+            return entry_lock(order_id)
 
-        monkeypatch.setattr(OrderService, "_claim_status_transition", the_payment_lands_now)
+        monkeypatch.setattr(OrderService, "lock_for_dead_transition", staticmethod(the_payment_lands_now))
         try:
             response = pg_app.test_client().put(
                 f"/api/v1/admin/orders/{world.order_id}/status",

@@ -24,7 +24,8 @@ What each test pins:
 The interleavings are forced, not hoped for: one side is held at a named point by an event, and
 the other is started only then. Each thread pushes its own app context, so each has its own
 session and its own Postgres connection, as two gunicorn workers would. Every wait is bounded
-(30 s for an event, 60 s for a thread), so a broken lock fails the test instead of hanging it.
+(30 s for an event, `LOCK_WAIT_BOUND_S` to be seen waiting on a lock, twice that for a thread), so a
+broken lock fails the test instead of hanging it.
 """
 
 import os
@@ -63,8 +64,9 @@ from shared.enums import (
     UserStatus,
     UserType,
 )
+from tests.integration.pg_race_harness import LOCK_WAIT_BOUND_S
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_new_deadlocks")]
 
 ADMIN_DELIVERY_URL = "/api/v1/admin/deliveries/{delivery_id}"
 DRIVER_STATUS_URL = "/api/v1/staff/delivery/{delivery_id}/status"
@@ -176,8 +178,10 @@ def _lock_waiters(pg_db) -> int:
         ).scalar_one()
 
 
-def _await_a_lock_waiter(pg_db) -> bool:
-    deadline = time.monotonic() + 10
+def _await_a_lock_waiter(pg_db, timeout: float = LOCK_WAIT_BOUND_S) -> bool:
+    """Whether a connection is seen waiting on a lock within `timeout` (THE bound, `pg_race_harness`). The bound is
+    generous because the side under test may meet the held row only after a whole request of its own."""
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _lock_waiters(pg_db):
             return True
@@ -206,7 +210,7 @@ def _thread(name, pg_app, call, answers, errors, finally_set=None):
 
 def _finish(*threads):
     for thread in threads:
-        thread.join(timeout=60)
+        thread.join(timeout=2 * LOCK_WAIT_BOUND_S)
     assert not any(thread.is_alive() for thread in threads), "a thread is still waiting: a lock was never released"
 
 

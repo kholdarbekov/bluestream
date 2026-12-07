@@ -1107,7 +1107,7 @@ class DeliveryKeyboards:
         its sender, never by a number (blind). A push from before the
         backend published `transfer_ref` has no ref to name, so its count names the sender alone. Past
         `INBOX_BUTTON_ROWS` transfers one "+N" row (it does nothing when tapped) says how many more wait; the
-        inbox text lists them all.
+        inbox text lists as many as one message holds and counts the rest.
         """
         keyboard = []
         water = list(transfers)[: cls.INBOX_BUTTON_ROWS]

@@ -4,15 +4,29 @@ Format order details, delivery status, addresses, etc. for Telegram messages.
 """
 import html
 from decimal import Decimal, InvalidOperation
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 from datetime import datetime
 from shared.staff_constants import SALES_PAY_PERIOD_STATUSES
+from shared.telegram_answered_callbacks import telegram_length
 from staff_bot.i18n import i18n
 
 # Telegram's own ceiling for one message. Past it `sendMessage` and `editMessageText` raise a 400,
 # and a push's retries raise identically, so every long screen and push here fits itself under
 # this one number (the earnings summary and lists, the morning digest, the approval push).
 TELEGRAM_TEXT_LIMIT = 4096
+
+
+def fit_text(compose: Callable[[int], str], max_cut: int, *, limit: int = TELEGRAM_TEXT_LIMIT) -> str:
+    """The one rule for a screen that cuts its rows to fit one message: `compose(cut)` for the smallest `cut` in
+    `0..max_cut` whose text is within `limit` (`telegram_length`, Telegram's own count; the HTML tags are counted
+    too, which only ever errs on the side of fitting), and `compose(max_cut)` when none is. `compose`
+    decides which rows a cut drops and how it counts them; this decides only how many go."""
+    for cut in range(max_cut + 1):
+        text = compose(cut)
+        if telegram_length(text) <= limit:
+            return text
+    return compose(max_cut)
+
 
 # One literal key per `FAILED_DELIVERY_REASONS` code, so no key is built at
 # runtime. test_every_failure_reason_has_exactly_one_seeded_label keeps the two

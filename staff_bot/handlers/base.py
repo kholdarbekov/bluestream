@@ -627,10 +627,10 @@ class BaseHandler:
             for block in StockTransferBlock
         ),
         # The stops the owner's close waits for (`details.stops`), on the hub's close block and on the close's own
-        # refusal alike (spec 2026-11-18 §6.18).
+        # refusal alike (spec 2026-11-18 §6.18): the code's own sentence, the stops under it (O21e).
         "BOTTLE_SESSION_CREW_STOCK_UNDER_WAY": (
             ErrorDetailCopy(
-                "staff.error.api.bottle_session_crew_stock_under_way_detail",
+                "staff.error.api.bottle_session_crew_stock_under_way",
                 {},
                 lines=DetailLines(
                     "stops",

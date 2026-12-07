@@ -247,7 +247,6 @@
           "is_featured": false,
           "is_returnable_bottle": false,
           "is_tryout_eligible": true,
-          "max_stock_level": 500,
           "meta_description": null,
           "meta_title": null,
           "min_order_quantity": 1,

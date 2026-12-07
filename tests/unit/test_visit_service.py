@@ -570,6 +570,7 @@ def test_stock_check_stores_the_rows_and_moves_the_visit_to_the_order_step(
             "product_id": stock_product.id,
             "product_name": "Pure Water 19L",
             "is_accessory": False,
+            "orderable_up_to": 90,  # the fixture product's stock: the stock gate's max_orderable (O21j)
             "is_in_stock": True,
             "on_hand_qty": 7,
             "empties_qty": 2,

@@ -53,6 +53,7 @@ BUTTON = BACKEND_TRANSLATIONS["telegram.orders.add_on_button"]["uz"]
 ADDED = BACKEND_TRANSLATIONS["telegram.orders.add_on_added"]["uz"]
 HIDDEN = BACKEND_TRANSLATIONS["telegram.orders.add_on_hidden"]["uz"]
 GENERIC_ERROR = BACKEND_TRANSLATIONS["telegram.error.generic"]["uz"]
+OUT_OF_STOCK = BACKEND_TRANSLATIONS["telegram.products.out_of_stock"]["uz"]
 
 COPY = {
     **TRANSLATIONS,
@@ -60,6 +61,7 @@ COPY = {
     ("uz", "telegram.orders.add_on_added"): ADDED,
     ("uz", "telegram.orders.add_on_hidden"): HIDDEN,
     ("uz", "telegram.error.generic"): GENERIC_ERROR,
+    ("uz", "telegram.products.out_of_stock"): OUT_OF_STOCK,
 }
 
 # spec 2026-11-18 §6.27, verbatim.
@@ -260,6 +262,98 @@ async def test_a_failed_call_shows_the_generic_copy_and_keeps_the_screen(bot, sh
     assert bot.telegram.shown == []  # nothing redrawn: the row stays, the customer can tap again
     assert backend_calls(bot, "POST", QUOTE) == []
     assert not any("HTTP" in said or "502" in said for said in _everything_said(bot))
+    assert_no_swallowed_crash(bot)
+
+
+REFUSAL = "Bu qo'shimcha hozircha savatga qo'shilmaydi"
+
+
+@pytest.mark.parametrize("tap,endpoint", [("addon_add", CART_ITEMS), ("addon_no", DISMISS.format(PUMP))])
+async def test_a_business_refusal_redraws_without_the_row_and_says_the_sentence_once(
+    bot, shop, user, tap, endpoint, caplog
+):
+    await _at_confirmation_with(bot, shop, user, PUMP_OFFER, None)
+    bot.backend.route("POST", endpoint, lambda call: backend_failure(REFUSAL, status_code=409))
+    _fresh(bot)
+
+    with caplog.at_level(logging.WARNING):
+        pressed = await bot.send(user.tap(f"{tap}_{PUMP}"))
+
+    operation = {"addon_add": "add_on_add", "addon_no": "add_on_dismiss"}[tap]
+    assert [r.getMessage() for r in caplog.records if "the backend call failed" in r.getMessage()] == [
+        f"{operation}: the backend call failed (status 409): {REFUSAL}"
+    ]
+    assert len(_confirmation_quotes(bot)) == 1  # re-quoted
+    redrawn = bot.telegram.last_shown()
+    assert not any(callback.startswith("addon_add_") for _label, callback in _buttons(redrawn))
+    assert "confirm_order" in redrawn.callback_data()
+    assert _toast_for(bot, pressed) == [REFUSAL]
+    assert GENERIC_ERROR not in _everything_said(bot)
+    assert_no_swallowed_crash(bot)
+
+
+def _sold_out_body(product_id, name):
+    """`POST /api/v1/cart/items`' real answer to a sold-out accessory: `CartService._ensure_product_quantity_available`'s
+    ValidationError (`ORDER_STOCK_UNAVAILABLE`) through `@handle_api_exception`
+    (`ErrorResponse.build_error_response`), the code at the top level. Captured from the backend test client
+    (`client.post("/api/v1/cart/items", ...)` on a pump whose one unit is held), only the ids, the name and the
+    request stamps made this test's."""
+    return {
+        "details": {"validation_errors": []},
+        "error": "VALIDATION_ERROR",
+        "error_code": "ORDER_STOCK_UNAVAILABLE",
+        "message": f"Product {product_id} ({name}): Only 0 available (reserved: 1), requested 1",
+        "method": "POST",
+        "path": CART_ITEMS,
+        "request_id": "84e57308-a050-4d4b-aceb-2d68e4d8359a",
+        "status_code": 400,
+        "timestamp": "2026-12-06T23:21:22.409120+00:00",
+        "trace_id": "84e57308-a050-4d4b-aceb-2d68e4d8359a",
+    }
+
+
+async def test_a_sold_out_add_on_redraws_without_the_row_and_says_out_of_stock_once(bot, shop, user, caplog):
+    """Final review B-I1: the add-on sold out between the quote and the tap. ➕ gets the cart route's real 400
+    `ORDER_STOCK_UNAVAILABLE`: the screen is drawn again (re-quoted, the row gone) and the one answer is the bot's
+    sold-out sentence, the one Confirm gives for the same refusal, never the backend's English nor "try again"."""
+    await _at_confirmation_with(bot, shop, user, PUMP_OFFER, None)
+    body = _sold_out_body(PUMP, PRODUCTS[PUMP]["name"])
+    bot.backend.route("POST", CART_ITEMS, lambda call: backend_failure(body["message"], status_code=400, data=body))
+    _fresh(bot)
+
+    with caplog.at_level(logging.WARNING):
+        pressed = await bot.send(user.tap(f"addon_add_{PUMP}"))
+
+    assert [r.getMessage() for r in caplog.records if "the backend call failed" in r.getMessage()] == [
+        f"add_on_add: the backend call failed (status 400): {body['message']}"
+    ]
+    assert len(_confirmation_quotes(bot)) == 1  # re-quoted
+    redrawn = bot.telegram.last_shown()
+    assert not any(callback.startswith("addon_add_") for _label, callback in _buttons(redrawn))
+    assert "confirm_order" in redrawn.callback_data()
+    assert _toast_for(bot, pressed) == [OUT_OF_STOCK]
+    query_id = pressed.callback_query.id
+    assert [
+        c.params.get("text")
+        for c in bot.telegram.of("answerCallbackQuery")
+        if c.params.get("callback_query_id") == query_id
+    ] == [OUT_OF_STOCK]  # answered once
+    assert GENERIC_ERROR not in _everything_said(bot)
+    assert not any("available" in said for said in _everything_said(bot))
+    assert_no_swallowed_crash(bot)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_throttle_or_server_failure_keeps_the_screen_and_the_generic_ack(bot, shop, user, status):
+    await _at_confirmation_with(bot, shop, user, PUMP_OFFER)
+    bot.backend.route("POST", CART_ITEMS, lambda call: backend_failure("Rate limit exceeded", status_code=status))
+    _fresh(bot)
+
+    pressed = await bot.send(user.tap(f"addon_add_{PUMP}"))
+
+    assert _toast_for(bot, pressed) == [GENERIC_ERROR]
+    assert bot.telegram.shown == []
+    assert backend_calls(bot, "POST", QUOTE) == []
     assert_no_swallowed_crash(bot)
 
 

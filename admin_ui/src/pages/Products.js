@@ -778,7 +778,16 @@ const Products = () => {
       dataIndex: 'available_quantity',
       key: 'stock_quantity',
       width: 90,
-      render: (stock, record) => <Tag color={STOCK_STATUS_COLORS[record.stock_status] || 'default'}>{stock ?? '—'}</Tag>,
+      render: (stock, record) => (
+        <Space direction="vertical" size={2}>
+          <Tag color={STOCK_STATUS_COLORS[record.stock_status] || 'default'}>{stock ?? '—'}</Tag>
+          {record.over_promised > 0 ? (
+            <small style={{ color: '#cf1322' }}>
+              {t('ui.products.over_promised', '{{count}} promised beyond stock', { count: record.over_promised })}
+            </small>
+          ) : null}
+        </Space>
+      ),
     },
     {
       title: t('ui.products.fiscal_profile', 'Fiscal'),

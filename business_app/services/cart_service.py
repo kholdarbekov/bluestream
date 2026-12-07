@@ -22,7 +22,7 @@ from business_app.serializers.product_serializers import is_product_in_stock
 from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.stock_ownership import customer_stock_quantity, stock_owner
 from business_app.utils import timezone_utils
-from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
+from business_app.utils.exceptions import ValidationError, NotFoundError
 from business_app.utils.line_money import line_money
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.order_totals import compute_order_total
@@ -319,7 +319,10 @@ class CartService:
         loyalty_points_earned = self._calculate_loyalty_points_earned(final_total, user)
 
         return {
-            "items": [{"product_name": item["product"].name, **self._published_line(item)} for item in validated_items],
+            "items": [
+                {"product_name": item["product"].localized_name(), **self._published_line(item)}
+                for item in validated_items
+            ],
             "price_courtesy": serialize_price_courtesy(price_courtesy),
             "pricing": {
                 "items_subtotal": items_subtotal,
@@ -408,7 +411,7 @@ class CartService:
             return None
         unit_price, product = max(priced, key=lambda pair: (pair[0], -pair[1].id))
         logger.info("add_on_shown", extra={"event": "add_on_shown", "customer_id": user.id, "product_id": product.id})
-        return {"product_id": product.id, "name": product.name, "unit_price": float(unit_price)}
+        return {"product_id": product.id, "name": product.localized_name(), "unit_price": float(unit_price)}
 
     @staticmethod
     def _add_on_prices(user: User, candidates: List[Product], payment_method: Optional[str]) -> Dict[int, Decimal]:
@@ -854,13 +857,12 @@ class CartService:
         delivery, or nothing to copy), before the cart is touched. The order screens offer Reorder by the
         same rule (`customer_actions.reorder`), so only a button drawn before this answer changed reaches it.
         """
-        from business_app.services.customer_order_actions import REORDER_REFUSAL
+        from business_app.services.customer_order_actions import reorder_refusal
         from business_app.services.order_service import OrderService
-        from business_app.utils.translations import get_translation
 
         order = OrderService().get_order(order_id, user_id=int(user_id))
         if not OrderService.can_reorder(order):
-            raise ConflictError(get_translation(REORDER_REFUSAL))
+            raise reorder_refusal()
         wanted: Dict[int, int] = {}
         for line in OrderService.reorderable_lines(order):
             if line.quantity and line.quantity > 0:
@@ -1092,31 +1094,23 @@ class CartService:
         unit_price = Decimal(str(product.calculate_price(quantity=quantity)))
         contract_product_price_id, pricing_source, contract_price_at_checkout = None, PRICING_SOURCE_FALLBACK, False
 
+        # The resolver's refusal (`ValidationError`, two active contracts cover the product) reaches the caller as
+        # before; any other error (a database error) too: it is never priced at the catalogue (owner-decisions O12).
         user_id = getattr(user, "id", None)
         if user_id:
-            try:
-                from business_app.utils.service_factory import get_corporate_contract_service
+            from business_app.utils.service_factory import get_corporate_contract_service
 
-                resolution = get_corporate_contract_service().resolve_contract_pricing_for_user_product(
-                    user_id=user_id,
-                    product_id=product.id,
-                    fallback_price=unit_price,
-                    payment_method=payment_method,
-                )
-                row = resolution["contract_price_row"]
-                unit_price = Decimal(str(resolution["unit_price"]))
-                contract_product_price_id = row.id if row is not None else None
-                pricing_source = resolution["pricing_source"]
-                contract_price_at_checkout = bool(resolution["contract_price_at_checkout"])
-            except ValidationError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Failed to resolve contract price for cart user_id=%s product_id=%s: %s",
-                    user_id,
-                    product.id,
-                    exc,
-                )
+            resolution = get_corporate_contract_service().resolve_contract_pricing_for_user_product(
+                user_id=user_id,
+                product_id=product.id,
+                fallback_price=unit_price,
+                payment_method=payment_method,
+            )
+            row = resolution["contract_price_row"]
+            unit_price = Decimal(str(resolution["unit_price"]))
+            contract_product_price_id = row.id if row is not None else None
+            pricing_source = resolution["pricing_source"]
+            contract_price_at_checkout = bool(resolution["contract_price_at_checkout"])
 
         # The coming catalogue price: a line priced on a chosen method reads its pricing source; a neutral quote
         # (the bot's estimate, the cart) reads whether a contract price will apply at checkout.

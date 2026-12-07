@@ -245,10 +245,7 @@ def _order_line(line: OrderItem) -> Dict[str, Any]:
     has no names; `reorder_reminder_copy.printable` refuses it."""
     product = line.product
     names = (
-        {
-            language: product.get_translated("name", language) or product.name
-            for language in reorder_reminder_copy.LANGUAGES
-        }
+        {language: product.localized_name(language) for language in reorder_reminder_copy.LANGUAGES}
         if product is not None
         else {}
     )

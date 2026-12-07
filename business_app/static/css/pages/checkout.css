@@ -157,6 +157,7 @@
 .ae-co .payment-method { display: flex; align-items: flex-start; gap: 12px; }
 .ae-co .payment-method .ae-icon-tile { flex: none; }
 .ae-co-method__body { min-width: 0; }
+.ae-co__methods-empty { grid-column: 1 / -1; margin: 0; color: var(--ae-ink-soft); }
 .ae-co__method-skeleton { display: block; height: 76px; border-radius: var(--ae-r); }
 
 /* 4. Comment and terms */

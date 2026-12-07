@@ -23,9 +23,11 @@ vi.mock('../../utils/exportUtils', () => ({
   default: { exportLoyaltyRewards: vi.fn() },
 }));
 
+const mockI18n = { language: 'uz' };
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key, opts) => (opts && opts.defaultValue) || key,
+    i18n: mockI18n,
   }),
 }));
 
@@ -41,6 +43,7 @@ const createWrapper = () => {
 describe('LoyaltyRewards page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockI18n.language = 'uz';
     adminService.getLoyaltyRewards.mockResolvedValue({ items: [], total: 0 });
     adminService.getLoyaltyPrograms.mockResolvedValue({ items: [], total: 0 });
     adminService.getLoyaltyReward.mockResolvedValue({});
@@ -140,5 +143,63 @@ describe('LoyaltyRewards page', () => {
     expect(rewardId).toBe(5);
     expect(payload.valid_from).toBe('2026-11-30T19:00:00.000Z');
     expect(payload.valid_until).toBe('2026-12-31T18:59:00.000Z');
+  });
+
+  it('labels an edited reward\'s product by name when the picker list does not carry it (an accessory)', async () => {
+    adminService.getLoyaltyRewards.mockResolvedValue({
+      items: [{
+        id: 7,
+        name: 'Free pump',
+        program_id: 1,
+        program_name: 'Gold',
+        reward_type: 'free_product',
+        points_cost: 100,
+        free_product_id: 99,
+        free_product_name: "Qo'l nasosi",
+        free_product_quantity: 1,
+        is_active: true,
+      }],
+      total: 1,
+    });
+    adminService.getLoyaltyPrograms.mockResolvedValue({ items: [{ id: 1, name: 'Gold' }], total: 1 });
+
+    render(<LoyaltyRewards />, { wrapper: createWrapper() });
+    await screen.findByText('Free pump');
+    const row = screen.getByText('Free pump').closest('tr');
+    fireEvent.click(row.querySelectorAll('button')[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    await waitFor(() => expect(within(dialog).getByTitle("Qo'l nasosi")).toBeInTheDocument());
+    expect(within(dialog).queryByTitle('99')).toBeNull();
+  });
+
+  it('asks for the rewards in the language picked in the UI and re-fetches when it changes', async () => {
+    const row = (name) => ({
+      items: [{
+        id: 7, name: 'Free pump', program_id: 1, program_name: 'Gold', reward_type: 'free_product', points_cost: 100,
+        free_product_id: 99, free_product_name: name, free_product_quantity: 1, is_active: true,
+      }],
+      total: 1,
+    });
+    adminService.getLoyaltyRewards.mockImplementation(async (params) => (
+      row(params.lang === 'ru' ? 'Ручной насос' : "Qo'l nasosi")
+    ));
+    adminService.getLoyaltyPrograms.mockResolvedValue({ items: [{ id: 1, name: 'Gold' }], total: 1 });
+
+    const wrapper = createWrapper();
+    const view = render(<LoyaltyRewards />, { wrapper });
+    await screen.findByText('Free pump');
+    expect(adminService.getLoyaltyRewards).toHaveBeenLastCalledWith(expect.objectContaining({ lang: 'uz' }));
+
+    mockI18n.language = 'ru';
+    view.rerender(<LoyaltyRewards />);
+    await waitFor(() => expect(adminService.getLoyaltyRewards)
+      .toHaveBeenLastCalledWith(expect.objectContaining({ lang: 'ru' })));
+    await waitFor(() => expect(adminService.getLoyaltyRewards).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+
+    fireEvent.click(screen.getByText('Free pump').closest('tr').querySelectorAll('button')[1]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByTitle('Ручной насос')).toBeInTheDocument());
   });
 });

@@ -32,6 +32,7 @@ from staff_bot.permissions import require_auth, require_sales_agent
 from staff_bot.utils.formatters import (
     TELEGRAM_TEXT_LIMIT,
     escape_html,
+    fit_text,
     format_currency,
     format_local_date,
     format_number,
@@ -44,6 +45,7 @@ from staff_bot.utils.formatters import (
     format_pay_tiers,
     signed_currency,
     signed_deduction,
+    telegram_length,
 )
 
 logger = logging.getLogger(__name__)
@@ -339,19 +341,15 @@ def _fitted(text_at) -> str:
     Telegram refuses a message over `TELEGRAM_TEXT_LIMIT`, and the tier rows are most of a busy
     month's card. Over the limit they collapse to their product lines first. Only then are the
     per-product rows cut from the end, the late corrections' before the month's own, each cut
-    counted in a "+N more" row (§7.2 "Length"). Which rows fit is the one thing decided here.
+    counted in a "+N more" row (§7.2 "Length"). How many rows go is `fit_text`'s one rule.
     """
     text = text_at(tiers=True, cut=0)
-    if len(text) <= TELEGRAM_TEXT_LIMIT:
+    if telegram_length(text) <= TELEGRAM_TEXT_LIMIT:
         return text
-    cut, text = 0, text_at(tiers=False, cut=0)
-    while len(text) > TELEGRAM_TEXT_LIMIT:
-        cut += 1
-        shorter = text_at(tiers=False, cut=cut)
-        if shorter == text:
-            break  # every per-product row is cut: what is left is the formula itself
-        text = shorter
-    return text
+    # Every per-product row is one line of the collapsed card, so its line count bounds the cut; a cut past the
+    # rows draws the same card (every row counted, the formula itself left).
+    max_cut = text_at(tiers=False, cut=0).count('\n') + 1
+    return fit_text(lambda cut: text_at(tiers=False, cut=cut), max_cut)
 
 
 def format_earnings(data: Dict, language: str) -> str:
@@ -417,14 +415,12 @@ def _fit(head: List[str], blocks: List[str], language: str, *, unshown: int = 0)
     What was cut is COUNTED into the "+N more" row, together with `unshown` (what the list
     cap already left out), never silently dropped.
     """
-    shown = list(blocks)
-    while True:
-        cut = unshown + len(blocks) - len(shown)
-        tail = [i18n.get('staff.sales.earnings.more', language, count=cut)] if cut else []
-        text = '\n'.join(head + shown + tail)
-        if len(text) <= TELEGRAM_TEXT_LIMIT or not shown:
-            return text
-        shown.pop()
+    def compose(cut: int) -> str:
+        more = unshown + cut
+        tail = [i18n.get('staff.sales.earnings.more', language, count=more)] if more else []
+        return '\n'.join(head + blocks[:len(blocks) - cut] + tail)
+
+    return fit_text(compose, len(blocks))
 
 
 def _line_block(item: Dict, language: str) -> str:

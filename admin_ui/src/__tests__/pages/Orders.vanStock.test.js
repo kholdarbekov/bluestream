@@ -28,11 +28,16 @@ vi.mock('../../services/api', () => ({
 }));
 // The page's English fallbacks, except `staff:` keys, which read the van-stock seed's rows in `copy.lang`
 // (scripts/seed_ui_van_stock_translations.py; English unless a test switches it): a refusal worded from seeded copy
-// shows that copy, never the backend's sentence. Plus i18next's `{{token}}` interpolation.
+// shows that copy, never the backend's sentence. Plus i18next's `{{token}}` interpolation. The `ui.*` keys in
+// UI_KEYS read their seeded rows through a real i18next instance (src/testing/seededUiCatalog.js).
 const copy = vi.hoisted(() => ({ lang: 'en' }));
 vi.mock('react-i18next', async () => {
   const { loadStaffCatalog, staffT } = await import('../../testing/seededStaffCatalog');
-  const t = staffT(loadStaffCatalog(), () => copy.lang);
+  const { loadUiCatalog, uiT } = await import('../../testing/seededUiCatalog');
+  const staff = staffT(loadStaffCatalog(), () => copy.lang);
+  const uiCatalog = loadUiCatalog(['ui.orders.load_customer_context_failed']);
+  const ui = uiT(uiCatalog, () => copy.lang);
+  const t = (key, ...rest) => (key in uiCatalog.en ? ui(key, ...rest) : staff(key, ...rest));
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('antd', async () => {
@@ -230,6 +235,31 @@ describe('Create Order: the payment menu sees the basket (§6.4)', () => {
     openSelect(paymentSelect(dialog));
     await waitFor(() => expect(visibleOptions().map((option) => option.textContent)).toEqual(['Cash']));
     expect(within(dialog).queryByText(/No payment method fits/)).toBeNull();
+  });
+
+  // O21g (owner-decisions batch 2026-12-04): a failed menu read is said once. The API interceptor toasts the failed
+  // request; the page adds no toast of its own (it used to, again on every line change) and keeps an inline Alert
+  // under the method field while the read fails.
+  it('a failed menu read shows an inline Alert and no page toast, also after a line change', async () => {
+    const failure = () => Promise.reject(Object.assign(new Error('Request failed with status code 500'), {
+      response: { status: 500, data: { success: false, message: 'Internal error' } },
+    }));
+    // In uz: the seeded row, not the call site's English fallback.
+    copy.lang = 'uz';
+    renderPage({ methodsFor: failure });
+    const dialog = await openWithCustomer();
+    const methodItem = within(dialog).getByText('Payment Method').closest('.ant-form-item');
+    const alertText = "Mijozning to'lov usullarini yuklab bo'lmadi";
+
+    await waitFor(() => expect(methodItem.nextElementSibling?.textContent).toBe(alertText));
+    expect(methodItem.nextElementSibling.getAttribute('role')).toBe('alert');
+    const callsBefore = menuCalls().length;
+
+    await pickProduct(dialog, PUMP.name);
+
+    await waitFor(() => expect(menuCalls().length).toBeGreaterThan(callsBefore));
+    await waitFor(() => expect(methodItem.nextElementSibling?.textContent).toBe(alertText));
+    expect(message.error).not.toHaveBeenCalled();
   });
 
   it('a basket-caused empty menu shows its copy', async () => {

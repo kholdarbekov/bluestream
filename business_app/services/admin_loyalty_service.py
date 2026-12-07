@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Optional
 
 from sqlalchemy import case, func, or_
+from sqlalchemy.orm import selectinload
 
 from business_app import db
 from business_app.models.loyalty import (
@@ -402,10 +403,18 @@ class AdminLoyaltyService:
                 )
             )
 
-        pagination = query.order_by(
-            LoyaltyReward.sort_order.asc(),
-            LoyaltyReward.created_at.desc(),
-        ).paginate(page=page, per_page=per_page, error_out=False)
+        pagination = (
+            query.options(selectinload(LoyaltyReward.free_product))
+            .order_by(
+                LoyaltyReward.sort_order.asc(),
+                LoyaltyReward.created_at.desc(),
+            )
+            .paginate(page=page, per_page=per_page, error_out=False)
+        )
+        # One query for the page's product names, not one per row.
+        products = [reward.free_product for reward in pagination.items if reward.free_product]
+        if products:
+            type(products[0]).prefetch_translations(products, fields=["name"], language=language)
 
         return {
             "items": [AdminLoyaltyService.serialize_reward(reward, language=language) for reward in pagination.items],
@@ -443,6 +452,9 @@ class AdminLoyaltyService:
             include_all_translations=include_all_translations,
         )
         payload["program_name"] = reward.program.name if reward.program else None
+        # The page labels an edited reward's product by this when its picker list drops the product (an accessory).
+        product = reward.free_product if reward.free_product_id else None
+        payload["free_product_name"] = product.localized_name(language) if product else None
         if include_program and reward.program:
             payload["program"] = AdminLoyaltyService.serialize_program(reward.program)
         if include_stats:

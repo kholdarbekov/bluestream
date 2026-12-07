@@ -19,6 +19,7 @@ from shared.enums import DeliveryStatus, UserRole, OrderStatus
 from business_app import db
 from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
+from business_app.utils.task_retry import retries_exhausted
 
 logger = get_task_logger(__name__)
 
@@ -181,14 +182,11 @@ def auto_assign_delivery_task(self, delivery_id: int):
         # Release the row lock before the retry, as on the no-driver path. Only what this run had not committed is
         # dropped: an assignment `assign_delivery_driver` already committed stays.
         db.session.rollback()
-        try:
+        if not retries_exhausted(self):
             raise self.retry(exc=exc)
-        except MaxRetriesExceededError:
-            logger.error(
-                f"Auto-assignment for delivery {delivery_id} exhausted retries; " "failing with the original error"
-            )
-            # Surface the real cause instead of a MaxRetriesExceededError wrapper.
-            raise exc
+        logger.error(f"Auto-assignment for delivery {delivery_id} exhausted retries; failing with the original error")
+        # Surface the real cause instead of a MaxRetriesExceededError wrapper.
+        raise exc
 
 
 @shared_task(bind=True, max_retries=3, time_limit=600, soft_time_limit=540)

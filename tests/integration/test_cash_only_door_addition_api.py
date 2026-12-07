@@ -279,6 +279,7 @@ def test_a_pump_added_at_the_door_to_a_click_order_with_a_filed_receipt_is_allow
         "additional_cash_required": float(PUMP_PRICE),
         "balance_returned": 0.0,
         "balance_spent": 0.0,
+        "balance_gained": 0.0,
         "prepayment_amount": 0.0,
     }
 
@@ -395,6 +396,68 @@ def test_raising_a_pump_line_is_an_addition_and_lowering_it_is_not(
 
     water_only = _preview(client, admin_claim_headers, order, _body((water, 3), (pump, 1)))
     assert water_only["blocking_reasons"] == []
+
+
+def _delivered_click_order_unfiled(db, water, *lines):
+    """A Click order, paid, its receipt queued but not filed, that the driver has delivered."""
+    return _non_cash_order(
+        db, [(water, 2), *lines], receipt=FiscalizationStatus.PENDING, status=OrderStatus.DELIVERED
+    )
+
+
+def test_a_raised_pump_after_delivery_is_refused_once(client, db, admin_claim_headers, water, pump, at_the_door):
+    """O20: the pump is refused by `accessory_after_delivery` alone: no second W5 refusal, no remedy warning."""
+    order = _delivered_click_order_unfiled(db, water)
+    body = _body((water, 2), (pump, 1))
+
+    preview = _preview(client, admin_claim_headers, order, body)
+    assert preview["blocking_reasons"] == ["accessory_after_delivery"]
+    assert REMEDY not in preview["warnings"]
+    assert not any(w.startswith("cash_only_needs_cash_order") for w in preview["warnings"])
+
+    response = _apply(client, admin_claim_headers, order, body)
+    assert response.status_code == 400
+    assert response.get_json()["data"]["error_code"] == "ORDER_EDIT_BLOCKED"
+    assert response.get_json()["errors"] == ["accessory_after_delivery"]
+    db.session.expire_all()
+    assert _quantities(order.id) == {water.id: 2}
+
+
+def test_a_raised_pump_line_after_delivery_is_refused_once(client, db, admin_claim_headers, water, pump, at_the_door):
+    """The same for a pump line that already exists and is raised by one."""
+    order = _delivered_click_order_unfiled(db, water, (pump, 1))
+
+    preview = _preview(client, admin_claim_headers, order, _body((water, 2), (pump, 2)))
+    assert preview["blocking_reasons"] == ["accessory_after_delivery"]
+    assert REMEDY not in preview["warnings"]
+
+
+def test_a_raised_pump_before_delivery_keeps_w5(client, db, admin_claim_headers, water, pump, at_the_door):
+    order = _non_cash_order(db, [(water, 2)], receipt=FiscalizationStatus.PENDING)
+    delivery_for(db, order, at_the_door, DeliveryStatus.ARRIVED)
+
+    preview = _preview(client, admin_claim_headers, order, _body((water, 2), (pump, 1)))
+
+    assert preview["blocking_reasons"] == [f"cash_only_needs_cash_order: {pump.name}"]
+    assert REMEDY in preview["warnings"]
+
+
+def test_a_cash_only_water_raised_after_delivery_keeps_w5(client, db, admin_claim_headers, water, pump, at_the_door):
+    """Q2: a cash-only product that is not an accessory is not refused by `accessory_after_delivery`, so W5 still
+    judges it (a Click receipt that is not filed yet must not take it)."""
+    cash_water = ten_litre(db, trip_category(db), counted=False)
+    cash_water.name = "Cash-only water"
+    cash_water.cash_only = True
+    db.session.commit()
+    order = _delivered_click_order_unfiled(db, water)
+
+    preview = _preview(client, admin_claim_headers, order, _body((water, 2), (cash_water, 1)))
+
+    assert preview["blocking_reasons"] == ["cash_only_needs_cash_order: Cash-only water"]
+    assert REMEDY in preview["warnings"]
+    response = _apply(client, admin_claim_headers, order, _body((water, 2), (cash_water, 1)))
+    assert response.status_code == 400
+    assert response.get_json()["errors"] == ["cash_only_needs_cash_order: Cash-only water"]
 
 
 def test_a_cash_order_needs_no_receipt_to_take_a_pump(client, db, admin_claim_headers, water, pump, at_the_door):
@@ -1139,6 +1202,60 @@ def test_a_paid_order_edited_down_twice_refunds_each_step_once(client, db, admin
     )
 
 
+PAID_EDIT_MONEY_KEYS = (
+    "additional_charge",
+    "prepayment_credit_applied",
+    "additional_cash_required",
+    "balance_returned",
+    "balance_spent",
+    "balance_gained",
+    "prepayment_amount",
+)
+
+
+def test_a_click_order_grown_with_no_balance_then_edited_below_its_paid_part_credits_the_balance(
+    client, db, matrix_app, no_fiscalization, admin_claim_headers, water15, at_the_door, monkeypatch
+):
+    """Final review A-I1. The customer pays a 2-water Click order on the real Click webhook; the office adds a third
+    water at the door with no balance (the extra stays owed); then edits it down to 1 water, below what the card paid.
+    The preview promises a credit of the card overpay. The apply re-prices the payment BEFORE it posts the refund, so
+    the refund finds nothing owed on its own order: it lands on the customer's balance (unapplied, no allocation on
+    the order's own payment) and the apply's money is the preview's."""
+    from tests.integration._prepayment_payout_helpers import balance
+    from tests.integration.test_payment_confirmation_one_per_payment import _pay_by_click
+
+    monkeypatch.setattr("business_app.utils.bot_webhook.trigger_bot_webhook", lambda *a, **k: {"success": True})
+    price = Decimal(str(water15.base_price))
+    order, _delivery = _grown_world(db, water15, at_the_door, paid=False, receipt=None)
+    _pay_by_click(client, order, "a-i1-grown-down")
+    db.session.expire_all()
+    assert _money(order.id) == (PaymentMethod.CLICK, PaymentStatus.COMPLETED, 2 * price, 2 * price, Decimal("0.00"))
+    grown = _apply(client, admin_claim_headers, order, _body((water15, 3)))
+    assert grown.status_code == 200, grown.get_json()
+    db.session.expire_all()
+    assert _money(order.id) == (PaymentMethod.CLICK, PaymentStatus.PARTIALLY_PAID, 3 * price, 2 * price, price)
+    assert balance(order.user_id) == Decimal("0.00")
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 1)))["cascade_summary"]["payment"]
+    assert (preview["action"], preview["prepayment_amount"]) == ("create_prepayment_credit", float(price))
+    response = _apply(client, admin_claim_headers, order, _body((water15, 1)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    applied = _cash_summary_of_last_edit(order.id)
+    assert applied["action"] == "prepayment_created"
+    assert {key: applied[key] for key in PAID_EDIT_MONEY_KEYS} == {key: preview[key] for key in PAID_EDIT_MONEY_KEYS}
+    assert _money(order.id) == (PaymentMethod.CLICK, PaymentStatus.COMPLETED, 2 * price, 2 * price, Decimal("0.00"))
+    assert balance(order.user_id) == Decimal(str(preview["prepayment_amount"]))
+    [refund] = [
+        event
+        for event in CashCollectionEvent.query.filter_by(order_id=order.id)
+        if (event.proof_data or {}).get("flow") == "order_edit_refund"
+    ]
+    assert (refund.amount, refund.unapplied_amount) == (price, price)
+    assert _live_allocations(order.id) == []
+
+
 def test_the_original_click_complete_replayed_after_the_growth_changes_nothing(
     client, db, matrix_app, admin_claim_headers, water15, at_the_door
 ):
@@ -1264,31 +1381,543 @@ def test_a_same_total_swap_on_a_grown_order_pays_its_extra_from_new_balance_and_
     assert {key: _cash_summary_of_last_edit(order.id)[key] for key in FOUR} == expected
 
 
-def test_the_applied_summary_never_reads_covered_when_nothing_was_applied(
+# --------------------------------------------------------------------------- #
+# O6: an edit up after an edit down is billed (spec 2026-12-04 §3). The order subtracts the refund credit it already
+# gave back (`rebooked`), so the extra is what the new total needs over the money still paying for the order.
+# --------------------------------------------------------------------------- #
+
+
+def _three_waters_by_click_edited_to_one(client, db, headers, water, driver):
+    """A Click order of 3 waters paid 45 000 at the door with `driver`, edited down to 1: the 30 000 goes back to the
+    customer's balance as an order-edit refund and the payment keeps what the card took (45 000/45 000)."""
+    from tests.integration._prepayment_payout_helpers import balance
+
+    order = _non_cash_order(db, [(water, 3)])
+    delivery = delivery_for(db, order, driver, DeliveryStatus.ARRIVED)
+    assert _apply(client, headers, order, _body((water, 1))).status_code == 200
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+    assert balance(order.user_id) == Decimal("30000.00")
+    return order, delivery
+
+
+def test_an_edit_up_after_an_edit_down_is_covered_from_the_refund_credit(
     client, db, admin_claim_headers, water15, at_the_door
 ):
-    """Review Minor 1: the summary's action word follows what the apply really did. A paid order edited down (its
-    payment keeps what the card took, 45 000) and then up again: the preview quotes the extra as covered from the
-    balance, but the payment already holds more than the new total, so the apply applies nothing (the known limit
-    routed to Task 19, pinned here only for the summary's honesty)."""
+    """3 waters by Click (45 000), edited to 1, then to 2. The second edit's extra is 15 000 (the order already gave
+    30 000 back), paid from that refund credit: the payment is 60 000/60 000 and the balance 15 000. Net money for the
+    order: 45 000 card - 30 000 credit + 15 000 balance = 30 000, its total. The preview, the apply and the history
+    summary name the same figures."""
+    from tests.integration._prepayment_payout_helpers import balance
+
+    order, _delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+    expected = {
+        "action": "covered_by_prepayment_credit",
+        "additional_charge": 15000.0,
+        "prepayment_credit_applied": 15000.0,
+        "additional_cash_required": 0.0,
+    }
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    assert {key: preview["cascade_summary"]["payment"][key] for key in FOUR} == expected
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    assert {key: response.get_json()["data"]["cascade_summary"]["cash"][key] for key in FOUR} == expected
+    db.session.expire_all()
+    summary = _cash_summary_of_last_edit(order.id)
+    assert {key: summary[key] for key in FOUR} == expected
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("60000.00"),
+        Decimal("60000.00"),
+        Decimal("0.00"),
+    )
+    assert db.session.get(Order, order.id).is_paid is True
+    assert _order_edit_refunds(order.id) == [Decimal("30000.00")]
+    assert balance(order.user_id) == Decimal("15000.00")
+
+
+def test_an_edit_up_after_an_edit_down_with_the_credit_spent_the_driver_collects_it(
+    client, app, db, admin_claim_headers, water15, at_the_door
+):
+    """The refund credit was paid out at the office before the edit up, so nothing covers the 15 000 extra: it is
+    left to collect at the door, and the driver's Delivered with 15 000 in cash completes the payment."""
+    from tests.integration._prepayment_payout_helpers import balance, return_office
+
+    order, delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+    return_office(client, admin_claim_headers, order.user_id, amount=30000)
+    assert balance(order.user_id) == Decimal("0.00")
+    expected = {
+        "action": "additional_cash_collection_required",
+        "additional_charge": 15000.0,
+        "prepayment_credit_applied": 0.0,
+        "additional_cash_required": 15000.0,
+    }
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    assert {key: preview["cascade_summary"]["payment"][key] for key in FOUR} == {
+        **expected,
+        "action": "manual_cash_collection_required",
+    }
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert {key: _cash_summary_of_last_edit(order.id)[key] for key in FOUR} == expected
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.PARTIALLY_PAID,
+        Decimal("60000.00"),
+        Decimal("45000.00"),
+        Decimal("15000.00"),
+    )
+
+    response = _bot_delivered(client, app, delivery, at_the_door, 15000)
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("60000.00"),
+        Decimal("60000.00"),
+        Decimal("0.00"),
+    )
+    assert balance(order.user_id) == Decimal("0.00")
+
+
+def test_an_edit_up_after_an_edit_down_of_a_delivered_order_is_a_debt(
+    client, app, db, admin_claim_headers, water15, at_the_door
+):
+    """The order was delivered (the driver took nothing: the card paid it all), then edited down to 1, the 30 000
+    credit was paid out at the office, and then the order was edited up to 2. The 15 000 extra is an open ledger
+    receivable: the customer owes it."""
+    from business_app.utils.payment_projection import is_ledger_receivable, net_open_receivable_amount
+    from tests.integration._prepayment_payout_helpers import return_office
+
+    order = _non_cash_order(db, [(water15, 3)])
+    delivery = delivery_for(db, order, at_the_door, DeliveryStatus.ARRIVED)
+    response = _bot_delivered(client, app, delivery, at_the_door, 0)
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert db.session.get(Order, order.id).status == OrderStatus.DELIVERED
+    assert _apply(client, admin_claim_headers, order, _body((water15, 1))).status_code == 200
+    return_office(client, admin_claim_headers, order.user_id, amount=30000)
+
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.PARTIALLY_PAID,
+        Decimal("60000.00"),
+        Decimal("45000.00"),
+        Decimal("15000.00"),
+    )
+    payment = Payment.query.filter_by(order_id=order.id).one()
+    assert is_ledger_receivable(payment) is True
+    assert net_open_receivable_amount(payment) == Decimal("15000.00")
+
+
+def test_a_third_edit_down_never_credits_twice(client, db, admin_claim_headers, water15, at_the_door):
+    """3 waters by Click (45 000), edited to 1, to 3 and to 2. The edit to 3 covers its 30 000 extra from the refund
+    credit; the edit to 2 hands that 30 000 back and re-covers 15 000 from it, and no second refund is minted. Net
+    money for the order: 45 000 card - 30 000 refund + 15 000 balance = 30 000, the final total."""
+    from tests.integration._prepayment_payout_helpers import balance
+
+    order, _delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+
+    assert _apply(client, admin_claim_headers, order, _body((water15, 3))).status_code == 200
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("75000.00"),
+        Decimal("75000.00"),
+        Decimal("0.00"),
+    )
+    assert balance(order.user_id) == Decimal("0.00")
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("60000.00"),
+        Decimal("60000.00"),
+        Decimal("0.00"),
+    )
+    assert balance(order.user_id) == Decimal("15000.00")
+    assert _order_edit_refunds(order.id) == [Decimal("30000.00")]
+    expected = {
+        "action": "covered_by_prepayment_credit",
+        "additional_charge": 15000.0,
+        "prepayment_credit_applied": 15000.0,
+        "additional_cash_required": 0.0,
+        "balance_returned": 30000.0,
+        "balance_spent": 0.0,
+        "balance_gained": 15000.0,
+        "prepayment_amount": 30000.0,
+    }
+    assert {key: preview["cascade_summary"]["payment"][key] for key in expected} == expected
+    assert {key: _cash_summary_of_last_edit(order.id)[key] for key in expected} == expected
+
+
+MONEY_KEYS = (
+    "additional_charge",
+    "prepayment_credit_applied",
+    "additional_cash_required",
+    "balance_returned",
+    "balance_spent",
+    "balance_gained",
+    "prepayment_amount",
+)
+
+
+def _edit_as_the_modal_does(client, db, headers, order, body):
+    """The Edit items modal: the preview, then the apply of the same body. The money the preview quotes is the money
+    the apply books and the history row keeps. Returns those figures."""
+    preview = _preview(client, headers, order, body)["cascade_summary"]["payment"]
+    response = _apply(client, headers, order, body)
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    applied = response.get_json()["data"]["cascade_summary"]["cash"]
+    history = _cash_summary_of_last_edit(order.id)
+    figures = {key: preview[key] for key in MONEY_KEYS}
+    assert {key: applied[key] for key in MONEY_KEYS} == figures
+    assert {key: history[key] for key in MONEY_KEYS} == figures
+    return figures
+
+
+def _cancel_credits(order):
+    """The cancel credits of `order` (the event names its order in its proof, not in `order_id`)."""
+    return [
+        event.amount
+        for event in CashCollectionEvent.query.filter_by(customer_id=order.user_id).order_by(CashCollectionEvent.id)
+        if (event.proof_data or {}).get("flow") == "order_cancel_prepaid_credit"
+        and (event.proof_data or {}).get("order_id") == order.id
+    ]
+
+
+def test_money_is_conserved_across_down_up_down_and_cancel(client, db, admin_claim_headers, water15, at_the_door):
+    """3 waters by Click (45 000): edited to 1, to 3, to 2, then cancelled by the office. At every step the
+    payment, the order's credit events and the customer's balance are literal, and the preview, the apply and the
+    history name the same money. After the cancel the customer holds exactly the 45 000 the card paid: the 30 000
+    edit refund (whole again) and a 15 000 cancel credit, never a second copy of the refund."""
     from tests.integration._prepayment_payout_helpers import balance
 
     order = _non_cash_order(db, [(water15, 3)])
     delivery_for(db, order, at_the_door, DeliveryStatus.ARRIVED)
-    assert _apply(client, admin_claim_headers, order, _body((water15, 1))).status_code == 200
-    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
-    assert preview["cascade_summary"]["payment"]["action"] == "covered_by_prepayment_credit"
 
-    assert _apply(client, admin_claim_headers, order, _body((water15, 2))).status_code == 200
-
-    db.session.expire_all()
-    summary = _cash_summary_of_last_edit(order.id)
-    assert {key: summary[key] for key in FOUR} == {
-        "action": "no_payment_adjustment_needed",
+    assert _edit_as_the_modal_does(client, db, admin_claim_headers, order, _body((water15, 1))) == {
         "additional_charge": 0.0,
         "prepayment_credit_applied": 0.0,
         "additional_cash_required": 0.0,
+        "balance_returned": 0.0,
+        "balance_spent": 0.0,
+        "balance_gained": 0.0,
+        "prepayment_amount": 30000.0,
     }
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+    assert (_order_edit_refunds(order.id), balance(order.user_id)) == ([Decimal("30000.00")], Decimal("30000.00"))
+
+    assert _edit_as_the_modal_does(client, db, admin_claim_headers, order, _body((water15, 3))) == {
+        "additional_charge": 30000.0,
+        "prepayment_credit_applied": 30000.0,
+        "additional_cash_required": 0.0,
+        "balance_returned": 0.0,
+        "balance_spent": 30000.0,
+        "balance_gained": 0.0,
+        "prepayment_amount": 0.0,
+    }
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("75000.00"),
+        Decimal("75000.00"),
+        Decimal("0.00"),
+    )
+    assert (_order_edit_refunds(order.id), balance(order.user_id)) == ([Decimal("30000.00")], Decimal("0.00"))
+
+    assert _edit_as_the_modal_does(client, db, admin_claim_headers, order, _body((water15, 2))) == {
+        "additional_charge": 15000.0,
+        "prepayment_credit_applied": 15000.0,
+        "additional_cash_required": 0.0,
+        "balance_returned": 30000.0,
+        "balance_spent": 0.0,
+        "balance_gained": 15000.0,
+        "prepayment_amount": 30000.0,
+    }
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("60000.00"),
+        Decimal("60000.00"),
+        Decimal("0.00"),
+    )
+    assert (_order_edit_refunds(order.id), balance(order.user_id)) == ([Decimal("30000.00")], Decimal("15000.00"))
+
+    response = client.put(
+        f"/api/v1/admin/orders/{order.id}/status",
+        json={"status": "cancelled", "reason": "Customer asked in the chat to cancel"},
+        headers=admin_claim_headers,
+    )
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert db.session.get(Order, order.id).status == OrderStatus.CANCELLED
+    # The dead order owes nothing and keeps only what the card paid (the balance's 15 000 went back to its event).
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+    assert _live_allocations(order.id) == []
+    assert _order_edit_refunds(order.id) == [Decimal("30000.00")]
+    assert _cancel_credits(order) == [Decimal("15000.00")]
+    assert balance(order.user_id) == Decimal("45000.00")
+
+
+def test_a_cancel_after_down_up_with_the_credit_spent_leaves_the_customer_whole(
+    client, db, admin_claim_headers, water15, at_the_door
+):
+    """3 waters by Click (45 000), edited to 1 (30 000 credited), the 30 000 paid out at the office, edited to 2 (15 000
+    left to collect), then cancelled by the office. The cancel credits only the card money the order still held and
+    never gave back: 45 000 - 30 000 = 15 000. The customer ends whole: 30 000 in hand + 15 000 balance = 45 000."""
+    from tests.integration._prepayment_payout_helpers import balance, return_office
+
+    order, _delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+    return_office(client, admin_claim_headers, order.user_id, amount=30000)
+    assert _apply(client, admin_claim_headers, order, _body((water15, 2))).status_code == 200
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.PARTIALLY_PAID,
+        Decimal("60000.00"),
+        Decimal("45000.00"),
+        Decimal("15000.00"),
+    )
+
+    response = client.put(
+        f"/api/v1/admin/orders/{order.id}/status",
+        json={"status": "cancelled", "reason": "Customer asked in the chat to cancel"},
+        headers=admin_claim_headers,
+    )
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert db.session.get(Order, order.id).status == OrderStatus.CANCELLED
+    assert _money(order.id) == (
+        PaymentMethod.CLICK,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+    assert _order_edit_refunds(order.id) == [Decimal("30000.00")]
+    assert _cancel_credits(order) == [Decimal("15000.00")]
+    assert balance(order.user_id) == Decimal("15000.00")
+
+
+# The financial summary the admin Reports screen reads (`POST /admin/reports/generate`, `financial_summary`). Money is
+# counted once, on the side it came in on: the card's 45 000 as electronic, door banknotes as cash. The refund credit
+# re-applied to its own order is money already counted as electronic, so it is never new revenue.
+
+
+@pytest.fixture
+def report_route(monkeypatch):
+    """The report route's rate limiter, on a Redis that never counts (`_UnlimitedRedis`), so these tests may generate
+    several reports as one admin without touching the Redis other runs share."""
+    from types import SimpleNamespace
+
+    import redis
+
+    from business_app.utils import decorators
+    from tests.integration.test_financial_summary_prepayment_returns import _UnlimitedRedis
+
+    monkeypatch.setattr(
+        decorators, "redis", SimpleNamespace(from_url=lambda url: _UnlimitedRedis(), RedisError=redis.RedisError)
+    )
+
+
+REVENUE_KEYS = (
+    "total_revenue",
+    "total_cash_collected",
+    "total_electronic_collected",
+    "prepayment_returns_revenue_counted",
+    "net_revenue",
+)
+
+
+def _revenue(client, headers):
+    from tests.integration.test_financial_summary_prepayment_returns import _summary
+
+    summary = _summary(client, headers)
+    return {key: Decimal(str(summary[key])) for key in REVENUE_KEYS}
+
+
+def _revenue_delta(after, before):
+    return {key: after[key] - before[key] for key in REVENUE_KEYS}
+
+
+def test_the_refund_credit_re_applied_to_its_own_order_is_not_new_revenue(
+    client, db, admin_claim_headers, water15, at_the_door, report_route
+):
+    """Down then up, the extra paid from the order's own refund credit: the payment holds 60 000 (45 000 card +
+    15 000 of that credit), and the report counts 45 000, the card money, once."""
+    before = _revenue(client, admin_claim_headers)
+    order, _delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+    assert _apply(client, admin_claim_headers, order, _body((water15, 2))).status_code == 200
+    db.session.expire_all()
+    assert _money(order.id)[3] == Decimal("60000.00")
+
+    assert _revenue_delta(_revenue(client, admin_claim_headers), before) == {
+        "total_revenue": Decimal("45000"),
+        "total_cash_collected": Decimal("0"),
+        "total_electronic_collected": Decimal("45000"),
+        "prepayment_returns_revenue_counted": Decimal("0"),
+        "net_revenue": Decimal("45000"),
+    }
+
+
+def test_down_up_with_the_credit_paid_out_and_the_extra_taken_at_the_door_nets_the_order_total(
+    client, app, db, admin_claim_headers, water15, at_the_door, report_route
+):
+    """Down then up with the refund credit paid out at the office first; the driver takes the 15 000 extra at the door.
+    Money in: 45 000 card + 15 000 banknotes = 60 000. The 30 000 handed back was counted revenue, so it comes off
+    net revenue once: 30 000, the order's final total."""
+    from tests.integration._prepayment_payout_helpers import return_office
+
+    before = _revenue(client, admin_claim_headers)
+    order, delivery = _three_waters_by_click_edited_to_one(client, db, admin_claim_headers, water15, at_the_door)
+    return_office(client, admin_claim_headers, order.user_id, amount=30000)
+    assert _apply(client, admin_claim_headers, order, _body((water15, 2))).status_code == 200
+    assert _bot_delivered(client, app, delivery, at_the_door, 15000).status_code == 200
+    db.session.expire_all()
+    assert _money(order.id)[1:] == (PaymentStatus.COMPLETED, Decimal("60000.00"), Decimal("60000.00"), Decimal("0.00"))
+
+    assert _revenue_delta(_revenue(client, admin_claim_headers), before) == {
+        "total_revenue": Decimal("60000"),
+        "total_cash_collected": Decimal("15000"),
+        "total_electronic_collected": Decimal("45000"),
+        "prepayment_returns_revenue_counted": Decimal("30000"),
+        "net_revenue": Decimal("30000"),
+    }
+
+
+def test_a_cash_order_paid_at_the_door_edited_down_then_up_bills_the_extra(
+    client, app, db, admin_claim_headers, water15, at_the_door
+):
+    """A cash order of 3 waters, delivered with 45 000 taken at the door, edited to 1 (30 000 back to the balance)
+    and then to 2: the 15 000 extra is paid from that balance, so the payment is 60 000/60 000 and 15 000 is left."""
+    from tests.integration._prepayment_payout_helpers import balance
+
+    order = _non_cash_order(db, [(water15, 3)], method=PaymentMethod.CASH, paid=False, receipt=None)
+    delivery = delivery_for(db, order, at_the_door, DeliveryStatus.ARRIVED)
+    response = _bot_delivered(client, app, delivery, at_the_door, 45000)
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert _money(order.id) == (
+        PaymentMethod.CASH,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+    assert _apply(client, admin_claim_headers, order, _body((water15, 1))).status_code == 200
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    expected = {
+        "action": "covered_by_prepayment_credit",
+        "additional_charge": 15000.0,
+        "prepayment_credit_applied": 15000.0,
+        "additional_cash_required": 0.0,
+    }
+    assert {key: preview["cascade_summary"]["payment"][key] for key in FOUR} == expected
+    assert {key: _cash_summary_of_last_edit(order.id)[key] for key in FOUR} == expected
+    assert _money(order.id) == (
+        PaymentMethod.CASH,
+        PaymentStatus.COMPLETED,
+        Decimal("60000.00"),
+        Decimal("60000.00"),
+        Decimal("0.00"),
+    )
+    assert balance(order.user_id) == Decimal("15000.00")
+
+
+def test_a_business_account_order_after_an_edit_down_previews_what_it_applies(
+    client, db, admin_claim_headers, water15, at_the_door
+):
+    """Owner Q1: a business-account order's extra stays on its contract, and its money after an edit down then up
+    is what it always was. The preview no longer quotes an extra the apply never bills."""
+    order = _non_cash_order(db, [(water15, 3)], method=PaymentMethod.BUSINESS_ACCOUNT, receipt=None)
+    delivery_for(db, order, at_the_door, DeliveryStatus.ARRIVED)
+    assert _apply(client, admin_claim_headers, order, _body((water15, 1))).status_code == 200
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    payment_summary = preview["cascade_summary"]["payment"]
+    assert (payment_summary["action"], payment_summary["additional_charge"]) == ("totals_only", 0.0)
+    summary = _cash_summary_of_last_edit(order.id)
+    assert (summary["action"], summary["additional_charge"]) == ("no_payment_adjustment_needed", 0.0)
+    # Today's figures, taken from the apply before this change (the business-account rail keeps them).
+    assert _money(order.id) == (
+        PaymentMethod.BUSINESS_ACCOUNT,
+        PaymentStatus.COMPLETED,
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+        Decimal("0.00"),
+    )
+
+
+def test_an_edit_down_of_a_grown_order_publishes_the_balance_gained(
+    client, db, admin_claim_headers, water15, at_the_door
+):
+    """O15: the grown Click order (2 waters by card, the third paid from a 30 000 balance) shrinks back to 2. The
+    15 000 the balance paid goes back and nothing is re-covered, so the balance GAINS 15 000 and spends nothing. The
+    preview and the apply both publish it, so the page never reads "paid from balance: 0"."""
+    from tests.integration._prepayment_payout_helpers import balance
+
+    order, _delivery = _grown_world(db, water15, at_the_door)
+    _grow_by_one_with_balance(client, db, admin_claim_headers, order, water15, 30000)
+    assert balance(order.user_id) == Decimal("15000.00")
+
+    preview = _preview(client, admin_claim_headers, order, _body((water15, 2)))
+    response = _apply(client, admin_claim_headers, order, _body((water15, 2)))
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    payment_summary = preview["cascade_summary"]["payment"]
+    assert (payment_summary["balance_gained"], payment_summary["balance_spent"]) == (15000.0, 0.0)
+    summary = _cash_summary_of_last_edit(order.id)
+    assert (summary["balance_gained"], summary["balance_spent"]) == (15000.0, 0.0)
     assert balance(order.user_id) == Decimal("30000.00")
 
 

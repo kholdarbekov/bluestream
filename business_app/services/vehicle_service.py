@@ -14,6 +14,7 @@ from business_app.models.user import User
 from business_app.models.vehicle import Vehicle
 from business_app.services.van_stock_service import VanStockService
 from business_app.utils.exceptions import ConflictError, NotFoundError
+from business_app.utils.integrity import violated_constraint
 from business_app.utils.transactions import transactional
 
 _UNSET: Any = object()
@@ -46,6 +47,17 @@ def _get(vehicle_id: int, *, lock: bool = False) -> Vehicle:
     return vehicle
 
 
+def _name_taken() -> ConflictError:
+    return ConflictError("A van with this name already exists", error_code="VEHICLE_NAME_TAKEN")
+
+
+def _plate_taken() -> ConflictError:
+    return ConflictError("A van with this plate number already exists", error_code="VEHICLE_PLATE_TAKEN")
+
+
+_TAKEN_BY_CONSTRAINT = {"uq_vehicles_name": _name_taken, "uq_vehicles_plate_number": _plate_taken}
+
+
 def _refuse_taken(name: Optional[str], plate_number: Optional[str], *, except_id: Optional[int]) -> None:
     """Name or plate already on another van -> 409 (the unique indexes are the last line; this gives the code)."""
     if name is not None:
@@ -53,13 +65,32 @@ def _refuse_taken(name: Optional[str], plate_number: Optional[str], *, except_id
         if except_id is not None:
             query = query.filter(Vehicle.id != except_id)
         if query.first():
-            raise ConflictError("A van with this name already exists", error_code="VEHICLE_NAME_TAKEN")
+            raise _name_taken()
     if plate_number is not None:
         query = Vehicle.query.filter(Vehicle.plate_number == plate_number)
         if except_id is not None:
             query = query.filter(Vehicle.id != except_id)
         if query.first():
-            raise ConflictError("A van with this plate number already exists", error_code="VEHICLE_PLATE_TAKEN")
+            raise _plate_taken()
+
+
+def _taken_conflict(exc: IntegrityError) -> Optional[ConflictError]:
+    """The 409 `_refuse_taken` would have given, for a write that lost the race on a van's unique name or plate
+    (another admin committed it after this one's check passed); None for any other constraint (a fault: re-raised)."""
+    build = _TAKEN_BY_CONSTRAINT.get(violated_constraint(exc))
+    return build() if build is not None else None
+
+
+def _flush_refusing_taken() -> None:
+    """Flush a van's write; a lost race on its name or plate is the 409 `_taken_conflict` names."""
+    try:
+        db.session.flush()
+    except IntegrityError as exc:
+        db.session.rollback()
+        conflict = _taken_conflict(exc)
+        if conflict is None:
+            raise
+        raise conflict from exc
 
 
 def _refuse_if_holds_stock(vehicle: Vehicle) -> None:
@@ -93,11 +124,7 @@ class VehicleService:
         _refuse_taken(name, plate_number, except_id=None)
         vehicle = Vehicle(name=name, plate_number=plate_number, is_active=True, created_by_user_id=actor.id)
         db.session.add(vehicle)
-        try:
-            db.session.flush()
-        except IntegrityError:  # a concurrent create of the same name/plate
-            db.session.rollback()
-            raise ConflictError("A van with this name or plate number already exists", error_code="VEHICLE_NAME_TAKEN")
+        _flush_refusing_taken()
         return vehicle
 
     @staticmethod
@@ -126,7 +153,7 @@ class VehicleService:
             vehicle.plate_number = plate_number
         if is_active is not None:
             vehicle.is_active = is_active
-        db.session.flush()
+        _flush_refusing_taken()
         return vehicle
 
     @staticmethod

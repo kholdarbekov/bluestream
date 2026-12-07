@@ -577,7 +577,7 @@ def serialize_order_item(order_item: OrderItem) -> Dict[str, Any]:
             "product_name": product.name,
             # The name the customer reads, in the request's language (the product's own translation, as the
             # subscription page and the product card name it); `product_name` stays the stored name for the bots.
-            "product_display_name": product.get_translated("name", get_current_language()) or product.name,
+            "product_display_name": product.localized_name(get_current_language()),
             # The product's first image (the one the shop shows), or None: the website's order lines draw it.
             "product_image": images[0] if images else None,
             "product_sku": product.sku,

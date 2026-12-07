@@ -33,6 +33,12 @@ _SEED = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_SEED)
 
 
+def _telegram_units(text: str) -> int:
+    """Telegram's own count of a message, in UTF-16 code units (🍋 is two). The platform's definition, kept apart
+    from the bot's counter on purpose, as the oracle the bot's fitting is checked against."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _fake_i18n_get(key, lang, **kw):
     """Reason labels resolve through the SEED; everything else is a sentinel.
 
@@ -588,6 +594,33 @@ class TestTheMorningDigest:
         assert "staff.sales.notify.digest_more|||60" in kwargs["text"]
         assert len(kwargs["reply_markup"].inline_keyboard) == 30
 
+    def test_a_digest_measures_its_emoji_as_telegram_does(self, server):
+        """Telegram's ceiling is in UTF-16 units, and an emoji outside the BMP (🍋) is two. A digest whose Python
+        length sits exactly at the limit is past it as Telegram counts, so it sheds as any digest past the limit."""
+        def _rows(prefix, base, count, **extra):
+            return [
+                {"outlet_id": base + i, "outlet_name": f"{prefix}-{i} " + "🍋" * 20, **extra}
+                for i in range(count)
+            ]
+
+        payload = {
+            "date": "2026-09-15",
+            "due_today": _rows("due", 100, 3, overdue_days=0),
+            "overdue": _rows("late", 200, 3, overdue_days=99),
+            "unvisited": _rows("cold", 300, 3, days=365),
+            "more_count": 0,
+            "open_visit": None,
+        }
+        with patch("staff_bot.webhook_server.DIGEST_TEXT_LIMIT", 10**6):
+            whole = self._send(server, payload)["text"]
+        assert "cold-0" in whole and len(whole) < _telegram_units(whole), "the fixture must carry non-BMP emoji"
+
+        with patch("staff_bot.webhook_server.DIGEST_TEXT_LIMIT", len(whole)):
+            sent = self._send(server, payload)["text"]
+
+        assert _telegram_units(sent) <= len(whole)
+        assert "late-0" in sent and "cold-0" not in sent
+
     def test_a_digest_still_too_long_after_shedding_says_so_in_the_log(self, server):
         """The end of the backstop, driven once.
 
@@ -620,7 +653,7 @@ class TestTheMorningDigest:
         ]
         assert len(shouted) == 1, log.warning.call_args_list
         assert shouted[0].args[1] == 777000111, "the log must name the agent who got nothing"
-        assert shouted[0].args[2] == len(kwargs["text"])
+        assert shouted[0].args[2] == _telegram_units(kwargs["text"])
         # Sent anyway, whole: every row is still there and no tag was cut.
         assert "late-2" in kwargs["text"]
 
@@ -1055,6 +1088,33 @@ class TestThePayPushes:
         ]
         (button,) = [b for row in sent["reply_markup"].inline_keyboard for b in row]
         assert button.callback_data == "staff_sales_earn_sn_202610"
+
+    def test_a_push_measures_its_emoji_as_telegram_does(self, server):
+        """Telegram's ceiling is in UTF-16 units and 🍋 is two: a push whose Python length sits exactly at the limit
+        is past it as Telegram counts, so it collapses its tier rows like any push past the limit."""
+        products = [
+            {"product_id": index, "product_name": {"en": f"Product {index} " + "🍋" * 10},
+             "uses_default_tiers": False, "units": 200, "total": 250000,
+             "tiers": [
+                 {"from_unit": 1, "to_unit": 100, "units": 100, "mode": "per_unit", "value": 1000.0,
+                  "net": 2000000.0, "amount_full": 100000, "amount": 100000},
+                 {"from_unit": 101, "to_unit": None, "units": 100, "mode": "per_unit", "value": 1500.0,
+                  "net": 2000000.0, "amount_full": 150000, "amount": 150000},
+             ],
+             "next_tier": None}
+            for index in range(1, 4)
+        ]
+        statement = {**STATEMENT, "statement_id": 62, "commission": {"gross": 750000, "products": products}}
+        whole = self._push(server, "pay_statement_approved", statement)["text"]
+        assert "      1–100: 100 × 1,000 = 100,000" in whole.split("\n")
+        assert len(whole) < _telegram_units(whole), "the fixture must carry non-BMP emoji"
+
+        with patch("staff_bot.webhook_server.TELEGRAM_TEXT_LIMIT", len(whole)):
+            sent = self._push(server, "pay_statement_approved", statement)["text"]
+
+        lines = sent.split("\n")
+        assert [line for line in lines if line.startswith("      ")] == [], "the tier rows collapse"
+        assert lines[3:6] == [f"   Product {index} {'🍋' * 10}: 200 units · 250,000 UZS" for index in range(1, 4)]
 
 
 class TestTheSalesEventDedupAndDelivery:

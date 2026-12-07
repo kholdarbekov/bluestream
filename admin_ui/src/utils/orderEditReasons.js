@@ -1,6 +1,7 @@
 /**
  * The Orders page's edit previews (Edit Items, Change payment method) publish `blocking_reasons` and `warnings` as
- * `<code>: <names>` strings, or a bare `<code>`. The accessory ones (spec 2026-11-18 §6.5 W4/W5, §6.14, §6.20) are worded
+ * `<code>: <names>` strings, or a bare `<code>`. The accessory ones (spec 2026-11-18 §6.5 W4/W5, §6.14, §6.20) and a
+ * held agent order's (`order_awaiting_staff_approval`, owner-decisions batch O7) are worded
  * here from seeded admin copy (scripts/seed_backend_translations.py, ADMIN_UI_ORDER_TRANSLATIONS), keyed by the code
  * before the colon, with what follows it as `{{names}}`. Any other reason shows as published.
  *
@@ -19,6 +20,10 @@ const EDIT_REASON_COPY = new Map([
   ['accessory_after_delivery', ['ui.orders.edit_reason.accessory_after_delivery', 'Accessories cannot be changed or added after delivery.']],
   ['stock_unavailable', ['ui.orders.edit_reason.stock_unavailable', 'Not enough available to sell: {{names}}']],
   ['van_short', ['ui.orders.edit_reason.van_short', "The driver's van does not have enough free units: {{names}}"]],
+  [
+    'order_awaiting_staff_approval',
+    ['ui.orders.edit_reason.order_awaiting_staff_approval', "This order waits for a manager's approval on the Order approvals page; its payment method cannot change until then."],
+  ],
 ]);
 const REMEDY_SUFFIX = '_remedy';
 

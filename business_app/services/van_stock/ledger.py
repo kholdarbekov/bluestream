@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from flask import current_app
 from sqlalchemy import event, func
+from sqlalchemy.exc import IntegrityError
 
 from business_app import db
 from business_app.models.order import Order, OrderItem
@@ -25,6 +26,7 @@ from business_app.models.product import Product
 from business_app.models.van_stock import StockCase, StockHolding, StockMovement, StockTransfer, StockTransferLine
 from business_app.services.inventory_service import InventoryService
 from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
+from business_app.utils.integrity import violated_constraint
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from shared.enums import StockCaseKind, StockCaseStatus, StockMovementType, StockPlace, StockTransferStatus
 
@@ -205,6 +207,16 @@ def _holding(product_id: int, place: StockPlace, vehicle_id: Optional[int]) -> O
 IDEMPOTENCY_KEY_MAX_LENGTH = StockMovement.__table__.c.idempotency_key.type.length
 
 
+def _key_reused() -> ConflictError:
+    """The refusal of a movement key already used for another movement: found by `move`'s replay read, or met at its
+    flush when a concurrent writer committed the key after that read (`uq_stock_movements_idempotency_key`)."""
+    return ConflictError(
+        "This key was already used for another stock movement",
+        details={"block_code": "idempotency_key_reused"},
+        error_code="STOCK_ACTION_BLOCKED",
+    )
+
+
 def _product_not_found(product_id: int) -> NotFoundError:
     return NotFoundError(
         "Product not found",
@@ -271,7 +283,9 @@ class StockLedger:
         The caller holds the product row (`InventoryService.lock_product_rows`) and owns the transaction. A known
         `idempotency_key` returns the movement it already wrote and changes nothing, when that movement is the same
         product, quantity and type; a key reused for anything else is refused (`STOCK_ACTION_BLOCKED`,
-        `idempotency_key_reused`). With no key the movement gets a fresh one. Refused, before anything is written: a
+        `idempotency_key_reused`, `_key_reused`); so is a key another product's movement committed after the replay
+        read (the product lock does not cover it), met at the flush, the transaction rolled back. With no key the
+        movement gets a fresh one. Refused, before anything is written: a
         product that does not exist (`STOCK_PRODUCT_NOT_FOUND`) or is not an accessory
         (`STOCK_PRODUCT_NOT_ACCESSORY`), and a balance that would go below zero (`STOCK_ACTION_BLOCKED`,
         `balance_below_zero`). A transfer's lines and status are written before its movement, so the projection
@@ -288,11 +302,7 @@ class StockLedger:
             if replayed is not None:
                 asked = (product_id, quantity, type.value)
                 if (replayed.product_id, replayed.quantity, replayed.movement_type) != asked:
-                    raise ConflictError(
-                        "This key was already used for another stock movement",
-                        details={"block_code": "idempotency_key_reused"},
-                        error_code="STOCK_ACTION_BLOCKED",
-                    )
+                    raise _key_reused()
                 return replayed
         if quantity <= 0:
             raise ValueError("a movement moves at least one unit")
@@ -347,7 +357,13 @@ class StockLedger:
             idempotency_key=idempotency_key or f"auto:{uuid4().hex}",
         )
         db.session.add(movement)
-        db.session.flush()
+        try:
+            db.session.flush()
+        except IntegrityError as exc:
+            db.session.rollback()
+            if violated_constraint(exc) != "uq_stock_movements_idempotency_key":
+                raise
+            raise _key_reused() from exc
         product.stock_quantity = StockBalances.on_hand([product_id])[product_id]
         return movement
 

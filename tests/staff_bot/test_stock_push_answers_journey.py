@@ -14,12 +14,14 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+from telegram import Update
 
 from business_app.models.van_stock import StockCase, StockCount, StockLoad
 from business_app.services.van_stock.alerts import VanStockAlerts
 from staff_bot import api_client as staff_api_module
 from tests.bot_dispatcher_harness import FlaskBackend, FlaskResponse
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `pump`, `van`, `slack`, ...)
+    explain as explain_as,
     load,
     make_accessory,
     office_count,
@@ -352,4 +354,66 @@ async def test_a_menu_tap_leaves_the_explanation_unsent(monkeypatch, world):
 
     assert driver.backend.stock_calls() == []
     assert world.db.session.get(StockCase, told.case_id).explanation is None
+    assert not driver.errors, driver.errors
+
+
+# --------------------------------------------------------------------------- #
+# O21a: a stored explanation takes ✍️ off the push it was asked from
+# --------------------------------------------------------------------------- #
+
+# The push's message: the tap carries its id, and the edit that drops ✍️ must name it.
+PUSH_MESSAGE = 7001
+
+
+def _tap_on_the_push(driver, push) -> Update:
+    """A tap on `push`'s only button, as Telegram delivers it: the callback's message is the push itself, its id and
+    its inline keyboard included (the harness's plain `tap` carries neither)."""
+    payload = driver.tapper.tap(push.callback_data()[0], message_id=PUSH_MESSAGE).to_dict()
+    payload["callback_query"]["message"]["reply_markup"] = push.reply_markup
+    return Update.de_json(payload, driver.tapper.bot)
+
+
+def _markup_edits(driver):
+    """(message id, every callback the edited keyboard keeps) per `editMessageReplyMarkup` the bot made."""
+    return [
+        (int(call.params["message_id"]), call.callback_data())
+        for call in driver.bot.telegram.of("editMessageReplyMarkup")
+    ]
+
+
+async def test_a_stored_explanation_takes_the_pen_off_the_push(monkeypatch, world):
+    told = _counted_short(world)
+    driver = await _driver_bot(world.app, monkeypatch)
+    push = await _pushed_to_the_bot(monkeypatch, driver, "case_opened", told.opened)
+    explain = f"stock_case_explain_{told.case_id}"
+    assert push.callback_data() == [explain]
+
+    await driver.bot.send(_tap_on_the_push(driver, push))
+    assert _markup_edits(driver) == [], "the pen stays until the explanation is stored"
+    await driver.bot.send(driver.tapper.text("Bittasi yo'lda sindi"))
+
+    url = EXPLANATION.format(told.case_id)
+    assert [step[2] for step in driver.backend.seen if step[1] == url] == [200]
+    assert _replies(driver) == ["✍️ Write what happened, in one message.", "Your explanation is recorded."]
+    assert _markup_edits(driver) == [(PUSH_MESSAGE, [])]
+    assert [int(call.params["chat_id"]) for call in driver.bot.telegram.of("editMessageReplyMarkup")] == [
+        driver.tapper.chat_id
+    ]
+    assert not driver.errors, driver.errors
+
+
+async def test_a_refused_explanation_leaves_the_pen_on_the_push(monkeypatch, world):
+    """The case was explained elsewhere first: the backend refuses this one (409 stale), and the push keeps ✍️."""
+    told = _counted_short(world)
+    assert explain_as(world.client, world.app, world.aziz, told.case_id, "Oldin yozilgan").status_code == 200
+    driver = await _driver_bot(world.app, monkeypatch)
+    push = await _pushed_to_the_bot(monkeypatch, driver, "case_opened", told.opened)
+
+    await driver.bot.send(_tap_on_the_push(driver, push))
+    await driver.bot.send(driver.tapper.text("Bittasi yo'lda sindi"))
+
+    url = EXPLANATION.format(told.case_id)
+    assert [step[2] for step in driver.backend.seen if step[1] == url] == [409]
+    assert _replies(driver) == ["✍️ Write what happened, in one message.", STALE]
+    assert _markup_edits(driver) == []
     assert not driver.errors, driver.errors

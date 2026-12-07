@@ -400,8 +400,9 @@ class OrderCashEditService:
             raise ValidationError("reason must be at least 5 characters")
 
         self._lock_settlement_orders(order_id)
-        # Re-read: the row was loaded unlocked just above.
-        order = Order.query.with_for_update().populate_existing().get(order_id)
+        # Re-read: the row was loaded unlocked just above. FOR NO KEY UPDATE (`key_share=True`), no stronger than the
+        # entry lock, so an insert naming the order (its foreign-key check: FOR KEY SHARE) never waits on the edit.
+        order = Order.query.with_for_update(key_share=True).populate_existing().get(order_id)
         if not order:
             raise NotFoundError("Order not found")
 

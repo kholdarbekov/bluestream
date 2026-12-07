@@ -405,6 +405,16 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Qo\'shimcha {extra} so\'m hali to\'lanishi kerak.',  # NATIVE-READ
         'ru': 'Доплата {extra} сум ещё к оплате.',  # NATIVE-READ
     },
+    'api.orders.edited.total_left_on_delivery': {
+        'en': 'In total {to_pay} so\'m is left to pay on delivery.',
+        'uz': 'Jami {to_pay} so\'m yetkazib berishda to\'lanadi.',  # NATIVE-READ
+        'ru': 'Всего при доставке к оплате {to_pay} сум.',  # NATIVE-READ
+    },
+    'api.orders.edited.total_left_due': {
+        'en': 'In total {to_pay} so\'m is still to pay.',
+        'uz': 'Jami yana {to_pay} so\'m to\'lanishi kerak.',  # NATIVE-READ
+        'ru': 'Всего к оплате осталось {to_pay} сум.',  # NATIVE-READ
+    },
     'api.orders.edited.covered_all': {
         'en': 'We covered it from your balance; your balance is now {balance} so\'m.',
         'uz': 'Uni balansingizdan qopladik; balansingizda endi {balance} so\'m.',  # NATIVE-READ
@@ -2162,10 +2172,11 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Faqat bitta sodiqlik dasturi asosiy sifatida belgilanishi kerak.',
         'ru': 'Только одна программа лояльности должна быть отмечена как основная.'
     },
+    # The delete confirmations name what they delete as an i18next var (owner-decisions batch O5).
     'ui.loyalty.delete_confirm_message': {
-        'en': 'Are you sure you want to delete this loyalty program?',
-        'uz': 'Ushbu sodiqlik dasturini o\'chirishni tasdiqlaysizmi?',
-        'ru': 'Вы уверены, что хотите удалить эту программу лояльности?'
+        'en': 'Are you sure you want to delete the loyalty program {{name}}?',
+        'uz': "{{name}} sodiqlik dasturini o'chirishni tasdiqlaysizmi?",  # NATIVE-READ
+        'ru': 'Вы уверены, что хотите удалить программу лояльности {{name}}?',  # NATIVE-READ
     },
     'ui.loyalty.delete_confirm_title': {
         'en': 'Delete Program',
@@ -2178,9 +2189,9 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Программа успешно удалена'
     },
     'ui.loyalty.delete_tier_confirm_message': {
-        'en': 'Are you sure you want to delete this tier?',
-        'uz': 'Ushbu darajani o\'chirishni tasdiqlaysizmi?',
-        'ru': 'Вы уверены, что хотите удалить этот уровень?'
+        'en': 'Are you sure you want to delete the tier {{name}}?',
+        'uz': "{{name}} darajasini o'chirishni tasdiqlaysizmi?",  # NATIVE-READ
+        'ru': 'Вы уверены, что хотите удалить уровень {{name}}?',  # NATIVE-READ
     },
     'ui.loyalty.delete_tier_confirm_title': {
         'en': 'Delete Tier',
@@ -2438,9 +2449,9 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Награда успешно создана'
     },
     'ui.loyalty.reward_delete_confirm_message': {
-        'en': 'Are you sure you want to delete this reward?',
-        'uz': 'Ushbu mukofotni o\'chirishni tasdiqlaysizmi?',
-        'ru': 'Вы уверены, что хотите удалить эту награду?'
+        'en': 'Are you sure you want to delete the reward {{name}}?',
+        'uz': "{{name}} mukofotini o'chirishni tasdiqlaysizmi?",  # NATIVE-READ
+        'ru': 'Вы уверены, что хотите удалить награду {{name}}?',  # NATIVE-READ
     },
     'ui.loyalty.reward_delete_confirm_title': {
         'en': 'Delete Reward',
@@ -7218,7 +7229,12 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.fiscalization_status': _ui_tr('Fiscalization Status', 'Fiskalizatsiya holati', 'Статус фискализации'),
     'ui.orders.items': _ui_tr('Items', 'Mahsulotlar', 'Товары'),
     'ui.orders.items_count': _ui_tr('items'),
-    'ui.orders.load_customer_context_failed': _ui_tr('Failed to load customer payment context'),
+    # A standing Alert under the Create Order payment-method field while the menu read fails (O21g).
+    'ui.orders.load_customer_context_failed': _ui_tr(
+        'Failed to load customer payment context',
+        "Mijozning to'lov usullarini yuklab bo'lmadi",  # NATIVE-READ
+        'Не удалось загрузить способы оплаты клиента',  # NATIVE-READ
+    ),
     'ui.orders.marking_code': _ui_tr('Marking Code', 'Markirovka kodi', 'Код маркировки'),
     'ui.orders.marking_code_activity': _ui_tr('Marking-Code Activity', 'Markirovka kodi faolligi', 'Активность кодов маркировки'),
     'ui.orders.marking_code_event_archived': _ui_tr('Archived', 'Arxivlangan', 'Архивирован'),
@@ -7456,6 +7472,12 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         "Haydovchi mashinasida bo'sh dona yetarli emas: {{names}}",  # NATIVE-READ
         'В машине водителя не хватает свободных единиц: {{names}}',  # NATIVE-READ
     ),
+    # A held agent order's payment-method change (owner-decisions batch O7): the rail waits for the manager.
+    'ui.orders.edit_reason.order_awaiting_staff_approval': _ui_tr(
+        "This order waits for a manager's approval on the Order approvals page; its payment method cannot change until then.",
+        "Bu buyurtma Buyurtmalarni tasdiqlash sahifasida menejer tasdig'ini kutmoqda; ungacha to'lov usulini o'zgartirib bo'lmaydi.",  # NATIVE-READ
+        'Этот заказ ждёт подтверждения менеджера на странице «Подтверждение заказов»; до этого способ оплаты изменить нельзя.',  # NATIVE-READ
+    ),
     # Create Order: the payment menu for these lines is empty because of the lines (`basket_restricted`, spec
     # 2026-11-18 §6.4, the bots' no_rails_basket).
     'ui.orders.no_rails_basket': _ui_tr(
@@ -7463,15 +7485,17 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         "Bu mahsulotlarning hammasiga birga mos to'lov usuli yo'q. Davom etish uchun mahsulotlarni o'zgartiring.",  # NATIVE-READ
         'Нет способа оплаты, подходящего для всех этих товаров вместе. Измените товары, чтобы продолжить.',  # NATIVE-READ
     ),
+    # The apply's notices carry their amount as an i18next var (owner-decisions batch O5): a row without the
+    # placeholder drops the number in every language.
     'ui.orders.edit_prepayment_created': _ui_tr(
-        'Prepayment credit recorded for the customer.',
-        'Mijoz uchun oldindan to\'lov krediti qayd etildi.',
-        'Кредит предоплаты зачислен клиенту.',
+        'Prepayment credit of {{amount}} UZS recorded for the customer.',
+        "Mijoz uchun {{amount}} UZS oldindan to'lov krediti qayd etildi.",  # NATIVE-READ
+        'Клиенту зачислен кредит предоплаты {{amount}} UZS.',  # NATIVE-READ
     ),
     'ui.orders.edit_collect_extra_cash': _ui_tr(
-        'Collect extra cash via Personal Card Payment.',
-        'Shaxsiy karta to\'lovi orqali qo\'shimcha naqd yig\'ing.',
-        'Соберите доплату наличными через «Оплата на личную карту».',
+        'Collect {{amount}} UZS extra via Personal Card Payment.',
+        "Shaxsiy karta to'lovi orqali qo'shimcha {{amount}} UZS yig'ing.",  # NATIVE-READ
+        'Соберите доплату {{amount}} UZS через «Оплата на личную карту».',  # NATIVE-READ
     ),
     'ui.orders.back_to_edit': _ui_tr('Back to edit', 'Tahrirga qaytish', 'Назад к редактированию'),
     'ui.orders.confirm_apply': _ui_tr('Confirm and apply', 'Tasdiqlash va qo\'llash', 'Подтвердить и применить'),
@@ -7495,15 +7519,25 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.loyalty_impact': _ui_tr('Loyalty', 'Sodiqlik', 'Лояльность'),
     'ui.orders.bottle_impact': _ui_tr('Bottle balance', 'Idish qoldig\'i', 'Баланс тары'),
     'ui.orders.corporate_impact': _ui_tr('Corporate contract', 'Korporativ shartnoma', 'Корпоративный договор'),
+    # The edit preview's payment line carries its amount as an i18next var (O5). A card order's credit is its own
+    # whole sentence, never an English fragment appended to the cash one.
     'ui.orders.payment_prepayment': _ui_tr(
-        'Prepayment credit will be recorded',
-        'Oldindan to\'lov krediti qayd etiladi',
-        'Будет записан кредит предоплаты',
+        'Prepayment credit of {{amount}} UZS will be recorded',
+        "{{amount}} UZS oldindan to'lov krediti qayd etiladi",  # NATIVE-READ
+        'Будет записан кредит предоплаты {{amount}} UZS',  # NATIVE-READ
+    ),
+    'ui.orders.payment_prepayment_card': _ui_tr(
+        "Prepayment credit of {{amount}} UZS will be recorded (the card payment is not refunded; the credit pays the "
+        "customer's next cash orders)",
+        "{{amount}} UZS oldindan to'lov krediti qayd etiladi (karta to'lovi qaytarilmaydi; kredit mijozning keyingi "  # NATIVE-READ
+        "naqd buyurtmalarini to'laydi)",  # NATIVE-READ
+        'Будет записан кредит предоплаты {{amount}} UZS (оплата картой не возвращается; кредит оплатит следующие '  # NATIVE-READ
+        'заказы клиента за наличные)',  # NATIVE-READ
     ),
     'ui.orders.payment_extra_cash': _ui_tr(
-        'Collect extra in CASH via Personal Card Payment (card will not be re-charged)',
-        'Shaxsiy karta to\'lovi orqali NAQD yig\'ing (karta qayta yechilmaydi)',
-        'Соберите доплату НАЛИЧНЫМИ через «Оплата на личную карту» (карта повторно не списывается)',
+        'Collect {{amount}} UZS extra in CASH via Personal Card Payment (card will not be re-charged)',
+        "Shaxsiy karta to'lovi orqali qo'shimcha {{amount}} UZS NAQD yig'ing (karta qayta yechilmaydi)",  # NATIVE-READ
+        'Соберите доплату {{amount}} UZS НАЛИЧНЫМИ через «Оплата на личную карту» (карта повторно не списывается)',  # NATIVE-READ
     ),
     'ui.orders.payment_totals_only': _ui_tr('Totals updated; no payment change', 'Jami yangilandi; to\'lov o\'zgarmadi', 'Итоги обновлены; оплата не изменилась'),
     'ui.orders.payment_from_balance': _ui_tr(
@@ -7511,12 +7545,28 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         'Mijoz balansidan to\'landi',  # NATIVE-READ
         'Оплачено с баланса клиента',  # NATIVE-READ
     ),
+    # The edit preview's balance line when the edit spends nothing (owner-decisions batch O15): what it hands back
+    # net (`balance_gained`), else that the balance does not move. Never "Paid from the customer's balance: 0".
+    'ui.orders.payment_returned_to_balance': _ui_tr(
+        "Returned to the customer's balance",
+        'Mijoz balansiga qaytarildi',  # NATIVE-READ
+        'Возвращено на баланс клиента',  # NATIVE-READ
+    ),
+    'ui.orders.payment_balance_unchanged': _ui_tr(
+        "The customer's balance does not change",
+        "Mijoz balansi o'zgarmaydi",  # NATIVE-READ
+        'Баланс клиента не меняется',  # NATIVE-READ
+    ),
     'ui.orders.payment_collect_on_delivery': _ui_tr(
         'collect on delivery',
         'yetkazib berishda yig\'iladi',  # NATIVE-READ
         'получить при доставке',  # NATIVE-READ
     ),
-    'ui.orders.loyalty_change': _ui_tr('Loyalty AquaCoins change', 'Sodiqlik AquaCoins o\'zgarishi', 'Изменение AquaCoins лояльности'),
+    'ui.orders.loyalty_change': _ui_tr(
+        '{{old}} AquaCoins → {{new}} AquaCoins',
+        '{{old}} AquaCoins → {{new}} AquaCoins',  # NATIVE-READ
+        '{{old}} AquaCoins → {{new}} AquaCoins',  # NATIVE-READ
+    ),
     'ui.orders.no_bottle_change': _ui_tr('No bottle balance change', 'Idish qoldig\'i o\'zgarmaydi', 'Баланс тары не изменяется'),
     'ui.orders.no_corporate_change': _ui_tr('No corporate ledger change', 'Korporativ buxgalteriya o\'zgarmaydi', 'Корпоративная книга не изменяется'),
     'ui.orders.corporate_manual': _ui_tr(
@@ -8130,6 +8180,12 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
     'ui.products.status_placeholder': _ui_tr('Select status'),
     'ui.products.status_required': _ui_tr('Status is required'),
     'ui.products.stock': _ui_tr('Stock', 'Qoldiq', 'Остаток'),
+    # An accessory sold beyond what is on hand (owner-decisions O17): the Stock tag reads 0, this line names the excess.
+    'ui.products.over_promised': _ui_tr(
+        '{{count}} promised beyond stock',
+        "Qoldiqdan {{count}} ta ortiq va'da qilingan",  # NATIVE-READ
+        'Обещано сверх остатка: {{count}}',  # NATIVE-READ
+    ),
     'ui.products.stock_quantity_label': _ui_tr('Stock Quantity'),
     'ui.products.stock_quantity_required': _ui_tr('Stock quantity is required'),
     'ui.products.min_order_quantity_label': _ui_tr(
@@ -8535,7 +8591,12 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.corporate.loyalty_ineligible': _ui_tr('Loyalty Ineligible', 'Sodiqlikka loyiq emas', 'Программа лояльности недоступна'),
     'ui.corporate.loyalty_points': _ui_tr('Loyalty AquaCoins', 'Sodiqlik AquaCoins', 'AquaCoins лояльности'),
     'ui.corporate.loyalty_points_eligible': _ui_tr('Loyalty AquaCoins eligible', 'Sodiqlik AquaCoins olishga loyiq', 'Доступно для начисления AquaCoins'),
-    'ui.corporate.overlap_conflicts_summary': _ui_tr('Overlap conflicts summary', 'Bir-biriga mos kelmaslik xulosasi', 'Сводка по пересечениям'),
+    # Carries the numbers CorporateContracts.js passes (owner-decisions batch O5).
+    'ui.corporate.overlap_conflicts_summary': _ui_tr(
+        '{{count}} conflicts across {{products}} product(s) and {{contracts}} contract(s).',
+        '{{count}} ta ziddiyat: {{products}} ta mahsulot va {{contracts}} ta shartnomada.',  # NATIVE-READ
+        'Конфликтов: {{count}} — товаров: {{products}}, договоров: {{contracts}}.',  # NATIVE-READ
+    ),
 
     # ---- ui.dashboard.* ----
     'ui.dashboard.active_deliveries': _ui_tr('Active Deliveries', 'Faol yetkazib berishlar', 'Активные доставки'),
@@ -11244,6 +11305,12 @@ CUSTOMER_PAY_ACTION_TRANSLATIONS = {
         'en': 'The time to pay for this order online has ended.',
         'uz': "Bu buyurtmani onlayn to'lash muddati tugadi.",  # NATIVE-READ
         'ru': 'Срок онлайн-оплаты этого заказа истёк.',  # NATIVE-READ
+    },
+    # A sales agent's order held for a manager's approval (owner-decisions batch O7): Pay returns once approved.
+    'api.orders.actions.pay.refusal.awaiting_approval': {
+        'en': 'Our team is confirming this order. You can pay for it as soon as it is confirmed.',
+        'uz': "Jamoamiz bu buyurtmani tasdiqlamoqda. Tasdiqlanishi bilan uni to'lashingiz mumkin.",  # NATIVE-READ
+        'ru': 'Наша команда подтверждает этот заказ. Оплатить его можно сразу после подтверждения.',  # NATIVE-READ
     },
     'api.subscriptions.page.payment_note.pay_online': {
         'en': "Pay online whenever you're ready.",

@@ -1574,10 +1574,15 @@ class OrderHandlers(BaseHandler):
                         await self._show_payment_picker(update, context, address_id)
                         return
                     if refusal_code == "ORDER_STOCK_UNAVAILABLE":
-                        # A line sold out: say so, and open the cart to change; Done comes back here.
+                        # A line sold out: say so (the one sold-out sentence, `_refusal_text`, the add-on row's too),
+                        # and open the cart to change; Done comes back here.
                         if selected_reward_id:
                             context.user_data["selected_reward_id"] = selected_reward_id
-                        await self._ack(query, i18n.get("telegram.products.out_of_stock", language), show_alert=True)
+                        await self._ack(
+                            query,
+                            self._refusal_text(response, language, operation="create_order"),
+                            show_alert=True,
+                        )
                         context.user_data["cart_edit_return"] = "order_confirm"
                         await product_handlers.show_cart(update, context, edit_mode=True)
                         return
@@ -2061,8 +2066,9 @@ class OrderHandlers(BaseHandler):
     ) -> bool:
         """One add-on row tap: `call(client, user_token, product_id)` against the backend, then the confirmation
         drawn again (re-quoted) and the tap answered with `done_key`. A checkout that is gone writes nothing and
-        leaves the way `back_to_order_confirm` leaves; a failed call is answered with the seeded generic copy and
-        the screen is kept. Returns True when the call succeeded."""
+        leaves the way `back_to_order_confirm` leaves; a business 4xx (not 401/429) draws the screen again with the
+        refusal sentence as the one answer; any other failed call is answered with that copy and the screen is kept.
+        Returns True when the call succeeded."""
         query = update.callback_query
         if not _checkout_is_live(context.user_data):
             await self._leave_expired_checkout(update, context)
@@ -2076,7 +2082,15 @@ class OrderHandlers(BaseHandler):
                 return False
             response = await call(client, user_token, product_id)
         if not response.success:
-            await self._ack_failed_call(update, response, language, operation=operation)
+            status = getattr(response, "status_code", None)
+            if status is not None and 400 <= status < 500 and status not in (401, 429):
+                # A business refusal: the offer may be gone, so the screen is drawn again (re-quoted) and the one
+                # answer is the refusal sentence.
+                await self._show_order_confirmation(
+                    update, context, ack_text=self._refusal_text(response, language, operation=operation)
+                )
+            else:
+                await self._ack_failed_call(update, response, language, operation=operation)
             return False
         await self._show_order_confirmation(update, context, ack_text=i18n.get(done_key, language))
         return True

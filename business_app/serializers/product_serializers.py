@@ -10,10 +10,12 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from pydantic.alias_generators import to_camel
+from sqlalchemy.exc import SQLAlchemyError
 from business_app.models.product import Product
 from business_app.serializers.types import MoneyFloat
 from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.stock_ownership import customer_stock_quantity, is_van_stock_owned, stock_status
+from business_app.utils.exceptions import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -409,6 +411,10 @@ def serialize_product(product: Product, language: str = "uz", user=None, quantit
 
         return product_data
 
+    except SQLAlchemyError:
+        # A database error is no serialization failure: the session can run no further statement, and the basic
+        # payload below would hide that the price was unreadable (owner-decisions O12). The route answers 500.
+        raise
     except Exception as e:
         logger.error(f"Error serializing product ID {product.id}: {e}")
         # Fallback to basic serialization if complex logic fails
@@ -529,7 +535,9 @@ def resolve_product_pricing(product, user, quantity: int) -> Dict[str, Any]:
             )
             effective_price = float(resolution["unit_price"])
             contract_price_at_checkout = bool(resolution["contract_price_at_checkout"])
-        except Exception as exc:
+        except ValidationError as exc:
+            # The resolver's refusal (two active contracts cover the product): the card shows the catalogue. Any other
+            # error (a database error) reaches the route's 500 handler, never a catalogue price (owner-decisions O12).
             logger.warning(
                 "Failed to resolve contract price for user_id=%s product_id=%s: %s",
                 user_id,

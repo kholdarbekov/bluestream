@@ -406,6 +406,25 @@ def test_a_marking_code_rows_number_and_colour_agree(client, admin_claim_headers
     }
 
 
+def test_an_over_promised_accessory_reads_zero_and_names_the_over_promise(client, admin_claim_headers, mixed_catalogue):
+    """3 on hand, 5 on open orders: the admin row never prints -2; it reads 0, names the 2 promised beyond stock and
+    stays out of stock (judged on the raw number). Every other row promises nothing beyond its stock (owner-decisions
+    O17)."""
+    from business_app.services.van_stock_service import VanStockService
+
+    over = mixed_catalogue["acc_over_promised"]
+    assert VanStockService.sellable(over.id) == -3  # 2 on the van, 5 promised (the reports still read this)
+
+    rows = client.get("/api/v1/admin/products?per_page=100", headers=admin_claim_headers).get_json()["data"]["items"]
+    by_id = {r["id"]: r for r in rows}
+
+    row = by_id[over.id]
+    assert (row["available_quantity"], row["over_promised"], row["stock_status"]) == (0, 3, "out_of_stock")
+    assert row.get("days_of_stock") is None
+    assert [r["name"] for r in rows if r["available_quantity"] is not None and r["available_quantity"] < 0] == []
+    assert {r["name"]: r["over_promised"] for r in rows if r["over_promised"]} == {"A over": 3}
+
+
 class _FixedClock(datetime):
     """The report's clock, pinned so its `generated_at` can be asserted exactly."""
 

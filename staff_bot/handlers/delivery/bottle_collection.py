@@ -31,6 +31,7 @@ from staff_bot.utils import flow_state
 from staff_bot.utils.money_input import parse_typed_money
 from staff_bot.utils.formatters import (
     escape_html,
+    fit_text,
     format_currency,
     format_quantity,
     format_transfer_lines,
@@ -2426,7 +2427,8 @@ class BottleCollectionHandler(BaseHandler):
         Then his own van-stock transfers still waiting for their receiver (the same read's outgoing rows, B13), under
         their own 📤 header: to whom and what he sent, each with ↩️ Cancel (`StockTransferFlow.cancel`, as on the
         receipt). A failed read of one half keeps the other half's rows and adds the resolver's line for the failed
-        half; with nothing to list, a failed read is not "nothing waiting": the resolver says why."""
+        half; with nothing to list, a failed read is not "nothing waiting": the resolver says why. The text fits one
+        Telegram message (`fit_text`, O3): past it the last rows are cut and counted in a last "yana N ta" line."""
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)
@@ -2457,27 +2459,45 @@ class BottleCollectionHandler(BaseHandler):
                 )
                 return
 
-            rows = []
-            # The incoming header and rows only while something waits for his answer; his own sent ones have theirs.
-            if transfers or stock_transfers:
-                rows.append(i18n.get('staff.delivery.pending_transfers_title', language) + "\n")
-                rows.extend(DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers)
-                rows.extend(DeliveryKeyboards.stock_inbox_row(language, t) for t in stock_transfers)
+            incoming_rows = [DeliveryKeyboards.transfer_inbox_row(language, t) for t in transfers]
+            incoming_rows += [DeliveryKeyboards.stock_inbox_row(language, t) for t in stock_transfers]
+            outgoing_rows = [DeliveryKeyboards.stock_outgoing_row(language, t) for t in outgoing]
             # The water-receive line is about receiving water: drawn only while water waits.
-            if transfers and await self._van_free_to_open(token):
-                rows.extend(["", i18n.get("staff.trip.receive_open_on_van_first", language)])
-            if outgoing:
-                if rows:
-                    rows.append("")
-                rows.append(i18n.get("staff.stock.inbox.outgoing_title", language))
-                rows.extend(DeliveryKeyboards.stock_outgoing_row(language, t) for t in outgoing)
+            water_line = (
+                i18n.get("staff.trip.receive_open_on_van_first", language)
+                if transfers and await self._van_free_to_open(token) else None
+            )
             # One half could not be read: the other half's rows stay, and the failed half says why, once.
-            if failed:
-                rows.append("")
-                rows.extend(f"⚠️ {self._resolve_response_error(language, read, html=True)}" for read in failed)
+            failed_lines = [f"⚠️ {self._resolve_response_error(language, read, html=True)}" for read in failed]
+
+            def compose(cut: int) -> str:
+                """The inbox less its last `cut` rows (his own sent ones go first, then those waiting for his
+                answer), counted in one last line. Headers, the water-receive line and the failed-half lines stay; a
+                section with no row left drops its header."""
+                kept = len(incoming_rows) + len(outgoing_rows) - cut
+                incoming_kept = incoming_rows[:kept]
+                outgoing_kept = outgoing_rows[:max(0, kept - len(incoming_rows))]
+                rows = []
+                # The incoming header and rows only while something waits for his answer; his sent ones have theirs.
+                if incoming_kept:
+                    rows.append(i18n.get('staff.delivery.pending_transfers_title', language) + "\n")
+                    rows.extend(incoming_kept)
+                if water_line:
+                    rows.extend(["", water_line] if rows else [water_line])
+                if outgoing_kept:
+                    if rows:
+                        rows.append("")
+                    rows.append(i18n.get("staff.stock.inbox.outgoing_title", language))
+                    rows.extend(outgoing_kept)
+                if failed_lines:
+                    rows.append("")
+                    rows.extend(failed_lines)
+                if cut:
+                    rows.append(i18n.get("staff.delivery.inbox_more", language, count=cut))
+                return "\n".join(rows)
 
             await query.edit_message_text(
-                "\n".join(rows),
+                fit_text(compose, len(incoming_rows) + len(outgoing_rows)),
                 reply_markup=DeliveryKeyboards.pending_transfer_list(language, transfers, stock_transfers, outgoing),
                 parse_mode='HTML',
             )

@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import pytest
 
-from business_app.models.product import ProductOfferDismissal
+from business_app.models.product import Product, ProductOfferDismissal
 from business_app.utils.delivery_window import local_now
 from shared.business_config import ADD_ON_HIDE_DAYS
 from tests.integration._van_stock_helpers import (  # noqa: F401  (`van_stock_clock` is a fixture)
@@ -402,12 +402,18 @@ def test_the_add_on_costs_the_same_statements_for_one_or_three_candidates(
     body = bot_confirm_quote(workplace, [(bottle, 2)], "cash")
 
     def statements():
+        # A product's name translations are cached on its loaded instance, and the test session keeps instances
+        # across requests (production starts every request cold). Every loaded product starts this count cold, so
+        # each count pays the names the quote really reads: a name looked up per candidate shows up as `three > one`.
+        for loaded in list(db.session.identity_map.values()):
+            if isinstance(loaded, Product):
+                loaded._clear_translation_cache()
         with count_queries() as counter:
             response = client.post(QUOTE, json=body, headers=workplace.headers)
         assert response.status_code == 200, response.get_json()
         return counter.count, response.get_json()["data"]["add_on"]
 
-    statements()  # warm every cache the quote reads
+    statements()  # warm every other cache the quote reads
     one, offer = statements()
     assert offer == the_offer(pump)
 

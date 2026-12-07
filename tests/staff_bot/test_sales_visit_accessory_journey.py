@@ -213,6 +213,31 @@ async def test_an_out_of_stock_pump_is_marked_and_the_refusal_lands_on_the_baske
     assert len(_calls(harness, "GET", CURRENT)) == 1
 
 
+async def test_typing_more_than_the_row_publishes_marks_the_line_and_fewer_unmarks_it(monkeypatch):
+    """The row publishes how many an order can take (`orderable_up_to`): the line is marked from the quantity in the
+    basket, not from `is_in_stock` alone."""
+    harness, ops = await _to_basket(monkeypatch, [_water(), _pump(orderable_up_to=2)])
+    assert harness.telegram.last_shown().button_labels()[1] == f"{ACCESSORIES_ICON} Qo'l nasosi × 1"
+
+    await harness.send(ops.tap(f"staff_sales_v_oqty_{PUMP_ID}"))
+    await harness.send(ops.tap(f"staff_sales_v_oqtyset_{PUMP_ID}_5"))
+    assert harness.telegram.last_shown().button_labels()[1] == f"{ACCESSORIES_ICON} Qo'l nasosi × 5{_mark()}"
+
+    await harness.send(ops.tap(f"staff_sales_v_oqty_{PUMP_ID}"))
+    await harness.send(ops.tap(f"staff_sales_v_oqtyset_{PUMP_ID}_2"))
+    assert harness.telegram.last_shown().button_labels()[1] == f"{ACCESSORIES_ICON} Qo'l nasosi × 2"
+
+
+async def test_a_refusal_re_read_takes_the_new_ceiling_onto_the_basket(monkeypatch):
+    harness, ops = await _to_basket(monkeypatch, [_water(), _pump(orderable_up_to=9)])
+    _menu(harness, [], basket_restricted=True)
+    _route_visit_reread(harness, [_water(), _pump(orderable_up_to=0, is_in_stock=False)])
+
+    await harness.send(ops.tap("staff_sales_v_orderdone"))
+
+    assert harness.telegram.last_shown().button_labels()[1] == f"{ACCESSORIES_ICON} Qo'l nasosi × 1{_mark()}"
+
+
 async def test_tracked_water_at_zero_is_marked_refused_by_the_order_and_lands_on_a_marked_basket(monkeypatch):
     """An agent's order goes through `create_order`, which stock-checks tracked water: the row publishes it, the
     basket marks it (no accessory gate), and the order's refusal lands back on the basket, re-read."""

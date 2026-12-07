@@ -5,7 +5,9 @@
  * Driven through the page an admin uses; only the axios instance (services/api) is mocked. The
  * flag is the backend's own `awaiting_staff_approval` (serialize_order_admin), rendered as it
  * comes. The held order is confirmed only from the approval queue, so the status form does not
- * offer `confirmed` for it; every other order is unchanged.
+ * offer `confirmed` for it; every other order is unchanged. Its payment method cannot change while
+ * it waits (O7): the Change-payment-method preview's `order_awaiting_staff_approval` reason reads
+ * its seeded copy, never the raw code.
  */
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -16,6 +18,7 @@ import dayjs from 'dayjs';
 import Orders from '../../pages/Orders';
 import api from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
+import { loadUiCatalog } from '../../testing/seededUiCatalog';
 
 vi.mock('../../services/api', () => ({
   __esModule: true,
@@ -222,5 +225,79 @@ describe('Update Status (C14)', () => {
     const modal = await dialogWithText('Update Order Status - SA_000321_26');
 
     expect(await statusOptions(modal)).toEqual(['Confirmed', 'Cancelled']);
+  });
+});
+
+// The seeded English of one `ui.*` row (scripts/seed_backend_translations.py), so "the seeded sentence" is the row the
+// admin will read, never a string copied into the test.
+const seededEnglish = (key) => loadUiCatalog([key]).en[key];
+
+// A held order's money waits with it (O7, Task 6): POST .../personal-card-payment answers 409
+// ORDER_AWAITING_STAFF_APPROVAL, so the detail does not offer the recording. The flag is the backend's.
+describe('Record Personal Card Payment (O7)', () => {
+  // The accessible name also carries the icon's label ("dollar").
+  const RECORD = /Record Personal Card Payment/;
+
+  it('is disabled for a held order', async () => {
+    renderPage({ rows: [{ ...ROW, ...HELD }], detail: detailOf(HELD) });
+    await clickRowAction('View Details');
+    const detail = await dialogWithText('Order Details - SA_000321_26');
+
+    expect(await within(detail).findByRole('button', { name: RECORD })).toBeDisabled();
+  });
+
+  it('is enabled for the same order when it is not held', async () => {
+    renderPage();
+    await clickRowAction('View Details');
+    const detail = await dialogWithText('Order Details - SA_000321_26');
+
+    expect(await within(detail).findByRole('button', { name: RECORD })).toBeEnabled();
+  });
+});
+
+describe('Change payment method (O7)', () => {
+  it('words the hold reason from its seeded copy, not the raw code', async () => {
+    useAuthStore.setState({ user: { role: 'admin' } });
+    // A detail read before the hold was known still offers a target; the preview is the backend's word.
+    const detail = detailOf({ ...HELD, payment_method: 'click', is_payment_method_editable: true, allowed_target_methods: ['business_account'] });
+    renderPage({ rows: [{ ...ROW, ...HELD, payment_method: 'click' }], detail });
+    api.post.mockImplementation(async (url) => {
+      if (url === `/admin/orders/${detail.id}/payment-method/preview`) {
+        return {
+          data: {
+            success: true,
+            data: {
+              order_id: detail.id,
+              current_method: 'click',
+              new_method: 'business_account',
+              is_delivered: false,
+              blocking_reasons: ['order_awaiting_staff_approval'],
+              warnings: [],
+              current_total: 240000,
+              new_total: 240000,
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    });
+    await clickRowAction('View Details');
+    await dialogWithText('Order Details - SA_000321_26');
+    fireEvent.click(await screen.findByText('Change'));
+    const dialog = (await screen.findByText(/Preview impacts/i)).closest('.ant-modal-content');
+    fireEvent.change(dialog.querySelector('textarea'), { target: { value: 'store moved to its contract' } });
+    fireEvent.click(within(dialog).getByText(/Preview impacts/i));
+
+    await screen.findByText('This edit cannot proceed');
+    expect(screen.queryByText('order_awaiting_staff_approval')).toBeNull();
+    const sentence = seededEnglish('ui.orders.edit_reason.order_awaiting_staff_approval');
+    expect(sentence).toBe(
+      "This order waits for a manager's approval on the Order approvals page; its payment method cannot change until then.",
+    );
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(`/admin/orders/${detail.id}/payment-method/preview`, {
+      new_method: 'business_account',
+      bypass_cod_check: false,
+    });
   });
 });

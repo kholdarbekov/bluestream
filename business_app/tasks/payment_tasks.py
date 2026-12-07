@@ -17,6 +17,7 @@ from business_app.tasks.secret_arguments import hidden, personal, secret_argumen
 from business_app.utils.audit_logger import audit_logger
 from business_app.utils.exceptions import ProviderUnavailableError, PaymentError
 from business_app.utils.payment_projection import FISCALIZED_RAILS, order_is_dead, order_is_resolved
+from business_app.utils.task_retry import retries_exhausted
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from shared.enums import PaymentMethod, PaymentStatus, OrderStatus
 from business_app import db
@@ -412,7 +413,7 @@ def reverse_click_payment_task(self, payment_id: int, click_paydoc_id: str, clic
 def _mark_fiscalization_retries_exhausted(payment_id: int, exc: Exception) -> None:
     """Record terminal failure of the Click fiscalization Celery task.
 
-    Called from the task's MaxRetriesExceededError handler. Sets
+    Called on the task's last attempt (`_run_click_fiscalization`). Sets
     retries_exhausted_at so the admin UI surfaces the order, and writes a
     CRITICAL audit row for compliance traceability (missed fiscal receipts
     have direct tax implications).
@@ -474,11 +475,11 @@ def _mark_fiscalization_retries_exhausted(payment_id: int, exc: Exception) -> No
         )
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=300, soft_time_limit=270)
-def process_payment_fiscalization(self, payment_id: int, force: bool = False):
-    """Process Click fiscalization asynchronously after payment success."""
+def _run_click_fiscalization(task, payment_id: int, force: bool, *, label: str) -> dict:
+    """The one body of both registered Click fiscalization tasks. A failure retries; on the last attempt it flags the
+    record for admin review (`_mark_fiscalization_retries_exhausted`) instead (spec 2026-12-04 O1)."""
     try:
-        logger.info("Processing payment fiscalization for payment %s", payment_id)
+        logger.info("Processing %s for payment %s", label, payment_id)
         service = PaymentFiscalizationService()
         fiscalization = service.process_click_fiscalization(payment_id, force=force)
         db.session.commit()
@@ -489,43 +490,24 @@ def process_payment_fiscalization(self, payment_id: int, force: bool = False):
         }
     except Exception as exc:
         db.session.rollback()
-        logger.error("Payment fiscalization failed for payment %s: %s", payment_id, exc)
-        try:
-            raise self.retry(exc=exc)
-        except self.MaxRetriesExceededError:
-            logger.error(
-                "Payment fiscalization retries exhausted for payment %s; flagging for admin review",
-                payment_id,
-            )
-            _mark_fiscalization_retries_exhausted(payment_id, exc)
-            return {"success": False, "payment_id": payment_id, "retries_exhausted": True}
+        logger.error("%s failed for payment %s: %s", label, payment_id, exc)
+        if not retries_exhausted(task):
+            raise task.retry(exc=exc)
+        logger.error("%s retries exhausted for payment %s; flagging for admin review", label, payment_id)
+        _mark_fiscalization_retries_exhausted(payment_id, exc)
+        return {"success": False, "payment_id": payment_id, "retries_exhausted": True}
+
+
+@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=300, soft_time_limit=270)
+def process_payment_fiscalization(self, payment_id: int, force: bool = False):
+    """Process Click fiscalization asynchronously after payment success."""
+    return _run_click_fiscalization(self, payment_id, force, label="Payment fiscalization")
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=300, soft_time_limit=270)
 def process_click_fiscalization_task(self, payment_id: int, force: bool = False):
-    """Compatibility alias for Click fiscalization task name."""
-    try:
-        logger.info("Processing Click fiscalization task for payment %s", payment_id)
-        service = PaymentFiscalizationService()
-        fiscalization = service.process_click_fiscalization(payment_id, force=force)
-        db.session.commit()
-        return {
-            "success": True,
-            "payment_id": payment_id,
-            "status": fiscalization.status.value if hasattr(fiscalization.status, "value") else fiscalization.status,
-        }
-    except Exception as exc:
-        db.session.rollback()
-        logger.error("Click fiscalization task failed for payment %s: %s", payment_id, exc)
-        try:
-            raise self.retry(exc=exc)
-        except self.MaxRetriesExceededError:
-            logger.error(
-                "Click fiscalization retries exhausted for payment %s; flagging for admin review",
-                payment_id,
-            )
-            _mark_fiscalization_retries_exhausted(payment_id, exc)
-            return {"success": False, "payment_id": payment_id, "retries_exhausted": True}
+    """Compatibility alias for Click fiscalization task name: messages queued under either name still run."""
+    return _run_click_fiscalization(self, payment_id, force, label="Click fiscalization task")
 
 
 @shared_task(bind=True, max_retries=2, default_retry_delay=300, time_limit=300, soft_time_limit=270)

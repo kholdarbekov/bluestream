@@ -49,6 +49,7 @@ from business_app.models.user import User, UserAddress
 from business_app.services.click_payment_provider_service import ClickPaymentProviderService
 from business_app.services.notification_service import NotificationService
 from business_app.services.payment_service import PaymentService
+from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
 from business_app.services.sales.visit_service import VisitService
 from business_app.tasks import notification_tasks, payment_tasks
 from business_app.tasks.payment_tasks import (
@@ -274,11 +275,11 @@ def _click_order_past_pending(pg_app, pg_db):
     return _order(pg_db, customer, status=OrderStatus.CONFIRMED, method=PaymentMethod.CLICK).id, customer.id
 
 
-def _held_agent_order_on_click(pg_app, pg_db):
-    """An agent's second business-account order at one outlet on one day is held (C14) and paid at creation; the
-    admin then moves it to Click on the real route, as the store asked to pay by the link (the
-    test_t_hold_3_a_held_order_paid_by_click_is_confirmed_once path, on Postgres). The business account is offered to
-    a workplace, never a grocery store, so the T-HOLD-14 world's account is a workplace with a funded contract."""
+def _two_agent_orders_on_the_account(pg_db):
+    """An agent's two business-account orders at one outlet on one day: the first goes on, the second is held (C14);
+    both are paid at creation and their payments confirmed (no channel). The business account is offered to a
+    workplace, never a grocery store, so the T-HOLD-14 world's account is a workplace with a funded contract.
+    Returns `(first id, held id, customer id)`."""
     world = _agent_world(pg_db)
     pg_db.session.get(User, world.customer_id).entity_subtype = EntitySubtype.WORKPLACE
     pg_db.session.commit()
@@ -290,20 +291,39 @@ def _held_agent_order_on_click(pg_app, pg_db):
         )
         for agent_id in world.agent_ids
     ]
-    (_first, _first_state), (held, state) = states
+    (first, _first_state), (held, state) = states
     assert state == HELD
-    paid_on_account = pg_db.session.get(Order, held.id).payment
-    assert (paid_on_account.status, PaymentService.payment_confirmation_dispatched(paid_on_account)) == (
-        PaymentStatus.COMPLETED,
-        True,
-    ), "the business-account payment was confirmed (no channel) when the order was placed"
-    moved = pg_app.test_client().post(
-        f"/api/v1/admin/orders/{held.id}/payment-method",
+    for order_id in (first.id, held.id):
+        paid_on_account = pg_db.session.get(Order, order_id).payment
+        assert (paid_on_account.status, PaymentService.payment_confirmation_dispatched(paid_on_account)) == (
+            PaymentStatus.COMPLETED,
+            True,
+        ), "the business-account payment was confirmed (no channel) when the order was placed"
+    return first.id, held.id, world.customer_id
+
+
+def _move_to_click(pg_app, pg_db, order_id, admin_phone):
+    """The admin's payment-method change (Orders.js), business account -> Click, on the real route."""
+    return pg_app.test_client().post(
+        f"/api/v1/admin/orders/{order_id}/payment-method",
         json={"new_method": "click", "reason": "Store pays by the Click link"},
-        headers=_admin_headers(pg_db, "+998901251003"),
+        headers=_admin_headers(pg_db, admin_phone),
     )
+
+
+def _held_agent_order_on_click(pg_app, pg_db):
+    """A held agent order sitting on Click: the legacy shape pre-O7 prod rows still have (O7 now refuses the move, and
+    an agent places cash or business-account orders only). Built the way prod got it: the held business-account
+    order is moved to Click by the pre-O7 route that wrote the legacy rows, the real payment-method change with the
+    hold unseen for that one call only (`AgentOrderApprovalService.is_awaiting` answers False inside the block). The
+    hold is still pending afterwards."""
+    _first_id, held_id, customer_id = _two_agent_orders_on_the_account(pg_db)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(AgentOrderApprovalService, "is_awaiting", staticmethod(lambda order_id: False))
+        moved = _move_to_click(pg_app, pg_db, held_id, "+998901251003")
     assert moved.status_code == 200, moved.get_data(as_text=True)
-    return held.id, world.customer_id
+    assert AgentOrderApprovalService.is_awaiting(held_id) is True
+    return held_id, customer_id
 
 
 SHAPES = {
@@ -1152,13 +1172,22 @@ def test_a_verification_never_fails_a_payment_a_complete_committed_behind_its_re
 
 def test_moving_a_paid_business_account_order_to_click_clears_its_confirmation_mark(pg_world, pg_db, sent):
     """The business-account payment was confirmed when the order was placed. Moved to Click, the payment waits for new
-    money, so its old mark goes: a Click confirmation that later fails is then re-driven, not hidden by it."""
-    order_id, _customer_id = _held_agent_order_on_click(pg_world, pg_db)
+    money, so its old mark goes: a Click confirmation that later fails is then re-driven, not hidden by it. The day's
+    first agent order is moved (it is not held); the same move on the held one is refused (O7)."""
+    first_id, held_id, _customer_id = _two_agent_orders_on_the_account(pg_db)
 
+    moved = _move_to_click(pg_world, pg_db, first_id, "+998901251003")
+    refused = _move_to_click(pg_world, pg_db, held_id, "+998901251004")
+
+    assert moved.status_code == 200, moved.get_data(as_text=True)
     pg_db.session.expire_all()
-    payment = pg_db.session.get(Order, order_id).payment
+    payment = pg_db.session.get(Order, first_id).payment
     assert (payment.payment_method, payment.status, PaymentService.payment_confirmation_dispatched(payment)) == (
         PaymentMethod.CLICK,
         PaymentStatus.PENDING,
         False,
     )
+    assert refused.status_code == 400, refused.get_data(as_text=True)
+    [reasons] = refused.get_json()["errors"]
+    assert "order_awaiting_staff_approval" in reasons.split("; ")
+    assert pg_db.session.get(Order, held_id).payment.payment_method is PaymentMethod.BUSINESS_ACCOUNT

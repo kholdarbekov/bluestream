@@ -52,6 +52,7 @@ from business_app.services.payment_service import PaymentService
 from business_app.services.review_service import ReviewService
 from business_app.services.admin_report_service import AdminReportService
 from business_app.services.admin_bulk_action_service import AdminBulkActionService
+from business_app.services.self_decision import OWN_ACCOUNT_STATUS_REFUSAL, takes_own_account_out_of_service
 from business_app.services.admin_delivery_service import AdminDeliveryService
 from business_app.services.admin_loyalty_service import AdminLoyaltyService
 from business_app.services.loyalty_service import LoyaltyService
@@ -1360,8 +1361,8 @@ def update_user_status(user_id):
 
         # No one takes their own account out of service: any status but active (inactive, banned, ...) would lock
         # them out of signing in.
-        if str(current_user_id) == str(user_id) and new_status != UserStatus.ACTIVE.value:
-            return validation_error_response("Cannot suspend or ban your own account")
+        if takes_own_account_out_of_service(user_id, current_user_id, new_status):
+            return validation_error_response(OWN_ACCOUNT_STATUS_REFUSAL)
 
         try:
             user_status = UserStatus(new_status)
@@ -12490,6 +12491,13 @@ def get_cash_reconciliation_report():
         return internal_error_response("Failed to generate cash reconciliation report")
 
 
+def _coded_conflict_response(exc: ConflictError):
+    """A collection or a personal-card-transfer preview refused by a state conflict (an agent order held for a
+    manager's approval, O7): 409 with the code and details in `data`, the envelope the status route answers the same
+    hold with."""
+    return error_response(exc.message, status_code=409, data={"error_code": exc.error_code, "details": exc.details})
+
+
 @admin_bp.route("/orders/<int:order_id>/personal-card-transfer/preview", methods=["POST"])
 @jwt_required()
 @manager_or_higher_required
@@ -12508,6 +12516,8 @@ def preview_personal_card_transfer(order_id):
             amount=data.get("amount"),
         )
         return success_response(data=plan.to_summary())
+    except ConflictError as exc:
+        return _coded_conflict_response(exc)
     except NotFoundError as exc:
         return not_found_response(resource_type="Order", message=str(exc))
     except ValidationError as exc:
@@ -12574,6 +12584,9 @@ def record_cash_collection_admin():
             },
             status_code=201,
         )
+    except ConflictError as e:
+        db.session.rollback()
+        return _coded_conflict_response(e)
     except NotFoundError as e:
         return not_found_response(str(e))
     except ValidationError as e:

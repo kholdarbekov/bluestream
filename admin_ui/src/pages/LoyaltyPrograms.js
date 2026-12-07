@@ -179,12 +179,12 @@ const LoyaltyPrograms = () => {
             count: payload.stranded_members,
             tier: payload.tier,
             minPoints: payload.new_min_points,
-            defaultValue: `${payload.stranded_members} member(s) hold the ${payload.tier} badge with fewer points than the new threshold of ${payload.new_min_points}. They keep their current benefits, but will no longer qualify by points alone. Proceed?`,
+            defaultValue: '{{count}} member(s) hold the {{tier}} badge with fewer points than the new threshold of {{minPoints}}. They keep their current benefits, but will no longer qualify by points alone. Proceed?',
           })
         : t('ui.loyalty.tier_impact_body_deactivate', {
             count: payload.stranded_members,
             tier: payload.tier,
-            defaultValue: `${payload.stranded_members} member(s) currently hold the ${payload.tier} badge. Deactivating this tier will affect them, though they keep their current benefits. Proceed?`,
+            defaultValue: '{{count}} member(s) currently hold the {{tier}} badge. Deactivating this tier will affect them, though they keep their current benefits. Proceed?',
           });
       Modal.confirm({
         title: t('ui.loyalty.tier_impact_title', { defaultValue: 'Confirm tier change' }),
@@ -437,7 +437,10 @@ const LoyaltyPrograms = () => {
                 title: t('ui.loyalty.delete_confirm_title', { defaultValue: 'Delete program?' }),
                 content: record.is_default
                   ? t('ui.loyalty.default_program_warning', { defaultValue: 'Default programs cannot be deleted.' })
-                  : t('ui.loyalty.delete_confirm_message', { defaultValue: `Delete ${record.name}?` }),
+                  : t('ui.loyalty.delete_confirm_message', {
+                    name: record.name,
+                    defaultValue: 'Are you sure you want to delete the loyalty program {{name}}?',
+                  }),
                 onOk: () => deleteProgramMutation.mutate(record.id),
                 okButtonProps: { disabled: record.is_default },
               });
@@ -506,7 +509,10 @@ const LoyaltyPrograms = () => {
             onClick={() => {
               Modal.confirm({
                 title: t('ui.loyalty.delete_tier_confirm_title', { defaultValue: 'Delete tier?' }),
-                content: t('ui.loyalty.delete_tier_confirm_message', { defaultValue: `Delete ${record.name}?` }),
+                content: t('ui.loyalty.delete_tier_confirm_message', {
+                  name: record.name,
+                  defaultValue: 'Are you sure you want to delete the tier {{name}}?',
+                }),
                 onOk: () => deleteTierMutation.mutate({ tierId: record.id }),
               });
             }}
@@ -579,7 +585,7 @@ const LoyaltyPrograms = () => {
             onClick={() => {
               Modal.confirm({
                 title: t('ui.loyalty.delete_streak_confirm_title', { defaultValue: 'Delete streak rule?' }),
-                content: t('ui.loyalty.delete_streak_confirm_message', { defaultValue: `Delete ${record.name}?` }),
+                content: t('ui.loyalty.delete_streak_confirm_message', { name: record.name, defaultValue: 'Delete {{name}}?' }),
                 onOk: () => deleteStreakRuleMutation.mutate(record.id),
               });
             }}
@@ -653,7 +659,7 @@ const LoyaltyPrograms = () => {
             onClick={() => {
               Modal.confirm({
                 title: t('ui.loyalty.delete_consec_confirm_title', { defaultValue: 'Delete consecutive-strike rule?' }),
-                content: t('ui.loyalty.delete_consec_confirm_message', { defaultValue: `Delete ${record.name}?` }),
+                content: t('ui.loyalty.delete_consec_confirm_message', { name: record.name, defaultValue: 'Delete {{name}}?' }),
                 onOk: () => deleteConsecRuleMutation.mutate(record.id),
               });
             }}

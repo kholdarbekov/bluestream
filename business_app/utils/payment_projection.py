@@ -38,6 +38,13 @@ def extra_payable_by_other_money(payment_method: Any) -> bool:
     return _enum_value(payment_method) in _EXTRA_PAYABLE_PREPAID_METHOD_VALUES
 
 
+def grown_extra_is_cash(payment_method: Any) -> bool:
+    """Is the extra of an order grown after it was paid a cash amount on this rail (owner rule 3)? True for CASH and
+    for the rails other money may pay (`extra_payable_by_other_money`); False for a business account and legacy
+    points, whose extra stays on the rail (owner Q1). The one rail split of `OrderEditService._paid_edit_money`."""
+    return _enum_value(payment_method) == PaymentMethod.CASH.value or extra_payable_by_other_money(payment_method)
+
+
 def extra_payable_prepaid_methods_clause():
     """SQL half of :func:`extra_payable_by_other_money`: the payment row is on one of those rails."""
     from business_app.models.payment import Payment
@@ -287,6 +294,7 @@ def is_settled_prepayment(payment: Any) -> bool:
 PAY_REFUSAL_ALREADY_PAID = "already_paid"
 PAY_REFUSAL_ORDER_CLOSED = "order_closed"
 PAY_REFUSAL_NOT_ONLINE = "not_online"
+PAY_REFUSAL_AWAITING_APPROVAL = "awaiting_approval"
 PAY_REFUSAL_PARTLY_PAID = "partly_paid"
 PAY_REFUSAL_DEADLINE_PASSED = "deadline_passed"
 
@@ -323,8 +331,11 @@ def pay_refusal(order: Any, *, now: Optional[datetime] = None) -> Optional[str]:
     4. NOT_ONLINE: the order, or its payment row, is not on a rail a checkout can be opened for (cash, business
        account; `is_online_rail`). The retry-payment write refuses to move a row off an offline rail, so Pay is
        not published for an online order sitting on an offline row either.
-    5. PARTLY_PAID: money is already in (`order_holds_money`); the driver collects the rest at the door.
-    6. DEADLINE_PASSED: the order's payment deadline binds it (`OrderService.payment_deadline_applies`) and has
+    5. AWAITING_APPROVAL: a sales agent's order held for a manager's approval (C14,
+       `AgentOrderApprovalService.holds`) cannot be paid until it is approved (O7). A Click checkout opened before
+       the hold is left to complete; the order then stays PENDING.
+    6. PARTLY_PAID: money is already in (`order_holds_money`); the driver collects the rest at the door.
+    7. DEADLINE_PASSED: the order's payment deadline binds it (`OrderService.payment_deadline_applies`) and has
        passed (`OrderService.payment_deadline`), so Pay disappears exactly at the deadline.
 
     A failed or abandoned attempt does not refuse: the customer may try again.
@@ -342,6 +353,11 @@ def pay_refusal(order: Any, *, now: Optional[datetime] = None) -> Optional[str]:
     row_rail = getattr(payment, "payment_method", None)  # no row, or a row with no rail, does not vote
     if row_rail is not None and not is_online_rail(row_rail):
         return PAY_REFUSAL_NOT_ONLINE
+    # order_service imports this module, and the hold's service imports order_service: imported here.
+    from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
+
+    if AgentOrderApprovalService.holds(order):
+        return PAY_REFUSAL_AWAITING_APPROVAL
     if order_holds_money(order):
         return PAY_REFUSAL_PARTLY_PAID
     # order_service imports this module, so the deadline's one home is imported here.

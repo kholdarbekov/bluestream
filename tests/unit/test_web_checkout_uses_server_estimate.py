@@ -89,3 +89,20 @@ def test_render_discount_row_hides_the_row_and_writes_no_text_at_zero():
         "with the row hidden, stale text would leak through any future "
         "style change"
     )
+
+
+CHECKOUT_CSS = Path(__file__).resolve().parents[2] / "business_app" / "static" / "css" / "pages" / "checkout.css"
+
+
+def _function_body(src: str, header: str) -> str:
+    start = src.index(header)
+    return src[start : src.index("\n    }\n", start)]
+
+
+def test_an_empty_payment_menu_is_no_radiogroup_and_is_styled():
+    code = _code_lines(CHECKOUT_JS.read_text(encoding="utf-8"))
+    assert "removeAttribute('role')" in _function_body(code, "function renderNoMethod(")
+    assert "setAttribute('role', 'radiogroup')" in _function_body(code, "async function loadPaymentMethods(")
+    css = CHECKOUT_CSS.read_text(encoding="utf-8")
+    rule = css[css.index(".ae-co__methods-empty {") :].split("}", 1)[0]
+    assert "grid-column: 1 / -1" in rule

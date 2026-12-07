@@ -299,7 +299,7 @@ class AdminDashboardSchema(BaseModel):
 class BulkActionRequestSchema(BaseModel):
     """Bulk action request schema"""
 
-    action: str = Field(..., pattern=r"^(activate|deactivate|delete|update_stock|send_email|export)$")
+    action: str = Field(..., pattern=r"^(activate|deactivate|delete|update_stock|export)$")
     target_type: str = Field(..., pattern=r"^(user|order|product|delivery)$")
     target_ids: List[int] = Field(..., min_items=1, max_items=1000)
     parameters: Dict[str, Any] = Field(default_factory=dict)
@@ -886,6 +886,7 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
             # and a marking-code one only while the form's own switch is on (`_stock_is_derived` reads the payload).
             "stock_owner": owner,
             "min_stock_level": product.min_stock_level,
+            "max_stock_level": product.max_stock_level,  # staff-only: `Product.to_dict` strips it (owner-decisions O17)
             # The settings no customer payload carries (`Product.to_dict` strips them), and the model's answers the
             # admin screens read instead of re-deriving them from the category or the flags.
             "cash_only": bool(product.cash_only),
@@ -946,9 +947,14 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
         data["review_count"] = getattr(product, "review_count", 0)
 
         # The Stock tag's number, read ONCE and handed to `stock_status`, so the colour judges exactly the number shown.
-        available = _admin_available_quantity(product, owner, data["stock_quantity"])
+        # `stock_status` judges the RAW number (below 0 when an accessory is over-promised); the row publishes it
+        # clamped at 0 plus the units promised beyond stock (owner-decisions O17). Reports and alerts read
+        # `available_stock` directly and keep the true number.
+        raw = _admin_available_quantity(product, owner, data["stock_quantity"])
+        available = None if raw is None else max(0, raw)
         data["available_quantity"] = available
-        data["stock_status"] = stock_status(product, available=available)
+        data["over_promised"] = max(0, -raw) if owner == "van_stock" and raw is not None else 0
+        data["stock_status"] = stock_status(product, available=raw)
 
         # Calculate days of stock (placeholder calculation) from the same number the Stock tag shows (B17): a
         # marking-code product's live pool, never its stale column.

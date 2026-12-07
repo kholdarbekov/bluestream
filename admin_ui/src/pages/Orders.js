@@ -442,12 +442,6 @@ const Orders = () => {
     createOrderForm.setFieldsValue({ payment_method: choice?.method });
   }, [paymentMenu, createOrderForm]);
 
-  useEffect(() => {
-    if (paymentMenuQuery.isError) {
-      message.error(t('ui.orders.load_customer_context_failed', 'Failed to load customer payment context'));
-    }
-  }, [paymentMenuQuery.isError, t]);
-
   const { data: statusesData } = useQuery({
     queryKey: ['order-statuses'],
 
@@ -702,14 +696,16 @@ const Orders = () => {
         message.info(
           t(
             'ui.orders.edit_prepayment_created',
-            `Prepayment credit of ${formatMoney(summary.cash.prepayment_amount ?? summary.cash.amount)} UZS recorded for the customer.`,
+            'Prepayment credit of {{amount}} UZS recorded for the customer.',
+            { amount: formatMoney(summary.cash.prepayment_amount ?? summary.cash.amount) },
           ),
         );
       } else if (cashAction === 'additional_cash_collection_required') {
         message.info(
           t(
             'ui.orders.edit_collect_extra_cash',
-            `Collect ${formatMoney(summary.cash.additional_cash_required ?? summary.cash.amount)} UZS extra via Personal Card Payment.`,
+            'Collect {{amount}} UZS extra via Personal Card Payment.',
+            { amount: formatMoney(summary.cash.additional_cash_required ?? summary.cash.amount) },
           ),
         );
       }
@@ -2335,7 +2331,12 @@ const Orders = () => {
                   Number(selectedOrder.outstanding_amount) > 0) ? (
                   <Button
                     icon={<DollarOutlined />}
-                    disabled={['cancelled', 'returned'].includes(selectedOrder.status)}
+                    // A held order's money waits with it (O7): the backend refuses the recording with
+                    // ORDER_AWAITING_STAFF_APPROVAL, so the button reads the backend's own flag.
+                    disabled={
+                      ['cancelled', 'returned'].includes(selectedOrder.status)
+                      || Boolean(selectedOrder.awaiting_staff_approval)
+                    }
                     onClick={() => {
                       const due = collectableOutstanding(selectedOrder);
                       personalCardForm.setFieldsValue({
@@ -2688,6 +2689,17 @@ const Orders = () => {
             </Select>
           </Form.Item>
 
+          {/* A failed menu read is said once: the API interceptor toasts the failed request, and the form keeps this
+              line under the method field while the read fails (a toast here repeated on every line change). */}
+          {paymentMenuQuery.isError ? (
+            <Alert
+              type="error"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message={t('ui.orders.load_customer_context_failed', 'Failed to load customer payment context')}
+            />
+          ) : null}
+
           {basketLeavesNoMethod ? (
             <Alert
               type="warning"
@@ -3021,31 +3033,44 @@ const Orders = () => {
                   const originalMethod = summary?.payment_method_original;
                   const amount = summary?.prepayment_amount ?? summary?.additional_charge;
                   // The extra is a cash amount the customer's balance pays first (owner rule 3): the server
-                  // publishes what the edit takes from the balance net of what it hands back (`balance_spent`) and
-                  // what is left to collect; the page only shows them. A delivered order's rest is a debt, not
-                  // something the driver collects on delivery.
+                  // publishes what the edit takes from the balance net of what it hands back (`balance_spent`), the
+                  // twin it adds to the balance net (`balance_gained`, O15) and what is left to collect; the page
+                  // only shows them, computing no difference. A delivered order's rest is a debt, not something the
+                  // driver collects on delivery.
                   if (action === 'covered_by_prepayment_credit' || action === 'partially_covered_by_prepayment_credit') {
-                    const fromBalance = `${t('ui.orders.payment_from_balance', "Paid from the customer's balance")}: ${formatMoney(summary?.balance_spent)} UZS`;
-                    if (!(Number(summary?.additional_cash_required) > 0)) return fromBalance;
+                    let balanceLine;
+                    if (Number(summary?.balance_spent) > 0) {
+                      balanceLine = `${t('ui.orders.payment_from_balance', "Paid from the customer's balance")}: ${formatMoney(summary.balance_spent)} UZS`;
+                    } else if (Number(summary?.balance_gained) > 0) {
+                      balanceLine = `${t('ui.orders.payment_returned_to_balance', "Returned to the customer's balance")}: ${formatMoney(summary.balance_gained)} UZS`;
+                    } else {
+                      balanceLine = t('ui.orders.payment_balance_unchanged', "The customer's balance does not change");
+                    }
+                    if (!(Number(summary?.additional_cash_required) > 0)) return balanceLine;
                     const rest = editPreviewData?.is_post_delivery
                       ? t('ui.orders.net_outstanding_amount', 'Left to collect')
                       : t('ui.orders.payment_collect_on_delivery', 'collect on delivery');
-                    return `${fromBalance}; ${rest}: ${formatMoney(summary?.additional_cash_required)} UZS`;
+                    return `${balanceLine}; ${rest}: ${formatMoney(summary?.additional_cash_required)} UZS`;
                   }
                   if (action === 'create_prepayment_credit') {
-                    const cardSuffix =
-                      originalMethod && originalMethod !== 'cash'
-                        ? ` (card payment will NOT be refunded — credit is cash-only-usable)`
-                        : '';
-                    return t(
-                      'ui.orders.payment_prepayment',
-                      `Prepayment credit of ${formatMoney(amount)} UZS will be recorded${cardSuffix}`,
-                    );
+                    // A card order's credit is its own whole sentence: the card payment is not refunded.
+                    return originalMethod && originalMethod !== 'cash'
+                      ? t(
+                        'ui.orders.payment_prepayment_card',
+                        "Prepayment credit of {{amount}} UZS will be recorded (the card payment is not refunded; the credit pays the customer's next cash orders)",
+                        { amount: formatMoney(amount) },
+                      )
+                      : t(
+                        'ui.orders.payment_prepayment',
+                        'Prepayment credit of {{amount}} UZS will be recorded',
+                        { amount: formatMoney(amount) },
+                      );
                   }
                   if (action === 'manual_cash_collection_required') {
                     return t(
                       'ui.orders.payment_extra_cash',
-                      `Collect ${formatMoney(summary?.additional_cash_required ?? amount)} UZS extra in CASH via Personal Card Payment (card will not be re-charged)`,
+                      'Collect {{amount}} UZS extra in CASH via Personal Card Payment (card will not be re-charged)',
+                      { amount: formatMoney(summary?.additional_cash_required ?? amount) },
                     );
                   }
                   if (action === 'totals_only') {
@@ -3060,7 +3085,8 @@ const Orders = () => {
                   if (!loy) return '—';
                   return t(
                     'ui.orders.loyalty_change',
-                    `${loy.old_points_earned || 0} AquaCoins → ${loy.new_points_earned || 0} AquaCoins`,
+                    '{{old}} AquaCoins → {{new}} AquaCoins',
+                    { old: loy.old_points_earned || 0, new: loy.new_points_earned || 0 },
                   );
                 })()}
               </Descriptions.Item>

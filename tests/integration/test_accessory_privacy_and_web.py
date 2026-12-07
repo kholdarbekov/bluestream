@@ -45,6 +45,7 @@ INTERNAL = (
     "cash_only",
     "suggest_at_checkout",
     "min_stock_level",
+    "max_stock_level",
     "vehicle_id",
     "accountable_driver",
     "Damas",
@@ -131,6 +132,21 @@ def test_the_products_api_publishes_no_alert_at_for_water_either(app, db, client
     assert "min_stock_level" not in item["inventory"]
     # The answers a client reads are still there.
     assert (item["inventory"]["is_in_stock"], item["inventory"]["stock_quantity"]) == (True, 100)
+
+
+def test_customer_product_payloads_carry_no_max_stock_level(app, db, client, offer_skus, pump):
+    """The single page and the list, water and an accessory: "Stock up to" is an internal setting (owner-decisions O17)."""
+    pump.max_stock_level = 40
+    offer_skus.p19.max_stock_level = 800
+    db.session.commit()
+
+    listed = client.get("/api/v1/products/", query_string={"per_page": 100}).get_json()["data"]["items"]
+    assert {pump.id, offer_skus.p19.id} <= {entry["id"] for entry in listed}
+    assert [entry["id"] for entry in listed if "max_stock_level" in entry or "max_stock_level" in entry["inventory"]] == []
+    for product in (offer_skus.p19, pump):
+        single = client.get(f"/api/v1/products/{product.id}")
+        assert single.status_code == 200, single.get_json()
+        assert "max_stock_level" not in single.get_data(as_text=True)
 
 
 # --- The public facts stay about drinking water ---------------------------------------------------------------------
@@ -305,6 +321,22 @@ def test_the_product_page_caps_at_the_published_sellable(
     assert product_schema["offers"]["availability"] == "https://schema.org/OutOfStock"
 
 
+def test_an_accessory_page_shows_its_offer_facts(app, db, client, offer_skus, shop_copy, pump):
+    from business_app.services.public_offer_service import price_sentence, product_offer_facts
+
+    soup = _soup(client, f"/product/{pump.id}", "en")
+
+    (block,) = soup.select("[data-offer-facts]")
+    assert [li["data-offer-product"] for li in block.select("[data-offer-product]")] == [str(pump.id)]
+    expected = price_sentence(product_offer_facts(pump), "en")
+    assert flat(block.select_one("[data-offer-line=price]").get_text()) == flat(expected)
+
+    # A water page keeps the water facts only: no accessory in its block.
+    water = _soup(client, f"/product/{offer_skus.p19.id}", "en")
+    assert str(pump.id) not in [li["data-offer-product"] for li in water.select("[data-offer-product]")]
+    assert str(offer_skus.p19.id) in [li["data-offer-product"] for li in water.select("[data-offer-product]")]
+
+
 # --- Admin keeps every field -----------------------------------------------------------------------------------------
 
 
@@ -312,6 +344,7 @@ def test_the_admin_product_payload_keeps_the_internal_fields_and_the_published_a
     app, db, client, pump, admin_claim_headers
 ):
     pump.min_stock_level = 5
+    pump.max_stock_level = 40
     pump.suggest_at_checkout = True
     db.session.commit()
 
@@ -325,6 +358,7 @@ def test_the_admin_product_payload_keeps_the_internal_fields_and_the_published_a
             "cash_only",
             "suggest_at_checkout",
             "min_stock_level",
+            "max_stock_level",
             "is_accessory",
             "is_subscribable",
             "price_change_eligible",
@@ -335,6 +369,7 @@ def test_the_admin_product_payload_keeps_the_internal_fields_and_the_published_a
         "cash_only": True,
         "suggest_at_checkout": True,
         "min_stock_level": 5,
+        "max_stock_level": 40,
         "is_accessory": True,
         "is_subscribable": False,
         "price_change_eligible": False,

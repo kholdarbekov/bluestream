@@ -18,6 +18,7 @@ from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from business_app.utils import display_labels
+from business_app.utils.exceptions import ConflictError
 from business_app.utils.local_windows import local_date
 from business_app.utils.payment_projection import PAY_REFUSAL_ALREADY_PAID, PAY_REFUSAL_ORDER_CLOSED, pay_refusal
 from business_app.utils.timezone_utils import get_utc_now
@@ -29,7 +30,8 @@ logger = logging.getLogger(__name__)
 ACTIONS = "api.orders.actions"
 PAY = f"{ACTIONS}.pay"
 REORDER_LABEL = f"{ACTIONS}.reorder.label"
-# The sentence POST /cart/fill-from-order/<id> answers an order the reorder rule refuses with.
+# The sentence POST /cart/fill-from-order/<id> and POST /orders/repeat/<id> answer an order the reorder rule refuses
+# with (`reorder_refusal`).
 REORDER_REFUSAL = f"{ACTIONS}.reorder.refusal"
 
 # A Pay the customer may not use: nothing to show, nothing to send.
@@ -186,6 +188,13 @@ def confirm_action(order, *, language: Optional[str] = None) -> Dict[str, Any]:
     if AgentOrderConfirmationService.pending_request(order) is None:
         return dict(_CLOSED_CONFIRM)
     return {"allowed": True, "label": get_translation(f"{ACTIONS}.confirm.label", language)}
+
+
+def reorder_refusal() -> ConflictError:
+    """THE refusal of an order the reorder rule refuses (`OrderService.can_reorder`, R8), raised by both reorder routes
+    (`CartService.fill_from_order`, `OrderService.repeat_order_for_user`) and answered by `@handle_api_exception`, so
+    the two routes give one 409 body: the published sentence, in the customer's language."""
+    return ConflictError(get_translation(REORDER_REFUSAL))
 
 
 def reorder_action(order, *, language: Optional[str] = None) -> Dict[str, Any]:

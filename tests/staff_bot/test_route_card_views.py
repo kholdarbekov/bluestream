@@ -418,6 +418,23 @@ class TestAllViewStopDetail:
         for n in range(40):
             assert any(c == f"staff_view_active_{100 + n}" for _, c, _ in btns)
 
+    def test_the_detail_budget_counts_emoji_as_telegram_does(self, monkeypatch):
+        """Telegram counts UTF-16 units and 🍋 is two: with the budget a little over the card's Python length (40
+        emoji, 40 units more as Telegram counts), the stops' emoji put it over, so the last stop's detail goes."""
+        items = []
+        for n in range(4):
+            it = _item(100 + n, f"TG_00{n:04d}_26", district=f"Massiv nomi {n}")
+            it["customer_name"] = f"Mijoz {n} " + "🍋" * 10
+            items.append(it)
+        whole, _ = route_card.build_all_view(_payload(items), "en")
+        assert all(f"Mijoz {n} " in whole for n in range(4))
+        assert len(whole) < len(whole.encode("utf-16-le")) // 2, "the fixture must carry non-BMP emoji"
+        monkeypatch.setattr(route_card, "ALL_VIEW_MAX_CHARS", len(whole) + 5)
+
+        text, _ = route_card.build_all_view(_payload(items), "en")
+
+        assert "Mijoz 0 " in text and "Mijoz 3 " not in text
+
     def test_detail_drops_from_the_tail_as_a_contiguous_prefix(self):
         """Detail must survive on a leading run of stops and stop there — no
         interleaving where stop 30 gets detail because it happened to be

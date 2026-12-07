@@ -540,6 +540,8 @@
     // The payment step when the backend offers no way to pay: the perk-toned line and the way back to the cart; when
     // the menu could not be read, the page's "could not work it out" line. Nothing is assumed in either case.
     function renderNoMethod(text) {
+        // A radiogroup with no radios is a false promise to a screen reader.
+        $('payment-methods-container').removeAttribute('role');
         $('payment-methods-container').innerHTML = '<p class="ae-co__methods-empty">' + escapeHtml(text || '') +
             ' <a class="ae-link" href="' + escapeHtml(PAGE_DATA.cart_url) + '">' + escapeHtml(I18N.back_to_cart || '') + '</a></p>';
     }
@@ -568,6 +570,7 @@
             return;
         }
 
+        container.setAttribute('role', 'radiogroup');
         container.innerHTML = methods.map(function (m) {
             var chosen = m.method === selectedPaymentMethod;
             var name = labels[m.method] || m.display_name || m.method;

@@ -4,7 +4,7 @@
 import pytest
 
 from business_app.models.user import User
-from shared.enums import UserStatus
+from shared.enums import UserRole, UserStatus
 
 pytestmark = pytest.mark.integration
 
@@ -59,3 +59,41 @@ def test_bulk_delete_is_refused_and_changes_nothing(client, db, admin_claim_head
     assert before == UserStatus.ACTIVE
     assert db.session.get(User, sample_user.id) is not None
     assert stored(db, sample_user) == UserStatus.ACTIVE
+
+
+def test_bulk_send_email_is_refused_and_changes_nothing(client, db, admin_claim_headers, sample_user):
+    response = bulk(client, admin_claim_headers, "send_email", [sample_user.id])
+
+    assert response.status_code == 400, response.get_json()
+    assert 'Invalid action "send_email" for user' in str(response.get_json())
+    assert stored(db, sample_user) == UserStatus.ACTIVE
+
+
+def test_bulk_deactivate_refuses_only_the_admin_himself(client, db, admin_claim_headers, admin_user, sample_user):
+    other = User(
+        email="bulk-other@example.com",
+        phone="+998901112299",
+        password_hash="x",
+        first_name="Other",
+        last_name="Person",
+        role=UserRole.CUSTOMER,
+        is_verified=True,
+    )
+    db.session.add(other)
+    db.session.commit()
+
+    response = bulk(client, admin_claim_headers, "deactivate", [sample_user.id, other.id, admin_user.id])
+
+    assert response.status_code == 200, response.get_json()
+    results = response.get_json()["data"]["results"]
+    assert (results["success_count"], results["failed_count"]) == (2, 1), results
+    assert results["errors"] == [
+        {
+            "user_id": admin_user.id,
+            "error": "Cannot suspend or ban your own account",
+            "error_code": "OWN_ACCOUNT_OUT_OF_SERVICE",
+        }
+    ]
+    assert stored(db, sample_user) == UserStatus.INACTIVE
+    assert stored(db, other) == UserStatus.INACTIVE
+    assert stored(db, admin_user) == UserStatus.ACTIVE

@@ -18,8 +18,10 @@ import pytest
 from staff_bot.handlers.delivery.bottle_collection import TRIP_PICKER_NUMBER, TRIP_PICKER_TAP
 from tests.staff_bot.conftest import trip_fixture
 from tests.staff_bot.ptb_harness import staff_backend_failure
+from tests.staff_bot.staff_copy import curated, translation_table
 from tests.staff_bot.test_staff_bottle_flows_dispatcher import (
     TRANSFERS_PENDING,
+    _translation_table,
     backend_calls,
     build_driver,
     menu_label,
@@ -360,3 +362,132 @@ async def test_a_menu_tap_on_the_count_drops_it_and_its_buttons_post_nothing(mon
     await harness.send(driver_updates.text("4"))
     await harness.send(driver_updates.tap("staff_pick_count_ok", message_id=message_id))
     assert not backend_calls(harness, "POST", CONFIRM), "a count the receiver walked away from was posted"
+
+
+# --------------------------------------------------------------------------- #
+# O3: the inbox fits one Telegram message, the rows past it counted
+# --------------------------------------------------------------------------- #
+
+STOCK_PENDING = "/api/v1/staff/stock/transfers/pending"
+STOCK_INBOX_KEYS = (
+    "staff.error.api.service_unavailable",
+    "staff.stock.inbox_row",
+    "staff.stock.inbox.count_button",
+    "staff.stock.inbox.reject_button",
+    "staff.delivery.transfers_more",
+    "staff.delivery.inbox_more",
+)
+TELEGRAM_LIMIT = 4096
+
+
+def telegram_units(text: str) -> int:
+    """Telegram's own count of a message (its 4096 ceiling is in UTF-16 code units: 📥 and 🚚 are two each). The
+    oracle is the platform's definition, kept apart from the bot's on purpose: a bot that counted Python characters
+    would pass a test that borrowed its counter."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def stock_incoming(count: int, *, pad_last: int = 0) -> list:
+    """`count` van-stock transfers waiting for the driver's blind count, in `StockTransfers.pending`'s incoming-row
+    shape (`_incoming_row`: id, sender, products, never a number), each from a sender of its own so the order shows;
+    the last sender's name `pad_last` characters longer."""
+    rows = [
+        {
+            "id": 1000 + n,
+            "sender_name": f"Haydovchi {n:03d}",
+            "sent_at": "2026-11-19T07:00:00+00:00",
+            "products": [{"product_id": 4, "name": "Qo'l nasosi"}],
+        }
+        for n in range(1, count + 1)
+    ]
+    if rows and pad_last:
+        rows[-1]["sender_name"] += "x" * pad_last
+    return rows
+
+
+def stock_row_text(row: dict) -> str:
+    return f"📥 {row['sender_name']} sizga 🚚 tovar bermoqda: Qo'l nasosi"
+
+
+async def stock_inbox(monkeypatch, rows, *, water=lambda _call: []):
+    """📥 with `rows` of van stock and the water read answered by `water` (nothing waiting): the message the driver
+    sees."""
+    harness = await build_driver(
+        monkeypatch, language="uz", translations={**_translation_table(), **translation_table(STOCK_INBOX_KEYS)},
+    )
+    harness.backend.route("GET", TRANSFERS_PENDING, water)
+    harness.backend.route("GET", STOCK_PENDING, lambda _call: {"incoming": [dict(r) for r in rows], "outgoing": []})
+    driver_updates, _labels = await sign_in(harness)
+    return await the_inbox(harness, driver_updates)
+
+
+def shown_rows(inbox) -> list:
+    return [line for line in inbox.text.split("\n") if "sizga 🚚 tovar bermoqda" in line]
+
+
+async def test_a_long_inbox_fits_one_message_and_counts_the_rest(monkeypatch):
+    rows = stock_incoming(120)
+
+    inbox = await stock_inbox(monkeypatch, rows)
+
+    text = inbox.text
+    shown = shown_rows(inbox)
+    assert len(text) <= TELEGRAM_LIMIT and telegram_units(text) <= TELEGRAM_LIMIT
+    assert 5 < len(shown) < 120
+    assert text.split("\n")[:2] == [INBOX_TITLE, ""]
+    assert shown == [stock_row_text(row) for row in rows[: len(shown)]], "the rows shown are the first, in order"
+    assert text.split("\n")[-1] == f"yana {120 - len(shown)} ta"
+    # The buttons are the inbox's own, unchanged: the first five transfers' two each, then "+115" and ⬅️.
+    expected = []
+    for row in rows[:5]:
+        expected += [f"stock_receive_{row['id']}", f"stock_receive_reject_{row['id']}"]
+    assert inbox.callback_data() == [*expected, "noop", "staff_cash_hub"]
+    assert inbox.button_labels()[:2] == ["🔢 Haydovchi 001: nechta olganimni yozaman", "❌ Haydovchi 001: olmadim"]
+    assert inbox.button_labels()[-2:] == ["+115", "⬅️ Orqaga"]
+
+
+async def _rows_that_fit(monkeypatch) -> int:
+    """How many rows the long inbox shows: a count whose rows, without the "yana" line, are under the limit."""
+    return len(shown_rows(await stock_inbox(monkeypatch, stock_incoming(120))))
+
+
+async def test_an_inbox_that_fits_exactly_has_no_more_line(monkeypatch):
+    """Review Focus 3, the boundary: rows that land at exactly 4096 units are all shown, with no "yana" line; one unit
+    more and the last row goes, counted."""
+    count = await _rows_that_fit(monkeypatch)
+    under = await stock_inbox(monkeypatch, stock_incoming(count))
+    assert shown_rows(under) == [stock_row_text(row) for row in stock_incoming(count)]
+    pad = TELEGRAM_LIMIT - telegram_units(under.text)
+    assert pad >= 0
+
+    exact_rows = stock_incoming(count, pad_last=pad)
+    exact = await stock_inbox(monkeypatch, exact_rows)
+
+    assert telegram_units(exact.text) == TELEGRAM_LIMIT
+    assert shown_rows(exact) == [stock_row_text(row) for row in exact_rows]
+    assert "yana" not in exact.text
+
+    over_rows = stock_incoming(count, pad_last=pad + 1)
+    over = await stock_inbox(monkeypatch, over_rows)
+
+    assert telegram_units(over.text) <= TELEGRAM_LIMIT
+    assert shown_rows(over) == [stock_row_text(row) for row in over_rows[:-1]]
+    assert over.text.split("\n")[-1] == "yana 1 ta"
+
+
+async def test_a_long_inbox_with_a_failed_half_keeps_its_line_and_counts_the_rest_last(monkeypatch):
+    """The water read fails while 120 van-stock rows wait: the failed half's ⚠️ line stays, and the count of the cut
+    rows is the last line, under it."""
+    rows = stock_incoming(120)
+
+    inbox = await stock_inbox(
+        monkeypatch, rows, water=lambda _call: staff_backend_failure("Service unavailable", status_code=503),
+    )
+
+    lines = inbox.text.split("\n")
+    shown = shown_rows(inbox)
+    assert telegram_units(inbox.text) <= TELEGRAM_LIMIT
+    assert 5 < len(shown) < 120
+    assert shown == [stock_row_text(row) for row in rows[: len(shown)]]
+    failed = f"⚠️ {curated('staff.error.api.service_unavailable', 'uz')}"
+    assert lines[-3:] == ["", failed, f"yana {120 - len(shown)} ta"]

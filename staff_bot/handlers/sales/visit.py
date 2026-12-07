@@ -1165,6 +1165,8 @@ class VisitHandler(SalesHubHandler):
             product_id = item.get('product_id')
             if product_id is None:
                 continue
+            quantity = int(order_lines.get(str(product_id)) or 0)
+            ceiling = item.get('orderable_up_to')
             rows.append({
                 'product_id': product_id,
                 # `product_name`, not `name`: controller ruling 32 fixes the
@@ -1173,16 +1175,18 @@ class VisitHandler(SalesHubHandler):
                 # callback-data assertion would notice.
                 'product_name': item.get('product_name') or '',
                 'is_accessory': bool(item.get('is_accessory')),
-                # The row's published answer (`serialize_stock_check.is_in_stock`, `create_order`'s
-                # own stock gate): water and accessories alike, decided by nothing here.
-                OUT_OF_STOCK_KEY: item.get('is_in_stock') is False,
-                'quantity': int(order_lines.get(str(product_id)) or 0),
+                # The row's published answer (`serialize_stock_check`, `create_order`'s own stock gate): out of stock
+                # when it says so, or when the basket asks for more than `orderable_up_to` (O21j). Water and
+                # accessories alike, decided by nothing here.
+                OUT_OF_STOCK_KEY: item.get('is_in_stock') is False or (ceiling is not None and quantity > ceiling),
+                'quantity': quantity,
             })
         return rows
 
     async def _reread_availability(self, update: Update, context: ContextTypes.DEFAULT_TYPE, flow: Dict) -> None:
         """Read the visit again (`GET /visits/current`) and take each counted product's published `is_in_stock`
-        onto the basket's rows, so a basket drawn after a refusal shows what is orderable NOW. Only that key moves:
+        and `orderable_up_to` onto the basket's rows, so a basket drawn after a refusal shows what is orderable NOW.
+        Only those keys move:
         the rows keep the stock-check reply's `last_order_qty` and the rest. A failed read keeps the marks they had:
         the marks only inform, and the backend still refuses a line it cannot cover."""
         token = await self._get_auth_token(update, context)
@@ -1194,12 +1198,14 @@ class VisitHandler(SalesHubHandler):
             logger.warning("Visit basket: availability not re-read (%s)", getattr(response, "error_code", None))
             return
         fresh = {
-            row.get("product_id"): row.get("is_in_stock")
+            row.get("product_id"): row
             for row in ((response.data or {}).get("visit") or {}).get("stock_checks") or []
         }
         for item in flow.get("suggestions") or []:
             if item.get("product_id") in fresh:
-                item["is_in_stock"] = fresh[item.get("product_id")]
+                row = fresh[item.get("product_id")]
+                item["is_in_stock"] = row.get("is_in_stock")
+                item["orderable_up_to"] = row.get("orderable_up_to")
 
     @classmethod
     def _order_items(cls, flow: Dict) -> List[Dict]:

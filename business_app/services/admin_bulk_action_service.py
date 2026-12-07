@@ -12,6 +12,11 @@ from business_app.models.product import Product
 from business_app.models.review import Review
 from business_app.models.user import User
 from business_app.services.delivery_service import DeliveryService
+from business_app.services.self_decision import (
+    OWN_ACCOUNT_OUT_OF_SERVICE,
+    OWN_ACCOUNT_STATUS_REFUSAL,
+    takes_own_account_out_of_service,
+)
 from business_app.services.session_revocation_service import SessionRevocationService
 from business_app.services.staff_service import StaffService
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
@@ -49,7 +54,7 @@ class AdminBulkActionService:
     """Service for admin bulk actions."""
 
     VALID_ACTIONS = {
-        "user": ["activate", "deactivate", "send_email", "assign_role"],
+        "user": ["activate", "deactivate", "assign_role"],
         "order": ["cancel", "confirm", "process", "mark_delivered"],
         "product": ["activate", "deactivate", "delete", "update_stock"],
         "review": ["approve", "reject", "delete", "feature"],
@@ -105,6 +110,19 @@ class AdminBulkActionService:
                     errors.append({"user_id": user_id, "error": "User not found"})
                     continue
 
+                if action == "deactivate" and takes_own_account_out_of_service(
+                    user.id, admin_id, UserStatus.INACTIVE.value
+                ):
+                    failed_count += 1
+                    errors.append(
+                        {
+                            "user_id": user_id,
+                            "error": OWN_ACCOUNT_STATUS_REFUSAL,
+                            "error_code": OWN_ACCOUNT_OUT_OF_SERVICE,
+                        }
+                    )
+                    continue
+
                 # One guard for every action that takes a driver out of service, ahead of any write.
                 if action in DRIVER_LEAVING_ACTIONS:
                     StaffService.assert_driver_can_be_deactivated(user.id)
@@ -129,8 +147,6 @@ class AdminBulkActionService:
                         failed_count += 1
                         errors.append({"user_id": user_id, "error": "Invalid role"})
                         continue
-                elif action == "send_email":
-                    pass
 
                 db.session.commit()
                 success_count += 1

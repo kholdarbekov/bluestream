@@ -16,6 +16,7 @@ from business_app.models.order import Order
 from business_app.models.payment import CashCollectionAllocation, CashCollectionEvent
 from business_app.services.basket_rules import cash_only_products, method_allowed_for_basket, paid_products
 from business_app.services.corporate_contract_service import CorporateContractService
+from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.payment_projection import MONEY_HELD_PAYMENT_STATUSES
@@ -36,6 +37,9 @@ def _method_value(method) -> Optional[str]:
         return None
     return method.value if hasattr(method, "value") else str(method)
 
+
+# The blocking reason of a held agent order (O7); the admin UI words it (admin_ui/src/utils/orderEditReasons.js).
+ORDER_AWAITING_STAFF_APPROVAL = "order_awaiting_staff_approval"
 
 # card is an alias for click (matches order_service.py:156)
 _NORMALIZE = {"card": "click"}
@@ -140,6 +144,11 @@ class OrderPaymentMethodEditService:
 
         if order.status in {OrderStatus.CANCELLED, OrderStatus.RETURNED}:
             blocking.append(f"order_not_editable_status: {getattr(order.status, 'value', order.status)}")
+
+        # An agent order held for a manager's approval (C14) keeps its rail until it is decided (O7): moving it onto
+        # Click would let it be paid while it waits. `get_edit_metadata` then offers no target.
+        if AgentOrderApprovalService.holds(order):
+            blocking.append(ORDER_AWAITING_STAFF_APPROVAL)
 
         transition = (current, new_norm)
         if transition not in ALLOWED_TRANSITIONS:

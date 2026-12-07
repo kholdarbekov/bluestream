@@ -78,8 +78,11 @@ def answer_can_carry(callback_query, text: str) -> bool:
     Length is counted in UTF-16 code units, as Telegram counts it: an emoji outside the BMP (😊) is two, so a
     text of 200 Python characters holding one would be refused.
     """
-    return _utf16_length(text) <= CALLBACK_ANSWER_MAX_CHARS and not callback_already_answered(callback_query)
+    return telegram_length(text) <= CALLBACK_ANSWER_MAX_CHARS and not callback_already_answered(callback_query)
 
 
-def _utf16_length(text: str) -> int:
+def telegram_length(text: str) -> int:
+    """``text``'s length as Telegram counts it against every text ceiling (a popup's 200, a message's 4096, a
+    caption's 1024): UTF-16 code units, so an emoji outside the BMP (📥, 😊) counts two. The one counter both bots
+    measure with."""
     return len(text.encode("utf-16-le")) // 2

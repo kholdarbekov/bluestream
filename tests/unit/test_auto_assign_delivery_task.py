@@ -29,7 +29,10 @@ TASKS_MODULE = "business_app.tasks.delivery_tasks"
 
 
 def _mock_self(retry_side_effect):
+    """The bound task on its first attempt, as Celery builds it (`max_retries=3` from the decorator)."""
     mock_self = MagicMock(name="task_self")
+    mock_self.max_retries = 3
+    mock_self.request.retries = 0
     mock_self.retry.side_effect = retry_side_effect
     return mock_self
 
@@ -95,18 +98,21 @@ class TestAutoAssignDeliveryTaskRetryFlow:
             assert mock_self.retry.call_args.kwargs["exc"] is boom
 
     def test_generic_exception_max_retries_reraises_original_exc(self):
-        """When retries are exhausted the task must fail with the ORIGINAL
-        exception, not a MaxRetriesExceededError wrapper."""
+        """On the last attempt (`request.retries == max_retries`) the task fails
+        with the ORIGINAL exception and never asks for a retry: Celery's
+        `retry(exc=...)` would re-raise `exc` itself, skipping the exhausted
+        branch (spec 2026-12-04 O1)."""
         boom = RuntimeError("db exploded")
         with patch(f"{TASKS_MODULE}.Delivery") as MockDelivery:
             MockDelivery.query.with_for_update.side_effect = boom
 
-            mock_self = _mock_self(MaxRetriesExceededError())
+            mock_self = _mock_self(Retry("Retry in 300s"))
+            mock_self.request.retries = 3
 
             with pytest.raises(RuntimeError, match="db exploded"):
                 _run_task(mock_self, 42)
 
-            mock_self.retry.assert_called_once()
+            mock_self.retry.assert_not_called()
 
     def test_cod_blocked_driver_skipped_for_cash_order(self):
         """A COD-blocked driver must be skipped when auto-assigning a CASH order.

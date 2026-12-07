@@ -181,9 +181,20 @@ class AgentOrderApprovalService:
         return {row.order_id: row for row in rows}
 
     @staticmethod
+    def holds(order: Order) -> bool:
+        """THE answer to "is this order held for a manager's approval" (C14), for every guard that refuses a held
+        order: the status guard, Pay (`pay_refusal`), a collection naming it, the payment-method change, the address
+        change. Only VisitService opens a hold, on a sales agent's order, so the order's source is read first and no
+        other order runs the query (`is_awaiting`)."""
+        if getattr(order, "order_source", None) != ORDER_SOURCE_SALES_AGENT:
+            return False
+        return AgentOrderApprovalService.is_awaiting(order.id)
+
+    @staticmethod
     def assert_not_awaiting(order: Order) -> None:
-        """The `update_order_status(→ CONFIRMED)` guard: only OA2 confirms a held order (R27)."""
-        if AgentOrderApprovalService.is_awaiting(order.id):
+        """The refusal of a held order (`holds`): the `update_order_status(→ CONFIRMED)` guard, where only OA2
+        confirms a held order (R27), and every other guard that refuses one."""
+        if AgentOrderApprovalService.holds(order):
             raise ConflictError(
                 "This order waits for a manager's approval",
                 error_code="ORDER_AWAITING_STAFF_APPROVAL",

@@ -8,8 +8,9 @@ import vanStockService from '../../services/vanStockService';
 import { vanStockRefusalText } from '../../components/vanStock/refusalText';
 import { loadStaffCatalog, staffT } from '../../testing/seededStaffCatalog';
 
-vi.mock('../../services/vanStockService', () => ({
+vi.mock('../../services/vanStockService', async () => ({
   __esModule: true,
+  VAN_STOCK_HANDLED_CODES: (await vi.importActual('../../services/vanStockService')).VAN_STOCK_HANDLED_CODES,
   default: {
     overview: vi.fn(),
     vehicles: { list: vi.fn(), create: vi.fn(), update: vi.fn(), deactivate: vi.fn() },
@@ -192,6 +193,17 @@ describe('deep links from the Slack alerts', () => {
   });
 });
 
+describe('the stock tab while loading', () => {
+  it('shows a spinner, not a blank tab, while the overview is pending', async () => {
+    vanStockService.overview.mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    await screen.findByRole('tab', { name: 'Stock' });
+    expect(document.querySelector('.ant-tabs-tabpane-active .ant-spin')).not.toBeNull();
+    expect(screen.queryByTestId('van-stock-products')).toBeNull();
+  });
+});
+
 describe('the Vans tab', () => {
   it('lists the vans and creates one with its name and plate', async () => {
     vanStockService.vehicles.create.mockResolvedValue(vehicle({ id: 4, name: 'Labo', plate_number: '01B777AA' }));
@@ -239,6 +251,36 @@ describe('the Vans tab', () => {
     expect(await dialog.findByText('Another van already has this name')).toBeInTheDocument();
     expect(screen.queryByText('A van with this name already exists')).toBeNull();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows no inline Alert for a failure the page does not explain (the interceptor toasts it once)', async () => {
+    vanStockService.vehicles.create.mockRejectedValue({ response: { status: 500, data: { message: 'Boom from the backend' } } });
+    renderPage();
+    await openVansTab();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add van/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Damas' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(vanStockService.vehicles.create).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('Boom from the backend')).toBeNull();
+    expect(document.querySelector('.ant-alert')).toBeNull();
+  });
+
+  it('shows a handled refusal exactly once, as the seeded inline Alert', async () => {
+    vanStockService.vehicles.create.mockRejectedValue(refusal(409, 'VEHICLE_NAME_TAKEN', 'A van with this name already exists'));
+    renderPage();
+    await openVansTab();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add van/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Damas' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+
+    await dialog.findByText(SEEDED_EN.van_stock_error_vehicle_name_taken);
+    expect(screen.getAllByText(SEEDED_EN.van_stock_error_vehicle_name_taken)).toHaveLength(1);
+    expect(document.querySelectorAll('.ant-alert')).toHaveLength(1);
   });
 
   it('disables taking a van out of service with the published reason', async () => {

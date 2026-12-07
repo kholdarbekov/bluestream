@@ -37,6 +37,7 @@ Everything between those seams is production code.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from dataclasses import dataclass, field
@@ -254,6 +255,17 @@ class FakeBackend:
             return {"data": {"id": 1}}
 
         return {"data": {}}
+
+
+# The application loggers `logging_config.setup_logging()` sets to propagate=False when `bot` is imported. pytest's
+# caplog captures through propagation to the root logger, so a test process turns it back on (`restore_log_propagation`);
+# the bot's production logging is unchanged.
+BOT_LOGGERS = ("bot", "handlers", "api_client", "utils", "database", "config")
+
+
+def restore_log_propagation() -> None:
+    for name in BOT_LOGGERS:
+        logging.getLogger(name).propagate = True
 
 
 @dataclass
@@ -494,10 +506,13 @@ async def build_bot_harness(
         for language in ERROR_TEXT_LANGUAGES
     )
 
-    # Importing `bot` runs setup_logging(); tests/telegram_bot/conftest.py's
-    # autouse fixture restores log propagation so caplog keeps working.
+    # Importing `bot` runs setup_logging(), which sets the bot's loggers to propagate=False. The conftest's autouse
+    # fixture turns propagation back on before each test, but the first harness of a worker imports `bot` after that
+    # fixture ran: restored here too, so caplog sees the first test's records as well.
     from bot import WaterBusinessBot
     from login_safe_bot import LoginSafeBot
+
+    restore_log_propagation()
 
     # The same bot class the production Application uses, so the dispatcher tests exercise its fallbacks.
     application = (

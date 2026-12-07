@@ -263,11 +263,18 @@ def test_the_js_islands_carry_the_macros_mapping(app, db, sample_user, cabinet_c
 # --- what the order list publishes for each item ----------------------------------------------------------------------
 
 
+# One name per language, none equal to the column ("Pure Water 19L"): an item reads right only through its
+# translation.
+ITEM_NAMES = {"uz": "Suv 19 litr", "ru": "Вода 19 литров", "en": "Water, 19 litres"}
+
+
+@pytest.mark.parametrize("lang", ["ru", "uz"])
 def test_the_orders_api_names_each_item_in_the_request_language_with_its_picture(
-    app, db, sample_user, sample_product, cabinet_copy
+    app, db, sample_user, sample_product, cabinet_copy, lang
 ):
     sample_product.images = ["/uploads/images/products/bottle_19.png", "/uploads/images/products/bottle_19_back.png"]
-    Translation.set_entity_translation("Product", sample_product.id, "name", "ru", "Вода 19 литров")
+    for language, name in ITEM_NAMES.items():
+        Translation.set_entity_translation("Product", sample_product.id, "name", language, name)
     [order] = _orders(db, sample_user, 1)
     db.session.add(
         OrderItem(order_id=order.id, product_id=sample_product.id, quantity=2,
@@ -277,13 +284,13 @@ def test_the_orders_api_names_each_item_in_the_request_language_with_its_picture
     browser = _browser(app, sample_user)
 
     # What orders.js asks for, then what order-detail-modal.js asks for.
-    listed = browser.get("/api/v1/orders/?page=1&per_page=10&lang=ru", headers=WEB_HEADERS)
-    opened = browser.get(f"/api/v1/orders/{order.id}?lang=ru", headers=WEB_HEADERS)
+    listed = browser.get(f"/api/v1/orders/?page=1&per_page=10&lang={lang}", headers=WEB_HEADERS)
+    opened = browser.get(f"/api/v1/orders/{order.id}?lang={lang}", headers=WEB_HEADERS)
 
     assert listed.status_code == 200 and opened.status_code == 200, (listed.get_json(), opened.get_json())
     [row] = listed.get_json()["data"]["orders"]
     for item in (row["order_items"][0], opened.get_json()["data"]["order"]["order_items"][0]):
-        assert item["product_display_name"] == "Вода 19 литров"
+        assert item["product_display_name"] == ITEM_NAMES[lang]
         # The stored name stays as it was for the bots that read it.
         assert item["product_name"] == "Pure Water 19L"
         assert item["product_image"] == "/uploads/images/products/bottle_19.png"

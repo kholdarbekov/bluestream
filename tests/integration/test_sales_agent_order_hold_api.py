@@ -534,6 +534,27 @@ def _hold_two(client, agent_headers, outlet, product, rail):
     return first, second
 
 
+def _moved_to_click_before_o7(client, db, order_id, admin_headers):
+    """SETUP ONLY: a held business-account order an admin moved to Click before O7 closed that door (such orders
+    exist on prod). An agent takes cash or the business account only, so this is the one way a held order came to
+    sit on Click. The real payment-method change does the move; the hold is stepped aside for it and put back."""
+    hold = _hold_of(order_id)
+    hold.status, hold.decided_at = "cancelled", datetime.now(UTC)  # a closed row: no decider, no reason
+    db.session.commit()
+    edited = client.post(
+        f"{ADMIN_ORDERS}/{order_id}/payment-method",
+        json={"new_method": "click", "reason": "Store pays by the Click link"},
+        headers=admin_headers,
+    )
+    assert edited.status_code == 200, edited.get_data(as_text=True)
+    hold = _hold_of(order_id)
+    hold.status, hold.decided_at = "pending", None
+    db.session.commit()
+    order = db.session.get(Order, order_id)
+    assert (order.payment_method, order.payment.status) == (PaymentMethod.CLICK, PaymentStatus.PENDING)
+    return order
+
+
 def test_t_hold_2_a_business_account_order_is_paid_but_still_held(
     client, db, workplace, sales_agent_auth_headers, sample_product
 ):
@@ -572,19 +593,14 @@ def test_t_hold_3_no_sweep_decides_a_held_order(db, held, sample_user):
 def test_t_hold_3_a_completed_click_payment_does_not_confirm_a_held_order(
     client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, monkeypatch
 ):
-    """A held business-account order edited to Click, whose link the store then pays. The task
-    that confirms paid PENDING orders must skip it, still settle the payment's one confirmation,
-    and not retry (the guard's 409 would make it retry three times and never notify). The store
-    has no bot and no real email, so the confirmation has no channel (spec 2026-10-27 §10): nothing
-    is sent, and the payment is marked so no sweep sends it later."""
+    """A held order moved to Click before O7, whose earlier link the store then pays (the C14 rule lets a Click
+    payment complete and keeps the order PENDING; O7 stops only a NEW Pay or rail change while held). The task
+    that confirms paid PENDING orders must skip it, still settle the payment's one confirmation, and not retry (the
+    guard's 409 would make it retry three times and never notify). The store has no bot and no real email, so the
+    confirmation has no channel (spec 2026-10-27 §10): nothing is sent, and the payment is marked so no sweep
+    sends it later."""
     _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
-    edited = client.post(
-        f"{ADMIN_ORDERS}/{second['order']['id']}/payment-method",
-        json={"new_method": "click", "reason": "Store pays by the Click link"},
-        headers=admin_claim_headers,
-    )
-    assert edited.status_code == 200, edited.get_data(as_text=True)
-    order = db.session.get(Order, second["order"]["id"])
+    order = _moved_to_click_before_o7(client, db, second["order"]["id"], admin_claim_headers)
     payment = order.payment
     assert (order.payment_method, payment.status) == (PaymentMethod.CLICK, PaymentStatus.PENDING)
     # The gateway's word (external I/O): the store paid the link.
@@ -625,18 +641,13 @@ def test_t_hold_3_a_held_order_paid_by_click_is_confirmed_once(
     monkeypatch,
     channel,
 ):
-    """The store pays the Click link of its held order (Prepare, then Complete, on the real webhook). The webhook
-    sends the payment's one confirmation by the store's channel and the order stays held. The confirmation task
-    the reconcile chain publishes then finds the payment confirmed and sends nothing more; it used to send a
-    second message straight from the task (spec 2026-10-27 §10)."""
+    """The store pays the earlier Click link of its held order, moved to Click before O7 (Prepare, then Complete, on
+    the real webhook: the C14 rule lets it complete). The webhook sends the payment's one confirmation by the store's
+    channel and the order stays held. The confirmation task the reconcile chain publishes then finds the payment
+    confirmed and sends nothing more; it used to send a second message straight from the task (spec 2026-10-27
+    §10)."""
     _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
-    edited = client.post(
-        f"{ADMIN_ORDERS}/{second['order']['id']}/payment-method",
-        json={"new_method": "click", "reason": "Store pays by the Click link"},
-        headers=admin_claim_headers,
-    )
-    assert edited.status_code == 200, edited.get_data(as_text=True)
-    order = db.session.get(Order, second["order"]["id"])
+    order = _moved_to_click_before_o7(client, db, second["order"]["id"], admin_claim_headers)
     store = order.user
     if channel == "bot":
         store.telegram_id, store.is_bot_active = "820017101", True
@@ -712,23 +723,35 @@ def test_t_hold_6_bulk_confirm_fails_that_order_and_names_it(client, held, admin
     assert _hold_of(held.order_id).status == "pending"
 
 
-def test_t_hold_6_settling_a_held_cash_order_on_the_business_account_does_not_confirm_it(
+def test_t_hold_6_a_held_cash_order_cannot_be_settled_on_the_business_account(
     client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product
 ):
-    """`_settle_as_business_account` -> `initialize_order_payment` -> `_handle_successful_payment`."""
+    """O7: no rail change while held, in either direction. A held cash order is not moved onto the store's contract
+    (which would settle it there): the preview names the hold, the apply refuses and writes nothing, and the order
+    still waits. That a business-account settlement never confirms a held order stays pinned by
+    `test_t_hold_2_a_business_account_order_is_paid_but_still_held`."""
     _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "cash")
+    order_id = second["order"]["id"]
+    before = _payment_snapshot(db, order_id)
 
+    preview = client.post(
+        f"{ADMIN_ORDERS}/{order_id}/payment-method/preview",
+        json={"new_method": "business_account"},
+        headers=admin_claim_headers,
+    )
     response = client.post(
-        f"{ADMIN_ORDERS}/{second['order']['id']}/payment-method",
+        f"{ADMIN_ORDERS}/{order_id}/payment-method",
         json={"new_method": "business_account", "reason": "Store moved to its contract"},
         headers=admin_claim_headers,
     )
 
-    assert response.status_code == 200, response.get_data(as_text=True)
-    order = db.session.get(Order, second["order"]["id"])
-    assert order.payment.status is PaymentStatus.COMPLETED
-    assert order.status is OrderStatus.PENDING
-    assert _hold_of(order.id).status == "pending"
+    assert preview.status_code == 200, preview.get_data(as_text=True)
+    assert preview.get_json()["data"]["blocking_reasons"] == ["order_awaiting_staff_approval"]
+    assert response.status_code == 400, response.get_data(as_text=True)
+    assert "order_awaiting_staff_approval" in response.get_data(as_text=True)
+    assert _payment_snapshot(db, order_id) == before
+    assert before[:2] == (PaymentMethod.CASH, OrderStatus.PENDING)
+    assert _hold_of(order_id).status == "pending"
 
 
 def test_t_hold_6_the_store_cannot_confirm_a_held_order(
@@ -1602,3 +1625,474 @@ def test_t_hold_5_a_rejected_order_is_itemised_in_the_exception_feed(
     ]
     assert body["types"].index("rejected_agent_order") == body["types"].index("declined_agent_order") + 1
     assert ExceptionFeedService.count_for_day(day) == before + 1
+
+
+# ---------------------------------------------------------------- O7: a held order neither changes rail nor is paid
+
+PAY_REFUSED_KEY = "api.orders.actions.pay.refusal.awaiting_approval"
+CUSTOMER_ORDERS = "/api/v1/orders"
+
+
+def _payment_snapshot(db, order_id):
+    """Every column a Pay or a rail change writes on the order and its payment row, re-read."""
+    db.session.expire_all()
+    order = db.session.get(Order, order_id)
+    payment = order.payment
+    return (
+        order.payment_method,
+        order.status,
+        order.is_paid,
+        order.total_amount,
+        payment.id,
+        payment.payment_method,
+        payment.status,
+        payment.amount,
+        payment.payment_link,
+        payment.payment_link_expires_at,
+        payment.callback_url,
+        payment.idempotency_key,
+        payment.provider_data,
+    )
+
+
+def _shown_pay(client, headers, order_id):
+    """The order's published Pay, as `GET /orders/<id>` answers it to the store."""
+    response = client.get(f"{CUSTOMER_ORDERS}/{order_id}", headers=headers)
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return response.get_json()["data"]["order"]["customer_actions"]["pay"]
+
+
+@pytest.fixture
+def pay_copy(db):
+    """The refusal sentence as the seeder ships it, in its own category."""
+    from scripts.seed_backend_translations import _category_for
+
+    for language, value in BACKEND_TRANSLATIONS.get(PAY_REFUSED_KEY, {}).items():
+        db.session.add(
+            Translation(key=PAY_REFUSED_KEY, language=language, value=value, category=_category_for(PAY_REFUSED_KEY))
+        )
+    db.session.commit()
+
+
+def test_a_held_order_offers_no_payment_method_change(
+    client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product
+):
+    """The spec's case: a held business-account order the admin would move to Click. The Change-payment-method
+    modal's preview names the hold; the apply refuses and writes nothing; the order detail offers no target. The
+    same day's first (not held) business-account order still offers Click, so the empty list is the hold's."""
+    first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order_id = second["order"]["id"]
+    before = _payment_snapshot(db, order_id)
+    assert before[0] is PaymentMethod.BUSINESS_ACCOUNT
+
+    preview = client.post(
+        f"{ADMIN_ORDERS}/{order_id}/payment-method/preview",
+        json={"new_method": "click"},
+        headers=admin_claim_headers,
+    )
+    applied = client.post(
+        f"{ADMIN_ORDERS}/{order_id}/payment-method",
+        json={"new_method": "click", "reason": "Store pays by the Click link"},
+        headers=admin_claim_headers,
+    )
+    detail = client.get(f"{ADMIN_ORDERS}/{order_id}", headers=admin_claim_headers)
+    first_detail = client.get(f"{ADMIN_ORDERS}/{first['order']['id']}", headers=admin_claim_headers)
+
+    assert preview.status_code == 200, preview.get_data(as_text=True)
+    assert preview.get_json()["data"]["blocking_reasons"] == ["order_awaiting_staff_approval"]
+    assert applied.status_code == 400, applied.get_data(as_text=True)
+    assert "order_awaiting_staff_approval" in applied.get_data(as_text=True)
+    assert _payment_snapshot(db, order_id) == before
+    assert _hold_of(order_id).status == "pending"
+    order_body = detail.get_json()["data"]["order"]
+    assert (order_body["is_payment_method_editable"], order_body["allowed_target_methods"]) == (False, [])
+    first_body = first_detail.get_json()["data"]["order"]
+    assert first_body["is_payment_method_editable"] is True
+    assert "click" in first_body["allowed_target_methods"]
+
+
+def test_a_held_order_cannot_be_paid(
+    app, client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, pay_copy
+):
+    """The store's Pay (`POST /orders/<id>/retry-payment`, the bot's and the website's one Pay) on a held order sitting
+    on Click is refused with the published refusal and its uz sentence, and writes nothing; every payload hides Pay.
+    The first order of the day, moved to Click the same way but not held, is payable, so the refusal is the hold's."""
+    first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order_id = second["order"]["id"]
+    _moved_to_click_before_o7(client, db, order_id, admin_claim_headers)
+    moved = client.post(
+        f"{ADMIN_ORDERS}/{first['order']['id']}/payment-method",
+        json={"new_method": "click", "reason": "Store pays by the Click link"},
+        headers=admin_claim_headers,
+    )
+    assert moved.status_code == 200, moved.get_data(as_text=True)
+    store_headers = _token_headers(app, workplace.user_id)
+    before = _payment_snapshot(db, order_id)
+    total = str(db.session.get(Order, order_id).total_amount)
+
+    response = client.post(
+        f"{CUSTOMER_ORDERS}/{order_id}/retry-payment?lang=uz",
+        json={"channel": "bot", "expected_amount": total},
+        headers=store_headers,
+    )
+
+    assert response.status_code == 409, response.get_data(as_text=True)
+    assert response.get_json()["data"] == {"reason_code": "PAY_REFUSED", "refusal": "awaiting_approval"}
+    assert response.get_json()["message"] == (
+        "Jamoamiz bu buyurtmani tasdiqlamoqda. Tasdiqlanishi bilan uni to'lashingiz mumkin."
+    )
+    assert _payment_snapshot(db, order_id) == before
+    pay = _shown_pay(client, store_headers, order_id)
+    assert (pay["allowed"], pay["refusal"], pay["label"], pay["expected_amount"]) == (
+        False,
+        "awaiting_approval",
+        None,
+        None,
+    )
+    first_pay = _shown_pay(client, store_headers, first["order"]["id"])
+    assert (first_pay["allowed"], first_pay["refusal"]) == (True, None)
+
+
+def test_pay_returns_once_the_hold_is_approved(
+    app, client, db, workplace, sales_agent_auth_headers, admin_claim_headers, manager_claim_headers, sample_product
+):
+    """Review Focus 2: Pay is refused while held and allowed once a manager approves, with no stale refusal."""
+    _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order_id = second["order"]["id"]
+    _moved_to_click_before_o7(client, db, order_id, admin_claim_headers)
+    store_headers = _token_headers(app, workplace.user_id)
+    assert _shown_pay(client, store_headers, order_id)["refusal"] == "awaiting_approval"
+
+    approved = client.post(f"{APPROVALS}/{order_id}/approve", json={}, headers=manager_claim_headers)
+
+    assert approved.status_code == 200, approved.get_data(as_text=True)
+    assert _hold_of(order_id).status == "approved"
+    pay = _shown_pay(client, store_headers, order_id)
+    assert (pay["allowed"], pay["refusal"], pay["expected_amount"]) == (
+        True,
+        None,
+        str(db.session.get(Order, order_id).total_amount),
+    )
+
+
+# ---------------------------------------------------------------- O7 follow-up: no collection pays a held order
+
+COLLECTIONS = "/api/v1/admin/staff/cash-reconciliation/collections"
+HOLD_CONFLICT = {"error_code": "ORDER_AWAITING_STAFF_APPROVAL"}
+
+
+def _held_order_for_collection(client, db, workplace, agent_headers, admin_headers, product, rail):
+    """The day's second order at the workplace, held: on cash, or (`"legacy_click"`) a held business-account order
+    moved to Click before O7."""
+    if rail == "legacy_click":
+        _first, second = _hold_two(client, agent_headers, workplace, product, "business_account")
+        return _moved_to_click_before_o7(client, db, second["order"]["id"], admin_headers).id
+    _first, second = _hold_two(client, agent_headers, workplace, product, "cash")
+    return second["order"]["id"]
+
+
+def _money_written(db, order_id, customer_id):
+    """The order's and its payment's columns plus every cash event and allocation of the customer."""
+    from business_app.models.payment import CashCollectionAllocation, CashCollectionEvent
+
+    events = CashCollectionEvent.query.filter_by(customer_id=customer_id).count()
+    allocations = CashCollectionAllocation.query.count()
+    return _payment_snapshot(db, order_id), events, allocations
+
+
+def _assert_hold_conflict(response, order_id):
+    assert response.status_code == 409, response.get_data(as_text=True)
+    body = response.get_json()
+    assert body["message"] == "This order waits for a manager's approval"
+    assert body["data"] == {**HOLD_CONFLICT, "details": {"order_id": order_id, "path": ORDER_APPROVALS_PATH}}
+
+
+@pytest.mark.parametrize("rail", ["cash", "legacy_click"])
+def test_a_manager_cannot_record_a_personal_card_transfer_on_a_held_order(
+    client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, rail
+):
+    """The Orders page's Record Personal Card Payment, preview then submit, with the bodies Orders.js sends: both are
+    refused with the hold's code and nothing is written. On the legacy Click order the transfer would also have moved
+    the rail to cash (`convert_electronic_order_to_cash`); it stays on Click."""
+    order_id = _held_order_for_collection(
+        client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, rail
+    )
+    before = _money_written(db, order_id, workplace.user_id)
+    total = str(db.session.get(Order, order_id).total_amount)
+
+    preview = client.post(
+        f"{ADMIN_ORDERS}/{order_id}/personal-card-transfer/preview", json={"amount": total}, headers=admin_claim_headers
+    )
+    recorded = client.post(
+        COLLECTIONS,
+        json={
+            "customer_id": workplace.user_id,
+            "order_id": order_id,
+            "amount": total,
+            "notes": "Store paid to the owner's card",
+            "source": "personal_card_transfer",
+            "proof_data": {"channel": "admin_ui_orders"},
+        },
+        headers=admin_claim_headers,
+    )
+
+    _assert_hold_conflict(preview, order_id)
+    _assert_hold_conflict(recorded, order_id)
+    assert _money_written(db, order_id, workplace.user_id) == before
+    assert _hold_of(order_id).status == "pending"
+
+
+@pytest.mark.parametrize("source", ["standalone_meeting", "admin_adjustment", "backfill"])
+def test_a_collection_naming_a_held_cash_order_is_refused(
+    client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, source
+):
+    """The cash-reconciliation Record Collection, naming the held cash order, from every source the admin may pick
+    with an order: refused with the hold's code, nothing written."""
+    order_id = _held_order_for_collection(
+        client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product, "cash"
+    )
+    before = _money_written(db, order_id, workplace.user_id)
+
+    response = client.post(
+        COLLECTIONS,
+        json={
+            "customer_id": workplace.user_id,
+            "order_id": order_id,
+            "amount": str(db.session.get(Order, order_id).total_amount),
+            "notes": "Paid at the office",
+            "source": source,
+        },
+        headers=admin_claim_headers,
+    )
+
+    _assert_hold_conflict(response, order_id)
+    assert _money_written(db, order_id, workplace.user_id) == before
+    assert _hold_of(order_id).status == "pending"
+
+
+def test_an_edit_down_of_a_held_business_account_order_still_rebooks_its_refund(
+    client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product
+):
+    """The one collection that may name a held order: an ADMIN_ADJUSTMENT that pays nothing on it, here the order
+    edit's refund rebook. The held business-account order was paid at booking, so its payment is no ledger
+    receivable; the edit down returns money to the customer's balance and books nothing on the order."""
+    from business_app.models.payment import CashCollectionEvent
+    from business_app.utils.payment_projection import is_ledger_receivable
+
+    _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order = db.session.get(Order, second["order"]["id"])
+    assert not is_ledger_receivable(order.payment)
+    [line] = order.order_items
+
+    edited = client.post(
+        f"{ADMIN_ORDERS}/{order.id}/edit",
+        json={
+            "items": [{"orderItemId": line.id, "productId": line.product_id, "quantity": line.quantity - 1}],
+            "reason": "Store needs one bottle less",
+        },
+        headers=admin_claim_headers,
+    )
+
+    assert edited.status_code == 200, edited.get_data(as_text=True)
+    rebooks = CashCollectionEvent.query.filter_by(order_id=order.id, source="admin_adjustment").all()
+    assert len(rebooks) == 1
+    assert _hold_of(order.id).status == "pending"
+
+
+# ---------------------------------------------------------------- O7 fix round 2: the rebook exception is "pays nothing"
+
+
+def test_an_edit_down_of_a_held_cash_order_settled_from_the_balance_still_returns_the_refund(
+    client, db, sales_agent_auth_headers, operator_auth_headers, admin_claim_headers, sample_product, spies
+):
+    """A store whose prepaid balance covers its held cash order at booking (the order is paid from the balance,
+    `create_order`'s reserve and settle). An admin edits it down one bottle on the real order-edit endpoint: the
+    refund rebook (an admin_adjustment naming the held order, owing nothing on it) is not a collection that pays the
+    held order, so it is allowed; the balance gains the refund and the order stays held, on cash, paid."""
+    from business_app.models.payment import CashCollectionEvent
+    from business_app.services.cash_collection_service import CashCollectionService
+
+    outlet = _store(client, db, sales_agent_auth_headers, operator_auth_headers)
+    topped = client.post(
+        COLLECTIONS,
+        json={
+            "customer_id": outlet.user_id,
+            "amount": "500000",
+            "notes": "Store paid ahead at the office",
+            "source": "standalone_meeting",
+        },
+        headers=admin_claim_headers,
+    )
+    assert topped.status_code == 201, topped.get_data(as_text=True)
+    _first, second = _hold_two(client, sales_agent_auth_headers, outlet, sample_product, "cash")
+    order = db.session.get(Order, second["order"]["id"])
+    assert (order.payment_method, order.is_paid) == (PaymentMethod.CASH, True)
+    [line] = order.order_items
+    unit, quantity = line.unit_price, line.quantity
+    balance_before = CashCollectionService().get_customer_prepaid_balance(outlet.user_id)
+
+    edited = client.post(
+        f"{ADMIN_ORDERS}/{order.id}/edit",
+        json={
+            "items": [{"orderItemId": line.id, "productId": line.product_id, "quantity": quantity - 1}],
+            "reason": "Store needs one bottle less",
+        },
+        headers=admin_claim_headers,
+    )
+
+    assert edited.status_code == 200, edited.get_data(as_text=True)
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    rebooks = CashCollectionEvent.query.filter_by(order_id=order.id, source="admin_adjustment").all()
+    assert [event.amount for event in rebooks] == [unit]
+    assert CashCollectionService().get_customer_prepaid_balance(outlet.user_id) == balance_before + unit
+    assert (order.status, order.payment_method, order.is_paid, order.order_items[0].quantity) == (
+        OrderStatus.PENDING,
+        PaymentMethod.CASH,
+        True,
+        quantity - 1,
+    )
+    assert _hold_of(order.id).status == "pending"
+
+
+def test_an_admin_adjustment_naming_a_part_paid_held_click_order_is_refused(
+    client,
+    db,
+    matrix_app,
+    no_fiscalization,
+    workplace,
+    sales_agent_auth_headers,
+    admin_claim_headers,
+    sample_product,
+    monkeypatch,
+):
+    """A held order moved to Click before O7, paid on its Click checkout (the real webhook), then edited up one
+    bottle: its payment is PARTIALLY_PAID, the extra a receivable. An admin_adjustment naming it would book cash on
+    the held order (the allocator pays a receivable current order), so it is refused like any other collection that
+    pays a held order, and nothing is written."""
+    monkeypatch.setattr("business_app.utils.bot_webhook.trigger_bot_webhook", lambda *a, **k: {"success": True})
+    _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order = _moved_to_click_before_o7(client, db, second["order"]["id"], admin_claim_headers)
+    _pay_by_click(client, order, "917202")
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    [line] = order.order_items
+    grown = client.post(
+        f"{ADMIN_ORDERS}/{order.id}/edit",
+        json={
+            "items": [{"orderItemId": line.id, "productId": line.product_id, "quantity": line.quantity + 1}],
+            "reason": "Store wants one bottle more",
+        },
+        headers=admin_claim_headers,
+    )
+    assert grown.status_code == 200, grown.get_data(as_text=True)
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    assert (order.payment_method, order.payment.status) == (PaymentMethod.CLICK, PaymentStatus.PARTIALLY_PAID)
+    extra = order.payment.outstanding_amount
+    assert extra > 0
+    before = _money_written(db, order.id, workplace.user_id)
+
+    response = client.post(
+        COLLECTIONS,
+        json={
+            "customer_id": workplace.user_id,
+            "order_id": order.id,
+            "amount": str(extra),
+            "notes": "Extra bottle paid at the office",
+            "source": "admin_adjustment",
+        },
+        headers=admin_claim_headers,
+    )
+
+    _assert_hold_conflict(response, order.id)
+    assert _money_written(db, order.id, workplace.user_id) == before
+    assert _hold_of(order.id).status == "pending"
+
+
+# ---------------------------------------------------------------- Final review A-I1: the held twin of an edit below the paid part
+
+PAID_EDIT_MONEY_KEYS = (
+    "additional_charge",
+    "prepayment_credit_applied",
+    "additional_cash_required",
+    "balance_returned",
+    "balance_spent",
+    "balance_gained",
+    "prepayment_amount",
+)
+
+
+def test_a_grown_held_click_order_edited_below_its_paid_part_applies_what_the_preview_says(
+    client,
+    db,
+    matrix_app,
+    no_fiscalization,
+    workplace,
+    sales_agent_auth_headers,
+    admin_claim_headers,
+    sample_product,
+    monkeypatch,
+):
+    """A held order moved to Click before O7, paid on its Click checkout (the real webhook) and grown one bottle at the
+    door with no balance (PARTIALLY_PAID), is edited down two bottles, below what the card paid. The preview answers
+    200 with a credit of one bottle. The apply re-prices the payment before it posts the refund, so the refund rebook
+    owes nothing on the held order (the O7 exception) and the apply answers 200 with the preview's money: the credit
+    reaches the store's balance and the order stays held."""
+    from business_app.models.payment import CashCollectionEvent
+    from business_app.services.cash_collection_service import CashCollectionService
+
+    monkeypatch.setattr("business_app.utils.bot_webhook.trigger_bot_webhook", lambda *a, **k: {"success": True})
+    _first, second = _hold_two(client, sales_agent_auth_headers, workplace, sample_product, "business_account")
+    order = _moved_to_click_before_o7(client, db, second["order"]["id"], admin_claim_headers)
+    _pay_by_click(client, order, "917303")
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    [line] = order.order_items
+    paid, paid_quantity = order.payment.amount_collected, line.quantity
+    assert paid == order.total_amount > 0
+    grown = client.post(
+        f"{ADMIN_ORDERS}/{order.id}/edit",
+        json={
+            "items": [{"orderItemId": line.id, "productId": line.product_id, "quantity": paid_quantity + 1}],
+            "reason": "Store wants one bottle more",
+        },
+        headers=admin_claim_headers,
+    )
+    assert grown.status_code == 200, grown.get_data(as_text=True)
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    assert (order.payment_method, order.payment.status) == (PaymentMethod.CLICK, PaymentStatus.PARTIALLY_PAID)
+    balance_before = CashCollectionService().get_customer_prepaid_balance(workplace.user_id)
+    down = {
+        "items": [{"orderItemId": line.id, "productId": line.product_id, "quantity": paid_quantity - 1}],
+        "reason": "Store needs fewer bottles",
+    }
+
+    previewed = client.post(f"{ADMIN_ORDERS}/{order.id}/edit-preview", json=down, headers=admin_claim_headers)
+    edited = client.post(f"{ADMIN_ORDERS}/{order.id}/edit", json=down, headers=admin_claim_headers)
+
+    assert previewed.status_code == 200, previewed.get_data(as_text=True)
+    preview = previewed.get_json()["data"]["cascade_summary"]["payment"]
+    credit = Decimal(str(preview["prepayment_amount"]))
+    assert preview["action"] == "create_prepayment_credit"
+    assert edited.status_code == 200, edited.get_data(as_text=True)
+    applied = edited.get_json()["data"]["cascade_summary"]["cash"]
+    assert applied["action"] == "prepayment_created"
+    assert {key: applied[key] for key in PAID_EDIT_MONEY_KEYS} == {key: preview[key] for key in PAID_EDIT_MONEY_KEYS}
+    db.session.expire_all()
+    order = db.session.get(Order, order.id)
+    assert credit == paid - order.total_amount > 0  # the card overpay over the edited total
+    assert (order.payment.status, order.payment.amount, order.payment.amount_collected) == (
+        PaymentStatus.COMPLETED,
+        paid,
+        paid,
+    )
+    assert CashCollectionService().get_customer_prepaid_balance(workplace.user_id) == balance_before + credit
+    [refund] = [
+        event
+        for event in CashCollectionEvent.query.filter_by(order_id=order.id)
+        if (event.proof_data or {}).get("flow") == "order_edit_refund"
+    ]
+    assert refund.unapplied_amount == credit
+    assert _hold_of(order.id).status == "pending"

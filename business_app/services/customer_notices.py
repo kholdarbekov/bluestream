@@ -319,7 +319,7 @@ def _order_facts(order: Order, language: str) -> Dict[str, Any]:
 def _product_name(product: Optional[Product], product_id: int, language: str) -> str:
     if product is None:
         return f"#{product_id}"
-    return product.get_translated("name", language) or product.name
+    return product.localized_name(language)
 
 
 def _language(user: User) -> str:

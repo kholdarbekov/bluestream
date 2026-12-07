@@ -94,6 +94,10 @@ def clear_cart():
         "responses": {
             "200": {"description": "data: {added, dropped}"},
             "404": {"description": "Not the caller's order"},
+            "409": {
+                "description": "The reorder rule refuses the order (a subscription's delivery, or nothing to copy): "
+                "the published sentence in `message`, the body POST /orders/repeat/<id> gives too"
+            },
         },
     }
 )

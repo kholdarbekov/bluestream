@@ -331,9 +331,9 @@ class QuickOrderHandlers(BaseHandler):
         it): the backend's own sentence is said. Any other failure is the generic error."""
         response = await client.fill_cart_from_order(user_token, order_id)
         if not response.success:
-            logger.warning("Quick order: fill-from-order %s failed: %s", order_id, response.error)
-            refused = response.status_code == 409 and response.error
-            await self._reply_error(screen, response.error if refused else i18n.get('telegram.error.generic', language))
+            await self._reply_error(
+                screen, self._refusal_text(response, language, operation=f"quick_order fill-from-order {order_id}")
+            )
             return
 
         result = (response.data or {}).get('data') or {}

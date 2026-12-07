@@ -28,7 +28,28 @@ KEYS = {
     "ui.users.linked_accounts.suggestions_title":      ("Possible same customer", "Ehtimoliy bir xil mijoz", "Возможно тот же клиент"),
     "ui.users.linked_accounts.no_suggestions":         ("No suggestions", "Takliflar yo'q", "Нет предложений"),
     "ui.users.linked_accounts.not_same_person":        ("Not the same person", "Boshqa shaxs", "Другой человек"),
-    "ui.users.linked_accounts.dismiss_title":          ("Mark as a different person?", "Boshqa shaxs deb belgilaysizmi?", "Отметить как другого человека?"),
+    # The panel's titles and evidence carry their names and numbers as i18next vars (owner-decisions batch O5): a row
+    # without the placeholder drops the value in every language.
+    "ui.users.linked_accounts.dismiss_title": (
+        "Mark {{name}} as a different person?",
+        "{{name}} boshqa shaxs deb belgilansinmi?",  # NATIVE-READ
+        "Отметить {{name}} как другого человека?",  # NATIVE-READ
+    ),
+    "ui.users.linked_accounts.unlink_title": (
+        "Unlink {{name}} from this customer?",
+        "{{name}} bu mijozdan ajratilsinmi?",  # NATIVE-READ
+        "Отвязать {{name}} от этого клиента?",  # NATIVE-READ
+    ),
+    "ui.users.linked_accounts.unlink_non_terminal_warning": (
+        "{{count}} in-flight order(s) to check",
+        "Tekshirish kerak bo'lgan jarayondagi buyurtmalar: {{count}}",  # NATIVE-READ
+        "Заказы в работе, которые нужно проверить: {{count}}",  # NATIVE-READ
+    ),
+    "ui.users.linked_accounts.suggestion_evidence": (
+        "{{distance}} km away · {{addresses}} shared address(es) · score {{score}}",
+        "{{distance}} km uzoqlikda · {{addresses}} ta umumiy manzil · ball {{score}}",  # NATIVE-READ
+        "{{distance}} км · общих адресов: {{addresses}} · оценка {{score}}",  # NATIVE-READ
+    ),
     "ui.users.linked_accounts.dismiss_success":        ("Marked as different customers", "Har xil mijoz sifatida belgilandi", "Отмечены как разные клиенты"),
     "ui.users.linked_accounts.manual_title":           ("Link another account", "Boshqa hisobni bog'lash", "Связать другой аккаунт"),
     "ui.users.linked_accounts.find":                   ("Find", "Qidirish", "Найти"),

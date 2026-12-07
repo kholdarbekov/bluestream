@@ -7,7 +7,7 @@ operator actions, and staff analytics.
 import json
 import math
 from datetime import date, datetime, timezone, timedelta
-from typing import TYPE_CHECKING, Dict, Any, NamedTuple, Optional, List, Tuple
+from typing import TYPE_CHECKING, Dict, Any, Iterable, NamedTuple, Optional, List, Tuple
 from flask import current_app
 import redis
 from sqlalchemy import and_, or_, func
@@ -418,16 +418,41 @@ class StaffService:
         return StaffService.get_active_delivery_counts([delivery_person_id]).get(int(delivery_person_id), 0)
 
     @staticmethod
+    def lock_driver_counter_rows(user_ids: Iterable[int]) -> Dict[int, DeliveryPerson]:
+        """THE lock of every writer of a driver's counters (`current_active_deliveries`, `total_deliveries`,
+        `successful_deliveries`): his DeliveryPerson rows, in user-id order, FOR NO KEY UPDATE (the strength the
+        counter UPDATE takes itself), re-read (`populate_existing`), keyed by user id. A driver with no profile has
+        nothing to lock and nothing to write, and is left out.
+
+        Taken whatever the count turns out to be: an unchanged count emits no UPDATE and so took no lock, and a
+        writer that counted or read before another committed wrote its stale value over the other's (spec 2026-12-04
+        O8). Its place in THE lock order (the block above `CashCollectionService.lock_order_rows`) is rung 6, before
+        a route row, a trip row or a credit event: a cancel, a Returned and a Delivered of the same driver (which
+        writes this row, then the customer's credit, then his route row) queue on this row instead of meeting in a
+        cycle (40P01). A path that already holds the row (an assignment's FOR UPDATE) re-requests it."""
+        ids = sorted({int(user_id) for user_id in user_ids if user_id})
+        if not ids:
+            return {}
+        rows = (
+            DeliveryPerson.query.filter(DeliveryPerson.user_id.in_(ids))
+            .order_by(DeliveryPerson.user_id)
+            .with_for_update(key_share=True)
+            .populate_existing()
+            .all()
+        )
+        return {row.user_id: row for row in rows}
+
+    @staticmethod
     def sync_active_delivery_counters(delivery_person_ids: List[int]) -> None:
-        """Best-effort sync for legacy cached workload counters."""
-        person_ids = sorted({int(person_id) for person_id in delivery_person_ids if person_id})
-        if not person_ids:
+        """Write each driver's cached `current_active_deliveries` from his live count. His row is locked first
+        (`lock_driver_counter_rows`), so the count, a new statement, sees every stop another writer committed."""
+        profiles = StaffService.lock_driver_counter_rows(delivery_person_ids)
+        if not profiles:
             return
 
-        live_counts = StaffService.get_active_delivery_counts(person_ids)
-        profiles = DeliveryPerson.query.filter(DeliveryPerson.user_id.in_(person_ids)).all()
-        for profile in profiles:
-            profile.current_active_deliveries = live_counts.get(profile.user_id, 0)
+        live_counts = StaffService.get_active_delivery_counts(list(profiles))
+        for user_id, profile in profiles.items():
+            profile.current_active_deliveries = live_counts.get(user_id, 0)
 
     @staticmethod
     def create_delivery_person(staff_data: Dict[str, Any], created_by: Optional[int] = None) -> DeliveryPerson:
@@ -2115,14 +2140,18 @@ class StaffService:
             elif new_status == "delivered":
                 delivery.delivered_at = now
                 delivery.actual_delivery_time = now
-                dp = DeliveryPerson.query.filter_by(user_id=delivery.delivery_person_id).first()
+                dp = StaffService.lock_driver_counter_rows([delivery.delivery_person_id]).get(
+                    delivery.delivery_person_id
+                )
                 if dp:
                     dp.total_deliveries = (dp.total_deliveries or 0) + 1
                     dp.successful_deliveries = (dp.successful_deliveries or 0) + 1
             elif new_status == "failed":
                 delivery.failed_delivery_reason = metadata.get("fail_reason", "other")
                 delivery.delivery_attempts = (delivery.delivery_attempts or 0) + 1
-                dp = DeliveryPerson.query.filter_by(user_id=delivery.delivery_person_id).first()
+                dp = StaffService.lock_driver_counter_rows([delivery.delivery_person_id]).get(
+                    delivery.delivery_person_id
+                )
                 if dp:
                     dp.total_deliveries = (dp.total_deliveries or 0) + 1
                 # A failed attempt ends this trip for the order: release its
@@ -2832,11 +2861,14 @@ class StaffService:
         # order a driver has accepted (F5, amended 2026-10-21): an unlocked read taken before
         # that cancel committed wrote PREPARING over it and queued a "being prepared" notice for
         # a cancelled order. Under the lock it meets the cancel and is refused below.
-        # The ORDER only: this method writes the order and only reads the delivery, so it holds
-        # one row and meets every cancel (Delivery, then Order) in a queue, not a cycle; the
-        # driver-counter sync below writes DeliveryPerson last. THE lock order: the block above
-        # `CashCollectionService.lock_order_rows`.
-        order = db.session.get(Order, order_id, with_for_update=True, populate_existing=True)
+        # The ORDER, then the driver's DeliveryPerson row (the counter sync below, which always takes it:
+        # `StaffService.lock_driver_counter_rows`), and nothing else: this method writes the order and only
+        # reads the delivery, so it meets every cancel (Delivery, then Order, then DeliveryPerson) in a
+        # queue, not a cycle. The order is held FOR NO KEY UPDATE, THE lock order's strength for an Order
+        # row: a FOR UPDATE here also held off the FOR KEY SHARE of a foreign key naming the order, so an
+        # assignment holding the driver's row and binding this order to a trip waited on it while it waited
+        # on that driver's row (40P01). THE lock order: the block above `CashCollectionService.lock_order_rows`.
+        order = db.session.get(Order, order_id, with_for_update={"key_share": True}, populate_existing=True)
         if not order:
             raise NotFoundError("Order not found", error_code="STAFF_ORDER_NOT_FOUND")
 

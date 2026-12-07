@@ -60,6 +60,8 @@ NEW_KEYS = (
     "api.orders.edited.covered_amount",
     "api.orders.edited.covered_part_on_delivery",
     "api.orders.edited.covered_part_due",
+    "api.orders.edited.total_left_on_delivery",
+    "api.orders.edited.total_left_due",
 )
 # Every row the message reads: the new ones, the no-extra body and the email subject.
 COPY_KEYS = NEW_KEYS + ("api.orders.edited.body", "api.orders.edited.subject")
@@ -310,6 +312,60 @@ def test_a_second_edit_up_names_its_own_extra_and_everything_left_to_pay(
     _send(enqueued, order, history)
 
     assert _telegram_texts(live_send) == [expected.format(n=order.order_number)]
+
+
+def test_a_second_edit_up_the_balance_did_not_pay_names_the_total_left(
+    client, db, admin_claim_headers, named_water, at_the_door, enqueued, copy, live_send
+):
+    """O16: a card order paid for 2 waters, no balance. The first edit up leaves 15 000 to pay at the door; the
+    second adds 15 000 more: the customer reads this edit's extra AND the 30 000 now left in total."""
+    order, _delivery = _grown_world(db, named_water, at_the_door)
+    _customer(db, order, language="uz")
+    _edit_up(client, db, admin_claim_headers, order, named_water, 0)
+    enqueued.clear()
+    history = _edit_up(client, db, admin_claim_headers, order, named_water, 0, to=4)
+
+    _send(enqueued, order, history)
+
+    assert _telegram_texts(live_send) == [
+        f"#{order.order_number} buyurtmangizga 1 × 10 Litr suv qo'shdik. "
+        f"Qo'shimcha {NotificationService._format_money(15000)} so'm yetkazib berishda to'lanadi. "
+        f"Jami {NotificationService._format_money(30000)} so'm yetkazib berishda to'lanadi."
+    ]
+
+
+def test_a_second_edit_up_on_a_delivered_order_names_the_total_still_to_pay(
+    client, db, admin_claim_headers, named_water, at_the_door, enqueued, copy, live_send
+):
+    order = _non_cash_order(db, [(named_water, 2)], status=OrderStatus.DELIVERED)
+    delivery_for(db, order, at_the_door, DeliveryStatus.DELIVERED)
+    _customer(db, order, language="ru")
+    _edit_up(client, db, admin_claim_headers, order, named_water, 0)
+    enqueued.clear()
+    history = _edit_up(client, db, admin_claim_headers, order, named_water, 0, to=4)
+
+    _send(enqueued, order, history)
+
+    assert _telegram_texts(live_send) == [
+        f"Мы добавили 1 × Вода 10 л в заказ #{order.order_number}. "
+        f"Доплата {NotificationService._format_money(15000)} сум ещё к оплате. "
+        f"Всего к оплате осталось {NotificationService._format_money(30000)} сум."
+    ]
+
+
+def test_a_first_edit_up_has_no_total_left_line(
+    client, db, admin_claim_headers, named_water, at_the_door, enqueued, copy, live_send
+):
+    order, _delivery = _grown_world(db, named_water, at_the_door)
+    _customer(db, order, language="uz")
+    history = _edit_up(client, db, admin_claim_headers, order, named_water, 0)
+
+    _send(enqueued, order, history)
+
+    assert _telegram_texts(live_send) == [
+        f"#{order.order_number} buyurtmangizga 1 × 10 Litr suv qo'shdik. "
+        f"Qo'shimcha {NotificationService._format_money(15000)} so'm yetkazib berishda to'lanadi."
+    ]
 
 
 def test_a_second_edit_up_whose_balance_also_paid_the_earlier_extra_names_the_amount(

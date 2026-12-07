@@ -32,6 +32,7 @@ from business_app.services.self_decision import is_self, self_decision_refused  
 from business_app.utils import local_windows
 from business_app.utils.constants import ORDER_SOURCE_SALES_AGENT
 from business_app.utils.exceptions import ValidationError
+from business_app.utils.integrity import violated_constraint
 from business_app.utils.payment_projection import get_payment_projection
 from business_app.utils.timezone_utils import ensure_utc
 from shared.business_config import MAX_PAY_AMOUNT
@@ -269,7 +270,7 @@ BONUS_SLOT_KEYS = {
 
 def lost_slot_race(exc: IntegrityError, keys: Mapping[str, str]) -> bool:
     """True when `exc` is a concurrent run winning one of `keys`, False for any other constraint."""
-    name = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+    name = violated_constraint(exc)
     if name:
         return name in keys
     message = str(exc.orig)

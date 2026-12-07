@@ -957,6 +957,8 @@ class NotificationService:
           did not raise the total names what is still to pay instead, when no balance sentence carries it.
           ``additional_charge`` is every unpaid extra on the order (an earlier edit's too), so it is never printed as
           "the extra";
+          When the balance paid nothing and an earlier edit's extra is still open (``to_pay`` above this edit's
+          increase), the total left to pay follows as its own sentence (O16);
         * what the edit took from the balance (``balance_spent``: what it covered net of the balance an edit down
           first handed back) and what is left (``additional_cash_required``): "covered it" when it paid exactly this
           edit's increase and nothing is left; the amount when it paid something else in full (an earlier extra too,
@@ -1000,6 +1002,14 @@ class NotificationService:
                     extra=self._format_money(extra),
                 )
             )
+            if covered <= 0 and increase > 0 and to_pay > increase:
+                # An earlier edit's extra is still open beside this one: name the whole amount left.
+                sentences.append(
+                    render(
+                        "api.orders.edited.total_left_due" if delivered else "api.orders.edited.total_left_on_delivery",
+                        to_pay=self._format_money(to_pay),
+                    )
+                )
         if covered > 0:
             balance = self._format_money(CashCollectionService().get_customer_prepaid_balance(order.user_id))
             if to_pay > 0:
@@ -1046,7 +1056,7 @@ class NotificationService:
             product = db.session.get(Product, product_id) if added > 0 else None
             if product is None:
                 continue
-            name = product.get_translated("name", language) or product.name or ""
+            name = product.localized_name(language) or ""
             parts.append(render("api.orders.edited.added_line", quantity=added, product=html.escape(name, quote=False)))
         return ", ".join(parts)
 

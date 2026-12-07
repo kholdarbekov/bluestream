@@ -1,6 +1,5 @@
 """Test bootstrap for telegram_bot modules with local-style imports."""
 
-import logging
 import sys
 from pathlib import Path
 
@@ -76,13 +75,11 @@ def pytest_collectstart(collector):
 # back on before every telegram_bot test so caplog works regardless of import
 # order or xdist worker scheduling. This only affects the test process; the bot's
 # production logging (intentional `propagate=False`) is unchanged.
-_BOT_LOGGERS = ("bot", "handlers", "api_client", "utils", "database", "config")
-
-
 @pytest.fixture(autouse=True)
 def _restore_log_propagation():
-    for name in _BOT_LOGGERS:
-        logging.getLogger(name).propagate = True
+    from tests.telegram_bot.ptb_harness import restore_log_propagation
+
+    restore_log_propagation()
     yield
 
 

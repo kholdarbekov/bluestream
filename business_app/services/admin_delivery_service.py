@@ -447,6 +447,13 @@ class AdminDeliveryService:
         if new_status in {DeliveryStatus.RETURNED, DeliveryStatus.SCHEDULED, DeliveryStatus.PENDING}:
             delivery.delivery_person_id = None
 
+        # The driver's counters first: the sync takes his DeliveryPerson row (`StaffService.lock_driver_counter_rows`)
+        # before the route row below, as a cancel does; a Delivered of his writes that row first and his route row
+        # last, so the two queue on it (spec 2026-12-04 O9). THE lock order: the block above
+        # `CashCollectionService.lock_order_rows`.
+        if new_status == DeliveryStatus.RETURNED:
+            AdminDeliveryService._release_driver_workload(delivery, driver_id=previous_driver_id)
+
         # Releasing the driver is only half of releasing the stop: the other
         # half is the planned sequence, which names the delivery by id and
         # notices nothing. Left behind, the delivery keeps a numbered slot on
@@ -463,7 +470,6 @@ class AdminDeliveryService:
             RouteOptimizationService.drop_from_route(previous_driver_id, delivery.id)
 
         if new_status == DeliveryStatus.RETURNED:
-            AdminDeliveryService._release_driver_workload(delivery, driver_id=previous_driver_id)
             if delivery.order:
                 order_pre_status = delivery.order.status
                 delivery.order.status = OrderStatus.RETURNED

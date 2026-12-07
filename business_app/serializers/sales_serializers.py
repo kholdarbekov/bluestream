@@ -478,10 +478,10 @@ def serialize_order_placed(order) -> Optional[Dict[str, Any]]:
     }
 
 
-def serialize_stock_check(row, availability: Optional[Dict[int, bool]] = None) -> Dict[str, Any]:
+def serialize_stock_check(row, availability: Optional[Dict[int, Optional[int]]] = None) -> Dict[str, Any]:
     """One stock-check row. `availability` (`VisitService.stock_availability`, read ONCE per reply by the caller) adds
-    `is_in_stock`: only the replies the agent's basket reads pass it; every other surface (the admin Visits list,
-    a previous visit's pre-fill) gets no key and makes no stock read."""
+    `orderable_up_to` and `is_in_stock`: only the replies the agent's basket reads pass it; every other surface (the
+    admin Visits list, a previous visit's pre-fill) gets no key and makes no stock read."""
     data = {
         "product_id": row.product_id,
         "product_name": row.product.name if row.product is not None else None,
@@ -498,13 +498,18 @@ def serialize_stock_check(row, availability: Optional[Dict[int, bool]] = None) -
         "rate_source": row.rate_source,
     }
     if availability is not None:
-        # Whether the agent's order can take this product now (spec 2026-11-18 §6.20): the basket marks a line
-        # published False as out of stock, water and accessories alike. A product the gate skips is orderable.
-        data["is_in_stock"] = availability.get(row.product_id, True)
+        # How many the agent's order can take now (spec 2026-11-18 §6.20; O21j): None is no ceiling (a product the
+        # gate skips or does not count). `is_in_stock` is the same answer for one unit, so the two never disagree; the
+        # basket marks a line whose quantity passes the ceiling, water and accessories alike.
+        ceiling = availability.get(row.product_id)
+        data["orderable_up_to"] = ceiling
+        data["is_in_stock"] = ceiling is None or ceiling >= 1
     return data
 
 
-def serialize_visit(visit, *, previous_stock=None, availability: Optional[Dict[int, bool]] = None) -> Dict[str, Any]:
+def serialize_visit(
+    visit, *, previous_stock=None, availability: Optional[Dict[int, Optional[int]]] = None
+) -> Dict[str, Any]:
     """The whole visit as the staff bot renders it.
 
     `previous_stock` (ruling 29, spec *Visit* step 2) is the outlet's LAST COMPLETED visit's

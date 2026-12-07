@@ -377,18 +377,20 @@ class VisitService:
         return [{**serialize_stock_check(row, availability), "last_order_qty": last_qty} for row, last_qty in rows]
 
     @staticmethod
-    def stock_availability(product_ids) -> Dict[int, bool]:
-        """`{product_id: can an agent's order take one now}` for the visit's counted products, in ONE call of
+    def stock_availability(product_ids) -> Dict[int, Optional[int]]:
+        """`{product_id: how many an agent's order can take now}` for the visit's counted products, in ONE call of
         `create_order`'s own stock gate (`OrderService.stock_availability`), on cash: the rail that gates the fewest
-        lines, so False means no rail of the agent's can take it (spec 2026-11-18 §6.20). A product the gate skips is
-        orderable. Read once per reply the basket reads (the stock-check reply, `GET /visits/current`), never per
-        row and never for a surface that does not draw the basket."""
+        lines, so 0 means no rail of the agent's can take one (spec 2026-11-18 §6.20; O21j). The gate's own
+        `InventoryCheckResult.max_orderable` is the number, so a basket line is judged by its quantity. A product the
+        gate skips, or one nothing counts, has no ceiling (None). Read once per reply the basket reads (the
+        stock-check reply, `GET /visits/current`), never per row and never for a surface that does not draw the
+        basket."""
         ids = list(dict.fromkeys(pid for pid in product_ids if pid is not None))
         if not ids:
             return {}
-        answer = {pid: True for pid in ids}
+        answer: Dict[int, Optional[int]] = {pid: None for pid in ids}
         results = OrderService().stock_availability([{"product_id": pid, "quantity": 1} for pid in ids], is_cash=True)
-        answer.update({result.product_id: bool(result.is_available) for result in results})
+        answer.update({result.product_id: result.max_orderable for result in results})
         return answer
 
     # ------------------------------------------------------------------ order on behalf

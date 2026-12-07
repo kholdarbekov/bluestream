@@ -42,6 +42,7 @@ KEYS = {
     "ui.orders.edit_reason.accessory_after_delivery": "utils/orderEditReasons.js",
     "ui.orders.edit_reason.stock_unavailable": "utils/orderEditReasons.js",
     "ui.orders.edit_reason.van_short": "utils/orderEditReasons.js",
+    "ui.orders.edit_reason.order_awaiting_staff_approval": "utils/orderEditReasons.js",
     "ui.users.deactivate": "pages/Users.js",
 }
 

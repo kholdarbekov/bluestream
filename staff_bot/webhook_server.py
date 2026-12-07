@@ -38,6 +38,7 @@ from staff_bot.utils.formatters import (
     format_transfer_lines,
     signed_currency,
     signed_deduction,
+    telegram_length,
 )
 from shared.redis_failure import report_redis_failure
 from shared.staff_constants import (
@@ -245,15 +246,15 @@ def _render_morning_digest(payload: dict, language: str, recipient=None) -> Tupl
     # what is LATE is what the agent has to act on today.
     shed = []
     for section in ('unvisited', 'due_today'):
-        if len(text) <= DIGEST_TEXT_LIMIT or section not in blocks:
+        if telegram_length(text) <= DIGEST_TEXT_LIMIT or section not in blocks:
             continue
         shed.append(section)
         logger.warning(
             "Morning digest for %s is %s characters; dropping the %s section",
-            recipient, len(text), section,
+            recipient, telegram_length(text), section,
         )
         text, buttons = _compose(tuple(shed))
-    if len(text) > DIGEST_TEXT_LIMIT:
+    if telegram_length(text) > DIGEST_TEXT_LIMIT:
         # Shedding could not get under it: only `unvisited` and `due_today` are
         # droppable (what is LATE is today's work), so an overdue-only payload past
         # the limit still reaches `send_message` and raises. NOT truncated -- a cut
@@ -263,7 +264,7 @@ def _render_morning_digest(payload: dict, language: str, recipient=None) -> Tupl
         # change is visible before an agent loses a digest to it.
         logger.warning(
             "Morning digest for %s is %s characters after shedding, past the %s limit",
-            recipient, len(text), DIGEST_TEXT_LIMIT,
+            recipient, telegram_length(text), DIGEST_TEXT_LIMIT,
         )
     return text, buttons
 
@@ -326,7 +327,7 @@ def _render_pay_statement_approved(payload: dict, language: str) -> Tuple[str, I
     summary's first "Length" step (§7.2): only the tier rows go, never a figure of the formula.
     """
     text = _pay_statement_text(payload, language, tiers=True)
-    if len(text) > TELEGRAM_TEXT_LIMIT:
+    if telegram_length(text) > TELEGRAM_TEXT_LIMIT:
         text = _pay_statement_text(payload, language, tiers=False)
     month_key = str(payload.get('month') or '').replace('-', '')
     button = InlineKeyboardButton(

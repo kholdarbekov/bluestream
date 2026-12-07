@@ -158,14 +158,13 @@ def _place(vehicle_names, language: str) -> str:
     return " → ".join(names) if names else i18n.get("staff.stock.warehouse", language)
 
 
-def _family(prefix: str, value, *, or_first: bool = False) -> Optional[str]:
+def _family(prefix: str, value, *, or_unknown: bool = False) -> Optional[str]:
     """`prefix.value` when the backend sent a member of the family's enum (`STOCK_COPY_FAMILIES`, the one mapping the
-    keys are seeded from). Otherwise None, or with `or_first` the key of the enum's first member (the plain load, the
-    office count, the waiting transfer), so an unknown value still reads as a sentence."""
-    members = [member.value for member in STOCK_COPY_FAMILIES[prefix]]
-    if value in members:
+    keys are seeded from). Otherwise None, or with `or_unknown` the family's neutral `prefix.unknown` line (one of
+    `STOCK_UNKNOWN_LINE_FAMILIES`), filled with the same placeholders, so an unknown value still reads as a sentence."""
+    if value in {member.value for member in STOCK_COPY_FAMILIES[prefix]}:
         return f"{prefix}.{value}"
-    return f"{prefix}.{members[0]}" if or_first else None
+    return f"{prefix}.unknown" if or_unknown else None
 
 
 def _answer_buttons(language: str, kind: str, entity_id) -> InlineKeyboardMarkup:
@@ -197,7 +196,7 @@ def explain_button(language: str, case_id, suffix: Optional[str] = None) -> Inli
 
 
 def _render_load(payload: dict, language: str):
-    kind_key = _family(STOCK_LOAD_KIND_KEYS, payload.get("kind"), or_first=True)
+    kind_key = _family(STOCK_LOAD_KIND_KEYS, payload.get("kind"), or_unknown=True)
     title = i18n.get(
         kind_key,
         language,
@@ -214,7 +213,7 @@ def _render_load(payload: dict, language: str):
 
 
 def _render_count(payload: dict, language: str):
-    kind_key = _family(STOCK_COUNT_KIND_KEYS, payload.get("kind"), or_first=True)
+    kind_key = _family(STOCK_COUNT_KIND_KEYS, payload.get("kind"), or_unknown=True)
     title = i18n.get(
         kind_key,
         language,
@@ -348,7 +347,7 @@ def transfer_outcome_text(payload: dict, language: str) -> str:
 
 
 def _render_transfer_outcome(payload: dict, language: str):
-    status_key = _family(STOCK_TRANSFER_STATUS_KEYS, payload.get("status"), or_first=True)
+    status_key = _family(STOCK_TRANSFER_STATUS_KEYS, payload.get("status"), or_unknown=True)
     title = i18n.get(
         status_key,
         language,
@@ -451,7 +450,7 @@ def _case_line(case: dict, language: str) -> str:
             date=format_local_date(case.get("discovered_at"), _DAY),
             lines=_quantity_lines_inline(case["lines"]),
         )
-    key = _family(STOCK_SCREEN_CASE_KEYS, case.get("kind"), or_first=True)
+    key = _family(STOCK_SCREEN_CASE_KEYS, case.get("kind"), or_unknown=True)
     return i18n.get(
         key,
         language,
@@ -619,7 +618,10 @@ class VanStockHandler(_StockAnswers):
     @require_auth
     @require_delivery_driver
     async def start_explanation(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """✍️ on a case: ask for the explanation, in one message. The entry point any screen listing a case uses."""
+        """✍️ on a case: ask for the explanation, in one message. The entry point any screen listing a case uses.
+
+        The draft keeps the tapped message (its chat, its id, its keyboard as it was, the tapped callback), so a
+        stored explanation takes that ✍️ off it (`_drop_explain_button`)."""
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)
@@ -627,7 +629,15 @@ class VanStockHandler(_StockAnswers):
         if match is None:
             await self._handle_error(update, context)
             return ConversationHandler.END
-        context.user_data[STOCK_EXPLANATION_FLOW_KEY] = {"case_id": int(match.group(1))}
+        message = query.message
+        markup = getattr(message, "reply_markup", None)
+        context.user_data[STOCK_EXPLANATION_FLOW_KEY] = {
+            "case_id": int(match.group(1)),
+            "chat_id": getattr(message, "chat_id", None),
+            "message_id": getattr(message, "message_id", None),
+            "callback_data": query.data,
+            "reply_markup": markup.to_dict() if markup is not None else None,
+        }
         await query.message.reply_text(i18n.get("staff.stock.case.explain_prompt", language), parse_mode="HTML")
         return STOCK_EXPLANATION_TEXT
 
@@ -661,7 +671,29 @@ class VanStockHandler(_StockAnswers):
         else:
             text = self._resolve_response_error(language, response, html=True)
         await update.effective_message.reply_text(text, parse_mode="HTML")
+        if response.success:
+            await self._drop_explain_button(context, draft)
         return ConversationHandler.END
+
+    @staticmethod
+    async def _drop_explain_button(context: ContextTypes.DEFAULT_TYPE, draft: dict) -> None:
+        """The stored explanation's ✍️ leaves the message it was tapped on (the push, or the 🚚 screen), every other
+        button kept (O21a). Best effort: a message that cannot be edited is logged, never shown to the driver."""
+        markup = draft.get("reply_markup")
+        if not markup or draft.get("chat_id") is None or draft.get("message_id") is None:
+            return
+        rows = [
+            [button for button in row if button.get("callback_data") != draft.get("callback_data")]
+            for row in markup.get("inline_keyboard") or []
+        ]
+        rows = [row for row in rows if row]
+        kept = InlineKeyboardMarkup.de_json({"inline_keyboard": rows}, context.bot) if rows else None
+        try:
+            await context.bot.edit_message_reply_markup(
+                chat_id=draft["chat_id"], message_id=draft["message_id"], reply_markup=kept
+            )
+        except Exception as exc:  # noqa: BLE001 -- the explanation is stored; a stale ✍️ is cosmetic
+            logger.warning("Could not take ✍️ off message %s: %s", draft.get("message_id"), exc)
 
 
 def _quantity_lines_inline(lines, *, html: bool = True) -> str:

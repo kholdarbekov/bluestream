@@ -41,6 +41,7 @@ from business_app.utils.payment_projection import (
     extra_payable_by_other_money,
     extra_payable_prepaid_methods_clause,
     get_payment_projection,
+    grown_extra_is_cash,
     has_open_receivable,
     is_ledger_receivable,
     net_open_receivable_amount,
@@ -2170,16 +2171,7 @@ class CashCollectionService:
         #     than a second hand-written marker test.
         already_credited = Decimal("0.00")
         if payment.order_id is not None:
-            already_credited = self._to_decimal(
-                db.session.query(func.coalesce(func.sum(CashCollectionEvent.amount), 0))
-                .filter(
-                    CashCollectionEvent.order_id == payment.order_id,
-                    CashCollectionEvent.voided_at.is_(None),
-                    customer_credit_rebook_event_clause(),
-                )
-                .scalar()
-                or 0
-            )
+            already_credited = self.rebooked_credit_for_order(payment.order_id)
 
         creditable = gross - cash_funded - already_credited
 
@@ -2281,6 +2273,25 @@ class CashCollectionService:
             # gateway reversal, and that route no longer exists.
             mirror_to_corporate_contract=False,
             commit=commit,
+        )
+
+    def rebooked_credit_for_order(self, order_id: int) -> Decimal:
+        """The money this order already gave back as customer credit: the sum of the live re-booking credit events
+        (`customer_credit_rebook_event_clause`) whose ``order_id`` is this order. In practice these are its edit downs'
+        ``order_edit_refund`` events: the cancel credit (`credit_customer_for_dead_order_prepayment`) names its order
+        only in ``proof_data``, so it is never summed here. That money no longer pays for the order, though the
+        payment's ``amount_collected`` still counts it. THE one query, read by the dead-order netting and the
+        order-edit money (`OrderEditService._paid_edit_money`), so neither credits it twice. Reads unlocked: an
+        order's own refund events are written only by an edit of that order, which holds its Order row."""
+        return self._to_decimal(
+            db.session.query(func.coalesce(func.sum(CashCollectionEvent.amount), 0))
+            .filter(
+                CashCollectionEvent.order_id == order_id,
+                CashCollectionEvent.voided_at.is_(None),
+                customer_credit_rebook_event_clause(),
+            )
+            .scalar()
+            or 0
         )
 
     @staticmethod
@@ -3958,6 +3969,26 @@ class CashCollectionService:
             db.session.flush()
         return event
 
+    @staticmethod
+    def _refuse_held_order_collection(order: Order, source: CashCollectionSource) -> None:
+        """A sales agent's order held for a manager's approval (C14) takes no money and keeps its rail until it is
+        decided (owner-decisions O7): a collection that names it is refused (409 ORDER_AWAITING_STAFF_APPROVAL)
+        before anything is written. A personal card transfer would pay it, and convert a held Click order to cash;
+        any other source would book cash against it.
+
+        The one exception is an ADMIN_ADJUSTMENT that pays nothing on the order: one whose payment is not a ledger
+        receivable (`is_ledger_receivable`, the predicate the allocator's current-order append reads), so the money
+        can only land elsewhere. That is the order edit's refund rebook (a held order paid at booking, from the
+        balance or the business account, edited down: the edit re-prices the payment first, so nothing is owed on
+        it). The hold is `AgentOrderApprovalService.holds`, refused through `assert_not_awaiting`, the one spelling of
+        the refusal (the status guard's and `pay_refusal`'s)."""
+        if source == CashCollectionSource.ADMIN_ADJUSTMENT and not is_ledger_receivable(order.payment):
+            return
+        # The hold's service imports order_service, which imports this module.
+        from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
+
+        AgentOrderApprovalService.assert_not_awaiting(order)
+
     def _validate_collection_context(
         self,
         *,
@@ -4033,6 +4064,7 @@ class CashCollectionService:
                 raise NotFoundError("Order not found")
             if not self._scope_covers_order(scope, order):
                 raise ValidationError("Order does not belong to the selected customer")
+            self._refuse_held_order_collection(order, source)
             if order.payment_method != PaymentMethod.CASH:
                 # PERSONAL_CARD_TRANSFER and ADMIN_ADJUSTMENT may target a
                 # non-CASH order. The former records a card→owner transfer;
@@ -4135,15 +4167,17 @@ class CashCollectionService:
           (rule 2: fiscalization never mixes money); CANCELLED/FAILED go through the conversion path.
         * Business account and anything else: no. A business-account extra stays on the workplace's contract (Q1).
 
-        Read by the three credit gates (`apply_customer_prepaid_credit_to_payment`,
-        `estimate_settleable_credit_for_order`, `settle_payment_from_customer_credit`) and so by the order-edit
-        preview. The reservation family stays CASH-only: reservations only ever sit on pending CASH orders.
+        The rails are `grown_extra_is_cash`'s (the extra is cash exactly where the balance may cover it, owner rule
+        3); this adds only the status gate of the prepaid ones. Read by the three credit gates
+        (`apply_customer_prepaid_credit_to_payment`, `estimate_settleable_credit_for_order`,
+        `settle_payment_from_customer_credit`) and so by the order-edit preview. The reservation family stays
+        CASH-only: reservations only ever sit on pending CASH orders.
         """
-        if payment is None:
+        if payment is None or not grown_extra_is_cash(payment.payment_method):
             return False
         if payment.payment_method == PaymentMethod.CASH:
             return True
-        return extra_payable_by_other_money(payment.payment_method) and payment.status in MONEY_HELD_PAYMENT_STATUSES
+        return payment.status in MONEY_HELD_PAYMENT_STATUSES
 
     @staticmethod
     def may_collect_cash(user: Optional[User]) -> bool:
@@ -5007,17 +5041,18 @@ class CashCollectionService:
     #   8. Customer credit events (reservations, prepaid credit) after the trip: no path takes a credit event and
     #      then a trip row. The Delivered takes DP -> Payments -> scope -> trip -> credit. The order edit takes its
     #      Payments (`OrderEditService._lock_payment_rows`) before `_cascade_bottle`, and writes credit in
-    #      `_cascade_cash` (the hand-back, the refund post) and `_recompute_totals` after it. A cancel of a stop with
-    #      a driver locks his DP row FOR NO KEY UPDATE in its delivery cascade, whether or not his counters change,
-    #      before it writes his route row and before its settlement frees or posts credit
-    #      (`OrderService._handle_status_change_actions`, `_cancel_delivery_for_cancelled_order`), so a Delivered of
-    #      his (DP -> credit -> route row) and the cancel queue on his DP row.
+    #      `_cascade_cash` (the hand-back, the refund post) and `_recompute_totals` after it. A cancel or a Returned
+    #      of a stop with a driver locks his DP row FOR NO KEY UPDATE in its counter sync
+    #      (`StaffService.lock_driver_counter_rows`, which every writer of his counters takes), whether or not his
+    #      counters change, before it writes his route row and before its settlement frees or posts credit
+    #      (`OrderService._handle_status_change_actions`, `_cancel_delivery_for_cancelled_order`;
+    #      `AdminDeliveryService._apply_status_update`), so a Delivered of his (DP -> credit -> route row) and the
+    #      cancel or the Returned queue on his DP row.
     #
     # Accepted residuals: `lock_delivery_then_order` takes a Delivery created an instant ago after the Order; the
-    # order edit's `_load_order` and the collected-cash edit's `apply_edit` re-read their own Order FOR UPDATE after
-    # `lock_order_rows` (an upgrade of a row they hold); the price switch's `reprice_items_for_products` re-runs the
-    # plan lock after the products; the order edit of an unpaid order first locks its own Payment in
-    # `_recompute_totals`, after the trip, under its own Order row held since the entry.
+    # price switch's `reprice_items_for_products` re-runs the plan lock after the products; the order edit of an
+    # unpaid order first locks its own Payment in `_recompute_totals`, after the trip, under its own Order row held
+    # since the entry.
     #
     # Why the Order rows are taken at the entry: allocating a payment writes its order (``is_paid``, ``paid_at``:
     # ``sync_payment_projection``), so a settlement writes the Order row of every debt it pays. A Delivered that took
@@ -5343,6 +5378,8 @@ class CashCollectionService:
         order = Order.query.options(joinedload(Order.payment)).get(order_id)
         if not order:
             raise NotFoundError("Order not found")
+        # The preview refuses what the transfer would refuse (O7: a held order takes no money).
+        self._refuse_held_order_collection(order, CashCollectionSource.PERSONAL_CARD_TRANSFER)
 
         warnings: List[str] = []
         payment = order.payment

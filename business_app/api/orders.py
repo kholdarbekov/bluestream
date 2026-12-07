@@ -96,6 +96,16 @@ def _rollback_session():
     db.session.rollback()
 
 
+def _cancel_unpayable_order(order_id: int, reason: str) -> None:
+    """Cancel an order `create_order` already committed whose payment cannot be opened (the pre-utilisation
+    refused it), so the customer told "no order" has none left open. Best effort, as the Tax Committee branch always
+    was: a cancel that fails is rolled back and the refusal is still answered."""
+    try:
+        get_order_service().cancel_order(order_id, reason=reason)
+    except Exception:
+        _rollback_session()
+
+
 def _refusal_response(e: ValidationError):
     """A service refusal on the customer's order routes: its sentence in `message` (the bot and the website show it),
     rolled back, and its code, when it has one, as `data.error_code` (PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS,
@@ -531,10 +541,7 @@ def create_order():
                 # Cart is intentionally NOT cleared here — the user can either retry
                 # the card payment (uses cart again) or rescue with cash via
                 # /api/v1/orders/<id>/retry-with-cash (uses this cancelled order_id).
-                try:
-                    get_order_service().cancel_order(order.id, reason="tax_committee_unavailable")
-                except Exception:
-                    _rollback_session()
+                _cancel_unpayable_order(order.id, "tax_committee_unavailable")
                 # Whether the cash rescue is open to this customer (the rescue applies the cash-debt limit).
                 restrictions = _customer_payment_restrictions(current_user_id, order)
                 # One published answer: a customer the limit keeps off cash is not told to "choose cash".
@@ -553,7 +560,12 @@ def create_order():
                     },
                 )
             except ValidationError:
-                # Bubble up — caught by outer except ValidationError block
+                # Too few marking codes left (another buyer drew the last ones after this order passed the stock
+                # gate, O2): the order is already committed, so it is cancelled exactly as the Tax Committee branch
+                # cancels it, after the refused draw is rolled back; the refusal then bubbles up to the outer
+                # `except ValidationError` (400).
+                _rollback_session()
+                _cancel_unpayable_order(order.id, "marking_codes_unavailable")
                 raise
 
         # All payment-path-specific failures (Asl belgisi) have passed.
@@ -946,8 +958,10 @@ def retry_order_with_cash(order_id):
 
 @orders_bp.route("/repeat/<int:order_id>", methods=["POST"])
 @jwt_required()
+@handle_api_exception
 def repeat_order(order_id):
-    """Repeat a previous order"""
+    """Repeat a previous order. A 409 (the reorder rule's `reorder_refusal`, or any other conflict) is answered by
+    `@handle_api_exception`, rolled back, in the body POST /cart/fill-from-order/<id> gives the same refusal."""
     try:
         current_user_id = get_jwt_identity()
         new_order = get_order_service().repeat_order_for_user(order_id, current_user_id)
@@ -959,6 +973,8 @@ def repeat_order(order_id):
 
     except NotFoundError:
         return not_found_response(message=get_translation("api.orders.not_found"))
+    except ConflictError:
+        raise
     except ValidationError as e:
         current_app.logger.warning(f"Repeat order validation error: {e.message}")
         return _refusal_response(e)

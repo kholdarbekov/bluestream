@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert, Button, Card, Table, Tabs, Tag, Typography,
+  Alert, Button, Card, Spin, Table, Tabs, Tag, Typography,
 } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
@@ -299,7 +299,7 @@ const VanStock = () => {
       label: t('staff:van_stock_tab_stock', 'Stock'),
       children: overview.isError
         ? <Alert type="error" showIcon message={t('staff:van_stock_load_failed', 'Could not load van stock')} />
-        : overview.isLoading ? null : (
+        : overview.isLoading ? <Spin /> : (
           <StockTab overview={overview.data} canWriteOff={hasPermission('can_write_off_stock')} onAction={setAction} />
         ),
     },

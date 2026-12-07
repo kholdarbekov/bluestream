@@ -26,6 +26,7 @@ from staff_bot.utils.formatters import (
     format_active_delivery_summary,
     format_delivery_item_labels,
     format_local_time,
+    telegram_length,
 )
 from staff_bot.utils.render_signature import compute_render_signature
 
@@ -69,7 +70,7 @@ def open_route_card_keyboard(language: str) -> InlineKeyboardMarkup:
 _KEYCAPS = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣", 4: "4️⃣", 5: "5️⃣",
             6: "6️⃣", 7: "7️⃣", 8: "8️⃣", 9: "9️⃣", 10: "🔟"}
 NAV_URL_MAX_STOPS = 5
-# Telegram rejects a message body over 4096 characters outright, so the
+# Telegram rejects a message body over 4096 UTF-16 units outright, so the
 # all-stops view budgets itself below that and drops per-stop detail rather
 # than let a long route fail to render at all. The margin absorbs the header's
 # HTML tags, which count toward the limit as sent.
@@ -263,10 +264,11 @@ def build_all_view(payload: Dict[str, Any], language: str, with_seconds: bool = 
     # scanner (tests/unit/test_show_vs_settle_invariant.py). The fix there is
     # to stop the name claiming to be money, never a LEDGER entry -- that
     # guard's whole value is that it stays sharp for real money arithmetic.
-    chars_used = sum(len(line) + 1 for line in lines) + sum(len(r) + 1 for r, _ in rows)
+    # Counted as Telegram counts (`telegram_length`: an emoji outside the BMP, 📦, is two units).
+    chars_used = sum(telegram_length(line) + 1 for line in lines) + sum(telegram_length(r) + 1 for r, _ in rows)
     detailed_through = 0
     for _stop_row, stop_detail in rows:
-        detail_chars = sum(len(line) + 1 for line in stop_detail)
+        detail_chars = sum(telegram_length(line) + 1 for line in stop_detail)
         if chars_used + detail_chars > ALL_VIEW_MAX_CHARS:
             break
         chars_used += detail_chars

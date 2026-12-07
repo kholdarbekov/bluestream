@@ -324,6 +324,13 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
         admin screens (spec 2026-10-09 §3.1). Same expression an order is charged with."""
         return Decimal(str(self.calculate_price(quantity=1)))
 
+    def localized_name(self, language: Optional[str] = None) -> str:
+        """THE rule for a product's name in `language` (None: the request's language): its translation, else the
+        column. The estimate lines, the add-on, customer notices, the order-edited notice, order lines'
+        `product_display_name`, reorder reminders, offer facts and the reward editor read it; no other
+        `get_translated("name", ...) or name` copy is written (owner-decisions O21d)."""
+        return self.get_translated("name", language) or self.name
+
     def to_dict_multilingual(self, language=None, include_all_translations=False):
         """Every column, minus the staff-only ones: no product dict built from this can leak them."""
         result = super().to_dict_multilingual(language, include_all_translations)
@@ -381,9 +388,10 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
         return owner == "van_stock" or (owner == "manual" and bool(self.track_inventory))
 
 
-# Columns `to_dict_multilingual` would publish that no customer payload may carry: the cash-only and add-on settings
-# and "Alert at", for water too (spec 2026-11-18 §6.6, §6.28). `serialize_product_admin` publishes them to staff.
-_STAFF_ONLY_COLUMNS = ("cash_only", "suggest_at_checkout", "min_stock_level")
+# Columns `to_dict_multilingual` would publish that no customer payload may carry: the cash-only and add-on settings,
+# "Alert at" and "Stock up to", for water too (spec 2026-11-18 §6.6, §6.28; owner-decisions O17).
+# `serialize_product_admin` publishes them to staff.
+_STAFF_ONLY_COLUMNS = ("cash_only", "suggest_at_checkout", "min_stock_level", "max_stock_level")
 
 # The fields `Product.driver_trip_line_kind` is derived from.
 _DRIVER_TRIP_LINE_FIELDS = ("counted_on_bottle_trip", "tracks_returnable_bottles", "returnable_bottles_per_unit")

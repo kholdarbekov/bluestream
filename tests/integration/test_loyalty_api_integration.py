@@ -510,6 +510,96 @@ def test_admin_create_free_product_reward(client, admin_auth_headers, db, loyalt
 
 @pytest.mark.integration
 @pytest.mark.api
+@pytest.mark.parametrize(
+    "lang, expected",
+    [("uz", "Toza suv 19L"), ("ru", "Чистая вода 19Л"), ("en", "Pure water 19L")],
+)
+def test_admin_rewards_list_names_the_free_product_in_the_admin_language(
+    client, admin_claim_headers, db, loyalty_program, sample_product, lang, expected
+):
+    """The admin rewards page labels an edited reward's product from `free_product_name` (the picker list may drop
+    it, e.g. an accessory), in the language the admin reads; a discount reward has none."""
+    sample_product.name = "Toza suv 19L"
+    db.session.commit()
+    sample_product.set_translations({"name": {"ru": "Чистая вода 19Л", "en": "Pure water 19L"}})
+    db.session.add_all(
+        [
+            LoyaltyReward(
+                program_id=loyalty_program.id, name="Free water", reward_type="free_product", points_cost=200,
+                free_product_id=sample_product.id, free_product_quantity=1, is_active=True,
+            ),
+            LoyaltyReward(
+                program_id=loyalty_program.id, name="500 off", reward_type="discount", points_cost=100,
+                discount_type="fixed", discount_value=Decimal("500.00"), is_active=True,
+            ),
+        ]
+    )
+    db.session.commit()
+
+    response = client.get(f"/api/v1/admin/loyalty/rewards?lang={lang}", headers=admin_claim_headers)
+
+    assert response.status_code == 200, response.get_data(as_text=True)[:300]
+    items = {row["name"]: row for row in response.get_json()["data"]["items"]}
+    assert items["Free water"]["free_product_name"] == expected
+    assert items["500 off"]["free_product_name"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.api
+def test_admin_rewards_list_query_count_does_not_grow_with_rows(
+    app, client, admin_claim_headers, db, loyalty_program, sample_category
+):
+    """Naming each reward's product costs a fixed number of queries, not one (or more) per row."""
+    from sqlalchemy import event
+
+    from business_app.models.product import Product
+
+    def seed(first, last):
+        for index in range(first, last):
+            product = Product(
+                name=f"Mahsulot {index}", category_id=sample_category.id, base_price=Decimal("1000.00"),
+                stock_quantity=10, is_active=True,
+            )
+            db.session.add(product)
+            db.session.commit()
+            product.set_translations({"name": {"ru": f"Товар {index}"}})
+            db.session.add(
+                LoyaltyReward(
+                    program_id=loyalty_program.id, name=f"Free {index}", reward_type="free_product", points_cost=10,
+                    free_product_id=product.id, free_product_quantity=1, is_active=True,
+                )
+            )
+        db.session.commit()
+
+    def count_queries():
+        statements = []
+
+        def record(conn, cursor, statement, parameters, *args):
+            # Only the product side: its rows and its name lookups (`Product.name.<id>` translation keys). A reward's own
+            # per-row lookups are not what this guards.
+            if "FROM products" in statement or any("Product." in str(p) for p in (parameters or ())):
+                statements.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", record)
+        try:
+            response = client.get("/api/v1/admin/loyalty/rewards?lang=ru", headers=admin_claim_headers)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", record)
+        assert response.status_code == 200
+        return len(statements), response.get_json()["data"]["items"]
+
+    seed(0, 1)
+    count_one, items_one = count_queries()
+    seed(1, 4)
+    count_four, items_four = count_queries()
+
+    assert len(items_one) == 1 and len(items_four) == 4
+    assert {row["free_product_name"] for row in items_four} == {"Товар 0", "Товар 1", "Товар 2", "Товар 3"}
+    assert count_four == count_one
+
+
+@pytest.mark.integration
+@pytest.mark.api
 @pytest.mark.parametrize("removed_type", ["voucher", "free_delivery"])
 def test_admin_create_removed_reward_type_rejected(
     client, admin_auth_headers, db, loyalty_program, removed_type

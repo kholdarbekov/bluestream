@@ -673,11 +673,11 @@ def test_a_deadline_cancel_of_an_unpaid_order_takes_no_credit_batch(
 def test_a_reject_of_a_held_click_paid_agent_order_and_its_late_complete_do_not_deadlock(
     pg_app, pg_db, monkeypatch, enqueued, first  # noqa: F811 -- `enqueued` is the fixture
 ):
-    """A sales agent placed the Bahor store's second order of the day (X), so it waits for a manager (C14). Nothing
-    stops it being paid on Click while it waits: the admin's payment-method change moves a business-account order to
-    Click with no hold check (`order_payment_method_edit_service.ALLOWED_TRANSITIONS`), and Pay has no approval
-    refusal (`payment_projection.pay_refusal`). X is paid (40 000), and Bahor owes a delivered cash order Y (30 000,
-    the lower id). The manager rejects X on the order-approvals page while Click sends a second, genuine COMPLETE for
+    """A sales agent placed the Bahor store's second order of the day (X), so it waits for a manager (C14). Since O7
+    a held order can neither change rail nor be paid (the payment-method change and Pay both refuse it), but an order
+    moved to Click before O7 can still be paid through the Click checkout it already had: C14 lets that payment
+    complete and keeps the order PENDING. X is such an order, paid (40 000), and Bahor owes a delivered cash order Y
+    (30 000, the lower id). The manager rejects X on the order-approvals page while Click sends a second, genuine COMPLETE for
     X.
 
     The Reject held X (its decision lock) and then, crediting X's 40 000 onto Y, needed Y; the COMPLETE holds Y and X

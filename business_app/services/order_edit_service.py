@@ -44,6 +44,7 @@ from business_app.utils.line_money import LineMoney, line_money
 from business_app.utils.order_totals import compute_order_total
 from business_app.utils.payment_projection import (
     extra_payable_by_other_money,
+    grown_extra_is_cash,
     has_open_receivable,
     net_open_receivable_amount,
 )
@@ -172,6 +173,9 @@ class OrderEditPlan:
     # §6.14): `[{product_id, product_name, needed, free}]`, the dispatch row's shape; each line also warns
     # `van_short: <product>`.
     van_shortfall: List[Dict[str, Any]] = field(default_factory=list)
+    # The apply's money of an order whose payment holds money (`_paid_edit_money`), computed once by `_cascade_cash`
+    # under the payment's lock and read by `_recompute_totals`; None on an unpaid order and on the preview.
+    paid_money: Optional["PaidEditMoney"] = None
 
 
 @dataclass
@@ -189,16 +193,24 @@ class OrderEditResult:
 @dataclass(frozen=True)
 class PaidEditMoney:
     """The money of an edit to an order whose payment already holds money (`OrderEditService._paid_edit_money`, the
-    one place this arithmetic lives; the preview and the apply both read it).
+    one place this arithmetic lives; the preview and the apply both read it). Spec 2026-12-04 §3.2.
 
-    * ``card_held``: what the order keeps of the money already on it once the edit lands (the paid card part, or the
-      cash a paid cash order took), never more than the order's total before the edit.
     * ``balance_returned``: the customer's balance (and any door cash) on a grown card order's extra that an edit
       down hands back, each allocation to its own event.
+    * ``kept``: what the payment keeps of the money collected on it once that hand-back is done.
+    * ``rebooked``: what the order already gave back as credit (its live ``order_edit_refund`` events,
+      `CashCollectionService.rebooked_credit_for_order`): money ``kept`` still counts but that no longer pays for it.
+    * ``card_held``: the money still paying for the order (``kept - rebooked``: the paid card part, or the cash a
+      paid cash order took), never more than the order's total before the edit.
+    * ``payment_amount``: the payment's amount after the edit. Where the grown extra is a cash amount
+      (`grown_extra_is_cash`), ``kept`` plus what the new total needs over ``card_held``, so an edit up after an edit
+      down is billed; on a business account, ``max(new total, kept)`` (owner Q1).
     * ``credit_back``: what the order no longer needs of ``card_held``, booked as an ``order_edit_refund`` credit.
-    * ``owed``: the extra the edit adds over ``card_held``, a cash amount (owner rule 3).
+    * ``owed``: ``payment_amount - kept``, the extra the edit leaves to pay, a cash amount (owner rule 3).
     * ``covered``: the part of ``owed`` the customer's balance pays at the edit (`credit_may_pay`).
     * ``to_pay``: the rest, collected at the door or left as a debt.
+
+    ``kept``, ``rebooked`` and ``payment_amount`` are internals: `summary` never publishes them.
     """
 
     card_held: Decimal
@@ -207,6 +219,9 @@ class PaidEditMoney:
     owed: Decimal
     covered: Decimal
     to_pay: Decimal
+    kept: Decimal
+    rebooked: Decimal
+    payment_amount: Decimal
 
     @property
     def balance_spent(self) -> Decimal:
@@ -216,6 +231,14 @@ class PaidEditMoney:
         balance", so neither ever says the balance paid when it gained."""
         return max(Decimal("0.00"), self.covered - self.balance_returned)
 
+    @property
+    def balance_gained(self) -> Decimal:
+        """The twin of `balance_spent`: what the edit adds to the customer's balance, net, when it hands back more
+        than it re-covers (an edit down of a grown order). The admin preview names it as "returned to the balance"
+        instead of "paid from the balance: 0". The order-edit refund (``credit_back``) is not in it: the summary's
+        ``prepayment_amount`` carries that."""
+        return max(Decimal("0.00"), self.balance_returned - self.covered)
+
     def summary(self) -> Dict[str, float]:
         """The keys the preview (`cascade_summary["payment"]`) and the apply (`cascade_summary["cash"]`) both write."""
         return {
@@ -224,6 +247,7 @@ class PaidEditMoney:
             "additional_cash_required": float(self.to_pay),
             "balance_returned": float(self.balance_returned),
             "balance_spent": float(self.balance_spent),
+            "balance_gained": float(self.balance_gained),
             "prepayment_amount": float(self.balance_returned + self.credit_back),
         }
 
@@ -477,7 +501,8 @@ class OrderEditService:
         statement (`CashCollectionService.settlement_order_ids` and `lock_order_rows`, THE settlement lock order:
         Orders before products and Payments). Taking this order's row first and a debt's only at the cascade, after
         the product rows, deadlocked with a Delivered or a collection holding that debt's row. `_load_order` then
-        re-requests this order's row FOR UPDATE. The batch is read unlocked. A no-op on SQLite."""
+        re-requests this order's row at the same strength (FOR NO KEY UPDATE). The batch is read unlocked. A no-op on
+        SQLite."""
         unlocked = db.session.get(Order, order_id)
         if unlocked is None:
             return
@@ -495,7 +520,9 @@ class OrderEditService:
         if for_update:
             # Re-read under the lock, its lines too: an order already in the session (loaded before the lock) keeps
             # its stale values otherwise, and a Delivered or an edit that committed while this one waited is missed.
-            query = query.with_for_update(of=Order).populate_existing()
+            # FOR NO KEY UPDATE (`key_share=True`), no stronger than the entry lock `_lock_settlement_orders` holds,
+            # so an insert naming the order (its foreign-key check: FOR KEY SHARE) never waits on the edit.
+            query = query.with_for_update(of=Order, key_share=True).populate_existing()
         order = query.get(order_id)
         if not order:
             raise NotFoundError(f"Order {order_id} not found")
@@ -1046,14 +1073,19 @@ class OrderEditService:
         so the two agree. Read before the apply writes anything.
 
         An edit down of a non-cash order first hands back the money on its extra (`balance_returned`: every live
-        non-reservation allocation, `money_allocations_on_payment`), so only the card part is held; any other edit
-        keeps all collected money. What is held is never more than the order's total before the edit: a paid order
-        edited down keeps its payment at what was paid (audit) while the difference was already booked back as
-        credit, so it is never counted twice.
+        non-reservation allocation, `money_allocations_on_payment`), so the payment `kept` only the card part; any
+        other edit keeps all collected money. A paid order edited down keeps its payment at what was paid (audit)
+        while the difference is booked back as credit, so what still pays for the order (`card_held`) subtracts what
+        the order already gave back (`rebooked`, the same sum a cancel nets) and is never more than the order's total
+        before the edit: the money is never counted twice, and an edit up after an edit down is billed.
 
-        Lock note: this reads the payment under the Order row lock only, before the payment's own lock. The apply
-        re-reads its figures under `_lock_payment_to_write`, and the hand-back re-reads the allocations, so a
-        concurrent write to the payment cannot leave the apply on these numbers.
+        Where the grown extra is a cash amount (`grown_extra_is_cash`: CASH, Click, Payme, card) the payment's amount
+        becomes `kept` plus what the new total needs over `card_held`, so after every edit it is the order's total
+        plus `rebooked`. On a business account (and legacy points) it stays `max(new total, kept)` (owner Q1).
+
+        Lock note: the preview reads this unlocked. The apply (`_cascade_cash`) calls it once, after re-reading the
+        payment under `_lock_payment_to_write`, and stores it as `plan.paid_money`; the hand-back re-reads the
+        allocations under the same lock.
         """
         payment = order.payment
         zero = Decimal("0.00")
@@ -1068,8 +1100,14 @@ class OrderEditService:
                 ),
                 zero,
             )
-        card_held = min(collected - returned, old_total)
-        owed = max(zero, new_total - card_held)
+        kept = collected - returned
+        rebooked = self.cash_service.rebooked_credit_for_order(order.id)
+        card_held = min(kept - rebooked, old_total)
+        if payment is not None and grown_extra_is_cash(payment.payment_method):
+            payment_amount = kept + max(zero, new_total - card_held)
+        else:
+            payment_amount = max(new_total, kept)
+        owed = payment_amount - kept
         covered = zero
         if owed > zero and self.cash_service.credit_may_pay(payment):
             covered = min(owed, self.cash_service.estimate_settleable_credit_for_order(order) + returned)
@@ -1080,6 +1118,9 @@ class OrderEditService:
             owed=owed,
             covered=covered,
             to_pay=owed - covered,
+            kept=kept,
+            rebooked=rebooked,
+            payment_amount=payment_amount,
         )
 
     @staticmethod
@@ -1314,8 +1355,14 @@ class OrderEditService:
         """`cash_only_needs_cash_order: <products>` when the edit adds a cash-only product to a non-cash order, or
         raises one, and `door_cash_addition_allowed(order)` is False (spec 2026-11-18 §6.5 W5). The basket rule
         (`basket_rules`) decides which raised lines need the cash rail and whether the order's method is one; a
-        line the edit lowers, removes or keeps asks for nothing."""
-        raised = OrderEditService._projected_lines([change for change in plan.item_changes if change.delta > 0])
+        line the edit lowers, removes or keeps asks for nothing. After delivery the accessories are left out: the plan
+        already refuses them (`accessory_after_delivery`), so a raised pump is refused once, while any other cash-only
+        line keeps W5 (spec 2026-12-04 O20, Q2)."""
+        changes = [change for change in plan.item_changes if change.delta > 0]
+        if plan.is_post_delivery:
+            accessories = OrderEditService._changed_accessories(plan)
+            changes = [change for change in changes if change.product_id not in accessories]
+        raised = OrderEditService._projected_lines(changes)
         products = paid_products(raised)
         if method_allowed_for_basket(order.payment_method, products) or door_cash_addition_allowed(order):
             return None
@@ -1637,18 +1684,23 @@ class OrderEditService:
         return OrderEditHistory.query.filter_by(order_id=order.id).count() + 1
 
     def _cascade_cash(self, order: Order, plan: OrderEditPlan, actor_user_id: int) -> None:
-        """Apply cash-side changes for an order whose payment holds money (`_settled_before_edit`) and whose total
-        changed. The figures are `_paid_edit_money`'s, the preview's own:
+        """Apply cash-side changes for an order whose payment holds money (`_settled_before_edit`). The figures are
+        `_paid_edit_money`'s, the preview's own, computed once here under the payment's lock and kept as
+        `plan.paid_money` for `_recompute_totals`:
 
           - an edit down of a grown card order first hands the balance (and door cash) on its extra back, each
-            allocation to its own event, newest first, and re-prices the payment to what it still holds; then
+            allocation to its own event, newest first; every edit that hands money back (that hand-back or the refund
+            below) then re-prices the payment to `payment_amount`, so the refund finds nothing owed on its own order;
+            then
           - what the order no longer needs of the money it holds becomes a customer prepayment credit
             ``CashCollectionEvent(amount=credit_back, source=ADMIN_ADJUSTMENT, driver_cash_session_id=None)``,
             flow ``order_edit_refund``. Future cash orders auto-apply it. Card payments are NOT refunded to the
             original card (the Tax Committee / marking-code golden rule: we do the trick on our side, not at the
             gateway);
-          - an edit up writes only the summary here: `_recompute_totals` re-prices the payment and pays the extra
-            from the customer's balance first (owner rule 3); the rest is collected at the door.
+          - an edit up writes only the summary here: `_recompute_totals` re-prices the payment to `payment_amount`
+            (an edit up after an edit down bills what the new total needs over the money the order did not give
+            back) and pays the extra from the customer's balance first (owner rule 3); the rest is collected at the
+            door, or stays a debt once delivered.
 
         For unpaid orders (PENDING / CONFIRMED pre-payment), there's no
         collected cash to reconcile against — the Payment.amount is
@@ -1667,16 +1719,17 @@ class OrderEditService:
         # A settled order is accounted even when its total does not move: a grown card order may still owe its
         # extra, which `_recompute_totals` pays from balance gained since, so the summary must carry it.
 
+        # The Order rows (`_lock_settlement_orders`) and the payment (`_lock_payment_rows`) are already held: this
+        # re-reads the payment under its lock (a re-request), so the money below is computed from the row as it is.
+        payment = self._lock_payment_to_write(order.payment) if order.payment is not None else None
         new_total = Decimal(str(plan.totals_after["total_amount"]))
         money = self._paid_edit_money(order, new_total)
+        plan.paid_money = money
         cash_summary.update(money.summary())
         cash_summary["action"] = self._paid_edit_action(money, preview=False)
         cash_summary["amount"] = float(money.credit_back if total_delta < 0 else total_delta)
 
         if money.balance_returned > 0:
-            # The Order rows (`_lock_settlement_orders`) and the payment (`_lock_payment_rows`) are already held:
-            # this re-reads the payment under its lock, then takes its allocations.
-            payment = self._lock_payment_to_write(order.payment)
             # Each reversal writes its event row (`_add_unapplied`), so they go in the order events are locked
             # everywhere (`_lock_credit_events_by_ids`: event id ascending); every allocation is reversed, so the
             # order changes nothing else.
@@ -1688,8 +1741,13 @@ class OrderEditService:
                     reason=f"Order {order.order_number} edited down; handed back to the customer's balance",
                     commit=False,
                 )
-            # Re-priced BEFORE the refund is posted: the refund event must find nothing owed on its own order.
-            payment.amount = max(new_total, money.card_held)
+        if money.balance_returned > 0 or money.credit_back > 0:
+            # Re-priced BEFORE the refund is posted, on every edit that hands money back: the refund event must find
+            # nothing owed on its own order. A grown card order whose extra is still owed would otherwise take the
+            # refund onto its own stale extra (the allocator pays the current order's receivable first), and a held
+            # one would be refused as a collection paying a held order. The payment row is already held
+            # (`_lock_payment_to_write` above), so this takes no new lock; `_recompute_totals` writes the same amount.
+            payment.amount = money.payment_amount
             self.cash_service.sync_payment_projection(payment)
             db.session.flush()
 
@@ -1838,10 +1896,10 @@ class OrderEditService:
         waited: a debt payment allocated to this order holds the order row (its allocation's foreign-key check takes
         FOR KEY SHARE) until it commits. The statement then returns the payment as it was before that commit, so a
         figure computed from it re-bills what the driver just collected. `populate_existing` makes the lock refresh
-        the object the order already holds. Taken only when the edit re-prices the payment (an unpaid order whose
-        total changed, a paid one whose new total exceeds what was collected), where that UPDATE took the row's lock,
-        and by the hand-back. On a paid order it re-requests the row `_lock_payment_rows` took before the trip; an
-        unpaid order's edit that leaves the row alone locks nothing new.
+        the object the order already holds. Taken by `_cascade_cash` on every order whose payment holds money, before
+        it computes the apply's money (a re-request of the row `_lock_payment_rows` took before the trip), and by
+        `_recompute_totals` when the edit re-prices the payment (an unpaid order whose total changed, where that
+        UPDATE took the row's lock); an unpaid order's edit that leaves the row alone locks nothing new.
         FOR NO KEY UPDATE (`key_share=True`), the mode that UPDATE takes: a plain FOR UPDATE would also block the
         foreign-key checks of rows inserted under this payment (allocations, transactions, fiscalizations).
         """
@@ -1873,12 +1931,15 @@ class OrderEditService:
             return
 
         new_total = Decimal(str(order.total_amount or 0))
-        # The anchor `_cascade_cash` and the preview read: the payment already holds money.
-        settled = self._settled_before_edit(order)
-        # The branch that re-prices the payment below writes its row: read it again, fresh, under that write's lock.
+        # The payment already holds money: `_cascade_cash` computed the apply's money (the anchor the preview reads,
+        # `_settled_before_edit`) and kept it; an unpaid order has none.
+        money = plan.paid_money
+        settled = money is not None
+        # An unpaid order's re-price writes its row: read it again, fresh, under that write's lock. On a settled order
+        # `_cascade_cash` already re-read it under that lock, so this is a re-request of a row the edit holds.
         unlocked_collected = Decimal(str(payment.amount_collected or 0))
         reprices = (
-            new_total > unlocked_collected or max(new_total, unlocked_collected) != Decimal(str(payment.amount or 0))
+            money.payment_amount > unlocked_collected or money.payment_amount != Decimal(str(payment.amount or 0))
             if settled
             else new_total != Decimal(str(payment.amount or 0))
         )
@@ -1913,25 +1974,27 @@ class OrderEditService:
 
         # The payment holds money (paid cash post-delivery, a card-paid order in any status, or a card order that
         # grew after it was paid):
-        #   - the payment's amount is the new total, never below what it holds: an edit down keeps it at the
-        #     collected figure (audit trail; the credit `_cascade_cash` booked carries the difference);
-        #   - new_total > collected → the customer owes the extra, a cash amount (owner rule 3): settle it from the
+        #   - the payment's amount is `_paid_edit_money`'s `payment_amount`: an edit down keeps it at what it holds
+        #     (audit trail; the credit `_cascade_cash` booked carries the difference), and an edit up adds what the
+        #     new total needs over the money the order did not give back (on a business account: the new total,
+        #     never below what it holds, owner Q1);
+        #   - whatever that leaves outstanding is the extra, a cash amount (owner rule 3): settle it from the
         #     customer's own credit first (available prepayment + this order's own over-collection reserved
         #     elsewhere; `credit_may_pay` says which payments it may pay). Any uncovered remainder stays
         #     outstanding for the door or the cash flow. We do NOT re-charge the card gateway, and the card part
         #     and its fiscal record are untouched (an allocation raises `amount_collected` only).
         collected_before = collected
-        payment.amount = max(new_total, collected)
+        payment.amount = money.payment_amount
         db.session.flush()
         # sync_payment_projection is the SSOT for outstanding/status/is_paid: re-derive them for the new amount (so a
         # still-unpaid remainder no longer reads as a "paid" order with a positive outstanding).
         self.cash_service.sync_payment_projection(payment)
-        if new_total > collected:
+        if Decimal(str(payment.outstanding_amount or 0)) > 0:
             self.cash_service.settle_payment_from_customer_credit(payment, actor_user_id=actor_user_id)
         # The apply's truth replaces the estimate `_cascade_cash` wrote from `_paid_edit_money`: what the balance
-        # really paid and what is really left to collect (they match unless the balance moved in between, or the
-        # payment cannot carry the charge: an edit up after an edit down of a paid order). The extra and the action
-        # word are re-derived from the same truth, so the row never reads "covered" with nothing applied.
+        # really paid and what is really left to collect (they match unless the balance moved in between). The
+        # extra and the action word are re-derived from the same truth, so the row never reads "covered" with
+        # nothing applied.
         cash_summary = plan.cascade_summary.get("cash")
         if cash_summary and "prepayment_credit_applied" in cash_summary:
             covered = max(Decimal("0.00"), Decimal(str(payment.amount_collected or 0)) - collected_before)
@@ -1944,6 +2007,9 @@ class OrderEditService:
                 owed=covered + to_pay,
                 covered=covered,
                 to_pay=to_pay,
+                kept=money.kept,
+                rebooked=money.rebooked,
+                payment_amount=money.payment_amount,
             )
             cash_summary.update(truth.summary())
             cash_summary["action"] = self._paid_edit_action(truth, preview=False)

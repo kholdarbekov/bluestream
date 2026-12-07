@@ -9,11 +9,14 @@ from staff_bot.i18n import i18n
 # Backend sentences that say nothing a person can act on.
 GENERIC_SERVER_MESSAGES = frozenset({"validation failed", "an unexpected error occurred"})
 BACKEND_REASON_MAX_CHARS = 300
+# What `{lines}` is filled with first, to see whether a copy has the slot (no translation contains it).
+_LINES_SLOT = "\x00lines\x00"
 
 
 @dataclass(frozen=True)
 class DetailLines:
-    """A ``details`` list rendered one line per item, for an ``ErrorDetailCopy`` whose copy has a ``{lines}``.
+    """A ``details`` list rendered one line per item, into an ``ErrorDetailCopy``'s ``{lines}``, or under its copy
+    on a new line when the copy has no ``{lines}`` (a code's plain sentence serves as the copy).
 
     ``field`` names the list in ``details``; each item is rendered with ``key``, ``placeholders`` mapping each
     ``{placeholder}`` of that copy to the item's field (as ``ErrorDetailCopy.placeholders`` does for ``details``).
@@ -42,7 +45,7 @@ class ErrorDetailCopy:
     lacks the field, or holds another value, falls through to the next spec.
 
     ``lines`` renders a list the backend publishes (``DetailLines``) into the
-    copy's ``{lines}``.
+    copy's ``{lines}``, or under a copy that has none.
     """
 
     key: str
@@ -99,12 +102,16 @@ def render_detail_copy(spec: ErrorDetailCopy, details: Any, language: str, *, ht
     values = _fill(spec.placeholders, details, spec.formats, language, html)
     if values is None:
         return None
-    if spec.lines is not None:
-        lines = _render_lines(spec.lines, details, language, html)
-        if lines is None:
-            return None
-        values["lines"] = lines
-    return i18n.get(spec.key, language, **values)
+    if spec.lines is None:
+        return i18n.get(spec.key, language, **values)
+    lines = _render_lines(spec.lines, details, language, html)
+    if lines is None:
+        return None
+    # A copy with a `{lines}` slot places them; a copy without one (a code's plain sentence) has them under it.
+    text = i18n.get(spec.key, language, **values, lines=_LINES_SLOT)
+    if _LINES_SLOT in text:
+        return text.replace(_LINES_SLOT, lines)
+    return f"{text}\n{lines}"
 
 
 def displayable_backend_reason(status_code: Any, error_type: Any, server_message: Any) -> Optional[str]:

@@ -36,6 +36,7 @@ def stock_row(**over):
         "product_name": "Pure Water 19L",
         "is_accessory": False,
         "is_in_stock": True,
+        "orderable_up_to": None,
         "on_hand_qty": 4,
         "empties_qty": None, "is_sold_out": False, "is_low": False,
         "suggested_qty": 20, "accepted_qty": None,

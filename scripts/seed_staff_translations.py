@@ -34,6 +34,7 @@ from shared.staff_constants import (  # noqa: E402
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
     STOCK_EVENTS,
+    STOCK_UNKNOWN_LINE_FAMILIES,
 )
 from shared.enums import (  # noqa: E402
     DeliveryStatus,
@@ -1271,12 +1272,7 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Sherigingiz mashinadagi tovar bilan buyurtma yetkazmoqda. U yetkazilgach, reysni yoping.",  # NATIVE-READ
         "ru": "Ваш напарник доставляет заказ с товаром из машины. Закройте рейс после доставки.",  # NATIVE-READ
     },
-    # The same refusal with the stops it waits for (`details.stops`), one `crew_stock_stop_line` each.
-    "staff.error.api.bottle_session_crew_stock_under_way_detail": {
-        "en": "Your co-driver is delivering an order with an item from the van. Close the trip after it is delivered.\n{lines}",
-        "uz": "Sherigingiz mashinadagi tovar bilan buyurtma yetkazmoqda. U yetkazilgach, reysni yoping.\n{lines}",  # NATIVE-READ
-        "ru": "Ваш напарник доставляет заказ с товаром из машины. Закройте рейс после доставки.\n{lines}",  # NATIVE-READ
-    },
+    # One stop the refusal waits for (`details.stops`), listed under the sentence above (`DetailLines`).
     "staff.error.api.crew_stock_stop_line": {
         "en": "• Order #{order} — {driver}",
         "uz": "• Buyurtma #{order} — {driver}",  # NATIVE-READ
@@ -2140,6 +2136,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "🛠 Ofis ({actor}) tuzatish bilan {vehicle} ga qo'shdi:",  # NATIVE-READ
         "ru": "🛠 Офис ({actor}) исправил запись и добавил в {vehicle}:",  # NATIVE-READ
     },
+    # A load kind this bot has no sentence for (a newer backend): a neutral line with the same placeholders.
+    "staff.stock.load_kind.unknown": {
+        "en": "🚚 {actor} recorded stock on {vehicle}",
+        "uz": "🚚 {actor} {vehicle} uchun tovar yozdi",  # NATIVE-READ
+        "ru": "🚚 {actor} записал товар на {vehicle}",  # NATIVE-READ
+    },
     # A count's first line, per `StockCountKind` (the handover count is the incoming driver's, never the office's).
     "staff.stock.count_kind.office": {
         "en": "🔎 The office ({counter}) counted {vehicle} at {time}:",
@@ -2155,6 +2157,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "🔎 {incoming} counted {vehicle} when taking it over:",
         "uz": "🔎 {incoming} {vehicle} ni qabul qilishda sanadi:",  # NATIVE-READ
         "ru": "🔎 {incoming} пересчитал {vehicle} при приёме:",  # NATIVE-READ
+    },
+    # A count kind this bot has no sentence for (a newer backend): a neutral line with the same placeholders.
+    "staff.stock.count_kind.unknown": {
+        "en": "🔢 {counter} counted {vehicle} ({time})",
+        "uz": "🔢 {counter} {vehicle}ni sanadi ({time})",  # NATIVE-READ
+        "ru": "🔢 {counter} пересчитал {vehicle} ({time})",  # NATIVE-READ
     },
     # A count line whose record differs ("(qaydda 3)", spec §6.15); a matching line prints the counted figure only.
     "staff.stock.line.counted_expected": {
@@ -2338,6 +2346,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "↩️ {sender} {receiver} ga 🚚 tovar berishni bekor qildi. Tovar {from_van} ga qaytdi:",  # NATIVE-READ
         "ru": "↩️ {sender} отменил передачу 🚚 товара для {receiver}. Он вернулся в {from_van}:",  # NATIVE-READ
     },
+    # A transfer status this bot has no sentence for (a newer backend): a neutral line with the same placeholders.
+    "staff.stock.transfer_status.unknown": {
+        "en": "🚚 Transfer {sender} → {receiver}: status updated",
+        "uz": "🚚 O'tkazma {sender} → {receiver}: holati yangilandi",  # NATIVE-READ
+        "ru": "🚚 Передача {sender} → {receiver}: статус обновлён",  # NATIVE-READ
+    },
     # The answer buttons and what each answer replies.
     "staff.stock.answer.correct": {
         "en": "✅ Correct",
@@ -2497,6 +2511,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "⚠️ {date} warehouse count: {product} +{quantity} — explanation needed",
         "uz": "⚠️ {date} ombor sanashi: {product} +{quantity} — izoh kerak",  # NATIVE-READ
         "ru": "⚠️ Пересчёт склада {date}: {product} +{quantity} — нужно объяснение",  # NATIVE-READ
+    },
+    # A case kind this bot has no wording for (a newer backend): a neutral line with the same placeholders.
+    "staff.stock.screen.case.unknown": {
+        "en": "⚠️ {date}: {product} ×{quantity} — needs an explanation",
+        "uz": "⚠️ {date}: {product} ×{quantity} — izoh kerak",  # NATIVE-READ
+        "ru": "⚠️ {date}: {product} ×{quantity} — нужно объяснение",  # NATIVE-READ
     },
     # A disputed load's one brief (B22): `{lines}` is every product of the load, "product ×n" comma-separated.
     "staff.stock.screen.case_load_disputed_lines": {
@@ -3946,11 +3966,17 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Rad etish · {sender}",  # NATIVE-READ
         "ru": "Отклонить · {sender}",  # NATIVE-READ
     },
-    # Past the inbox's five rows of buttons: how many more transfers wait (listed in the text above; B-26).
+    # Past the inbox's five rows of buttons: how many more transfers wait (B-26).
     "staff.delivery.transfers_more": {
         "en": "+{n}",
         "uz": "+{n}",  # NATIVE-READ
         "ru": "+{n}",  # NATIVE-READ
+    },
+    # The inbox text's last line when the rows past one Telegram message were cut from the end: how many (O3).
+    "staff.delivery.inbox_more": {
+        "en": "+{count} more",
+        "uz": "yana {count} ta",  # NATIVE-READ
+        "ru": "ещё {count}",  # NATIVE-READ
     },
     "staff.delivery.transfer_reject_confirm": {
         "en": "Reject? What was sent goes back to {sender}'s trip.",
@@ -5229,6 +5255,7 @@ def _add_dynamic_keys(keys: Set[str]) -> None:
     for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
         for member in enum_cls:
             keys.add(f"{prefix}.{member.value}")
+    keys.update(f"{prefix}.unknown" for prefix in STOCK_UNKNOWN_LINE_FAMILIES)
 
     # The outlet card families — the twin of
     # `staff_bot/i18n.py::_add_dynamic_family_keys`. The stage/type tuples

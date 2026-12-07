@@ -1234,14 +1234,15 @@ class OrderService:
 
     def repeat_order_for_user(self, order_id: int, user_id: int) -> Order:
         """Create a new order from an existing user-owned order: its `reorderable_lines` (spec 2026-11-18 §6.8), the
-        paid water and never a free reward line or an accessory. An order with none is refused with the reorder
-        refusal the order screens publish."""
-        from business_app.services.customer_order_actions import REORDER_REFUSAL
+        paid water and never a free reward line or an accessory. An order the reorder rule refuses
+        (`can_reorder`: a subscription's delivery, or nothing to copy) is a ConflictError (409) with the reorder
+        refusal the order screens publish, the answer the cart's fill-from-order gives."""
+        from business_app.services.customer_order_actions import reorder_refusal
 
         original_order = self.get_order(order_id, user_id=user_id)
+        if not self.can_reorder(original_order):
+            raise reorder_refusal()
         lines = self.reorderable_lines(original_order)
-        if not lines:
-            raise ValidationError(get_translation(REORDER_REFUSAL))
         if not original_order.delivery_address:
             raise ValidationError("Original order has no delivery address")
 
@@ -3178,20 +3179,10 @@ class OrderService:
         if driver_id:
             from business_app.services.route_optimization_service import RouteOptimizationService
             from business_app.services.staff_service import StaffService
-            from business_app.models.delivery import DeliveryPerson
             from business_app.utils import route_card_refresh_dispatch
 
-            # His DeliveryPerson row, FOR NO KEY UPDATE (the lock his counter UPDATE takes), whatever the count:
-            # an unchanged count emits no UPDATE and so took no lock, and the cancel then wrote his route row and
-            # the customer's credit with nothing held against a Delivered of his (which writes this row, then her
-            # credit, then his route row): 40P01. Held here, a Delivered of his and this cancel queue on this row.
-            # THE lock order: the block above `CashCollectionService.lock_order_rows`.
-            (
-                db.session.query(DeliveryPerson.user_id)
-                .filter(DeliveryPerson.user_id == driver_id)
-                .with_for_update(key_share=True)
-                .all()
-            )
+            # Takes his DeliveryPerson row (`StaffService.lock_driver_counter_rows`) before his route row and the
+            # customer's credit below.
             StaffService.sync_active_delivery_counters([driver_id])
             # A cancelled stop is out of the driver's active set, so it must
             # also leave their planned sequence — otherwise it keeps a numbered

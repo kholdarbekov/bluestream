@@ -35,6 +35,13 @@ from tests.integration._van_stock_helpers import make_accessory, pump, receipt  
 from tests.integration.fake_gateways import TEST_CLICK_SHOP_SECRET_KEY, make_click_webhook_form
 from tests.integration.payment_builders import seed_click_payment
 from tests.integration.price_courtesy_builders import person
+from tests.integration.reorder_reminder_builders import (
+    add_order_lines,
+    at,
+    seed_translations,
+    subscription,
+    subscription_delivery,
+)
 from tests.integration.sales_route_builders import approved_outlet, start_visit
 from tests.integration.trip_unit_builders import order_with_lines
 
@@ -318,6 +325,79 @@ def test_a_repeat_of_a_click_order_with_a_pump_copies_the_water_only_and_stays_o
     order = response.get_json()["data"]["order"]
     assert order["payment_method"] == "click"
     assert [(i["product_id"], i["quantity"]) for i in order["order_items"]] == [(sample_product.id, 2)]
+
+
+REORDER_REFUSAL_KEY = "api.orders.actions.reorder.refusal"
+FILL_FROM_ORDER = "/api/v1/cart/fill-from-order/{}"
+
+
+def _refused_in_her_words(app, db, ali, response):
+    with app.app_context():
+        expected = get_translation(REORDER_REFUSAL_KEY, "uz")
+    assert response.status_code == 409, response.get_data(as_text=True)
+    assert response.get_json()["message"] == expected
+    assert expected != REORDER_REFUSAL_KEY
+    assert "cash" not in expected.lower()
+
+
+@pytest.fixture
+def uz_refusal(app, db, ali):
+    seed_translations(db, [REORDER_REFUSAL_KEY])
+    ali.user.preferred_language = "uz"
+    db.session.commit()
+
+
+def _nothing_to_copy(db, ali, stocked_pump):
+    # SETUP ONLY: a delivered order holding only an accessory line.
+    return order_with_lines(db, ali.user, [(stocked_pump, 1)], status=OrderStatus.DELIVERED)
+
+
+def _a_subscription_delivery(db, ali, water):
+    # SETUP ONLY: a delivery that a subscription billed.
+    plan = subscription(db, ali.user, status=SubscriptionStatus.ACTIVE)
+    return add_order_lines(db, subscription_delivery(db, ali.user, plan, at(-2)), [(water, 3)])
+
+
+def test_repeating_an_order_with_nothing_to_copy_answers_409(
+    app, client, db, ali, stocked_pump, uz_refusal
+):
+    original = _nothing_to_copy(db, ali, stocked_pump)
+    before = _orders_of(ali.user)
+
+    response = client.post(REPEAT.format(original.id), headers=ali.headers)
+
+    _refused_in_her_words(app, db, ali, response)
+    assert _orders_of(ali.user) == before
+
+
+def test_repeating_a_subscription_delivery_answers_409(app, client, db, ali, sample_product, uz_refusal):
+    original = _a_subscription_delivery(db, ali, sample_product)
+    before = _orders_of(ali.user)
+
+    response = client.post(REPEAT.format(original.id), headers=ali.headers)
+
+    _refused_in_her_words(app, db, ali, response)
+    assert _orders_of(ali.user) == before
+
+
+def _envelope(response):
+    """A refusal's body as a client reads it: every key and its value, less the stamps of the one request."""
+    return {
+        key: value
+        for key, value in response.get_json().items()
+        if key not in {"timestamp", "path", "request_id", "trace_id"}
+    }
+
+
+def test_fill_from_order_answers_the_same_409(app, client, db, ali, stocked_pump, sample_product, uz_refusal):
+    """The reorder button's route and the repeat route answer one refused order with the same body (one builder of
+    the refusal, one envelope), in the customer's words."""
+    for original in (_nothing_to_copy(db, ali, stocked_pump), _a_subscription_delivery(db, ali, sample_product)):
+        filled = client.post(FILL_FROM_ORDER.format(original.id), headers=ali.headers)
+        repeated = client.post(REPEAT.format(original.id), headers=ali.headers)
+        _refused_in_her_words(app, db, ali, filled)
+        _refused_in_her_words(app, db, ali, repeated)
+        assert _envelope(repeated) == _envelope(filled)
 
 
 def test_the_cash_rail_with_a_pump_is_accepted_and_a_quote_without_a_method_is_not_refused(

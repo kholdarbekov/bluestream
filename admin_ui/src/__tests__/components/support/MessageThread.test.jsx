@@ -3,9 +3,13 @@ import { render, screen } from '@testing-library/react';
 
 import MessageThread, { groupMessagesByDay } from '../../../components/support/MessageThread';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key, opts) => (opts && opts.defaultValue) || (typeof opts === 'string' ? opts : key) }),
-}));
+// A real i18next instance with no rows: every key reads its call-site default, interpolated as the app does
+// (the forwarded label passes the sender's name as a `{{name}}` var).
+vi.mock('react-i18next', async () => {
+  const { uiT } = await import('../../../testing/seededUiCatalog');
+  const t = uiT({ en: {}, uz: {}, ru: {} }, 'en');
+  return { useTranslation: () => ({ t }) };
+});
 
 const msg = (id, createdAt, extra = {}) => ({
   id,

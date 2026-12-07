@@ -293,6 +293,15 @@ STOCK_COPY_FAMILIES = {
     VEHICLE_OPEN_BLOCK_KEYS: VehicleOpenBlock,
     STOCK_TRANSFER_BLOCK_KEYS: StockTransferBlock,
 }
+# The families whose staff-bot renderer reads an unknown value (a newer backend's word) as the family's neutral
+# `<prefix>.unknown` line, never another member's sentence (O21b; `van_stock._family(or_unknown=True)`). The bot's
+# `/health` and the translation seed both require a `<prefix>.unknown` row for each.
+STOCK_UNKNOWN_LINE_FAMILIES = (
+    STOCK_LOAD_KIND_KEYS,
+    STOCK_COUNT_KIND_KEYS,
+    STOCK_TRANSFER_STATUS_KEYS,
+    STOCK_SCREEN_CASE_KEYS,
+)
 
 # Driver cash expenses (spec 2026-11-17). SSOT for the vocabulary: read by the model CHECKs
 # (business_app/models/driver_expense.py), the migration's FROZEN copy (pinned equal by

@@ -125,7 +125,8 @@ export default function LinkedAccountsPanel({ user }) {
         message.warning(
           t(
             'ui.users.linked_accounts.unlink_non_terminal_warning',
-            `${nonTerminalOrders.length} in-flight order(s) to check`
+            '{{count}} in-flight order(s) to check',
+            { count: nonTerminalOrders.length }
           )
         );
       }
@@ -293,7 +294,12 @@ export default function LinkedAccountsPanel({ user }) {
                     <Text type="secondary">
                       {t(
                         'ui.users.linked_accounts.suggestion_evidence',
-                        `${suggestion.min_distance_km} km away · ${suggestion.shared_geo_customer_count} shared address(es) · score ${suggestion.score}`
+                        '{{distance}} km away · {{addresses}} shared address(es) · score {{score}}',
+                        {
+                          distance: suggestion.min_distance_km,
+                          addresses: suggestion.shared_geo_customer_count,
+                          score: suggestion.score,
+                        }
                       )}
                     </Text>
                   </div>
@@ -368,11 +374,12 @@ export default function LinkedAccountsPanel({ user }) {
         open={action?.kind === 'unlink' || action?.kind === 'dismiss'}
         title={
           action?.kind === 'unlink'
-            ? t(
-                'ui.users.linked_accounts.unlink_title',
-                `Unlink ${action ? `${action.member.first_name} ${action.member.last_name}` : ''} from this customer?`
-              )
-            : t('ui.users.linked_accounts.dismiss_title', `Mark ${action?.name || ''} as a different person?`)
+            ? t('ui.users.linked_accounts.unlink_title', 'Unlink {{name}} from this customer?', {
+                name: `${action.member.first_name} ${action.member.last_name}`,
+              })
+            : t('ui.users.linked_accounts.dismiss_title', 'Mark {{name}} as a different person?', {
+                name: action?.name || '',
+              })
         }
         showReasonField={action?.kind !== 'dismiss'}
         reasonValue={reason}

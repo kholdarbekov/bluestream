@@ -16,7 +16,7 @@ const ForwardedHeader = ({ message }) => {
     ? t('ui.support.forwarded_from_hidden', { defaultValue: 'Forwarded from a hidden sender' })
     : t('ui.support.forwarded_from', {
       name: message.forwarded_from,
-      defaultValue: `Forwarded from ${message.forwarded_from}`,
+      defaultValue: 'Forwarded from {{name}}',
     });
 
   return (

@@ -84,7 +84,7 @@ class OrderAddressChangeService:
             return "ORDER_ADDRESS_LOCKED"
         if window == "delivery":
             return "DELIVERY_ADDRESS_LOCKED"
-        if AgentOrderApprovalService.is_awaiting(order.id):
+        if AgentOrderApprovalService.holds(order):
             return "ORDER_AWAITING_STAFF_APPROVAL"
         return None
 

@@ -6,12 +6,19 @@ import { PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
-import vanStockService from '../../services/vanStockService';
+import vanStockService, { VAN_STOCK_HANDLED_CODES } from '../../services/vanStockService';
+import { apiErrorCode } from '../../utils/apiError';
 import { vanStockBlockText, vanStockRefusalText } from './refusalText';
 
 const { Text } = Typography;
 
 export const VEHICLES_KEY = ['vanStock', 'vehicles'];
+
+// The inline refusal text of a failure the page explains itself (the codes api.js leaves untoasted); null for any
+// other failure, which the interceptor already toasted once.
+const handledRefusalText = (t, error) => (
+  VAN_STOCK_HANDLED_CODES.includes(apiErrorCode(error)) ? vanStockRefusalText(t, error) : null
+);
 
 // The vans (spec 2026-11-18 §6.12, §6.23): list, create, edit name and plate, take out of service. Whether a van can
 // be taken out of service is the row's `deactivate_block_code`, published by the same rule the write refuses with.
@@ -34,7 +41,7 @@ const VansTab = () => {
       setEditing(null);
       refresh();
     },
-    onError: (error) => setSaveRefusal(vanStockRefusalText(t, error)),
+    onError: (error) => setSaveRefusal(handledRefusalText(t, error)),
   });
   const deactivate = useMutation({
     mutationFn: (id) => vanStockService.vehicles.deactivate(id),
@@ -43,7 +50,7 @@ const VansTab = () => {
       refresh();
     },
     onError: (error) => {
-      setDeactivateRefusal(vanStockRefusalText(t, error));
+      setDeactivateRefusal(handledRefusalText(t, error));
       refresh();
     },
   });

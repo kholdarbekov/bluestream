@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 
 from shared.telegram_answered_callbacks import answer_can_carry, callback_already_answered
 
+from api_client import order_refusal_code
 from i18n import i18n
 from menu_keyboard import assert_editable_markup, send_menu_keyboard
 from database import db_manager, BotUserRepository
@@ -23,6 +24,10 @@ from handlers.errors import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The refusal codes the bot words itself, in the customer's language (`BaseHandler._refusal_text`): the backend's own
+# sentence for them is English.
+REFUSAL_COPY = {"ORDER_STOCK_UNAVAILABLE": "telegram.products.out_of_stock"}
 
 
 async def ack_tap(query: Any, text: str | None = None, **kwargs) -> bool:
@@ -153,13 +158,52 @@ class BaseHandler:
         for every inline-button flow that answers this way (the reorder-reminder Later/Stop buttons,
         the agent-order proposal, the payment picker and the add-on row).
         """
+        await reply_error(update, self._failed_call_text(response, language, operation=operation))
+
+    @staticmethod
+    def _log_failed_call(response: Any, operation: str) -> None:
+        """The one log line for a failed backend call: operation, status and the backend's text."""
         logger.warning(
             "%s: the backend call failed (status %s): %s",
             operation,
             getattr(response, "status_code", None),
             getattr(response, "error", None),
         )
-        await reply_error(update, i18n.get('telegram.error.generic', language))
+
+    @staticmethod
+    def _failed_call_text(response: Any, language: str, *, operation: str) -> str:
+        """The one sentence a failed backend call shows the customer (the seeded `telegram.error.generic`); the
+        technical detail goes to the log. Shared by :meth:`_ack_failed_call` and every screen that words the same
+        refusal itself."""
+        BaseHandler._log_failed_call(response, operation)
+        return i18n.get('telegram.error.generic', language)
+
+    @classmethod
+    def _refusal_text(cls, response: Any, language: str, *, operation: str) -> str:
+        """What a refused backend call says, with one log line (:meth:`_log_failed_call`):
+
+        * a refusal code the bot words itself (`REFUSAL_COPY`) is that seeded sentence, in the customer's language: a
+          sold-out line (`ORDER_STOCK_UNAVAILABLE`, a 400 whose backend sentence is English) reads
+          `telegram.products.out_of_stock`, on the add-on row and at Confirm alike;
+        * a 409 carrying the backend's own sentence is that sentence (a business rule refusing the tap);
+        * anything else is :meth:`_failed_call_text`.
+
+        The code is read from either envelope (:meth:`_refusal_code`)."""
+        copy_key = REFUSAL_COPY.get(cls._refusal_code(response))
+        if copy_key is not None:
+            cls._log_failed_call(response, operation)
+            return i18n.get(copy_key, language)
+        if getattr(response, "status_code", None) == 409 and getattr(response, "error", None):
+            cls._log_failed_call(response, operation)
+            return response.error
+        return cls._failed_call_text(response, language, operation=operation)
+
+    @classmethod
+    def _refusal_code(cls, response: Any) -> str | None:
+        """A refused call's code, from either envelope the backend answers with: top level on an
+        `@handle_api_exception` route (:meth:`_response_error_code`: `POST /cart/items`), under `data` on the
+        customer's order routes (`order_refusal_code`: `POST /orders/`)."""
+        return cls._response_error_code(response) or order_refusal_code(response)
 
     async def _arm_awaiting_input(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, telegram_id: int, awaiting_input: str,

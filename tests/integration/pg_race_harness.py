@@ -209,6 +209,19 @@ def start_thread(name, pg_app, call, answers, errors, finally_set=None):
     return threading.Thread(target=run, name=name)
 
 
+def _a_lock_waiter_or_the_end_of(thread, pg_db, timeout: float = LOCK_WAIT_BOUND_S) -> bool:
+    """`double_tap(must_wait=False)`: True once a connection is seen waiting on a lock, False once `thread` has ended
+    without one being seen. Neither within `timeout` (THE bound) fails."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if lock_waiters(pg_db):
+            return True
+        if not thread.is_alive():
+            return False
+        time.sleep(0.05)
+    raise AssertionError("the second tap neither finished nor waited on a lock")
+
+
 def finish(*threads):
     for thread in threads:
         thread.join(timeout=2 * LOCK_WAIT_BOUND_S)
@@ -225,10 +238,16 @@ def double_tap(
     second_tap,
     owner=BottleTrackingService,
     on_waiter_seen: Optional[Callable[[Any], None]] = None,
+    must_wait: bool = True,
 ):
     """Run `first_tap`, hold it right after its first call of `owner.<held_method>` returns, start `second_tap`, and
     prove the second waits on a lock the first holds. A staticmethod is held as one. `on_waiter_seen(pg_db)` runs once,
-    while the second is seen waiting and the first still holds. Returns each tap's `(status, body)`."""
+    while the second is seen waiting and the first still holds. Returns each tap's `(status, body)`.
+
+    `must_wait=False` is for a race whose second side may also run straight through (the code under test, before its
+    fix, held nothing the second needs): the first is released once the second either finishes or is seen waiting,
+    `on_waiter_seen` running only in the second case; the test then asserts the outcome (and, through
+    `on_waiter_seen`, whether and where it waited)."""
     first_holds = threading.Event()
     release_the_first = threading.Event()
     original = getattr(owner, held_method)
@@ -252,10 +271,15 @@ def double_tap(
         assert first_holds.wait(timeout=LOCK_WAIT_BOUND_S), "the first tap never reached its hold point"
         assert errors == [], errors
         second.start()
-        assert await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
-        if on_waiter_seen is not None:
-            on_waiter_seen(pg_db)
-        assert second.is_alive(), "the second tap finished while the first one held the row"
+        if must_wait:
+            assert await_a_lock_waiter(pg_db), "the second tap did not wait: nothing holds the row it reads"
+            waiting = True
+        else:
+            waiting = _a_lock_waiter_or_the_end_of(second, pg_db)
+        if waiting:
+            if on_waiter_seen is not None:
+                on_waiter_seen(pg_db)
+            assert second.is_alive(), "the second tap finished while the first one held the row"
     finally:
         release_the_first.set()
         finish(first, *([second] if second.ident else []))

@@ -13,6 +13,7 @@ Redis and Celery are faked. The copy is the seed's uz table; the texts the spec 
 from types import SimpleNamespace
 
 import pytest
+from telegram import Update
 
 from business_app.models.van_stock import StockCase
 from business_app.utils import timezone_utils
@@ -349,6 +350,31 @@ async def test_the_screens_explain_button_posts_the_typed_explanation(monkeypatc
     assert not driver.errors, driver.errors
 
 
+async def test_a_stored_explanation_takes_only_its_pen_off_the_screen(monkeypatch, world):
+    """O21a on the 🚚 screen (the push's entry reused): the tap as Telegram delivers it carries the screen's keyboard;
+    after the 200 the screen keeps every button but the ✍️ that was answered."""
+    w = world
+    trip_on_van(w.db, w.me, w.van)
+    _short_count(w, on_record=3, counted=2)
+    case = StockCase.query.one()
+    driver = await _driver_bot(w.app, monkeypatch)
+    screen = await _open_screen(driver)
+    explain = f"stock_case_explain_{case.id}"
+    others = [data for data in screen.callback_data() if data != explain]
+    assert explain in screen.callback_data() and others
+    screen_id = int(screen.params["message_id"])
+    driver.bot.telegram.reset()
+    payload = driver.tapper.tap(explain, message_id=screen_id).to_dict()
+    payload["callback_query"]["message"]["reply_markup"] = screen.reply_markup
+
+    await driver.bot.send(Update.de_json(payload, driver.tapper.bot))
+    await driver.bot.send(driver.tapper.text("Bittasi yo'lda sindi"))
+
+    edits = driver.bot.telegram.of("editMessageReplyMarkup")
+    assert [(int(call.params["message_id"]), call.callback_data()) for call in edits] == [(screen_id, others)]
+    assert not driver.errors, driver.errors
+
+
 async def test_each_case_reads_in_its_kinds_words_and_two_buttons_never_read_the_same(monkeypatch, world):
     w = world
     trip_on_van(w.db, w.me, w.van)
@@ -599,3 +625,33 @@ async def test_a_close_refused_after_the_picker_names_the_stops_too(monkeypatch)
         {"lines": [{"product_id": 2, "quantity": 40}]},
     ]
     assert harness.telegram.last_shown().text == f"❌ {CREW_BLOCK_TEXT}"
+
+
+async def test_a_close_refused_for_two_stops_reads_the_base_sentence_and_both_stops(monkeypatch):
+    """O21e: the refusal has one sentence (the base copy, never a second row that repeats it) and the stops it waits
+    for, one `crew_stock_stop_line` each, under it. The recorded refusal, with a second co-driver's stop added."""
+    harness, updates = await _return_driver(monkeypatch, "driver_hub_owner")
+    block = trip_fixture("driver_hub_owner_crew_stock_under_way")["response"]["trip"]
+    stops = [*block["close_block_details"]["stops"], {"driver_name": "Vali", "order_id": 7}]
+    harness.backend.route(
+        "POST",
+        SESSION_CLOSE,
+        lambda _call: staff_backend_failure(
+            "A co-driver has an order with an accessory on the way.",
+            status_code=409,
+            error_code=block["close_block_code"],
+            details={**block["close_block_details"], "stops": stops},
+        ),
+    )
+
+    await harness.send(updates.tap("staff_bottle_return_warehouse"))
+    picker_message = int(harness.telegram.last_shown().params["message_id"])
+    await harness.send(updates.text("40"))
+    await harness.send(updates.tap("staff_pick_close_ok", message_id=picker_message))
+
+    assert harness.telegram.last_shown().text == (
+        "❌ Sherigingiz mashinadagi tovar bilan buyurtma yetkazmoqda. U yetkazilgach, reysni yoping.\n"
+        "• Buyurtma #1 — Ahmad\n"
+        "• Buyurtma #7 — Vali"
+    )
+    assert SEED._curated_value("staff.error.api.crew_stock_stop_line", "uz") == "• Buyurtma #{order} — {driver}"

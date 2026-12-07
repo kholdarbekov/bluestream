@@ -25,6 +25,7 @@ from business_app.services.order_address_change_service import (
 )
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity
+from business_app.utils.constants import ORDER_SOURCE_SALES_AGENT
 from business_app.utils.exceptions import ConflictError, ValidationError
 from shared.enums import DeliveryStatus as S
 from shared.enums import OrderStatus, PaymentMethod, UserRole
@@ -80,9 +81,12 @@ def test_locked_states_answer_their_code_and_the_reschedule_reads_the_same_windo
 
 
 def _hold(db, order_id, customer, *, phone):
-    """A pending same-day agent hold on the order (D4): only the approval queue may act on it."""
+    """A pending same-day agent hold on the order (D4): only the approval queue may act on it. Only VisitService opens
+    a hold, on a sales agent's order (`AgentOrderApprovalService.holds` reads the source first), so the order is
+    one."""
     agent = staff_agent(db, phone=phone, first_name="Agent")
     outlet = make_outlet(db, onboarded_by=agent, created_at=datetime.now(UTC), user=customer)
+    db.session.get(Order, order_id).order_source = ORDER_SOURCE_SALES_AGENT
     db.session.add(
         AgentOrderApproval(
             order_id=order_id,

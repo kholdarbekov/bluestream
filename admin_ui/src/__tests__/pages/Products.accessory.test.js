@@ -157,7 +157,7 @@ const refuse = (config, status, data) => Promise.reject(
 );
 
 // The admin routes the page calls, answered as the backend does. A save answers `refusal` when one is given.
-const wire = ({ refusal } = {}) => {
+const wire = ({ refusal, rows = [WATER, EMPTY_WATER, PUMP] } = {}) => {
   const saves = [];
   api.defaults.adapter = (config) => {
     const method = config.method.toLowerCase();
@@ -165,7 +165,7 @@ const wire = ({ refusal } = {}) => {
       return ok(config, { success: true, data: { items: CATEGORIES } });
     }
     if (method === 'get' && config.url === '/admin/products') {
-      return ok(config, { success: true, data: { items: [WATER, EMPTY_WATER, PUMP] }, meta: { total: 3 } });
+      return ok(config, { success: true, data: { items: rows }, meta: { total: rows.length } });
     }
     if (['put', 'post'].includes(method) && config.url.startsWith('/admin/products')) {
       saves.push({ method, url: config.url, body: JSON.parse(config.data) });
@@ -209,6 +209,24 @@ describe('Products page: the stock column reads stock_status', () => {
     // Low or out, by the backend's answer: the pump and the empty 10 L; the 18.9 L with 5 left is in stock.
     const tile = screen.getByText('Low Stock Items').closest('.ant-statistic');
     expect(within(tile).getByText('2')).toBeInTheDocument();
+  });
+});
+
+describe('Products page: an over-promised accessory (owner-decisions O17)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('shows 0 in the Stock tag and a second line naming the units promised beyond stock, never a negative number', async () => {
+    const OVER = {
+      ...PUMP, id: 62, name: 'Over pump', sku: 'PUMP-2', available_quantity: 0, over_promised: 2, stock_status: 'out_of_stock',
+    };
+    wire({ rows: [OVER] });
+    renderPage();
+    await screen.findByText('Over pump');
+
+    const tag = screen.getAllByText('0').find((el) => el.classList.contains('ant-tag'));
+    expect(tag).toHaveClass('ant-tag-red');
+    expect(screen.getByText('2 promised beyond stock')).toBeInTheDocument();
+    expect(screen.queryByText('-2')).toBeNull();
   });
 });
 

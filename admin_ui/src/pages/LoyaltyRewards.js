@@ -48,7 +48,9 @@ const rewardTypeOptions = [
 ];
 
 const LoyaltyRewards = () => {
-  const { t } = useTranslation('loyalty');
+  const { t, i18n } = useTranslation('loyalty');
+  // The admin reads product names in the language picked in the UI, so the list is asked for it (and re-fetched on a switch).
+  const lang = i18n?.language;
   const queryClient = useQueryClient();
   const [searchText, setSearchText] = useState('');
   const [programId, setProgramId] = useState();
@@ -60,7 +62,7 @@ const LoyaltyRewards = () => {
   const [rewardForm] = Form.useForm();
 
   const rewardsQuery = useQuery({
-    queryKey: ['loyalty-rewards', pagination, searchText, programId, rewardType, statusFilter],
+    queryKey: ['loyalty-rewards', lang, pagination, searchText, programId, rewardType, statusFilter],
 
     queryFn: () => adminService.getLoyaltyRewards({
       page: pagination.page,
@@ -69,6 +71,7 @@ const LoyaltyRewards = () => {
       program_id: programId,
       reward_type: rewardType,
       is_active: statusFilter,
+      lang,
     }),
 
     placeholderData: keepPreviousData,
@@ -150,7 +153,14 @@ const LoyaltyRewards = () => {
   const rewards = rewardsQuery.data?.items || [];
   const totalRewards = rewardsQuery.data?.total || 0;
   const programs = programsQuery.data?.items || [];
-  const productOptions = (productsQuery.data?.data?.items || []).map((p) => ({ value: p.id, label: p.name }));
+  const pickerOptions = (productsQuery.data?.data?.items || []).map((p) => ({ value: p.id, label: p.name }));
+  // The picker's list leaves out some products (an accessory): the edited reward's own product is labelled by the name
+  // the backend publishes, never by its id.
+  const editedReward = rewardModal.reward;
+  const productOptions = editedReward?.free_product_id && editedReward.free_product_name
+    && !pickerOptions.some((option) => option.value === editedReward.free_product_id)
+    ? [...pickerOptions, { value: editedReward.free_product_id, label: editedReward.free_product_name }]
+    : pickerOptions;
   const rewardTypeValue = Form.useWatch('reward_type', rewardForm);
 
   const columns = useMemo(() => ([
@@ -217,7 +227,10 @@ const LoyaltyRewards = () => {
             onClick={() => {
               Modal.confirm({
                 title: t('ui.loyalty.reward_delete_confirm_title', { defaultValue: 'Delete reward?' }),
-                content: t('ui.loyalty.reward_delete_confirm_message', { defaultValue: `Delete ${record.name}?` }),
+                content: t('ui.loyalty.reward_delete_confirm_message', {
+                  name: record.name,
+                  defaultValue: 'Are you sure you want to delete the reward {{name}}?',
+                }),
                 onOk: () => deleteRewardMutation.mutate(record.id),
               });
             }}

@@ -303,6 +303,8 @@ def _render_product_detail_page(product, language):
         accessory_facts = {facts["id"]: facts for facts in public_accessory_facts()}
         offer["offer_product"] = accessory_facts.get(product.id)
         offer["offer_by_id"] = {**offer["offer_by_id"], **accessory_facts}
+        if offer["offer_product"]:
+            offer["offer_facts"] = {**offer["offer_facts"], "products": [offer["offer_product"]]}
     # The stock answers the products API publishes (inventory.is_in_stock / is_low_stock, which /cart reads), so the
     # page never re-derives them; stock_quantity stays the stepper's cap only.
     from business_app.serializers.product_serializers import is_product_in_stock, is_product_low_stock

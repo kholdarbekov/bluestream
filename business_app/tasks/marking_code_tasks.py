@@ -28,6 +28,8 @@ from business_app.models.marking_code_task_run import (
 )
 from business_app.models.product import Product, ProductFiscalProfile
 from business_app.services.marking_code_pool_service import MarkingCodePoolService
+from business_app.utils.task_retry import retries_exhausted
+from business_app.utils.timezone_utils import ensure_utc
 
 logger = get_task_logger(__name__)
 
@@ -80,7 +82,7 @@ def _finalize_run(
     row.status = status
     row.finished_at = now
     if row.started_at:
-        delta = now - row.started_at
+        delta = now - ensure_utc(row.started_at)  # SQLite hands back a naive datetime; PG an aware one
         row.duration_ms = int(delta.total_seconds() * 1000)
     if error_message:
         row.error_message = error_message[:5000]
@@ -190,6 +192,7 @@ def replenish_marking_codes_for_product(
         product_id=int(product_id),
         triggered_by_user_id=triggered_by_user_id,
     )
+    run_id = run.id
 
     product = Product.query.get(int(product_id))
     if not product:
@@ -221,26 +224,34 @@ def replenish_marking_codes_for_product(
     try:
         summary = service.pre_utilise_for_product(product, run_kind=str(run_kind))
     except Exception as exc:
+        # A database failure leaves the session needing a rollback before it is used again.
+        db.session.rollback()
         logger.exception(
             "replenish_marking_codes_for_product: unexpected failure for product %s",
             product_id,
         )
+        result = {
+            "success": False,
+            "error": str(exc),
+            "product_id": int(product_id),
+            "run_kind": run_kind,
+        }
+        # Every attempt owns its run row and ends it FAILED, a retried one too: a retry writes a new row, so a row
+        # left RUNNING would stay RUNNING for good and inflate the admin page's "running" count. Best effort: a
+        # failure to stamp the row never stops the retry decision below.
         try:
-            raise self.retry(exc=exc, countdown=60)
-        except self.MaxRetriesExceededError:
-            result = {
-                "success": False,
-                "error": str(exc),
-                "product_id": int(product_id),
-                "run_kind": run_kind,
-            }
             _finalize_run(
-                run.id,
+                run_id,
                 status=MarkingCodeRunStatus.FAILED,
                 summary=result,
                 error_message=str(exc),
             )
-            return result
+        except Exception:
+            db.session.rollback()
+            logger.exception("replenish_marking_codes_for_product: could not finalize run %s", run_id)
+        if not retries_exhausted(self):
+            raise self.retry(exc=exc, countdown=60)
+        return result
 
     summary["success"] = summary.get("errors", 0) == 0
     summary["product_id"] = int(product_id)

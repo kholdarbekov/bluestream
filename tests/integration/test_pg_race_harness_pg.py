@@ -6,7 +6,9 @@ Every race test rests on it (the `no_new_deadlocks` fixture), so it is pinned he
 * a clean test is checked promptly (`_PROMPTLY_S`), not after a fixed wait, and without running out its window;
 * a connection a test leaves open and idle does not hang it: it waits at most `_BACKENDS_EXIT_WAIT_S` for the test's
   backends to exit, then reads the counter once and warns that it could not see past that connection; and a 40P01
-  made on the connections the test returned is still caught.
+  made on the connections the test returned is still caught;
+* `double_tap(must_wait=False)` lets a second side that holds nothing in common run straight through, and reports a
+  wait only when there is one (the default, which refuses such a race, is exercised by every race test).
 
 This file does not use the `no_new_deadlocks` fixture: its first test makes a deadlock on purpose.
 """
@@ -23,6 +25,8 @@ from tests.integration.pg_race_harness import (
     LOCK_WAIT_BOUND_S,
     assert_no_new_deadlocks,
     deadlock_count,
+    double_tap,
+    tables_waited_on,
 )
 
 pytestmark = [pytest.mark.integration]
@@ -143,3 +147,80 @@ def test_a_deadlock_is_still_caught_while_an_idle_connection_is_left_open(pg_app
         assert time.monotonic() - started < _BACKENDS_EXIT_WAIT_S + 1
     finally:
         left_open.close()
+
+
+# --------------------------------------------------------------------------- #
+# double_tap(must_wait=False)
+# --------------------------------------------------------------------------- #
+
+
+class _Hold:
+    """The named point `double_tap` holds the first side at."""
+
+    @staticmethod
+    def reached():
+        return None
+
+
+class _Answer:
+    """What a tap returns in place of a response: the two things `start_thread` reads."""
+
+    status_code = 200
+
+    @staticmethod
+    def get_json():
+        return {}
+
+
+def _locks_row(row_id, *, hold=False):
+    """A tap that locks `harness_rows` row `row_id` FOR UPDATE in its own session, reaches `_Hold.reached` when `hold`,
+    and commits."""
+    from flask import current_app
+
+    def tap(_client):
+        db = current_app.extensions["sqlalchemy"]
+        db.session.execute(text("SELECT id FROM harness_rows WHERE id = :id FOR UPDATE"), {"id": row_id})
+        if hold:
+            _Hold.reached()
+        db.session.commit()
+        return _Answer()
+
+    return tap
+
+
+def test_must_wait_false_lets_a_second_side_with_nothing_in_common_run_through(pg_app, pg_db, monkeypatch):
+    _two_rows(pg_db)
+    seen = []
+
+    first, second = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=_Hold,
+        held_method="reached",
+        first_tap=_locks_row(1, hold=True),
+        second_tap=_locks_row(2),
+        on_waiter_seen=lambda db: seen.append(tables_waited_on(db)),
+        must_wait=False,
+    )
+
+    assert (first[0], second[0], seen) == (200, 200, [])
+
+
+def test_must_wait_false_still_reports_a_wait(pg_app, pg_db, monkeypatch):
+    _two_rows(pg_db)
+    seen = []
+
+    first, second = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=_Hold,
+        held_method="reached",
+        first_tap=_locks_row(1, hold=True),
+        second_tap=_locks_row(1),
+        on_waiter_seen=lambda db: seen.append(tables_waited_on(db)),
+        must_wait=False,
+    )
+
+    assert (first[0], second[0], seen) == (200, 200, [["harness_rows"]])

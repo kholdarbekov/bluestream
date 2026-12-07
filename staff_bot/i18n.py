@@ -26,6 +26,7 @@ from shared.staff_constants import (
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
     STOCK_EVENTS,
+    STOCK_UNKNOWN_LINE_FAMILIES,
 )
 from shared.i18n_rendering import humanise_key, render_translation
 from shared.enums import (
@@ -243,6 +244,8 @@ class Translation:
         for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
             for member in enum_cls:
                 keys.add(f"{prefix}.{member.value}")
+        # The neutral line an unknown value reads in the families whose renderer asks for one (O21b).
+        keys.update(f"{prefix}.unknown" for prefix in STOCK_UNKNOWN_LINE_FAMILIES)
 
         # The outlet card and its lists build these three families with
         # f-strings from BACKEND-supplied values: `keyboards/sales.py`

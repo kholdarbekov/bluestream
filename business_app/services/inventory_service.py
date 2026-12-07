@@ -14,6 +14,7 @@ from business_app import db
 from business_app.models.product import Product
 from business_app.models.order import Order, OrderItem
 from business_app.services.stock_ownership import (
+    StockOwner,
     available_stock,
     is_van_stock_owned,
     refuse_van_stock_write,
@@ -76,6 +77,9 @@ class InventoryCheckResult:
     reserved_quantity: int
     is_available: bool
     reason: str = ""
+    # The most units one order can take of this product now (None: uncounted, no ceiling). `is_available` is
+    # `requested_quantity <= max_orderable`; the sales basket reads it to judge a line by its quantity (spec O21j).
+    max_orderable: Optional[int] = None
 
 
 class InventoryService:
@@ -150,6 +154,7 @@ class InventoryService:
                 reserved_quantity=0,
                 is_available=False,
                 reason="Product is not active",
+                max_orderable=0,
             )
 
         if is_van_stock_owned(product):
@@ -171,35 +176,32 @@ class InventoryService:
                 reserved_quantity=0,
                 is_available=True,
                 reason="Available",
+                max_orderable=None,
             )
 
         # For a marking-code product the pool IS the stock, and stock_quantity is
         # only a projection of it that can be stale between marking-code events.
         # `available_stock` asks the pool, so the gate answers with the fact.
-        stock_is_derived = stock_owner(product) == "marking_codes"
+        owner = stock_owner(product)
+        stock_is_derived = owner == "marking_codes"
         current_stock = available_stock(product)
 
-        # Calculate reserved quantities
-        reserved_quantity = self._get_reserved_quantity(product_id, exclude_order_id)
+        reserved_quantity = self._held_quantity(product, owner, exclude_order_id)
 
         # Calculate available quantity
         available_quantity = max(0, current_stock - reserved_quantity)
 
-        # Check if request can be fulfilled
-        is_available = available_quantity >= requested_quantity
-
-        # Check minimum stock levels
-        # A minimum-stock reserve is meaningless for a pool of legal codes:
-        # there is no "keep some back" quantity to hold.
-        if is_available and product.min_stock_level and not stock_is_derived:
-            remaining_after_request = available_quantity - requested_quantity
-            if remaining_after_request < product.min_stock_level:
-                is_available = False
-                reason = f"Would breach minimum stock level ({product.min_stock_level})"
-            else:
-                reason = "Available"
+        # The ceiling one order can take: what is free, less the "Alert at" reserve it keeps back. A minimum-stock
+        # reserve is meaningless for a pool of legal codes: there is no "keep some back" quantity to hold.
+        reserve = product.min_stock_level if product.min_stock_level and not stock_is_derived else 0
+        max_orderable = max(0, available_quantity - reserve)
+        is_available = requested_quantity <= max_orderable
+        if is_available:
+            reason = "Available"
+        elif available_quantity < requested_quantity:
+            reason = "Insufficient stock"
         else:
-            reason = "Insufficient stock" if not is_available else "Available"
+            reason = f"Would breach minimum stock level ({product.min_stock_level})"
 
         return InventoryCheckResult(
             product_id=product_id,
@@ -208,6 +210,7 @@ class InventoryService:
             reserved_quantity=reserved_quantity,
             is_available=is_available,
             reason=reason,
+            max_orderable=max_orderable,
         )
 
     @staticmethod
@@ -229,6 +232,7 @@ class InventoryService:
             reserved_quantity=StockBalances.on_open_orders([product_id], exclude_order_id)[product_id],
             is_available=is_available,
             reason="Available" if is_available else "Insufficient stock",
+            max_orderable=max(0, available),
         )
 
     @staticmethod
@@ -312,15 +316,17 @@ class InventoryService:
             reasons = [f"Product {r.product_id}: {r.reason}" for r in unavailable_items]
             return {"success": False, "reason": "Insufficient inventory", "details": reasons}
 
-        # Reserve all items. An accessory holds no Redis key: its open order is its reservation (spec §6.20), and a
-        # key would lapse while a future-dated order still holds the unit.
-        accessory_ids = set(self.accessory_ids(item["product_id"] for item in items))
+        # Reserve the lines that take a hold (`_takes_a_hold`, the rule `_held_quantity` reads back). An accessory
+        # holds no Redis key: its open order is its reservation (spec §6.20), and a key would lapse while a
+        # future-dated order still holds the unit. A marking-code line holds none either: its codes leave the pool
+        # when they are drawn, and nothing would read the key (O2).
+        hold_ids = self._hold_taking_ids(item["product_id"] for item in items)
         reservations = []
         try:
             for item in items:
                 product_id = item["product_id"]
                 quantity = item["quantity"]
-                if product_id in accessory_ids:
+                if _as_id(product_id) not in hold_ids:
                     continue
 
                 reservation_key = RedisKeyspace.inventory_reservation(order_id, product_id)
@@ -750,12 +756,12 @@ class InventoryService:
             available_quantity = max(0, judged)
         else:
             # A marking-code product's stock is its live code pool (`available_stock`, B17), never the stale stored
-            # column; only a manual product's column has Redis holds subtracted. An untracked product has no judged
+            # column; what is held against it is `_held_quantity`'s answer. An untracked product has no judged
             # number: its column is reported as it stands.
             current_stock = available_stock(product)
             if current_stock is None:
                 current_stock = product.stock_quantity or 0
-            reserved_quantity = self._get_reserved_quantity(product_id) if owner == "manual" else 0
+            reserved_quantity = self._held_quantity(product, owner)
             available_quantity = max(0, current_stock - reserved_quantity)
             judged = current_stock
 
@@ -778,6 +784,32 @@ class InventoryService:
             "is_out_of_stock": is_out_of_stock,
             "last_updated": product.updated_at.isoformat() if product.updated_at else None,
         }
+
+    @staticmethod
+    def _takes_a_hold(owner: StockOwner) -> bool:
+        """The one rule for Redis holds (spec 2026-12-04 §4.2, O2): only a manual product's `stock_quantity` is held
+        against by `create_order`'s Redis hold. A marking-code product's stock is its pool of AVAILABLE codes, and an
+        order's codes leave that pool when they are drawn (the order route's pre-utilisation, or Click PREPARE), so a
+        hold as well would count those units twice; an unpaid card order whose codes are not drawn yet holds nothing
+        against another buyer (owner, Q3). An accessory's open order is its reservation (spec §6.20).
+        `reserve_inventory` writes a hold, and `_held_quantity` reads one, only where this says so."""
+        return owner == "manual"
+
+    @classmethod
+    def _hold_taking_ids(cls, product_ids: Iterable[Any]) -> set:
+        """The products among `product_ids` whose lines take a Redis hold (`_takes_a_hold`)."""
+        ids = {_as_id(value) for value in product_ids} - {None}
+        if not ids:
+            return set()
+        products = Product.query.filter(Product.id.in_(ids)).all()
+        return {product.id for product in products if cls._takes_a_hold(stock_owner(product))}
+
+    def _held_quantity(self, product: Product, owner: StockOwner, exclude_order_id: Optional[int] = None) -> int:
+        """What is held against a water product's stock: the Redis holds on it where `_takes_a_hold`, else 0.
+        `check_product_availability` and `get_inventory_status` both ask this, so they publish one number."""
+        if not self._takes_a_hold(owner):
+            return 0
+        return self._get_reserved_quantity(product.id, exclude_order_id)
 
     def _get_reserved_quantity(self, product_id: int, exclude_order_id: Optional[int] = None) -> int:
         """Get total reserved quantity for a product"""

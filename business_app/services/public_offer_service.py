@@ -127,7 +127,7 @@ def product_offer_facts(product, languages=LANGUAGES) -> dict:
     quantity = _smallest_order_quantity(product, unit_price)
     smallest_order_total = unit_price * quantity
     returnable = product.is_returnable_bottle
-    name = {language: product.get_translated("name", language) for language in languages}
+    name = {language: product.localized_name(language) for language in languages}
     size_text = _size_text(litres, languages)
     return {
         "id": product.id,

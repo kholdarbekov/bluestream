@@ -26,6 +26,7 @@ from business_app.services.sales.visit_service import VisitService
 from business_app.utils.delivery_window import local_now
 from shared.enums import OrderStatus, PaymentMethod
 # `_approved_outlet` and `_start` keep their names here: other modules import them from this one.
+from tests.integration._van_stock_helpers import pump, put_on_van, van  # noqa: F401  (fixtures + builder)
 from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, fund_business_account
 from tests.integration.sales_route_builders import approved_outlet as _approved_outlet
 from tests.integration.sales_route_builders import start_visit as _start
@@ -39,7 +40,7 @@ pytestmark = pytest.mark.integration
 
 VISITS = "/api/v1/staff/sales/visits"
 STOCK_CHECK_PRODUCTS = "/api/v1/staff/sales/stock-check-products"
-# The thirteen-key superset the bot's stock screen renders: `serialize_stock_check` plus the
+# The fourteen-key superset the bot's stock screen renders: `serialize_stock_check` plus the
 # `last_order_qty` the "Same as last order" button is built from. Pinned as a SET so a route that
 # drops one -- or quietly adds a fourteenth the bot ignores -- fails here rather than in Tashkent.
 STOCK_CHECK_ROW_KEYS = {
@@ -47,6 +48,7 @@ STOCK_CHECK_ROW_KEYS = {
     "product_name",
     "is_accessory",
     "is_in_stock",
+    "orderable_up_to",
     "on_hand_qty",
     "empties_qty",
     "is_sold_out",
@@ -987,12 +989,12 @@ def test_the_shelf_screen_opens_pre_filled_from_the_last_completed_visit(
     assert [(r["product_id"], r["on_hand_qty"], r["empties_qty"]) for r in visit["previous_stock"]] == [
         (flagged_product.id, 9, 4)
     ]
-    # EXACTLY the eleven-key `serialize_stock_check` shape: `last_order_qty` is a key of the stock-check
+    # EXACTLY the twelve-key `serialize_stock_check` shape (without `is_in_stock`/`orderable_up_to`): `last_order_qty` is a key of the stock-check
     # RESPONSE, computed per submission, and is not a column on the row. Pinned as
     # equality so the pre-fill and the live screen stay two known shapes rather than "some subset".
     # Nor `is_in_stock`: availability rides only on the rows the basket reads (the stock-check reply and this
     # visit's own `stock_checks` on `GET /visits/current`), never on a previous visit's pre-fill.
-    assert set(visit["previous_stock"][0]) == STOCK_CHECK_ROW_KEYS - {"last_order_qty", "is_in_stock"}
+    assert set(visit["previous_stock"][0]) == STOCK_CHECK_ROW_KEYS - {"last_order_qty", "is_in_stock", "orderable_up_to"}
 
     resumed = client.get(f"{VISITS}/current", headers=sales_agent_auth_headers).get_json()["data"]["visit"]
     assert resumed["previous_stock"] == visit["previous_stock"]
@@ -1468,3 +1470,110 @@ def test_same_as_last_order_never_offers_the_free_bottle_quantity(
 
     assert stock.status_code == 200, stock.get_data(as_text=True)
     assert stock.get_json()["data"]["items"][0]["last_order_qty"] == 6
+
+
+# --------------------------------------------------------------------- the basket mark knows the quantity (O21j)
+def _counted_current_visit(db, client, agent_headers, operator_headers, products):
+    """An agent's visit at the order step that counted `products`; returns the rows `GET /visits/current` publishes."""
+    for product in products:
+        product.in_sales_stock_check = True
+    db.session.commit()
+    outlet = _approved_outlet(client, agent_headers, operator_headers)
+    visit_id = _start(client, agent_headers, outlet["id"])["id"]
+    assert client.post(f"{VISITS}/{visit_id}/checkin", json={"skipped": True}, headers=agent_headers).status_code == 200
+    counted = client.post(
+        f"{VISITS}/{visit_id}/stock-check",
+        json={"items": [{"product_id": p.id, "on_hand_qty": 1} for p in products]},
+        headers=agent_headers,
+    )
+    assert counted.status_code == 200, counted.get_data(as_text=True)
+    current = client.get(f"{VISITS}/current", headers=agent_headers)
+    assert current.status_code == 200, current.get_data(as_text=True)
+    return {row["product_id"]: row for row in current.get_json()["data"]["visit"]["stock_checks"]}
+
+
+def test_the_visit_publishes_how_many_an_order_can_take(
+    db, client, sales_agent_auth_headers, operator_auth_headers, sample_product, pump, van
+):
+    put_on_van(db, van, pump, 2)
+    # Tracked water: 10 in stock, "Alert at" 3 keeps 3 back, so an order takes 7.
+    sample_product.stock_quantity = 10
+    sample_product.min_stock_level = 3
+    db.session.commit()
+
+    rows = _counted_current_visit(
+        db, client, sales_agent_auth_headers, operator_auth_headers, [sample_product, pump]
+    )
+
+    assert (rows[pump.id]["orderable_up_to"], rows[pump.id]["is_in_stock"]) == (2, True)
+    assert (rows[sample_product.id]["orderable_up_to"], rows[sample_product.id]["is_in_stock"]) == (7, True)
+
+
+def test_a_product_nothing_can_be_ordered_of_publishes_zero_and_not_in_stock(
+    db, client, sales_agent_auth_headers, operator_auth_headers, sample_product, pump
+):
+    sample_product.stock_quantity = 2
+    sample_product.min_stock_level = 3
+    db.session.commit()
+
+    rows = _counted_current_visit(
+        db, client, sales_agent_auth_headers, operator_auth_headers, [sample_product, pump]
+    )
+
+    assert (rows[pump.id]["orderable_up_to"], rows[pump.id]["is_in_stock"]) == (0, False)
+    assert (rows[sample_product.id]["orderable_up_to"], rows[sample_product.id]["is_in_stock"]) == (0, False)
+
+
+def test_an_uncounted_product_has_no_ceiling(
+    db, client, sales_agent_auth_headers, operator_auth_headers, sample_product
+):
+    sample_product.track_inventory = False
+    db.session.commit()
+
+    rows = _counted_current_visit(db, client, sales_agent_auth_headers, operator_auth_headers, [sample_product])
+
+    assert (rows[sample_product.id]["orderable_up_to"], rows[sample_product.id]["is_in_stock"]) == (None, True)
+
+
+def _ceiling_then_order(db, client, headers, operator_headers, product):
+    """Publish `product`'s ceiling on `GET /visits/current`, then place the agent's real order at ceiling + 1 (refused)
+    and at the ceiling (placed). Returns the ceiling."""
+    rows = _counted_current_visit(db, client, headers, operator_headers, [product])
+    ceiling = rows[product.id]["orderable_up_to"]
+    assert ceiling is not None and ceiling >= 1
+    visit_id = client.get(f"{VISITS}/current", headers=headers).get_json()["data"]["visit"]["id"]
+
+    over = client.post(
+        f"{VISITS}/{visit_id}/order",
+        json={"items": [{"product_id": product.id, "quantity": ceiling + 1}], "payment_method": "cash"},
+        headers=headers,
+    )
+    assert over.status_code == 400, over.get_data(as_text=True)
+    assert over.get_json()["error_code"] == "ORDER_STOCK_UNAVAILABLE"
+    assert Order.query.filter_by(visit_id=visit_id).count() == 0
+
+    at = client.post(
+        f"{VISITS}/{visit_id}/order",
+        json={"items": [{"product_id": product.id, "quantity": ceiling}], "payment_method": "cash"},
+        headers=headers,
+    )
+    assert at.status_code == 201, at.get_data(as_text=True)
+    return ceiling
+
+
+def test_the_published_ceiling_of_an_accessory_is_what_the_agents_order_accepts(
+    db, client, sales_agent_auth_headers, operator_auth_headers, pump, van  # noqa: F811
+):
+    put_on_van(db, van, pump, 2)
+
+    assert _ceiling_then_order(db, client, sales_agent_auth_headers, operator_auth_headers, pump) == 2
+
+
+def test_the_published_ceiling_of_a_tracked_product_is_what_the_agents_order_accepts(
+    db, client, sales_agent_auth_headers, operator_auth_headers, sample_product
+):
+    sample_product.stock_quantity = 10
+    sample_product.min_stock_level = 3
+    db.session.commit()
+
+    assert _ceiling_then_order(db, client, sales_agent_auth_headers, operator_auth_headers, sample_product) == 7

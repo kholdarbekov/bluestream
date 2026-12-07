@@ -33,7 +33,7 @@ from business_app.services import inventory_service as inventory_service_module
 from business_app.services import order_schedule_service as order_schedule_service_module
 from business_app.services.inventory_service import InventoryService, get_inventory_service
 from business_app.services.notification_service import NotificationService
-from business_app.services.order_service import ADMIN_REASON_MAX_LENGTH, CUSTOMER_CANCEL_PAID, OrderService
+from business_app.services.order_service import ADMIN_REASON_MAX_LENGTH, CUSTOMER_CANCEL_PAID
 from business_app.services.sales.agent_order_approval_service import ORDER_APPROVALS_PATH
 from business_app.services.sales.exception_feed_service import ExceptionFeedService
 from business_app.services.sales.pay_ledger_service import SalesPayLedgerService
@@ -1567,14 +1567,6 @@ def test_review_focus_1_a_held_order_approved_the_next_morning_goes_straight_to_
     next_morning = datetime.combine(today + timedelta(days=1), time(9, 0), tzinfo=TASHKENT)
     freeze_local_now(monkeypatch, next_morning)
     monkeypatch.setattr(order_schedule_service_module, "get_utc_now", lambda: next_morning.astimezone(UTC))
-    sent = []
-    real_send = OrderService._send_order_notification
-
-    def spy_send(self, order, notification_type):
-        sent.append((order.id, notification_type))
-        return real_send(self, order, notification_type)
-
-    monkeypatch.setattr(OrderService, "_send_order_notification", spy_send)
 
     approved = client.post(f"{APPROVALS}/{held_id}/approve", json={}, headers=manager_claim_headers)
 
@@ -1583,7 +1575,6 @@ def test_review_focus_1_a_held_order_approved_the_next_morning_goes_straight_to_
     assert (order.status, order.delivery_date) == (OrderStatus.CONFIRMED, today)
     assert order.delivery is not None
     assert held_id in _pool_order_ids(app, client, driver_on_shift)
-    assert sent == [(held_id, "status_changed_confirmed")]
     hold = _hold_of(held_id)
     assert [(args[1], kwargs) for args, kwargs in spies.pushes] == [
         (SALES_EVENT_AGENT_ORDER_APPROVED, {"event_id": f"order-approval:{hold.id}:approved"})

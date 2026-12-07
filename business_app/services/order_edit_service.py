@@ -201,7 +201,7 @@ class PaidEditMoney:
     * ``rebooked``: what the order already gave back as credit (its live ``order_edit_refund`` events,
       `CashCollectionService.rebooked_credit_for_order`): money ``kept`` still counts but that no longer pays for it.
     * ``card_held``: the money still paying for the order (``kept - rebooked``: the paid card part, or the cash a
-      paid cash order took), never more than the order's total before the edit.
+      paid or part-paid cash order took), never more than the order's total before the edit.
     * ``payment_amount``: the payment's amount after the edit. Where the grown extra is a cash amount
       (`grown_extra_is_cash`), ``kept`` plus what the new total needs over ``card_held``, so an edit up after an edit
       down is billed; on a business account, ``max(new total, kept)`` (owner Q1).
@@ -383,24 +383,31 @@ class OrderEditService:
 
             # Product rows before anything the edit writes (spec 2026-11-18 §6.20, lock order step 2).
             self._lock_product_rows(order, plan)
-            # Snapshot items_before BEFORE we mutate (already captured by plan).
-            self._apply_items(order, plan, actor_user_id)
-            self._cascade_inventory(order, plan)
-            self._cascade_corporate(order, plan, actor_user_id)
-            # Payments, then bottle scope and trip, then credit events (THE lock order: the block above
-            # `CashCollectionService.lock_order_rows`, rungs 6, 7, 8), the order a Delivered takes them in.
-            # * `_lock_payment_rows` first: the bottle scope row is a PLACE-wide lock shared by every member, so it
-            #   must be taken AFTER every payment lock, as the delivery path holds its id-ordered settlement batch
-            #   first (spec section 5.2). Pinned by test_bottle_place_lock_order.py.
-            # * `_cascade_bottle` before `_cascade_cash` and `_recompute_totals`: the hand-back, the refund post and
-            #   the credit spend write the customer's credit events, which a Delivered writes after its trip tally.
-            #   The other way round the edit took credit -> trip against the Delivered's trip -> credit (40P01).
-            #   Pinned by test_order_edit_trip_credit_order_pg_e2e.py.
-            self._lock_payment_rows(order)
-            self._cascade_bottle(order, plan, actor_user_id)
-            self._cascade_cash(order, plan, actor_user_id)
-            self._cascade_loyalty(order, plan)
-            self._recompute_totals(order, plan, actor_user_id)
+            # The cash step can complete a delivered order's payment while the order still carries its old total, so
+            # its purchase award waits for `_cascade_loyalty_earnings`, which counts the edited order.
+            from business_app.services.order_service import OrderService
+
+            with OrderService.purchase_award_deferred(order.id):
+                # Snapshot items_before BEFORE we mutate (already captured by plan).
+                self._apply_items(order, plan, actor_user_id)
+                self._cascade_inventory(order, plan)
+                self._cascade_corporate(order, plan, actor_user_id)
+                # Payments, then bottle scope and trip, then credit events (THE lock order: the block above
+                # `CashCollectionService.lock_order_rows`, rungs 6, 7, 8), the order a Delivered takes them in.
+                # * `_lock_payment_rows` first: the bottle scope row is a PLACE-wide lock shared by every member, so
+                #   it must be taken AFTER every payment lock, as the delivery path holds its id-ordered settlement
+                #   batch first (spec section 5.2). Pinned by test_bottle_place_lock_order.py.
+                # * `_cascade_bottle` before `_cascade_cash` and `_recompute_totals`: the hand-back, the refund post
+                #   and the credit spend write the customer's credit events, which a Delivered writes after its trip
+                #   tally. The other way round the edit took credit -> trip against the Delivered's trip -> credit
+                #   (40P01). Pinned by test_order_edit_trip_credit_order_pg_e2e.py.
+                self._lock_payment_rows(order, plan)
+                self._cascade_bottle(order, plan, actor_user_id)
+                self._cascade_cash(order, plan, actor_user_id)
+                self._cascade_loyalty(order, plan)
+                self._recompute_totals(order, plan, actor_user_id)
+            # After the money, as a Delivered awards after its payment and credit writes.
+            self._cascade_loyalty_earnings(order, plan)
 
             history = OrderEditHistory(
                 order_id=order.id,
@@ -620,11 +627,8 @@ class OrderEditService:
             # The figures of a paid order are the apply's (`_paid_edit_money`): what goes back as credit, and what is
             # still to collect once the customer's balance paid its part (no warning when nothing is). An order still
             # waiting for its gateway is only re-priced, so it quotes the change.
-            money = (
-                self._paid_edit_money(order, Decimal(str(plan.totals_after["total_amount"])))
-                if self._settled_before_edit(order)
-                else None
-            )
+            new_total = Decimal(str(plan.totals_after["total_amount"]))
+            money = self._paid_edit_money(order, new_total) if self._settled_before_edit(order, new_total) else None
             credit_back = money.credit_back if money is not None else -total_delta_preview
             to_pay = money.to_pay if money is not None else total_delta_preview
             if total_delta_preview < 0 and credit_back > 0:
@@ -1049,23 +1053,32 @@ class OrderEditService:
             "reopen_refusal": self.bottle_service.reopen_conflict(effect.session) if effect.reopens else None,
         }
 
-    @staticmethod
-    def _settled_before_edit(order: Order) -> bool:
-        """Does the order's payment already hold money the edit must account for? The order is paid, or it is a
-        non-cash order that grew after it was paid (its payment PARTIALLY_PAID: the card part in, the extra a cash
-        amount). Not `order.is_paid` alone: the first edit up of a paid card order clears it, and a second edit of
-        that order must still see the card money. Only the rails whose grown extra other money may pay
+    def _settled_before_edit(self, order: Order, new_total: Decimal) -> bool:
+        """Does the order's payment already hold money an edit to `new_total` must account for? The order is paid,
+        or it is a non-cash order that grew after it was paid (its payment PARTIALLY_PAID: the card part in, the extra
+        a cash amount). Not `order.is_paid` alone: the first edit up of a paid card order clears it, and a second edit
+        of that order must still see the card money. Only the rails whose grown extra other money may pay
         (`extra_payable_by_other_money`, the predicate `credit_may_pay` and the ledger read): a part-paid
-        business-account order keeps the unpaid branch exactly as before (owner Q1), and so does a part-paid CASH
-        order (Task 19's known limits)."""
+        business-account order keeps the unpaid branch exactly as before (owner Q1).
+
+        A part-paid CASH order (part of it collected) joins when the edit takes its total to or below the money still
+        paying for it (`_paid_edit_money`'s ``card_held``): the surplus, if any, becomes the customer's credit and the
+        order is paid, the same rule as a paid order (owner rule 2026-12-07). It also joins whatever the new total when
+        it already gave money back as credit (``rebooked``: a paid order edited down, then up past its money): its
+        payment holds that credit too (amount = total + rebooked), so only the paid branch bills the real extra and the
+        debt survives every later edit (O6/B4: an edit up after an edit down is billed, money never counted twice).
+        Any other edit of a part-paid cash order keeps the unpaid branch: it only re-prices the payment."""
         if order.is_paid:
             return True
         payment = order.payment
-        return (
-            payment is not None
-            and extra_payable_by_other_money(payment.payment_method)
-            and payment.status == PaymentStatus.PARTIALLY_PAID
-        )
+        if payment is None or payment.status != PaymentStatus.PARTIALLY_PAID:
+            return False
+        if extra_payable_by_other_money(payment.payment_method):
+            return True
+        if payment.payment_method != PaymentMethod.CASH:
+            return False
+        money = self._paid_edit_money(order, new_total)
+        return new_total <= money.card_held or money.rebooked > 0
 
     def _paid_edit_money(self, order: Order, new_total: Decimal) -> PaidEditMoney:
         """THE money arithmetic of an edit to an order whose payment holds money (`_settled_before_edit`), read by
@@ -1148,7 +1161,8 @@ class OrderEditService:
             "action": None,
             "payment_method_original": (order.payment_method.value if order.payment_method else None),
         }
-        if not self._settled_before_edit(order):
+        new_total = Decimal(str(plan.totals_after["total_amount"]))
+        if not self._settled_before_edit(order, new_total):
             # An unpaid order: the edit just re-prices the payment row; no cash event.
             payment_summary["action"] = "totals_only"
         else:
@@ -1158,13 +1172,14 @@ class OrderEditService:
             # books credit back (a card is never refunded to the card) and hands back the balance on a grown
             # card order's extra; an edit up is a cash amount the customer's balance pays first (owner rule 3),
             # the rest collected at the door.
-            money = self._paid_edit_money(order, Decimal(str(plan.totals_after["total_amount"])))
+            money = self._paid_edit_money(order, new_total)
             payment_summary.update(money.summary())
             payment_summary["action"] = self._paid_edit_action(money, preview=True)
 
-        # Loyalty side (preview — recompute new earned)
+        # Loyalty side (preview): the purchase AquaCoins the edited order is counted on, by the award's own rule over
+        # the projected lines and total (`_cascade_loyalty_earnings` reads the same off the stored order).
         old_earned = int(order.loyalty_points_earned or 0)
-        new_earned_estimate = self._estimate_points_for_subtotal(order.user_id, plan.totals_after["subtotal"])
+        new_earned_estimate = self._estimate_points_for_edited_order(order, plan)
         loyalty_summary = {
             "old_points_earned": old_earned,
             "new_points_earned": new_earned_estimate,
@@ -1216,9 +1231,21 @@ class OrderEditService:
             "session_reopened": {},  # populated during apply
         }
 
-    def _estimate_points_for_subtotal(self, user_id: int, subtotal: float) -> int:
+    def _estimate_points_for_edited_order(self, order: Order, plan: OrderEditPlan) -> int:
         try:
-            return int(self.loyalty_service.calculate_points_for_purchase(user_id, int(subtotal)))
+            eligible_amount = self.corporate_service.loyalty_eligible_amount(
+                [
+                    # An existing line keeps the contract it was booked under; a new one carries its own.
+                    (
+                        change.existing_item.contract_id if change.existing_item is not None else change.contract_id,
+                        change.money().total_price,
+                    )
+                    for change in plan.item_changes
+                    if change.direction != "remove"
+                ],
+                plan.totals_after["total_amount"],
+            )
+            return int(self.loyalty_service.calculate_points_for_purchase(order.user_id, int(eligible_amount)))
         except Exception:
             logger.exception("Failed to estimate loyalty points for preview")
             return 0
@@ -1709,8 +1736,9 @@ class OrderEditService:
         cash_summary: Dict[str, Any] = {"action": None}
         total_delta = Decimal(str(plan.totals_after["total_amount"])) - Decimal(str(plan.totals_before["total_amount"]))
 
+        new_total = Decimal(str(plan.totals_after["total_amount"]))
         # Unpaid pre-delivery edits are handled by simply re-pricing Payment.amount in _recompute_totals.
-        if not self._settled_before_edit(order):
+        if not self._settled_before_edit(order, new_total):
             if total_delta != 0:
                 cash_summary["action"] = "no_payment_adjustment_needed"
                 cash_summary["amount"] = float(total_delta)
@@ -1722,7 +1750,6 @@ class OrderEditService:
         # The Order rows (`_lock_settlement_orders`) and the payment (`_lock_payment_rows`) are already held: this
         # re-reads the payment under its lock (a re-request), so the money below is computed from the row as it is.
         payment = self._lock_payment_to_write(order.payment) if order.payment is not None else None
-        new_total = Decimal(str(plan.totals_after["total_amount"]))
         money = self._paid_edit_money(order, new_total)
         plan.paid_money = money
         cash_summary.update(money.summary())
@@ -1741,15 +1768,28 @@ class OrderEditService:
                     reason=f"Order {order.order_number} edited down; handed back to the customer's balance",
                     commit=False,
                 )
-        if money.balance_returned > 0 or money.credit_back > 0:
+        completes_part_paid_cash = (
+            payment is not None
+            and payment.payment_method == PaymentMethod.CASH
+            and payment.status == PaymentStatus.PARTIALLY_PAID
+        )
+        if money.balance_returned > 0 or money.credit_back > 0 or completes_part_paid_cash:
             # Re-priced BEFORE the refund is posted, on every edit that hands money back: the refund event must find
             # nothing owed on its own order. A grown card order whose extra is still owed would otherwise take the
             # refund onto its own stale extra (the allocator pays the current order's receivable first), and a held
             # one would be refused as a collection paying a held order. The payment row is already held
             # (`_lock_payment_to_write` above), so this takes no new lock; `_recompute_totals` writes the same amount.
+            # A part-paid cash order edited to or below its collected money completes here (the exact-amount edit
+            # hands nothing back but still completes), so its collector is stamped; one that gave credit back and still
+            # owes is re-priced to the extra it really owes.
             payment.amount = money.payment_amount
-            self.cash_service.sync_payment_projection(payment)
+            self.cash_service.sync_repriced_payment_projection(payment, fallback_collector_user_id=actor_user_id)
             db.session.flush()
+            if completes_part_paid_cash:
+                # A balance reservation held since booking may now exceed what the order still owes (nothing, once
+                # it is paid): what no longer fits goes back to the customer's free balance, as on an unpaid edit
+                # (`_recompute_totals`). Credit events are written after the trip (THE lock order, rung 8).
+                self.cash_service.trim_reserved_prepayment_to_capacity(payment, actor_user_id=actor_user_id)
 
         if money.credit_back > 0:
             # The driver's cash session is NOT touched: the original collection is settled history (reflected in
@@ -1804,15 +1844,9 @@ class OrderEditService:
         plan.cascade_summary["cash"] = cash_summary
 
     def _cascade_loyalty(self, order: Order, plan: OrderEditPlan) -> None:
-        """Adjust both sides of the loyalty cascade:
-
-        1. Redeemed points (``loyalty_points_used``): if the new subtotal can
-           no longer absorb the original redemption, return the unused
-           portion to the customer's wallet as an ADJUSTMENT credit.
-        2. Earned points (``loyalty_points_earned``): if loyalty was already
-           awarded, recompute on the new subtotal and clamp-clawback the
-           difference. Skipped when no points have been awarded yet.
-        """
+        """The redeemed side of the loyalty cascade (``loyalty_points_used``): if the new subtotal can no longer absorb
+        the original redemption, return the unused portion to the customer's wallet as an ADJUSTMENT credit. Runs
+        before `_recompute_totals`, which writes the new count. The earned side is `_cascade_loyalty_earnings`."""
         loyalty_summary: Dict[str, Any] = {"applied": False}
 
         # --- Redemption side ---
@@ -1843,19 +1877,44 @@ class OrderEditService:
                 "transaction_id": refund_result.get("transaction_id"),
             }
 
-        # --- Earned side ---
-        # Earnings exist only once the order is delivered AND fully paid (the
-        # same rule the award path enforces); otherwise there is nothing to
-        # re-quote on edit and the recompute is deferred.
-        awarded = order.status == OrderStatus.DELIVERED and bool(order.is_paid)
-        if not awarded:
-            loyalty_summary["earnings"] = {"applied": False, "deferred": True}
-            plan.cascade_summary["loyalty"] = loyalty_summary
+        plan.cascade_summary["loyalty"] = loyalty_summary
+
+    def _cascade_loyalty_earnings(self, order: Order, plan: OrderEditPlan) -> None:
+        """The earned side of the loyalty cascade, on the edited order (after `_recompute_totals`, outside
+        `OrderService.purchase_award_deferred`):
+
+        - an order that earned its purchase AquaCoins before this edit is re-quoted by the award's own rule
+          (`CorporateContractService.get_loyalty_eligible_amount_for_order`) and the difference clamp-clawed back or
+          granted, silently: the customer was told the award once;
+        - any other order goes through the award's guard (`OrderService.maybe_award_purchase_points`): one this edit
+          left delivered and fully paid earns now, on its edited total, and is told that number once; one that is not
+          yet both earns later, on the edge that completes it.
+        """
+        loyalty_summary: Dict[str, Any] = plan.cascade_summary.setdefault("loyalty", {"applied": False})
+        # Earned before this edit: its purchase award, or AquaCoins an earlier edit granted as an ADJUSTMENT (an
+        # edit before D1 re-quoted a paid order that never earned from 0). Only the award and this re-quote write
+        # `loyalty_points_earned`, so a positive figure is AquaCoins the customer holds for this order.
+        if not (self.loyalty_service.has_purchase_award(order.id) or int(order.loyalty_points_earned or 0) > 0):
+            from business_app.services.order_service import OrderService
+
+            OrderService().maybe_award_purchase_points(order, commit=False)
+            if self.loyalty_service.has_purchase_award(order.id):
+                awarded = int(order.loyalty_points_earned or 0)
+                loyalty_summary["applied"] = True
+                loyalty_summary["earnings"] = {
+                    "applied": True,
+                    "awarded": True,
+                    "old_points_earned": 0,
+                    "new_points_earned": awarded,
+                    "award": awarded,
+                }
+            else:
+                loyalty_summary["earnings"] = {"applied": False, "deferred": True}
             return
 
         old_points = int(order.loyalty_points_earned or 0)
-        new_subtotal = Decimal(str(plan.totals_after["subtotal"]))
-        new_points = self.loyalty_service.calculate_points_for_purchase(order.user_id, int(new_subtotal))
+        eligible_amount = self.corporate_service.get_loyalty_eligible_amount_for_order(order)
+        new_points = self.loyalty_service.calculate_points_for_purchase(order.user_id, int(eligible_amount))
 
         result = self.loyalty_service.reverse_earnings(
             user_id=order.user_id,
@@ -1878,14 +1937,16 @@ class OrderEditService:
         }
         plan.cascade_summary["loyalty"] = loyalty_summary
 
-    def _lock_payment_rows(self, order: Order) -> None:
+    def _lock_payment_rows(self, order: Order, plan: OrderEditPlan) -> None:
         """The Payment rows the cash cascade and `_recompute_totals` of an order whose payment holds money
         (`_settled_before_edit`) may write, before `_cascade_bottle` takes the bottle scope and the trip: the refund's
         batch (`lock_order_settlement_candidates` with ADMIN_ADJUSTMENT, the batch `_cascade_cash`'s refund post walks,
         this order's own payment in it), in one id-ordered statement. Every later lock of these rows (the hand-back's,
         the refund post's, the re-price's) is then a re-request. An unpaid order's payment is locked by
         `_recompute_totals` alone, after the trip, under this order's row held since the entry. A no-op on SQLite."""
-        if order.payment is not None and self._settled_before_edit(order):
+        if order.payment is not None and self._settled_before_edit(
+            order, Decimal(str(plan.totals_after["total_amount"]))
+        ):
             self.cash_service.lock_order_settlement_candidates(order, source=CashCollectionSource.ADMIN_ADJUSTMENT)
 
     @staticmethod
@@ -1972,8 +2033,9 @@ class OrderEditService:
             db.session.flush()
             return
 
-        # The payment holds money (paid cash post-delivery, a card-paid order in any status, or a card order that
-        # grew after it was paid):
+        # The payment holds money (paid cash post-delivery, a card-paid order in any status, a card order that
+        # grew after it was paid, or a part-paid cash order edited to or below the money it took, or that already gave
+        # credit back):
         #   - the payment's amount is `_paid_edit_money`'s `payment_amount`: an edit down keeps it at what it holds
         #     (audit trail; the credit `_cascade_cash` booked carries the difference), and an edit up adds what the
         #     new total needs over the money the order did not give back (on a business account: the new total,

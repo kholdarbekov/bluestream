@@ -11,12 +11,13 @@ from urllib.parse import urlencode
 import requests
 from flask import current_app
 
-from business_app import db
+from business_app import db, redis_client
 from business_app.models.order import Order
 from business_app.models.payment import Payment, PaymentTransaction
 from business_app.services.basket_rules import cash_only_products, paid_products
 from business_app.services.customer_links import pay_return_urls
 from shared.enums import PaymentMethod, PaymentStatus
+from shared.redis_keyspace import RedisKeyspace
 from business_app.utils.exceptions import PaymentError, ProviderUnavailableError, ValidationError
 from business_app.utils.http_client import RetryConfig, request_with_retry
 from business_app.utils.payment_projection import (
@@ -25,6 +26,10 @@ from business_app.utils.payment_projection import (
     order_is_payable_online,
     order_is_resolved,
 )
+from business_app.utils.local_windows import local_date
+
+# The daily "status_by_mti refused" marker outlives its Tashkent day (the key carries the date).
+_MTI_FAILING_ALERT_TTL_SECONDS = 36 * 3600
 
 
 class ClickPaymentProviderService:
@@ -1443,7 +1448,6 @@ class ClickPaymentProviderService:
         # re-checks every 15 min, so error level here floods the logs.
         self._log_flow_step(
             "resolve_click_payment_id_failed",
-            level="warning",
             payment=payment,
             checked_sources=[source for source, _ in candidates],
         )
@@ -1681,14 +1685,22 @@ class ClickPaymentProviderService:
     # response proving the code means absence and not rejection.
     ABSENCE_ERROR_CODES = frozenset({-16})
 
-    def _mti_ambiguous(self, payment: Payment, *, reason: str, error_code: Optional[int]) -> Dict[str, Any]:
-        """The gateway did not answer the question. Never absence."""
+    def _mti_ambiguous(
+        self, payment: Payment, *, reason: str, error_code: Optional[int], **context: Any
+    ) -> Dict[str, Any]:
+        """The gateway did not answer the question. Never absence.
+
+        A refused request (`gateway_error`) is logged at INFO: Click has refused every status_by_mti request in prod
+        (`-12`, owner 2026-12-07), and the reconcile re-asks for every unpaid confirmed Click order every 15 minutes.
+        The one WARNING is `_warn_mti_lookup_failing`'s, once a Tashkent day. An answer without a usable id stays a
+        WARNING: that is Click saying something unexpected, not refusing."""
         self._log_flow_step(
             "check_payment_status_by_mti_ambiguous_result",
-            level="warning",
+            level="info" if reason == "gateway_error" else "warning",
             payment=payment,
             reason=reason,
             error_code=error_code,
+            **context,
         )
         return {
             "status": "unknown",
@@ -1699,6 +1711,25 @@ class ClickPaymentProviderService:
             "provider_transaction_id": None,
             "raw": None,
         }
+
+    @staticmethod
+    def _warn_mti_lookup_failing(error_code: Optional[int], error_note: str) -> None:
+        """One WARNING a Tashkent day while Click refuses status_by_mti requests (owner 2026-12-07). The lookup is
+        only the fallback for a lost callback: payments still arrive by Click's own PREPARE/COMPLETE. Without Redis
+        the warning is logged every time rather than never."""
+        key = RedisKeyspace.click_mti_lookup_failing_alert(local_date())
+        try:
+            first_today = bool(redis_client.set(key, "1", nx=True, ex=_MTI_FAILING_ALERT_TTL_SECONDS))
+        except Exception:  # noqa: BLE001 - a dedupe marker: without it the warning is simply repeated
+            first_today = True
+        if first_today:
+            current_app.logger.warning(
+                "Click status_by_mti lookup refused today (error_code=%s: %s): unpaid Click orders cannot be looked "
+                "up by order number; payments still arrive by Click's callback. Logged once a day.",
+                error_code,
+                error_note or "no note",
+                extra={"flow": "click_payment", "step": "status_by_mti_lookup_failing", "error_code": error_code},
+            )
 
     def check_payment_status_by_mti(self, payment: Payment) -> Dict[str, Any]:
         """Discover a payment's Click id via GET /payment/status_by_mti/:service_id/:mti/:date.
@@ -1767,15 +1798,15 @@ class ClickPaymentProviderService:
                     continue
                 # Any other code is the gateway refusing to answer, not an answer.
                 # Never let it reach the caller as evidence of absence.
-                self._log_flow_step(
-                    "check_payment_status_by_mti_ambiguous",
-                    level="warning",
-                    payment=payment,
+                error_note = str(response.get("error_note") or "")
+                self._warn_mti_lookup_failing(error_code, error_note)
+                return self._mti_ambiguous(
+                    payment,
+                    reason="gateway_error",
                     error_code=error_code,
-                    error_note=str(response.get("error_note") or ""),
+                    error_note=error_note,
                     candidate_date=candidate_date.isoformat(),
                 )
-                return self._mti_ambiguous(payment, reason="gateway_error", error_code=error_code)
             click_payment_id = response.get("payment_id")
             if click_payment_id in (None, ""):
                 # error 0 with no id: the gateway answered without telling us

@@ -2872,7 +2872,7 @@ class StaffService:
         if not order:
             raise NotFoundError("Order not found", error_code="STAFF_ORDER_NOT_FOUND")
 
-        # Refused before the write (F18 included), so no "being prepared" notice is queued.
+        # Refused before the write (F18 included).
         refusal = StaffService.preparing_refusal(order, needs_claim=needs_claim)
         if refusal is not None:
             raise refusal
@@ -2885,18 +2885,6 @@ class StaffService:
             StaffService.sync_active_delivery_counters([delivery.delivery_person_id])
 
         db.session.commit()
-
-        # Notify customer that order entered preparing stage.
-        try:
-            from business_app.tasks.notification_tasks import send_order_notification_task
-
-            send_order_notification_task.delay(order.id, "status_changed_preparing")
-        except Exception as notify_exc:
-            current_app.logger.warning(
-                "Failed to enqueue preparing notification for order %s: %s",
-                order.id,
-                notify_exc,
-            )
 
         # Log activity
         StaffService._log_activity(

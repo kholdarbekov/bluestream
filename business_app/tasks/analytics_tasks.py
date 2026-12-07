@@ -6,6 +6,7 @@ This file should be placed in business_app/tasks/analytics_tasks.py
 from celery import shared_task
 from celery.utils.log import get_task_logger
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 from typing import Dict, Any, List
 
 from business_app.models.analytics import AnalyticsReport, UserBehavior, SalesMetric
@@ -23,8 +24,8 @@ from business_app.services.notification_service import NotificationService
 # and create_app() itself fails (web app AND worker), naming agent_account_service rather
 # than this file; the Celery wiring test goes red along with most of the suite.
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
-from business_app.utils.local_windows import previous_local_week, window_bounds
-from shared.enums import UserRole, UserStatus
+from business_app.utils.local_windows import local_date, local_day_bounds, previous_local_week, window_bounds
+from shared.enums import DeliveryStatus, OrderStatus, UserRole, UserStatus
 from business_app import db
 
 logger = get_task_logger(__name__)
@@ -481,49 +482,44 @@ def generate_business_insights(report_data: Dict[str, Any]) -> List[str]:
     return insights
 
 
+def _orders_and_revenue(day) -> tuple:
+    """Orders placed on the local calendar `day`, and the total of those not cancelled (Decimal)."""
+    start, end = local_day_bounds(day)
+    placed = Order.query.filter(Order.created_at >= start, Order.created_at < end)
+    revenue = (
+        db.session.query(db.func.coalesce(db.func.sum(Order.total_amount), 0))
+        .filter(Order.created_at >= start, Order.created_at < end, Order.status != OrderStatus.CANCELLED)
+        .scalar()
+    )
+    return placed.count(), Decimal(str(revenue)).quantize(Decimal("0.01"))
+
+
 @shared_task(time_limit=3600, soft_time_limit=3300)
 def monitor_business_kpis():
     """Monitor key performance indicators and send alerts"""
     try:
         logger.info("Monitoring business KPIs")
 
-        # Get today's metrics
-        today = datetime.now(timezone.utc).date()
+        # Tashkent calendar days (`local_day_bounds`), not UTC dates: a UTC date starts at 05:00 local time.
+        today = local_date()
         yesterday = today - timedelta(days=1)
-
-        # Current day metrics
-        today_orders = Order.query.filter(db.func.date(Order.created_at) == today).count()
-        today_revenue = (
-            db.session.query(db.func.sum(Order.total_amount))
-            .filter(db.func.date(Order.created_at) == today, Order.status != "cancelled")
-            .scalar()
-            or 0
-        )
-
-        # Yesterday metrics for comparison
-        yesterday_orders = Order.query.filter(db.func.date(Order.created_at) == yesterday).count()
-        yesterday_revenue = (
-            db.session.query(db.func.sum(Order.total_amount))
-            .filter(db.func.date(Order.created_at) == yesterday, Order.status != "cancelled")
-            .scalar()
-            or 0
-        )
+        today_orders, today_revenue = _orders_and_revenue(today)
+        yesterday_orders, yesterday_revenue = _orders_and_revenue(yesterday)
 
         alerts = []
 
-        # Check for significant drops
-        if yesterday_orders > 0 and today_orders < yesterday_orders * 0.5:
+        # Check for significant drops (Decimal throughout: the summed totals are Decimal)
+        if yesterday_orders > 0 and today_orders * 2 < yesterday_orders:
             alerts.append(f"Order volume dropped significantly: {today_orders} today vs {yesterday_orders} yesterday")
 
-        if yesterday_revenue > 0 and today_revenue < yesterday_revenue * 0.5:
+        if yesterday_revenue > 0 and today_revenue * 2 < yesterday_revenue:
             alerts.append(f"Revenue dropped significantly: {today_revenue} today vs {yesterday_revenue} yesterday")
 
         # Check delivery performance
-        failed_deliveries_today = Delivery.query.filter(
-            db.func.date(Delivery.created_at) == today, Delivery.status == "failed"
-        ).count()
-
-        total_deliveries_today = Delivery.query.filter(db.func.date(Delivery.created_at) == today).count()
+        today_start, today_end = local_day_bounds(today)
+        today_deliveries = Delivery.query.filter(Delivery.created_at >= today_start, Delivery.created_at < today_end)
+        failed_deliveries_today = today_deliveries.filter(Delivery.status == DeliveryStatus.FAILED).count()
+        total_deliveries_today = today_deliveries.count()
 
         if total_deliveries_today > 0:
             failure_rate = (failed_deliveries_today / total_deliveries_today) * 100
@@ -548,7 +544,7 @@ def monitor_business_kpis():
                         "date": today.isoformat(),
                         "alerts": alerts,
                         "today_orders": today_orders,
-                        "today_revenue": today_revenue,
+                        "today_revenue": float(today_revenue),
                     },
                 )
 

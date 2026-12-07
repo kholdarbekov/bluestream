@@ -319,6 +319,13 @@ class RedisKeyspace:
     def van_stock_zero_alert(product_id: int, day: date) -> str:
         return f"van_stock:zero:{product_id}:{day.isoformat()}"
 
+    # Tier: RELIABILITY. The one daily warning that Click's status_by_mti lookup keeps refusing requests
+    # (`ClickPaymentProviderService._warn_mti_lookup_failing`, `SET NX EX`): the first refused check of a Tashkent day
+    # logs it, every other check that day logs only its INFO step. Losing the key costs one repeated warning.
+    @staticmethod
+    def click_mti_lookup_failing_alert(day: date) -> str:
+        return f"bs:click:mti_lookup_failing:{day.isoformat()}"
+
     # ---- Scan patterns ---------------------------------------------------
     # SCAN patterns use `*` wildcards. Callers should prefer these helpers
     # over inlining `f"{prefix}:*"` so the wildcard shape stays in sync

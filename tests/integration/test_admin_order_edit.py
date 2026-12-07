@@ -569,11 +569,12 @@ def test_apply_edit_of_a_first_timers_delivered_paid_order_creates_his_account_i
     client, db, admin_claim_headers, sample_user, sample_product, monkeypatch
 ):
     """A staff-created customer has no loyalty account yet, and his delivered, card-paid order of 4 bottles earned no
-    AquaCoins. The office lowers it to 2. The edit re-quotes the order's AquaCoins, which creates his account; that
-    must happen inside the edit's one transaction. It committed there, which released every lock the edit held (the
-    order, its products, the bottle and trip rows) before the totals, the payment and the history row were written.
-    The transaction the edit's stock step runs in is the one its totals step runs in, and he ends with one account
-    holding the 2 bottles' 30 000 so'm / 250 = 120 AquaCoins."""
+    AquaCoins. The office lowers it to 2. The edit awards the order's AquaCoins through the award's own guard, which
+    creates his account; that must happen inside the edit's one transaction. It committed there, which released every
+    lock the edit held (the order, its products, the bottle and trip rows) before the totals, the payment and the
+    history row were written. The transaction the edit's stock step runs in is the one its totals and loyalty steps
+    run in, and he ends with one account holding the edited order's 33 000 so'm total / 250 = 132 AquaCoins (the
+    award counts the order total, D1)."""
     from business_app.models.loyalty import LoyaltyPoints, LoyaltyProgram
     from business_app.services.order_edit_service import OrderEditService
 
@@ -584,6 +585,7 @@ def test_apply_edit_of_a_first_timers_delivered_paid_order_creates_his_account_i
     assert int(order.loyalty_points_earned or 0) == 0
     transactions = {}
     cascade_inventory, recompute_totals = OrderEditService._cascade_inventory, OrderEditService._recompute_totals
+    loyalty_earnings = OrderEditService._cascade_loyalty_earnings
 
     def stock_step(self, *args, **kwargs):
         transactions["stock"] = _db.session().get_transaction()
@@ -593,8 +595,13 @@ def test_apply_edit_of_a_first_timers_delivered_paid_order_creates_his_account_i
         transactions["totals"] = _db.session().get_transaction()
         return recompute_totals(self, *args, **kwargs)
 
+    def loyalty_step(self, *args, **kwargs):
+        transactions["loyalty"] = _db.session().get_transaction()
+        return loyalty_earnings(self, *args, **kwargs)
+
     monkeypatch.setattr(OrderEditService, "_cascade_inventory", stock_step)
     monkeypatch.setattr(OrderEditService, "_recompute_totals", totals_step)
+    monkeypatch.setattr(OrderEditService, "_cascade_loyalty_earnings", loyalty_step)
 
     # What Orders.js sends for Apply on the Edit items dialog.
     resp = client.post(
@@ -608,13 +615,14 @@ def test_apply_edit_of_a_first_timers_delivered_paid_order_creates_his_account_i
 
     assert resp.status_code == 200, resp.get_json()
     earnings = resp.get_json()["data"]["cascade_summary"]["loyalty"]["earnings"]
-    assert (earnings["old_points_earned"], earnings["new_points_earned"], earnings["award"]) == (0, 120, 120)
+    assert (earnings["old_points_earned"], earnings["new_points_earned"], earnings["award"]) == (0, 132, 132)
     assert transactions["stock"] is not None
     assert transactions["totals"] is transactions["stock"], "the edit committed between its stock and totals steps"
+    assert transactions["loyalty"] is transactions["stock"], "the edit committed before its loyalty step"
     accounts = LoyaltyPoints.query.filter_by(user_id=sample_user.id).all()
-    assert [(a.current_balance, a.total_earned) for a in accounts] == [(120, 120)]
+    assert [(a.current_balance, a.total_earned) for a in accounts] == [(132, 132)]
     refreshed = Order.query.get(order.id)
-    assert (refreshed.order_items[0].quantity, refreshed.loyalty_points_earned) == (2, 120)
+    assert (refreshed.order_items[0].quantity, refreshed.loyalty_points_earned) == (2, 132)
     assert Decimal(str(refreshed.total_amount)) == Decimal("33000.00")
     assert OrderEditHistory.query.filter_by(order_id=order.id).count() == 1
 

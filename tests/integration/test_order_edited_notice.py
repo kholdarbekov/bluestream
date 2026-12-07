@@ -1,7 +1,6 @@
 """The customer is told what an admin edit changed (owner rule 4; plan 2026-12-03-b4-rework Task 18).
 
-Before this task the edit enqueued `send_order_notification_task(order_id, "order_edited")`, which found no template
-and sent nothing. Now the admin's Edit items apply publishes `send_order_edited_notification_task(order_id,
+The admin's Edit items apply publishes `send_order_edited_notification_task(order_id,
 history_id)`; the task reads that edit's history row and tells the customer, Telegram when the bot is connected, else
 email, else nothing: what was added, the extra, how much of it the balance covered, the balance left and what is left
 to pay ("on delivery" before the order is delivered, "still to pay" after). Never "cash", never a phone, only live
@@ -14,7 +13,6 @@ Mocked: the Celery publish (recorded, `enqueued`) and the outbound HTTP POST of 
 (`tests/notification_send_fakes.live_send_path`). The expected texts are literal strings, never read from the seed.
 """
 
-import inspect
 import re
 from pathlib import Path
 from unittest.mock import patch
@@ -49,7 +47,6 @@ pytestmark = pytest.mark.integration
 TELEGRAM_URL = "https://api.telegram.org/bottest-token/sendMessage"
 CHAT_ID = "820000018"
 TASK = "business_app.tasks.notification_tasks.send_order_edited_notification_task"
-OLD_TASK = "business_app.tasks.notification_tasks.send_order_notification_task"
 
 NEW_KEYS = (
     "api.orders.edited.added_line",
@@ -148,7 +145,6 @@ def test_the_edit_publishes_one_order_edited_notice_naming_its_history_row(
     assert [c for c in enqueued if c[0].endswith("send_order_edited_notification_task")] == [
         (TASK, (order.id, history.id), {})
     ]
-    assert _published(enqueued, OLD_TASK) == []
 
 
 # --------------------------------------------------------------------------- what the customer reads
@@ -506,8 +502,3 @@ def test_the_copy_is_seeded_once_and_never_names_cash():
         for language in ("uz", "ru"):
             [line] = [line for line in block if line.strip().startswith(f"'{language}':")]
             assert line.rstrip().endswith("# NATIVE-READ"), (key, language)
-
-
-def test_the_message_is_built_in_one_place():
-    """`send_order_notification` no longer maps an edit: the edited message has one builder."""
-    assert '"order_edited"' not in inspect.getsource(NotificationService.send_order_notification)

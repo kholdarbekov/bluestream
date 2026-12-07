@@ -9,8 +9,8 @@ customer bot's `/internal/customer-notice` route when the bot is connected, othe
 and never from inside the transaction that wrote the order: the engine commits, then publishes a Celery
 task, and the task sends.
 
-The generic creation-time confirmations (`status_changed_confirmed` from the instant COD confirmation and
-the business-account payment confirmation) are not sent for these orders: the order notice replaces them.
+No generic "order confirmed" status notice exists any more (switched off 2026-12-07): the order notice is the
+only creation-time message.
 
 A refusal with a known code skips that delivery, advances the clock and is told to the customer (§2.8).
 Any other failure, such as a Redis outage reported as a ValidationError with no code, skips nothing,
@@ -69,7 +69,6 @@ from tests.integration.reorder_reminder_builders import captured_logs, seed_tran
 from tests.integration.sales_pay_builders import freeze_local_now
 from tests.integration.test_subscription_engine_switch import _redis_misconf
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
-from tests.integration.tier_discount_factory import post_order, verify_phone
 from tests.notification_send_fakes import BREVO_URL, live_send_path
 
 pytestmark = pytest.mark.integration
@@ -119,9 +118,9 @@ def published(timeline):
 
 @pytest.fixture
 def generic(monkeypatch):
-    """The generic creation-time messages the order notice replaces: the status notice task, the payment
-    confirmation task and the bot's payment-success push. Recorded, never sent."""
-    state = SimpleNamespace(status=[], payment_confirmations=[], bot_pushes=[])
+    """The generic creation-time messages the order notice replaces: the payment confirmation task and the
+    bot's payment-success push. Recorded, never sent."""
+    state = SimpleNamespace(payment_confirmations=[], bot_pushes=[])
 
     def bot_push(endpoint, payload=None, *, request_id=None):
         state.bot_pushes.append(endpoint)
@@ -129,8 +128,6 @@ def generic(monkeypatch):
 
     monkeypatch.setattr("business_app.utils.bot_webhook.trigger_bot_webhook", bot_push)
     with patch.object(
-        notification_tasks.send_order_notification_task, "delay", side_effect=lambda *a: state.status.append(a)
-    ), patch.object(
         notification_tasks.send_payment_confirmation_task,
         "delay",
         side_effect=lambda *a, **k: state.payment_confirmations.append(a),
@@ -290,7 +287,6 @@ class TestTheOrderNotice:
 
         [order] = _orders(db, sub_id)
         assert order.status is OrderStatus.CONFIRMED  # the instant COD confirmation still happens...
-        assert generic.status == []  # ...but its generic "confirmed" message is not sent
         [log] = _logs(db, sub_id, subscription_notices.ORDER_CREATED)
         assert published == [log.id]
         assert_published_after_commit(timeline, "SubscriptionLog", log.id)
@@ -425,7 +421,7 @@ class TestTheOrderNotice:
         [order] = _orders(db, sub_id)
         assert order.status is OrderStatus.CONFIRMED
         assert order.payment.status is PaymentStatus.COMPLETED
-        assert (generic.status, generic.payment_confirmations, generic.bot_pushes) == ([], [], [])
+        assert (generic.payment_confirmations, generic.bot_pushes) == ([], [])
         [log_id] = published
         assert_published_after_commit(timeline, "SubscriptionLog", log_id)
 
@@ -440,22 +436,6 @@ class TestTheOrderNotice:
                 ),
             )
         ]
-
-    def test_an_ordinary_order_still_gets_its_generic_confirmation(
-        self, app, db, auth_headers, on_telegram, user_address, sample_product, generic
-    ):
-        """Only subscription orders are quiet at creation: a returning customer's own cash order is confirmed
-        and told so, exactly as before."""
-        _returning_customer(db, on_telegram, user_address)
-        verify_phone(db, on_telegram)
-
-        resp = post_order(
-            app, auth_headers, product_id=sample_product.id, address_id=user_address.id, payment_method="cash"
-        )
-
-        assert resp.status_code == 201, resp.get_json()
-        order_id = resp.get_json()["data"]["order"]["id"]
-        assert generic.status == [(order_id, "status_changed_confirmed")]
 
     def test_without_telegram_the_notice_is_an_email_with_website_links_only(
         self, app, monkeypatch, db, clock, on_email, user_address, sample_product, morning_slot, published, bot
@@ -569,7 +549,7 @@ class TestTheOrderNotice:
     def test_a_cash_order_notice_publishes_pay_refused(
         self, db, clock, on_telegram, user_address, sample_product, morning_slot, published, bot
     ):
-        sub_id = _subscription(db, on_telegram, user_address, sample_product, slot=morning_slot)
+        _subscription(db, on_telegram, user_address, sample_product, slot=morning_slot)
         clock.at(WEDNESDAY)
         process_daily_subscription_billing()
 

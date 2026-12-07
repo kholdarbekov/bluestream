@@ -3,11 +3,12 @@ Order service for the Water Business Platform
 """
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, List, Dict, Any, NamedTuple, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Dict, Any, Iterator, NamedTuple, Optional, Sequence, Tuple
 from flask import current_app
 from sqlalchemy import and_, desc, exists, func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
@@ -18,6 +19,9 @@ from sqlalchemy.orm import joinedload
 from business_app.utils.service_logging import log_service_call, log_business_event
 
 logger = logging.getLogger(__name__)
+
+# `db.session.info` key: the ids of orders whose purchase award `OrderService.purchase_award_deferred` holds off.
+_PURCHASE_AWARD_DEFERRED_KEY = "purchase_award_deferred_order_ids"
 
 from business_app.models.order import Order, OrderItem  # noqa: E402
 from business_app.models.payment import Payment  # noqa: E402
@@ -511,7 +515,6 @@ class OrderService:
                     },
                     commit=False,
                     trigger_notifications=announce_creation,
-                    notify_confirmation=announce_creation,
                 )
 
                 if priced.payment_method == PaymentMethod.CASH and payment:
@@ -582,9 +585,6 @@ class OrderService:
                     logger.exception("Failed to release inventory after rollback for order %s", order.id)
             raise ValidationError(f"Failed to create order: {str(e)}")
 
-        # Send order confirmation notification
-        # self._send_order_notification(order, 'order_created')
-
         # Instant COD confirmation for trusted customers: skip the PENDING
         # verification gate when the customer has a delivery history. First-time
         # COD customers stay PENDING and are confirmed by the
@@ -607,7 +607,6 @@ class OrderService:
                         order.id,
                         OrderStatus.CONFIRMED,
                         notes="Auto-confirmed - returning customer (COD)",
-                        notify=announce_creation,
                     )
             except Exception:
                 db.session.rollback()
@@ -1436,7 +1435,6 @@ class OrderService:
         commit: bool = True,
         *,
         history_reason: Optional[str] = None,
-        notify: bool = True,
         asked_driver_id: Optional[int] = None,
         actor_role: Optional[str] = None,
         override_missing_units: bool = False,
@@ -1452,8 +1450,9 @@ class OrderService:
         ``notes`` lands on the history row the customer's Track screen prints.
         ``history_reason`` lands on its staff-only ``reason`` (F6).
 
-        ``notify=False`` sends no generic status notice: the caller tells the customer with a message of its
-        own (a subscription order's creation notice, the payment-deadline cancellation notice).
+        No generic "your order is now <status>" notice is sent (owner 2026-12-07: switched off; it never had a
+        template and never reached a customer). Customers hear from the delivery updates, the payment receipt,
+        the edit notice and the bot's own screens.
 
         ``asked_driver_id`` is the driver a DELIVERED transition's shared-place question goes to: the acting
         driver on the driver's door flow, None everywhere else (the admin Orders path sends the case straight to
@@ -1585,14 +1584,6 @@ class OrderService:
                 from business_app.services.van_stock.booking import VanStockBooking
 
                 VanStockBooking.announce_opened_cases()
-            # Notification dispatch happens only after a successful commit so
-            # rolled-back transitions do not fire stale notifications.
-            if not notify:
-                return order
-            try:
-                self._send_order_notification(order, f"status_changed_{new_status.value}")
-            except Exception:  # noqa: BLE001
-                current_app.logger.exception("Failed to dispatch status-change notification for order %s", order.id)
 
         return order
 
@@ -1607,14 +1598,12 @@ class OrderService:
         actor_user_id: int = None,
         process_payment_refund: bool = True,
         history_reason: Optional[str] = None,
-        notify: bool = True,
     ) -> Order:
         """Cancel an order.
 
         ``reason`` is the history NOTE, shown to the customer; the tax-committee
         rescue reads its own marker back out of it. ``history_reason`` is an
-        admin's internal reason (F6), stored on the history row's ``reason``.
-        ``notify`` is `update_order_status`'s: False when the caller sends its own notice."""
+        admin's internal reason (F6), stored on the history row's ``reason``."""
         from shared.enums import PaymentMethod
 
         order = self.get_order(order_id, user_id)
@@ -1661,7 +1650,7 @@ class OrderService:
         # status, so moving the work does not change what it decides.
         # Cancel order
         order = self.update_order_status(
-            order_id, OrderStatus.CANCELLED, actor_id, reason, history_reason=history_reason, notify=notify
+            order_id, OrderStatus.CANCELLED, actor_id, reason, history_reason=history_reason
         )
 
         if stock_was_deducted:
@@ -1992,7 +1981,7 @@ class OrderService:
         if pay_refusal(order, now=now) != PAY_REFUSAL_DEADLINE_PASSED:
             db.session.rollback()
             return False
-        self.cancel_order(order_id, reason="Order cancelled - not paid by its payment deadline", notify=False)
+        self.cancel_order(order_id, reason="Order cancelled - not paid by its payment deadline")
         return True
 
     def rescue_order_after_psp_failure(self, cancelled_order_id: int, user_id: int) -> Order:
@@ -2710,12 +2699,6 @@ class OrderService:
         )
 
         db.session.add(history)
-
-    def _send_order_notification(self, order: Order, notification_type: str):
-        """Send order notification"""
-        from ..tasks.notification_tasks import send_order_notification_task
-
-        send_order_notification_task.delay(order.id, notification_type)
 
     def _schedule_auto_confirmation(self, order_id: int):
         """Schedule automatic order confirmation"""
@@ -3457,6 +3440,19 @@ class OrderService:
         logger.warning("[BOTTLE] (legacy) %s — skipping session tally", msg)
         BottleTrackingService().unbind_order(order.id)
 
+    @staticmethod
+    @contextmanager
+    def purchase_award_deferred(order_id: int) -> Iterator[None]:
+        """Hold `maybe_award_purchase_points` off one order for the block (an office order edit: its cash step can
+        complete the payment while the order still carries its old total). Kept on the session, so every service the
+        block calls sees it; released however the block ends."""
+        deferred = db.session.info.setdefault(_PURCHASE_AWARD_DEFERRED_KEY, set())
+        deferred.add(order_id)
+        try:
+            yield
+        finally:
+            deferred.discard(order_id)
+
     def maybe_award_purchase_points(self, order: Order, commit: bool = True) -> None:
         """Award purchase AquaCoins for an order, but only once it is BOTH
         delivered AND fully paid.
@@ -3470,10 +3466,16 @@ class OrderService:
 
         Errors are swallowed so loyalty accrual never breaks the order/payment
         flow that triggered it.
+
+        An order inside `purchase_award_deferred` is skipped: an office edit
+        completes its payment before it recomputes the total, so the award
+        waits for the edit's loyalty step, which counts the edited order.
         """
         try:
             status_value = order.status.value if hasattr(order.status, "value") else order.status
             if status_value != OrderStatus.DELIVERED.value or not order.is_paid:
+                return
+            if order.id in db.session.info.get(_PURCHASE_AWARD_DEFERRED_KEY, ()):
                 return
 
             from .loyalty_service import LoyaltyService

@@ -17,7 +17,6 @@ cancel POST carries the `expected_via` the screen showed, `{"expected_via": "can
 one-off orders (spec 2026-10-27 §5.2).
 """
 
-import inspect
 import logging
 import re
 from datetime import UTC, datetime
@@ -35,7 +34,6 @@ from business_app.models.translation import Translation
 from business_app.services.notification_service import NotificationService
 from business_app.services.route_optimization_service import RouteOptimizationService
 from business_app.tasks import staff_tasks
-from business_app.tasks.notification_tasks import send_order_notification_task
 from business_app.utils.constants import NotificationType
 from business_app.utils.state_validators import DELIVERY_DRIVERLESS_STATES
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus
@@ -51,9 +49,6 @@ BULK_ACTIONS_URL = "/api/v1/admin/bulk-actions"
 STAFF_PREPARING_URL = "/api/v1/staff/orders/{order_id}/preparing"
 LEGACY_START_DELIVERY_URL = "/api/v1/delivery/driver/start-delivery/{delivery_id}"
 REFUSED = "ORDER_NOT_CUSTOMER_CANCELLABLE"
-# The customer's own status message after a cancel: `customer_told` intercepts it and its
-# assertions pin it, so `staff_told` leaves it alone. Nothing else may be published.
-CUSTOMER_NOTICE_TASKS = (send_order_notification_task,)
 # The one thing a cancel publishes for staff (owner, 2026-10-22): a silent refresh of the pinned
 # route card of the driver who held the stop, published after the cancel commits. Named, not
 # imported, so a missing task fails the assertions below rather than the whole module.
@@ -229,10 +224,7 @@ def refusal_copy(app, db, monkeypatch):
 def customer_told(monkeypatch):
     """Everything the cancel tells the customer, with its exact arguments.
 
-    A successful cancel queues the status message after its commit, and the route sends its
-    own notification. A refusal must do neither. The status message is caught on both publish
-    paths, `.delay` and `.apply_async`, each bound against the task's own signature, so it lands in
-    the same tuple whichever one the code uses."""
+    A successful cancel sends the customer its own ORDER_UPDATE notification. A refusal must send none."""
     from business_app.services.notification_service import NotificationService
 
     told = []
@@ -253,18 +245,7 @@ def customer_told(monkeypatch):
         told.append(("notification", str(user_id), notification_type, (template_data or {}).get("order_number")))
         return {}
 
-    status_message = inspect.signature(send_order_notification_task.run)
-
-    def _queue_status_message(*args, **kwargs):
-        bound = status_message.bind(*args, **kwargs)
-        told.append(("status_message", bound.arguments["order_id"], bound.arguments["notification_type"]))
-
-    def _queue_status_message_async(args=None, kwargs=None, **_options):
-        _queue_status_message(*(args or ()), **(kwargs or {}))
-
     monkeypatch.setattr(NotificationService, "send_notification", _send_notification, raising=True)
-    monkeypatch.setitem(vars(send_order_notification_task), "delay", _queue_status_message)
-    monkeypatch.setitem(vars(send_order_notification_task), "apply_async", _queue_status_message_async)
     return told
 
 
@@ -282,9 +263,7 @@ class _StaffTold:
     - The direct staff-bot Telegram send, `NotificationService.send_staff_telegram_message`.
     Each helper and the direct send is replaced by a fake with its exact signature.
 
-    The one task left alone is the customer's status message (`CUSTOMER_NOTICE_TASKS`), which
-    `customer_told` intercepts and its own assertions pin. Anything else published or posted shows
-    up in `everything()`."""
+    Anything published or posted shows up in `everything()`."""
 
     def __init__(self, monkeypatch):
         import importlib
@@ -298,11 +277,9 @@ class _StaffTold:
         for module in pkgutil.iter_modules(task_modules.__path__):
             if module.name.endswith("_tasks"):
                 importlib.import_module(f"{task_modules.__name__}.{module.name}")
-        left_to_customer_told = {task.name for task in CUSTOMER_NOTICE_TASKS}
         self._published = [
             (task.name, method, _task_spy(monkeypatch, task, method))
             for task in list(celery_app.tasks.values())
-            if task.name not in left_to_customer_told
             for method in ("delay", "apply_async")
         ]
         watched = {name for name, _method, _calls in self._published}
@@ -345,7 +322,7 @@ def staff_told(monkeypatch, customer_told):
     driver who held the stop gets one silent refresh of their pinned route card (2026-10-22),
     `_card_refresh` below. Nothing else reaches staff.
 
-    Set up after `customer_told`, which keeps its own fake on the customer's status message."""
+    Set up after `customer_told`."""
     return _StaffTold(monkeypatch)
 
 
@@ -460,7 +437,6 @@ def test_the_cancel_a_customer_is_offered_is_the_cancel_the_backend_allows(
             assert db.session.get(Delivery, delivery.id).status is case.delivery_after
         if left_alone:
             assert _delivery_untouched(db.session.get(Delivery, delivery.id)) == before
-        assert ("status_message", order.id, "status_changed_cancelled") in customer_told
         assert ("notification", str(sample_user.id), NotificationType.ORDER_UPDATE, order.order_number) in customer_told
         # The driver who had accepted the order gets no message (owner, 2026-10-21), only one
         # silent refresh of their route card (owner, 2026-10-22).
@@ -603,7 +579,6 @@ def test_after_the_driver_accepts_the_customer_still_cancels_and_the_drivers_car
     # queued for one silent refresh, and nothing else is published or posted.
     assert sorted(customer_told, key=repr) == sorted(
         [
-            ("status_message", order.id, "status_changed_cancelled"),
             ("notification", str(sample_user.id), NotificationType.ORDER_UPDATE, order.order_number),
         ],
         key=repr,

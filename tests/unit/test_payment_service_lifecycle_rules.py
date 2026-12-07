@@ -173,9 +173,8 @@ class TestPaymentLifecycleRules:
             notify_delay.assert_not_called()  # parked: published by the caller's commit (Task Hfix)
             db.session.commit()
 
-        # The generic "confirmed" notice goes out unless a caller sends its own (spec 2026-10-23 §9).
         order_service_cls.return_value.update_order_status.assert_called_once_with(
-            sample_payment.order.id, OrderStatus.CONFIRMED, notify=True
+            sample_payment.order.id, OrderStatus.CONFIRMED
         )
         notify_delay.assert_called_once_with(sample_payment.id)
 

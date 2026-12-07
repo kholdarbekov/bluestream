@@ -41,7 +41,7 @@ from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.services.order_service import OrderService
 from business_app.services.payment_service import PaymentService
-from business_app.tasks import notification_tasks, order_tasks
+from business_app.tasks import order_tasks
 from business_app.tasks.delivery_tasks import refresh_driver_route_card_task
 from business_app.tasks.order_tasks import cancel_abandoned_orders, send_payment_expired_notice_task
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
@@ -191,16 +191,6 @@ def published(timeline):
         seen.append(order_id)
 
     with patch.object(send_payment_expired_notice_task, "delay", side_effect=spy):
-        yield seen
-
-
-@pytest.fixture
-def status_notices():
-    """The generic status-change notice task: recorded, never sent."""
-    seen = []
-    with patch.object(
-        notification_tasks.send_order_notification_task, "delay", side_effect=lambda *args: seen.append(args)
-    ):
         yield seen
 
 
@@ -450,7 +440,7 @@ class TestTheSweep:
 
     @pytest.mark.parametrize("status", [OrderStatus.CONFIRMED, OrderStatus.PREPARING])
     def test_a_stop_a_driver_has_only_accepted_is_cancelled_with_the_order(
-        self, db, sample_user, delivery_driver, sweep, published, status_notices, card_refreshes, status
+        self, db, sample_user, delivery_driver, sweep, published, card_refreshes, status
     ):
         """Spec §4.4: a driver who has only accepted the stop (`assigned`) does not have the order, so its deadline
         binds. The cancel takes the stop with it. The driver hears nothing but one silent refresh of their route card
@@ -472,7 +462,6 @@ class TestTheSweep:
         assert _status(db, order.id) is OrderStatus.CANCELLED
         assert db.session.get(Delivery, delivery_id).status is DeliveryStatus.CANCELLED
         assert card_refreshes == [((driver_id, delivery_id), {})]
-        assert status_notices == []
         assert published == [order.id]
 
     def test_an_order_whose_cancel_fails_does_not_stop_the_run(self, db, sample_user, sweep, published, monkeypatch):
@@ -730,7 +719,7 @@ class TestAStaffMoveOpensAFreshWindow:
 
 class TestTheCancellationNotice:
     def test_it_is_published_after_the_cancel_commits_and_replaces_the_generic_message(
-        self, db, on_telegram, sweep, published, timeline, status_notices, bot
+        self, db, on_telegram, sweep, published, timeline, bot
     ):
         order = _click_order(
             db,
@@ -745,7 +734,6 @@ class TestTheCancellationNotice:
 
         assert published == [order.id]
         assert_published_after_commit(timeline, "Order", order.id)
-        assert status_notices == []  # no generic "status changed: cancelled" beside it
 
         assert send_payment_expired_notice_task(order.id) == "telegram"
 

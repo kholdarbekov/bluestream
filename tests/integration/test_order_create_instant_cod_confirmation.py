@@ -112,7 +112,7 @@ class TestInstantCodConfirmation:
         with patch(
             "business_app.services.corporate_contract_service.CorporateContractService.reserve_for_order",
             return_value=None,
-        ), patch.object(OrderService, "_send_order_notification") as mock_notify:
+        ):
             order = service.create_order(
                 sample_user.id, _cod_order_data(sample_product, address)
             )
@@ -126,10 +126,6 @@ class TestInstantCodConfirmation:
         assert any(
             h.old_status == OrderStatus.PENDING and h.new_status == OrderStatus.CONFIRMED
             for h in history
-        )
-        # The confirmed notification fired.
-        assert any(
-            c.args[1] == "status_changed_confirmed" for c in mock_notify.call_args_list
         )
 
     def test_first_time_customer_cod_order_stays_pending(

@@ -1016,16 +1016,25 @@ class CorporateContractService:
         return contract
 
     def get_loyalty_eligible_amount_for_order(self, order: Order) -> Decimal:
+        """The amount an order's purchase AquaCoins are counted on (`loyalty_eligible_amount` over its stored lines)."""
         if not order:
             raise ValidationError("Order is required")
 
         order_items = list(getattr(order, "order_items", None) or [])
-        if not order_items:
+        return self.loyalty_eligible_amount(
+            [(item.contract_id, item.total_price) for item in order_items], order.total_amount
+        )
+
+    def loyalty_eligible_amount(self, lines: List[Tuple[Optional[int], Any]], total_amount: Any) -> Decimal:
+        """THE rule for the amount purchase AquaCoins are counted on, over ``(contract_id, total_price)`` lines: the
+        order total when no line is under a contract, else the lines outside a contract or under a loyalty-eligible
+        one. The award reads an order's stored lines; an order edit's preview reads the lines it projects."""
+        if not lines:
             return Decimal("0.00")
 
-        contract_ids = {item.contract_id for item in order_items if item.contract_id}
+        contract_ids = {contract_id for contract_id, _ in lines if contract_id}
         if not contract_ids:
-            return Decimal(str(order.total_amount or 0))
+            return Decimal(str(total_amount or 0))
 
         contract_flags = {
             contract_id: is_eligible
@@ -1038,9 +1047,9 @@ class CorporateContractService:
         }
 
         eligible_amount = Decimal("0.00")
-        for item in order_items:
-            if not item.contract_id or contract_flags.get(item.contract_id, False):
-                eligible_amount += Decimal(str(item.total_price or 0))
+        for contract_id, total_price in lines:
+            if not contract_id or contract_flags.get(contract_id, False):
+                eligible_amount += Decimal(str(total_price or 0))
 
         return eligible_amount
 

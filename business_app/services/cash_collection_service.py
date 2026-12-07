@@ -3656,6 +3656,20 @@ class CashCollectionService:
 
         return payment
 
+    def sync_repriced_payment_projection(
+        self, payment: Payment, *, fallback_collector_user_id: Optional[int]
+    ) -> Payment:
+        """`sync_payment_projection` for a payment whose amount changed while no money moved (an order edit's
+        re-price, `OrderEditService._cascade_cash`). If that completes a part-paid CASH payment, the stamp is the one
+        `completion_stamp` gives over the money already on it, as when the last allocation completes it (owner rule
+        7). A payment that was already complete keeps its stamp, and a non-cash one is re-projected as it was."""
+        if payment.status == PaymentStatus.COMPLETED or payment.payment_method != PaymentMethod.CASH:
+            return self.sync_payment_projection(payment)
+        collector, from_balance = completion_stamp(
+            self._completion_sources(payment.id), fallback_collector_user_id=fallback_collector_user_id
+        )
+        return self.sync_payment_projection(payment, collected_by=collector, settled_from_balance=from_balance)
+
     def post_collection(
         self,
         *,

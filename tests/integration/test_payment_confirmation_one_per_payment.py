@@ -462,19 +462,3 @@ def test_a_cash_collection_confirmation_follows_the_same_channel_rule(
     else:
         assert (list(result), result[answer]["success"]) == ([answer], True)
     assert channels.pushes == []
-
-
-# --------------------------------------------------------------------------- the order confirmation email
-
-
-def test_the_order_confirmation_email_links_to_the_tracking_page(
-    app, db, sample_user, order_with_address, site, monkeypatch
-):
-    _customer(db, sample_user, bot=None, email=REAL_EMAIL)
-    order = order_with_address
-
-    with live_send_path(app, monkeypatch, bot_url=BOT_URL) as post:
-        notification_tasks.send_order_notification_task.run(order.id, "order_created")
-
-    assert [call.args for call in post.call_args_list] == [(BREVO_URL,)]
-    assert f'href="{site}/order-tracking?order_id={order.id}"' in post.call_args.kwargs["json"]["htmlContent"]

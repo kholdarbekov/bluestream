@@ -20,7 +20,7 @@ from business_app.models.delivery import Delivery
 from business_app.models.order import Order
 from business_app.models.price_change import PriceCourtesy
 from business_app.services.order_deletion_service import OrderDeletionService
-from business_app.tasks import notification_tasks, order_tasks
+from business_app.tasks import order_tasks
 from business_app.tasks.order_tasks import cancel_abandoned_orders, send_payment_expired_notice_task
 from business_app.utils.exceptions import TaxCommitteeUnavailableError
 from business_app.utils.timezone_utils import get_utc_now
@@ -72,12 +72,7 @@ def publishes(monkeypatch):
     def expired(order_id):
         seen.append(("payment_expired", order_id))
 
-    def status_notice(*args, **kwargs):
-        seen.append(("status", args, kwargs))
-
-    with patch.object(send_payment_expired_notice_task, "delay", side_effect=expired), patch.object(
-        notification_tasks.send_order_notification_task, "delay", side_effect=status_notice
-    ):
+    with patch.object(send_payment_expired_notice_task, "delay", side_effect=expired):
         yield seen
 
 

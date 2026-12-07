@@ -365,7 +365,7 @@ class AgentOrderApprovalService:
     def approve(order_id: int, *, actor_id: int) -> AgentOrderApproval:
         """OA2: the only way a held order reaches CONFIRMED, and exactly the normal confirmed path:
         inventory confirmation for a non-cash order, `ensure_delivery_if_due` (the pool row, the
-        broadcast, auto-assignment) and the store's ordinary `status_changed_confirmed`. The
+        broadcast, auto-assignment) and the store's ordinary CONFIRMED transition. The
         placement-time date rule is not re-applied: a date that passed while the order waited
         releases it at once (R31). Approval never refuses for stock (R29)."""
         row = AgentOrderApprovalService._lock(order_id)
@@ -395,7 +395,7 @@ class AgentOrderApprovalService:
     @staticmethod
     def reject(order_id: int, *, actor_id: int, reason: Any) -> AgentOrderApproval:
         """OA3: the order is cancelled through `cancel_order` (the reservation is released, the
-        store gets its ordinary `status_changed_cancelled`). The reason is the hold row's and the
+        store gets its ordinary CANCELLED transition). The reason is the hold row's and the
         cancel history row's staff-only `reason`; the customer-visible `notes` stays empty."""
         reason = OrderService.require_admin_reason(reason)  # F6: ADMIN_REASON_REQUIRED / _TOO_LONG
         row = AgentOrderApprovalService._lock(order_id, dying=True)

@@ -308,3 +308,89 @@ class TestGenerateWeeklyAgentPerformanceReport:
         assert "error" in result, f"an unrankable row must surface as an error: {result}"
         assert calls == [], "nobody may be emailed a report the task could not finish"
         assert AnalyticsReport.query.filter_by(report_type="agent_performance").count() == before
+
+
+def _kpi_order(db, user, number, total, created_at, status=None):
+    from decimal import Decimal
+
+    from business_app.models.order import Order
+    from shared.enums import OrderStatus
+
+    order = Order(
+        user_id=user.id,
+        order_number=number,
+        status=status or OrderStatus.DELIVERED,
+        subtotal=Decimal(total),
+        delivery_fee=Decimal("0.00"),
+        discount_amount=Decimal("0.00"),
+        loyalty_discount=Decimal("0.00"),
+        total_amount=Decimal(total),
+        created_at=created_at,
+    )
+    db.session.add(order)
+    db.session.commit()
+    return order
+
+
+@pytest.mark.unit
+class TestMonitorBusinessKpis:
+    """The nightly day-over-day KPI alert (beat 23:30 Tashkent).
+
+    It crashed every night in prod (2026-11..12-06: ``Decimal * float``), so no admin was ever emailed. Days are
+    Tashkent calendar days (the REAL `local_day_bounds`), not UTC dates, which would cut the day at 05:00.
+    """
+
+    def test_a_halved_day_emails_every_admin_and_manager_the_real_figures(self, db, admin_user, monkeypatch):
+        from datetime import timedelta
+
+        from business_app.utils.local_windows import local_date, local_day_bounds
+        from shared.enums import OrderStatus
+
+        calls = _install_notification_spy(monkeypatch)
+        manager = _manager(db)
+        today = local_date()
+        today_start, _ = local_day_bounds(today)
+        yesterday_start, _ = local_day_bounds(today - timedelta(days=1))
+        for i in range(4):
+            _kpi_order(db, admin_user, f"KPI-Y-{i}", "110000.00", yesterday_start + timedelta(hours=10, minutes=i))
+        # Yesterday's cancelled order is not revenue.
+        _kpi_order(db, admin_user, "KPI-Y-X", "999000.00", yesterday_start + timedelta(hours=11), OrderStatus.CANCELLED)
+        # 00:01 Tashkent is 19:01 UTC the day before: a UTC-date filter would count it as yesterday.
+        _kpi_order(db, admin_user, "KPI-T-0", "54000.00", today_start + timedelta(minutes=1))
+
+        result = analytics_tasks.monitor_business_kpis.run()
+
+        assert "error" not in result, f"task failed: {result}"
+        assert result["today_orders"] == 1
+        assert result["today_revenue"] == 54000.0
+        assert result["alerts_count"] == 2
+        assert result["alerts"][0] == "Order volume dropped significantly: 1 today vs 5 yesterday"
+        assert result["alerts"][1] == "Revenue dropped significantly: 54000.00 today vs 440000.00 yesterday"
+        assert sorted(args[0] for args, _ in calls) == sorted([admin_user.id, manager.id])
+        assert {args[1] for args, _ in calls} == {"kpi_alert"}
+        payload = calls[0][1]["template_data"]
+        assert payload == {
+            "date": today.isoformat(),
+            "alerts": result["alerts"],
+            "today_orders": 1,
+            "today_revenue": 54000.0,
+        }
+        json.dumps(payload)  # the email payload must serialise (no Decimal)
+
+    def test_a_normal_day_sends_nothing(self, db, admin_user, monkeypatch):
+        from datetime import timedelta
+
+        from business_app.utils.local_windows import local_date, local_day_bounds
+
+        calls = _install_notification_spy(monkeypatch)
+        today = local_date()
+        today_start, _ = local_day_bounds(today)
+        yesterday_start, _ = local_day_bounds(today - timedelta(days=1))
+        _kpi_order(db, admin_user, "KPI-Y-0", "54000.00", yesterday_start + timedelta(hours=9))
+        _kpi_order(db, admin_user, "KPI-T-0", "54000.00", today_start + timedelta(minutes=1))
+
+        result = analytics_tasks.monitor_business_kpis.run()
+
+        assert "error" not in result, f"task failed: {result}"
+        assert result["alerts_count"] == 0
+        assert calls == []

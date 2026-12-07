@@ -579,61 +579,6 @@ class NotificationService:
 
         return results
 
-    def send_order_notification(self, order_id: int, event_type: str) -> Dict[str, Any]:
-        """Send order-related notification"""
-        order = Order.query.get(order_id)
-        if not order:
-            raise NotificationError(get_translation("error.not_found"))
-
-        # Map event types to notification types
-        event_mapping = {
-            "order_created": NotificationType.ORDER_CONFIRMATION,
-            "status_changed_confirmed": NotificationType.ORDER_STATUS_UPDATE,
-            "status_changed_preparing": NotificationType.ORDER_STATUS_UPDATE,
-            "status_changed_out_for_delivery": NotificationType.DELIVERY_UPDATE,
-            "status_changed_delivered": NotificationType.DELIVERY_UPDATE,
-            "status_changed_cancelled": NotificationType.ORDER_STATUS_UPDATE,
-        }
-
-        notification_type = event_mapping.get(event_type, NotificationType.ORDER_STATUS_UPDATE)
-
-        template_data = {
-            "order_number": order.order_number,
-            "order_status": order.status.value,
-            "order_tracking_url": tracking_url(order.id),
-            "order_total": float(order.total_amount) if order.total_amount is not None else None,
-            "delivery_address": order.delivery_address.street_address if order.delivery_address else None,
-            "estimated_delivery": (
-                order.estimated_delivery_time.isoformat()
-                if hasattr(order, "estimated_delivery_time") and order.estimated_delivery_time
-                else None
-            ),
-            "items": [
-                {
-                    "name": item.product.name if item.product else "Unknown",
-                    "quantity": item.quantity,
-                    "price": float(item.total_price) if item.total_price is not None else None,
-                }
-                for item in order.order_items
-            ],
-        }
-
-        if notification_type == NotificationType.DELIVERY_UPDATE:
-            order_status_value = self._status_value(order.status)
-            delivery = Delivery.query.filter_by(order_id=order.id).first()
-            language = getattr(order.user, "preferred_language", "en") if order.user else "en"
-            template_data.update(
-                {
-                    "delivery_status_code": order_status_value,
-                    "delivery_status": self._get_localized_delivery_status_label(order_status_value, language),
-                    "tracking_code": (
-                        delivery.tracking_number if delivery and getattr(delivery, "tracking_number", None) else ""
-                    ),
-                }
-            )
-
-        return self.send_notification(order.user_id, notification_type, None, template_data)
-
     def send_delivery_notification(self, delivery_id: int, event_type: str) -> Dict[str, Any]:
         """Send delivery-related notification"""
         delivery = Delivery.query.get(delivery_id)

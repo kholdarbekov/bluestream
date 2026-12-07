@@ -11,9 +11,6 @@ The reason lands on the history row's `reason` column, never in `notes`, because
 the customer bot prints every history note on its Track screen. The customer's
 order reads carry no `reason` at all, and `GET /admin/orders/<id>` publishes the
 latest one as `closing_reason`.
-
-Celery publishes are already no-ops (tests/conftest.py). The customer status
-notice is spied, with its real signature, only where a refusal must queue none.
 """
 
 from datetime import datetime, timezone
@@ -25,9 +22,7 @@ from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.order import Order, OrderStatusHistory
 from business_app.models.payment import Payment
 from business_app.services.order_service import ADMIN_REASON_MAX_LENGTH, ADMIN_REASON_REQUIRED_STATUSES
-from business_app.tasks.notification_tasks import send_order_notification_task
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus
-from tests.unit.test_delivery_service_business_rules import _task_spy
 
 pytestmark = pytest.mark.integration
 
@@ -119,17 +114,16 @@ def _assert_customer_never_sees(client, auth_headers, order_id, reason):
 @pytest.mark.parametrize("target", ["cancelled", "returned"])
 @pytest.mark.parametrize("body, error_code", UNUSABLE_REASONS)
 def test_an_orders_page_cancel_or_return_without_a_usable_reason_changes_nothing(
-    client, db, monkeypatch, admin_claim_headers, sample_user, user_address, delivery_driver,
+    client, db, admin_claim_headers, sample_user, user_address, delivery_driver,
     target, body, error_code,
 ):
     """F6. Orders 803 and 330 were cancelled by an admin 1-2 hours after their failed delivery was
     re-dispatched, and nothing recorded why. The route now refuses a cancel or a return without a
     reason, before the cascade runs. The order, its failed delivery and its history stay as they
-    were, and the customer is sent nothing. The limit is read from the two history columns, both
+    were. The limit is read from the two history columns, both
     String(100). A longer reason is refused, never cut."""
     assert ADMIN_REASON_MAX_LENGTH == 100
     order_id = _awaiting_new_date(db, sample_user, user_address, delivery_driver, "ORD-AR-REFUSED")
-    notices = _task_spy(monkeypatch, send_order_notification_task, "delay")
 
     response = client.put(
         f"{ORDERS}/{order_id}/status",
@@ -144,7 +138,6 @@ def test_an_orders_page_cancel_or_return_without_a_usable_reason_changes_nothing
     delivery = Delivery.query.filter_by(order_id=order_id).one()
     assert (delivery.status, delivery.delivery_person_id) == (DeliveryStatus.FAILED, delivery_driver.id)
     assert OrderStatusHistory.query.filter_by(order_id=order_id).count() == 0
-    assert notices == []
 
 
 @pytest.mark.parametrize("target", ["cancelled", "returned"])

@@ -188,3 +188,78 @@ def test_ambiguous_answer_does_not_auto_cancel_past_timeout(app, db, sample_orde
     assert payment.status == PaymentStatus.PENDING, "an ambiguous answer must never cancel"
     assert counts["cancelled"] == 0
     assert counts["unchanged"] >= 1
+
+
+@pytest.fixture
+def app_logs(app):
+    """What the app logger emits: it does not propagate to caplog, and its level must be opened for the test."""
+    import logging
+
+    records = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = _ListHandler(level=logging.DEBUG)
+    previous_level = app.logger.level
+    app.logger.addHandler(handler)
+    app.logger.setLevel(logging.DEBUG)
+    try:
+        yield records
+    finally:
+        app.logger.removeHandler(handler)
+        app.logger.setLevel(previous_level)
+
+
+def _steps(records, step):
+    return [r for r in records if getattr(r, "step", None) == step]
+
+
+def test_a_refused_lookup_logs_quietly_and_warns_once_a_day(app, db, sample_order, monkeypatch, app_logs):
+    """Owner 2026-12-07: Click refuses every status_by_mti request in prod (-12), and the reconcile re-asks for each
+    unpaid confirmed Click order every 15 minutes - 3 WARNINGs per order per check. Now: INFO per check, one WARNING a
+    Tashkent day, and the answer is still ambiguous (never absence)."""
+    import logging
+    import uuid
+
+    from business_app import redis_client
+    from shared.redis_keyspace import RedisKeyspace
+
+    # A key of this test's own: the real one is shared with every other test (and run) on this Redis.
+    own_key = f"test:click:mti_lookup_failing:{uuid.uuid4()}"
+    monkeypatch.setattr(RedisKeyspace, "click_mti_lookup_failing_alert", staticmethod(lambda day: own_key))
+    payment = _blind_payment(db, sample_order)
+    svc = _service(app)
+    _mti_only(svc, {"error_code": -12, "error_note": "Неверные данные поставщика"})
+    try:
+        first = svc.check_payment_status(payment)
+        second = svc.check_payment_status(payment)
+    finally:
+        redis_client.delete(own_key)
+
+    assert first["ambiguous"] is True and first["not_found"] is False
+    assert second["ambiguous"] is True and second["not_found"] is False
+    warnings = [r for r in app_logs if r.levelno >= logging.WARNING]
+    assert [getattr(r, "step", None) for r in warnings] == ["status_by_mti_lookup_failing"]
+    assert getattr(warnings[0], "error_code", None) == -12
+    results = _steps(app_logs, "check_payment_status_by_mti_ambiguous_result")
+    assert [r.levelno for r in results] == [logging.INFO, logging.INFO]
+    assert [getattr(r, "error_note", None) for r in results] == ["Неверные данные поставщика"] * 2
+    assert all(getattr(r, "reason", None) == "gateway_error" for r in results)
+    assert [r.levelno for r in _steps(app_logs, "resolve_click_payment_id_failed")] == [logging.INFO, logging.INFO]
+
+
+def test_an_answer_without_an_id_still_warns_every_time(app, db, sample_order, app_logs):
+    """Not a refusal: Click said 'ok' with no id. That stays a WARNING on every check."""
+    import logging
+
+    payment = _blind_payment(db, sample_order)
+    svc = _service(app)
+    _mti_only(svc, {"error_code": 0, "payment_id": None})
+
+    svc.check_payment_status_by_mti(payment)
+
+    results = _steps(app_logs, "check_payment_status_by_mti_ambiguous_result")
+    assert [r.levelno for r in results] == [logging.WARNING]
+    assert getattr(results[0], "reason", None) == "missing_payment_id"

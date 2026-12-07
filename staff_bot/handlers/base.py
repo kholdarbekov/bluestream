@@ -176,6 +176,9 @@ class BaseHandler:
         'STAFF_DRIVER_COD_BLOCKED': 'staff.error.api.driver_cod_blocked',
         'COD_DRIVER_BLOCKED': 'staff.error.api.driver_cod_blocked',
         'COD_DEBT_LIMIT_REACHED': 'staff.error.api.cod_debt_limit_reached',
+        # Bank Transfer to an address no contract is bound to (spec 2026-12-07 §3): the operator's phone order and
+        # the agent's order both reach it.
+        'BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED': 'staff.error.api.business_account_address_not_covered',
         'STAFF_INVALID_INVITE_TOKEN': 'staff.error.api.invalid_invite',
         'STAFF_TELEGRAM_NOT_APPROVED': 'staff.error.api.forbidden',
         'STAFF_NO_ROLE': 'staff.error.api.forbidden',

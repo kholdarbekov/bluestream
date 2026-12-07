@@ -19,7 +19,8 @@ from business_app.models.corporate import (
     CorporateContractStatus,
     CorporatePrepaymentAccount,
 )
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
+from business_app.services.corporate_contract_service import CorporateContractService
 from flask_jwt_extended import create_access_token
 from shared.enums import CorporateContractTrackingMode, EntitySubtype, UserRole, UserType
 
@@ -80,6 +81,12 @@ def _make_active_contract(user_id: int) -> CorporateContract:
     db.session.add(contract)
     db.session.flush()
     db.session.add(CorporatePrepaymentAccount(contract_id=contract.id, is_active=True))
+    office = UserAddress(user_id=user_id, title="Office", full_address="Office 1", city="Tashkent",
+                         latitude=41.31, longitude=69.24)
+    db.session.add(office)
+    db.session.commit()
+    # A contract applies only at the addresses it is bound to (spec 2026-12-07).
+    CorporateContractService().set_contract_addresses(contract.id, [office.id])
     db.session.commit()
     return contract
 

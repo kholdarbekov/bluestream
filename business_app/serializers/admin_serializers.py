@@ -681,6 +681,7 @@ def serialize_order_admin(order: Order, *, awaiting_staff_approval: Optional[boo
             "tier_discount": float(getattr(order, "tier_discount", 0) or 0),
             "delivery_fee": float(getattr(order, "delivery_fee", 0)),
             "payment_method": order.payment_method.value if order.payment_method else None,
+            "contract_id": getattr(order, "contract_id", None),
             "is_subscription_order": bool(order.is_subscription_order),
             "subscription_id": order.subscription_id,
             "delivery_address": order.delivery_address.to_dict() if getattr(order, "delivery_address", None) else None,

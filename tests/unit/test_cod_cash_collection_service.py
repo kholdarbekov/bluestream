@@ -3160,6 +3160,7 @@ class TestCashCollectionGroceryUnitsMirror:
                 total_amount=Decimal("36000.00"),
                 payment_method=PaymentMethod.CASH,
                 order_source="admin",
+                contract_id=contract.id,  # placed at the store's bound address (spec 2026-12-07 §3)
             )
             db.session.add(order)
             db.session.flush()

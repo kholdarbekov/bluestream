@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import adminService from '../../services/adminService';
 import { apiErrorCode, extractApiErrorMessage } from '../../utils/apiError';
 import { formatAddressLabel } from '../../utils/addressLabel';
+import { formatMoneyUZS } from '../../utils/formatMoney';
 import AsyncButton from '../common/AsyncButton';
 
 const NOTE_MAX_LENGTH = 500;
@@ -32,6 +33,9 @@ const REASON_COPY = {
   OUTSIDE_ZONE: ['ui.orders.change_address_reason_outside_zone', 'Outside the delivery area'],
   COD_CAPPED: ['ui.orders.change_address_reason_cod_capped', 'Cash limit reached at this place'],
   SELF_DECISION: ['ui.orders.change_address_reason_self_decision', 'Moves your own pay'],
+  // Spec 2026-12-07 §5: the address belongs to another company contract, or the move would re-price a paid order.
+  OTHER_CONTRACT: ['ui.orders.change_address_reason_address_other_contract', 'Another company contract'],
+  PAID_PRICE_CHANGE: ['ui.orders.change_address_reason_paid_price_change', 'Paid order: the price would change'],
 };
 
 /** `disabled_reason` (GET /address-options) -> [key, fallback]. Keyed by what the backend sends. */
@@ -41,6 +45,8 @@ export const ADDRESS_DISABLED_REASONS = {
   OUTSIDE_ZONE: REASON_COPY.OUTSIDE_ZONE,
   COD_PLACE_CAPPED: REASON_COPY.COD_CAPPED,
   SALES_PAY_SELF_DECISION: REASON_COPY.SELF_DECISION,
+  ADDRESS_OTHER_CONTRACT: REASON_COPY.OTHER_CONTRACT,
+  PAID_PRICE_CHANGE: REASON_COPY.PAID_PRICE_CHANGE,
 };
 
 const LOCKED = ['ui.orders.change_address_error_locked', 'This order can no longer change its address.'];
@@ -63,7 +69,28 @@ export const CHANGE_ADDRESS_ERROR_MESSAGES = new Map([
   ['ADDRESS_OUTSIDE_ZONE', REASON_COPY.OUTSIDE_ZONE],
   ['COD_DEBT_LIMIT_REACHED', REASON_COPY.COD_CAPPED],
   ['SALES_PAY_SELF_DECISION', REASON_COPY.SELF_DECISION],
+  ['ADDRESS_OTHER_CONTRACT', REASON_COPY.OTHER_CONTRACT],
+  ['ADDRESS_MOVE_REPRICES_PAID_ORDER', REASON_COPY.PAID_PRICE_CHANGE],
 ]);
+
+// The payment method a move leaves the order on, as [translation key, English fallback].
+const METHOD_COPY = new Map([
+  ['cash', ['ui.orders.change_address_method_cash', 'cash']],
+  ['business_account', ['ui.orders.change_address_method_business_account', 'bank transfer']],
+  ['click', ['ui.orders.change_address_method_click', 'Click']],
+]);
+
+/** "New total X · paid by Y" for an option whose move changes the order's price or method, else null. Every
+ * figure is the backend's `contract_effect` (the quote the save applies); nothing is computed here. */
+export const contractEffectText = (option, t) => {
+  const effect = option?.contract_effect;
+  if (!effect?.changes) return null;
+  const method = METHOD_COPY.get(effect.new_payment_method);
+  return t('ui.orders.change_address_effect', 'New total {{total}} · paid by {{method}}', {
+    total: formatMoneyUZS(effect.new_total),
+    method: method ? t(method[0], method[1]) : effect.new_payment_method,
+  });
+};
 
 const HANDLED_ERROR_CODES = [...CHANGE_ADDRESS_ERROR_MESSAGES.keys()];
 
@@ -83,7 +110,9 @@ const disabledReasonText = (reason, t) => {
 
 const optionLabel = (option, t) => {
   const label = formatAddressLabel(option, t);
-  return option.selectable ? label : `${label} — ${disabledReasonText(option.disabled_reason, t)}`;
+  if (!option.selectable) return `${label} — ${disabledReasonText(option.disabled_reason, t)}`;
+  const effect = contractEffectText(option, t);
+  return effect ? `${label} — ${effect}` : label;
 };
 
 // A branch as the warning names it. A null branch is "no branch"; a null agent is a dash.
@@ -170,6 +199,15 @@ const ChangeAddressForm = ({ orderId, data, onClose, onChanged }) => {
           return { value: o.id, label, title: label, disabled: !o.selectable };
         })}
       />
+
+      {contractEffectText(selected, t) ? (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={contractEffectText(selected, t)}
+        />
+      ) : null}
 
       {selected?.agent_differs ? (
         <Alert

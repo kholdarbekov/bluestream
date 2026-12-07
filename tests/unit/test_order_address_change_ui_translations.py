@@ -52,6 +52,12 @@ KEYS = {
     "ui.orders.change_address_reason_outside_zone",
     "ui.orders.change_address_reason_cod_capped",
     "ui.orders.change_address_reason_self_decision",
+    "ui.orders.change_address_reason_address_other_contract",
+    "ui.orders.change_address_reason_paid_price_change",
+    "ui.orders.change_address_effect",
+    "ui.orders.change_address_method_cash",
+    "ui.orders.change_address_method_business_account",
+    "ui.orders.change_address_method_click",
     "ui.orders.change_address_error_locked",
     "ui.orders.change_address_error_invalid",
     "ui.orders.history_address_change",
@@ -76,6 +82,8 @@ HANDLED_CODES = (
     "ADDRESS_OUTSIDE_ZONE",
     "COD_DEBT_LIMIT_REACHED",
     "SALES_PAY_SELF_DECISION",
+    "ADDRESS_OTHER_CONTRACT",
+    "ADDRESS_MOVE_REPRICES_PAID_ORDER",
 )
 
 # Map entries: `['CODE', ['key', 'fallback']]` or `['CODE', REASON_COPY.X]` / `['CODE', LOCKED]`

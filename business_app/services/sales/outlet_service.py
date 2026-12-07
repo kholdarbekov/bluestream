@@ -1695,18 +1695,24 @@ class OutletService:
             step = "contract"
             if outlet.outlet_type == "grocery_store":
                 contracts = get_corporate_contract_service()
-                if contracts.get_active_amount_contract_for_user(user.id) is None:
+                contract = contracts.get_active_amount_contract_for_user(user.id)
+                if contract is None:
                     number = contract_number or f"SA-{outlet.id}-{datetime.now(UTC):%Y%m%d}"
-                    contracts.create_contract(
+                    contract = contracts.create_contract(
                         {
                             "user_id": user.id,
                             "contract_number": number,
                             "name": f"{outlet.name} (sales agent onboarding)",
                             "notes": "Created at sales-agent onboarding",
+                            "address_ids": [outlet.address_id],
                         },
                         actor_user_id=actor_id,
                     )
-                    db.session.commit()
+                # A contract applies only at the addresses it is bound to (spec 2026-12-07): the store's own,
+                # and each branch outlet joining the account adds its address to the same contract. Another
+                # live contract already covering this address refuses the step (CONTRACT_ADDRESS_OVERLAP).
+                contracts.add_contract_address(contract.id, outlet.address_id, actor_user_id=actor_id)
+                db.session.commit()
         except (ValidationError, ConflictError, NotFoundError) as exc:
             db.session.rollback()
             if getattr(exc, "error_code", None) in (

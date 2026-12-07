@@ -1632,6 +1632,33 @@ class CashCollectionService:
         self._sync_reserved_prepayment_projection(payment)
         return self._to_decimal(consumed_total)
 
+    def reprice_unpaid_payment(
+        self, payment: Payment, new_total: Decimal, *, actor_user_id: Optional[int] = None
+    ) -> None:
+        """Re-price a payment that holds no money yet to the order's `new_total`: THE one "an unpaid order's price
+        moved" step, shared by an order edit (`OrderEditService._recompute_totals`) and an address move that re-decides
+        the order's contract (`OrderAddressChangeService`). The caller holds the payment's row lock.
+
+        Writes the amount and the outstanding, keeps the de-dup identity in step with the new amount (a stale key would
+        let a later `create_payment` miss this row), then trims a live prepaid reservation the smaller order can no
+        longer absorb back to the customer's balance, and settles the order from its reservation when that now covers
+        it. Runs in the caller's transaction (no commit)."""
+        new_total = self._to_decimal(new_total)
+        collected = self._to_decimal(payment.amount_collected)
+        payment.amount = new_total
+        payment.outstanding_amount = max(Decimal("0.00"), new_total - collected)
+        if payment.user_id is not None and payment.payment_method is not None:
+            payment.idempotency_key = Payment.compute_idempotency_key(
+                order_id=payment.order_id,
+                user_id=payment.user_id,
+                amount=new_total,
+                payment_method=payment.payment_method,
+            )
+        db.session.flush()
+        self.trim_reserved_prepayment_to_capacity(payment, actor_user_id=actor_user_id)
+        self.settle_reserved_prepayment_if_covered(payment, actor_user_id=actor_user_id)
+        db.session.flush()
+
     def trim_reserved_prepayment_to_capacity(
         self,
         payment: Payment,

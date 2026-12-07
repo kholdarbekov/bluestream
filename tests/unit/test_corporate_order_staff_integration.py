@@ -67,7 +67,7 @@ def test_order_service_create_order_supports_business_account_and_reserve(
     service = OrderService(inventory_service=mock_inventory_service)
 
     with patch(
-        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_user_product',
+        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_product',
         return_value={
             'unit_price': Decimal("14000.00"),
             'contract': SimpleNamespace(id=91),
@@ -146,7 +146,7 @@ def test_staff_service_create_phone_order_supports_business_account_and_reserve(
     db.session.commit()
 
     with patch(
-        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_user_product',
+        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_product',
         return_value={
             'unit_price': Decimal("13000.00"),
             'contract': SimpleNamespace(id=77),
@@ -222,7 +222,7 @@ def test_order_service_business_account_requires_applicable_contract(
     service = OrderService(inventory_service=mock_inventory_service)
 
     with patch(
-        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_user_product',
+        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_product',
         return_value={
             'unit_price': Decimal("18000.00"),
             'contract': None,
@@ -247,7 +247,8 @@ def test_order_service_business_account_requires_applicable_contract(
             )
             assert False, "Expected ValidationError"
         except ValidationError as exc:
-            assert "active corporate contract" in str(exc)
+            # No contract is bound to the delivery address (spec 2026-12-07 §3).
+            assert exc.error_code == "BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED"
 
 
 def test_staff_service_business_account_requires_applicable_contract(
@@ -263,7 +264,7 @@ def test_staff_service_business_account_requires_applicable_contract(
     db.session.commit()
 
     with patch(
-        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_user_product',
+        'business_app.services.corporate_contract_service.CorporateContractService.resolve_contract_pricing_for_product',
         return_value={
             'unit_price': Decimal("18000.00"),
             'contract': None,
@@ -285,4 +286,5 @@ def test_staff_service_business_account_requires_applicable_contract(
             )
             assert False, "Expected ValidationError"
         except ValidationError as exc:
-            assert "active corporate contract" in str(exc)
+            # No contract is bound to the delivery address (spec 2026-12-07 §3).
+            assert exc.error_code == "BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED"

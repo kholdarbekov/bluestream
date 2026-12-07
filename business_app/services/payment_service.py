@@ -246,7 +246,7 @@ class PaymentService:
             available = [entry for entry in available if entry["method"] != PaymentMethod.CASH.value]
 
         # User-level half of validate_business_account_order; the order write checks the lines.
-        if CorporateContractService().user_can_use_business_account(user):
+        if CorporateContractService().user_can_use_business_account(user, delivery_address_id=delivery_address_id):
             available.append(
                 {
                     "method": PaymentMethod.BUSINESS_ACCOUNT.value,

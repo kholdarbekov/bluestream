@@ -190,6 +190,7 @@ def _serialize_corporate_contract(contract):
     else:
         payload["prepayment_account"] = None
     payload["prices"] = [price.to_dict() for price in contract.product_prices]
+    payload["address_ids"] = get_corporate_contract_service().contract_address_ids(contract.id)
     return payload
 
 
@@ -266,7 +267,7 @@ def create_corporate_contract():
         )
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(str(e))
+        return validation_error_response(str(e), error_code=e.error_code)
     except NotFoundError as e:
         _rollback_db_session()
         return not_found_response(message=str(e))
@@ -274,6 +275,120 @@ def create_corporate_contract():
         _rollback_db_session()
         current_app.logger.error(f"Create corporate contract error: {e}")
         return internal_error_response("Failed to create corporate contract")
+
+
+@admin_bp.route("/corporate/contracts/unbound", methods=["GET"])
+@jwt_required()
+@manager_or_higher_required
+def list_unbound_corporate_contracts():
+    """Contracts in force that cover no address: they apply nowhere until an admin binds them (spec 2026-12-07 §6).
+    ---
+    tags:
+      - Admin
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: "{contracts: [{id, contract_number, name, user_id, user_display, address_count}]}"
+      403:
+        description: Not a manager or admin
+    """
+    try:
+        return success_response(data={"contracts": get_corporate_contract_service().unbound_contracts_view()})
+    except Exception as e:
+        current_app.logger.error(f"List unbound corporate contracts error: {e}", exc_info=True)
+        return internal_error_response("Failed to list unbound corporate contracts")
+
+
+@admin_bp.route("/corporate/contracts/<int:contract_id>/addresses", methods=["GET"])
+@jwt_required()
+@manager_or_higher_required
+def get_corporate_contract_addresses(contract_id):
+    """The contract's "choose addresses" window (spec 2026-12-07 §6).
+    ---
+    tags:
+      - Admin
+    security:
+      - Bearer: []
+    parameters:
+      - name: contract_id
+        in: path
+        type: integer
+        required: true
+    responses:
+      200:
+        description: >
+          {contract_id, addresses: [{id, title, full_address, latitude, longitude, bound, open_orders_count}],
+          bank_transfer_subscriptions_off_contract: [{id, address_id, next_delivery_date}]}
+      403:
+        description: Not a manager or admin
+      404:
+        description: Contract not found
+    """
+    try:
+        return success_response(data=get_corporate_contract_service().contract_addresses_view(contract_id))
+    except NotFoundError as e:
+        return not_found_response(message=str(e))
+    except Exception as e:
+        current_app.logger.error(f"Get corporate contract addresses error: {e}", exc_info=True)
+        return internal_error_response("Failed to get contract addresses")
+
+
+@admin_bp.route("/corporate/contracts/<int:contract_id>/addresses", methods=["PUT"])
+@jwt_required()
+@manager_or_higher_required
+def set_corporate_contract_addresses(contract_id):
+    """Replace the addresses the contract covers. Orders already placed keep the contract they were placed under.
+    ---
+    tags:
+      - Admin
+    security:
+      - Bearer: []
+    parameters:
+      - name: contract_id
+        in: path
+        type: integer
+        required: true
+      - name: body
+        in: body
+        required: true
+        schema:
+          type: object
+          required: [address_ids]
+          properties:
+            address_ids:
+              type: array
+              items:
+                type: integer
+    responses:
+      200:
+        description: The window's GET answer, after the save
+      400:
+        description: data.error_code CONTRACT_ADDRESS_FOREIGN or CONTRACT_ADDRESS_OVERLAP, or a malformed body
+      403:
+        description: Not a manager or admin
+      404:
+        description: Contract not found
+    """
+    try:
+        body = request.get_json(silent=True) or {}
+        address_ids = body.get("address_ids")
+        if not isinstance(address_ids, list) or not all(isinstance(i, int) for i in address_ids):
+            return validation_error_response("address_ids must be a list of address ids")
+        service = get_corporate_contract_service()
+        service.set_contract_addresses(contract_id, address_ids, actor_user_id=int(get_jwt_identity()))
+        _commit_db_session()
+        return success_response(data=service.contract_addresses_view(contract_id))
+    except ValidationError as e:
+        _rollback_db_session()
+        return validation_error_response(e.message, error_code=e.error_code)
+    except NotFoundError as e:
+        _rollback_db_session()
+        return not_found_response(message=str(e))
+    except Exception as e:
+        _rollback_db_session()
+        current_app.logger.error(f"Set corporate contract addresses error: {e}", exc_info=True)
+        return internal_error_response("Failed to save contract addresses")
 
 
 @admin_bp.route("/corporate/contracts/<int:contract_id>", methods=["GET"])
@@ -1721,6 +1836,8 @@ def delete_user_address(user_id, address_id):
         # a pool. Returned early — the `except Exception` arm at the bottom would
         # otherwise turn this fence into a 500.
         CustomerLinkService.assert_address_not_in_place_group(address_id)
+        # Spec 2026-12-07 §9 Q2: the admin unbinds it from its contract first (Contracts page).
+        get_corporate_contract_service().assert_address_not_on_contract(address_id)
 
         # Check if this is the only address
         address_count = UserAddress.query.filter_by(user_id=user_id).count()
@@ -2281,9 +2398,11 @@ def get_order_address_options(order_id):
     """The customer's saved addresses for the Change address modal.
 
     Each option says whether it can take this order (`selectable`) and, when not,
-    why (`disabled_reason`: CURRENT, NO_PIN, OUTSIDE_ZONE, COD_PLACE_CAPPED or
-    SALES_PAY_SELF_DECISION), the branch it would count under and whether that
-    branch's agent differs from the current one. Also answers `current_address_id`,
+    why (`disabled_reason`: CURRENT, NO_PIN, OUTSIDE_ZONE, ADDRESS_OTHER_CONTRACT,
+    PAID_PRICE_CHANGE, COD_PLACE_CAPPED or SALES_PAY_SELF_DECISION), the
+    `contract_effect` the move applies ({changes, new_payment_method, new_total}:
+    a move across company contracts re-prices the order), the branch it would
+    count under and whether that branch's agent differs from the current one. Also answers `current_address_id`,
     `current_branch` and the `driver` whose route holds the stop, if any.
     Every rule lives in `OrderAddressChangeService`; `GET /admin/orders/<id>`
     publishes the same `can_change_address` answer.
@@ -2365,7 +2484,8 @@ def change_order_delivery_address(order_id):
         description: >
           A malformed body (uncoded), or a refusal with data.error_code: ORDER_ADDRESS_LOCKED,
           DELIVERY_ADDRESS_LOCKED, INVALID_DELIVERY_ADDRESS, ADDRESS_CURRENT, ADDRESS_NO_PIN,
-          ADDRESS_OUTSIDE_ZONE or COD_DEBT_LIMIT_REACHED
+          ADDRESS_OUTSIDE_ZONE, ADDRESS_OTHER_CONTRACT, ADDRESS_MOVE_REPRICES_PAID_ORDER or
+          COD_DEBT_LIMIT_REACHED
       403:
         description: Not an admin or manager, or SALES_PAY_SELF_DECISION (data.error_code)
       404:
@@ -3120,12 +3240,20 @@ def get_products_admin():
 
         pricing_map = {}
         if pricing_user_id and pagination.items:
-            product_ids = [product.id for product in pagination.items]
-            fallback_prices = {product.id: product.catalogue_unit_price for product in pagination.items}
-            pricing_map = get_corporate_contract_service().resolve_pricing_for_user_products(
-                user_id=pricing_user_id,
-                product_ids=product_ids,
-                fallback_prices=fallback_prices,
+            # The contract of the delivery being priced (spec 2026-12-07 §3): an existing order's own (the edit-items
+            # modal sends `pricing_order_id`), else the one covering the create form's `delivery_address_id`.
+            contracts = get_corporate_contract_service()
+            pricing_order_id = request.args.get("pricing_order_id", type=int)
+            if pricing_order_id:
+                pricing_contract = contracts.contract_for_order(db.session.get(Order, pricing_order_id))
+            else:
+                pricing_contract = contracts.contract_for_delivery(
+                    pricing_user_id, request.args.get("delivery_address_id", type=int)
+                )
+            pricing_map = contracts.resolve_contract_pricing(
+                product_ids=[product.id for product in pagination.items],
+                fallback_prices={product.id: product.catalogue_unit_price for product in pagination.items},
+                contract=pricing_contract,
                 payment_method=pricing_payment_method,
             )
 

@@ -371,14 +371,7 @@ class StaffService:
 
         if not CashCollectionService.is_offline_settleable_electronic(order):
             return None
-        try:
-            quote = quote_order_for_rail(order, PaymentMethod.CASH)
-        except ValidationError as exc:
-            # Ambiguous contract coverage (two active contracts on one product): contract writes
-            # refuse it, legacy data may not. One unquotable order must not fail the driver's whole
-            # list; it publishes no cash figure and the driver sees `expected_cash_to_collect`.
-            current_app.logger.warning("Cash settlement quote unavailable for order %s: %s", order.id, exc)
-            return None
+        quote = quote_order_for_rail(order, PaymentMethod.CASH)
         return float(max(Decimal("0.00"), quote.total - paid_amount(payment)))
 
     @staticmethod
@@ -3041,6 +3034,7 @@ class StaffService:
         from business_app.services.price_change.courtesy import apply_courtesy
 
         corporate_service = CorporateContractService()
+        contract = StaffService.phone_order_contract(client_id, order_data, delivery_address)
         order_items: List[Dict[str, Any]] = []
 
         for item in order_data.get("items") or []:
@@ -3055,11 +3049,8 @@ class StaffService:
                 )
 
             fallback_price = Decimal(str(product.calculate_price(quantity=quantity)))
-            resolution = corporate_service.resolve_contract_pricing_for_user_product(
-                user_id=client_id,
-                product_id=product_id,
-                fallback_price=fallback_price,
-                payment_method=payment_method,
+            resolution = corporate_service.resolve_contract_pricing_for_product(
+                product_id, fallback_price, contract=contract, payment_method=payment_method
             )
             unit_price = Decimal(str(resolution["unit_price"]))
             money = line_money(unit_price, quantity)
@@ -3141,6 +3132,7 @@ class StaffService:
 
         return {
             "items": order_items,
+            "contract": contract,
             "refused_product_ids": [result.product_id for result in refused],
             "courtesy_entry": courtesy_entry,
             "subtotal": subtotal,
@@ -3156,6 +3148,18 @@ class StaffService:
                 tier_discount=tier_discount,
             ),
         }
+
+    @staticmethod
+    def phone_order_contract(
+        client_id: int, order_data: Dict[str, Any], delivery_address: Optional[Dict[str, Any]] = None
+    ) -> Optional[Any]:
+        """The contract a staff-placed order is priced and charged under: the one bound to its delivery address
+        (spec 2026-12-07 §3). The sales agent's order names the outlet's address in ``delivery_address``; the
+        operator's carries ``delivery_address_id`` in the payload. No address, no contract."""
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        address_id = (delivery_address or {}).get("delivery_address_id") or order_data.get("delivery_address_id")
+        return CorporateContractService().contract_for_delivery(client_id, address_id)
 
     @staticmethod
     def phone_order_refusals(items: List[Dict[str, Any]]) -> List[Any]:
@@ -3360,16 +3364,19 @@ class StaffService:
 
     @staticmethod
     def resolve_phone_order_method(
-        client: User, order_data: Dict[str, Any], coverage_lines: List[Dict[str, Any]]
+        client: User, order_data: Dict[str, Any], coverage: Dict[str, Any]
     ) -> Optional[PaymentMethod]:
         """THE method a phone order is charged on: the explicit parse; when no method was sent at all,
-        ``BUSINESS_ACCOUNT`` for a qualifying workplace. An explicit but unrecognised method stays None."""
+        ``BUSINESS_ACCOUNT`` for a qualifying workplace. An explicit but unrecognised method stays None.
+        ``coverage`` is the method-less `price_phone_order` answer (its lines and the address's contract)."""
         from business_app.services.corporate_contract_service import CorporateContractService
 
         raw = order_data.get("payment_method")
         payment_method = StaffService.parse_phone_order_method(raw)
         if payment_method is None and not raw:
-            if CorporateContractService().order_qualifies_for_business_account(user=client, order_items=coverage_lines):
+            if CorporateContractService().order_qualifies_for_business_account(
+                user=client, order_items=coverage["items"], contract=coverage["contract"]
+            ):
                 return PaymentMethod.BUSINESS_ACCOUNT
         return payment_method
 
@@ -3380,8 +3387,8 @@ class StaffService:
         client = User.query.get(client_id)
         if not client:
             raise NotFoundError("Client user not found", error_code="STAFF_CLIENT_NOT_FOUND")
-        coverage_lines = StaffService.price_phone_order(client_id, order_data, order_source="phone")["items"]
-        payment_method = StaffService.resolve_phone_order_method(client, order_data, coverage_lines)
+        coverage = StaffService.price_phone_order(client_id, order_data, order_source="phone")
+        payment_method = StaffService.resolve_phone_order_method(client, order_data, coverage)
         return StaffService.estimate_phone_order(
             client_id,
             order_data,
@@ -3448,7 +3455,8 @@ class StaffService:
         corporate_service = CorporateContractService()
         # Coverage first (spec 2026-10-09 §4.2): the business-account default and its validator
         # read each line's contract_id / contract_product_price_id, which do not depend on the method.
-        coverage_lines = StaffService.price_phone_order(client_id, order_data, order_source="phone")["items"]
+        coverage = StaffService.price_phone_order(client_id, order_data, order_source="phone")
+        coverage_lines = coverage["items"]
 
         # The basket's accessory rows, before the courtesy claim and the order rows (spec §6.20, lock order step 2):
         # the claim pricing below re-checks availability under them, and the commit releases them.
@@ -3470,10 +3478,11 @@ class StaffService:
             corporate_service.validate_business_account_order(
                 user=client,
                 order_items=coverage_lines,
+                contract=coverage["contract"],
             )
 
         # The method the order is charged on: the explicit choice, else the qualifying workplace's default.
-        payment_method = StaffService.resolve_phone_order_method(client, order_data, coverage_lines)
+        payment_method = StaffService.resolve_phone_order_method(client, order_data, coverage)
         # The basket's rule (spec 2026-11-18 §6.5 W2): a basket holding a cash-only product takes only the cash rail.
         assert_method_allowed_for_basket(payment_method, paid_products(coverage_lines))
 
@@ -3519,6 +3528,7 @@ class StaffService:
             tier_discount=tier_discount,
             total_amount=total_amount,
             delivery_address_id=delivery_address_id,
+            contract_id=pricing["contract"].id if pricing["contract"] is not None else None,
             payment_method=payment_method,
             delivery_notes=order_data.get("delivery_notes"),
             order_source="phone",
@@ -3748,7 +3758,9 @@ class StaffService:
         ]
 
         # Business Account availability — single source of truth.
-        corporate_balances = CorporateContractService().get_business_account_balances(user)
+        corporate_balances = CorporateContractService().get_business_account_balances(
+            user, delivery_address_id=delivery_address_id
+        )
         if corporate_balances:
             methods.append(
                 {

@@ -37,6 +37,15 @@ class CrossPlatformSyncService:
         """
         return any(user is not None and user.canonical_customer_id is not None for user in users)
 
+    @staticmethod
+    def merge_blocked_by_contract_address(absorbed: Optional[User]) -> bool:
+        """Whether the merge must refuse because the account it absorbs holds an address a company contract covers
+        (spec 2026-12-07 §9 Q2): the address would move to another user while its contract stays with this one. An
+        admin unbinds it first. The phone-link offer, its SMS and the merge itself all ask this."""
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        return absorbed is not None and CorporateContractService.user_holds_contract_address(absorbed.id)
+
     def find_potential_matches(
         self, email: str = None, phone: str = None, telegram_id: str = None, exclude_user_id: int = None
     ) -> List[User]:
@@ -156,6 +165,8 @@ class CrossPlatformSyncService:
 
             if self.merge_blocked_by_canonical_link(primary_user, secondary_user):
                 raise ValueError("Cannot merge: an account is already linked to a canonical customer")
+            if self.merge_blocked_by_contract_address(secondary_user):
+                raise ValueError("Cannot merge: the absorbed account holds an address on a company contract")
 
             # Check status - handle both enum and string values
             primary_status = primary_user.status.value if hasattr(primary_user.status, "value") else primary_user.status

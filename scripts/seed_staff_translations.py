@@ -1780,6 +1780,11 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Bu mijoz to'lanmagan naqd to'lov qarzlarining maksimal soniga yetdi va eski qarzlar to'lanmagunicha yangi qarz olishi mumkin emas.",
         "ru": "Этот клиент достиг максимального количества непогашенных задолженностей по наложенному платежу — новые долги невозможны, пока не погашены прежние.",
     },
+    "staff.error.api.business_account_address_not_covered": {
+        "en": "Bank Transfer is only for deliveries to an address on the company's contract, and this address is not on it. Choose cash or card, or ask an admin to add the address to the contract.",
+        "uz": "Bank o'tkazmasi faqat kompaniya shartnomasidagi manzilga yetkazish uchun. Bu manzil shartnomada yo'q. Naqd yoki kartani tanlang yoki administratordan manzilni shartnomaga qo'shishni so'rang.",
+        "ru": "Банковский перевод доступен только для доставки на адрес из договора компании, а этого адреса в договоре нет. Выберите наличные или карту либо попросите администратора добавить адрес в договор.",
+    },
     "staff.error.api.cod_debt_limit_place_detail": {
         "en": "Cash on delivery is blocked: the workplace at this address already has {count} unpaid cash debts. Choose a card payment.",
         "uz": "Naqd to'lov bloklangan: bu manzildagi ish joyida allaqachon {count} ta to'lanmagan naqd qarz bor. Karta orqali to'lovni tanlang.",

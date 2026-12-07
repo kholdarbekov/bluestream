@@ -5,7 +5,8 @@ Handles shopping cart operations, price calculations, and order preparation
 
 import logging
 from datetime import datetime, timedelta, UTC
-from typing import List, Dict, Any, Optional, Tuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, List, Dict, Any, Optional, Tuple
 from decimal import Decimal, ROUND_HALF_UP
 from flask import current_app
 from sqlalchemy import func, or_
@@ -31,6 +32,20 @@ from shared.enums import OrderStatus, PaymentMethod
 from shared.payment_methods import is_cod_rail
 from business_app.utils.service_logging import log_service_call, log_database_query
 from business_app import db
+
+if TYPE_CHECKING:
+    from business_app.models.corporate import CorporateContract
+
+
+@dataclass(frozen=True)
+class ContractScope:
+    """Which contract prices a cart quote (`CartService._contract_scope`): `contract` covers the delivery address (None
+    at a personal address, or with no address yet); `hint_product_ids` is, with no address yet, the products a contract
+    price waits for at checkout on some address of the account."""
+
+    contract: Optional["CorporateContract"]
+    hint_product_ids: frozenset
+
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +100,34 @@ class CartService:
             error_code=self.STOCK_REFUSAL_CODE if self.STOCK_REFUSAL_CODE in codes else None,
         )
 
+    @staticmethod
+    def _contract_scope(user: Optional[User], delivery_address_id: Optional[int]) -> ContractScope:
+        """Which contract prices this quote (spec 2026-12-07 §4): the one covering `delivery_address_id`, None at a
+        personal address; with no address yet, no contract, only the hint that one waits at checkout somewhere."""
+        from business_app.utils.service_factory import get_corporate_contract_service
+
+        user_id = getattr(user, "id", None)
+        if not user_id:
+            return ContractScope(contract=None, hint_product_ids=frozenset())
+        service = get_corporate_contract_service()
+        if delivery_address_id is None:
+            return ContractScope(
+                contract=None, hint_product_ids=frozenset(service.contract_price_hint_product_ids(user_id))
+            )
+        return ContractScope(
+            contract=service.contract_for_delivery(user_id, delivery_address_id), hint_product_ids=frozenset()
+        )
+
     def _validate_cart_lines(
-        self, items: List[Dict[str, Any]], user: Optional[User], payment_method: Optional[str]
+        self,
+        items: List[Dict[str, Any]],
+        user: Optional[User],
+        payment_method: Optional[str],
+        scope: ContractScope,
     ) -> Tuple[List[Dict[str, Any]], List[str], set]:
         """Validate the cart's lines and check availability: `(validated_items, error_messages, codes)`, the codes of
         the refusals among the errors. `payment_method` is the rail being quoted; None quotes the catalogue (spec
-        2026-10-09 D5). Raises `ValidationError` on an empty or oversized cart."""
+        2026-10-09 D5); `scope` is `_contract_scope`'s. Raises `ValidationError` on an empty or oversized cart."""
         if not items:
             raise ValidationError("Cart cannot be empty")
 
@@ -147,7 +184,7 @@ class CartService:
                 )
                 continue
 
-            line = self._price_cart_line(product, quantity, user, payment_method)
+            line = self._price_cart_line(product, quantity, payment_method, scope=scope)
             validated_items.append({**line, "product": product, "subtotal": line["total_price"]})
 
         return validated_items, errors, codes
@@ -199,7 +236,8 @@ class CartService:
             raise NotFoundError(f"User with ID {user_id} not found")
 
         # Validate and price items
-        validated_items, errors, codes = self._validate_cart_lines(items, user, payment_method)
+        scope = self._contract_scope(user, delivery_address_id)
+        validated_items, errors, codes = self._validate_cart_lines(items, user, payment_method, scope)
         if errors:
             self._refuse_invalid_cart(errors, codes)
         # The quote refuses the method the order would refuse (spec 2026-11-18 §6.5 W3); with no method chosen yet
@@ -355,13 +393,17 @@ class CartService:
                 "cart_item_count": len(validated_items),
             },
             "cod_prepayment": self._cod_prepayment_quote(user_id, final_total) if on_cod else None,
-            "add_on": self.add_on_offer(user, validated_items, payment_method) if add_on else None,
+            "add_on": self.add_on_offer(user, validated_items, payment_method, scope.contract) if add_on else None,
         }
 
     # --- The one-tap add-on row (spec 2026-11-18 §6.10) ------------------------------------------------------------
 
     def add_on_offer(
-        self, user: User, validated_items: List[Dict[str, Any]], payment_method: Optional[str]
+        self,
+        user: User,
+        validated_items: List[Dict[str, Any]],
+        payment_method: Optional[str],
+        contract: Optional["CorporateContract"],
     ) -> Optional[Dict[str, Any]]:
         """THE add-on rule, the one place it lives: `{product_id, name, unit_price}` of the one accessory to offer
         under the bot's Confirm, or None. The bot draws exactly this and decides nothing.
@@ -405,7 +447,7 @@ class CartService:
         if not candidates:
             return None
 
-        prices = self._add_on_prices(user, candidates, payment_method)
+        prices = self._add_on_prices(candidates, payment_method, contract)
         priced = [(prices[product.id], product) for product in candidates if product.id in prices]
         if not priced:
             return None
@@ -414,41 +456,21 @@ class CartService:
         return {"product_id": product.id, "name": product.localized_name(), "unit_price": float(unit_price)}
 
     @staticmethod
-    def _add_on_prices(user: User, candidates: List[Product], payment_method: Optional[str]) -> Dict[int, Decimal]:
+    def _add_on_prices(
+        candidates: List[Product], payment_method: Optional[str], contract: Optional["CorporateContract"]
+    ) -> Dict[int, Decimal]:
         """`{product id: unit price}` of one unit of each candidate on `payment_method`, the price `_price_cart_line`
-        charges (the catalogue price, then the contract resolver's rule), in ONE batched resolver call.
-
-        A refused price never refuses the quote: the customer did not ask for these products. When the batch is
-        refused with a `ValidationError` (two active contracts cover one candidate: `ambiguous_contract_pricing`), each
-        candidate is priced on its own and the ones still refused are left out and logged at warning level. Any other
-        error (a database error) is raised: it is no refusal, and the session could run no further statement."""
+        charges (the catalogue price, then the delivery's contract), in ONE resolver call."""
         from business_app.utils.service_factory import get_corporate_contract_service
 
-        resolver = get_corporate_contract_service()
         catalogue = {product.id: product.catalogue_unit_price for product in candidates}
-
-        def resolve(product_ids: List[int]) -> Dict[int, Decimal]:
-            resolved = resolver.resolve_pricing_for_user_products(
-                user_id=user.id,
-                product_ids=product_ids,
-                fallback_prices={product_id: catalogue[product_id] for product_id in product_ids},
-                payment_method=payment_method,
-            )
-            return {product_id: Decimal(str(resolved[product_id]["unit_price"])) for product_id in product_ids}
-
-        try:
-            return resolve(list(catalogue))
-        except ValidationError as exc:
-            logger.warning(
-                "add_on pricing: the batch for customer %s was refused (%s); pricing one by one", user.id, exc
-            )
-        prices: Dict[int, Decimal] = {}
-        for product_id in catalogue:
-            try:
-                prices.update(resolve([product_id]))
-            except ValidationError as exc:
-                logger.warning("add_on pricing: candidate %s skipped for customer %s: %s", product_id, user.id, exc)
-        return prices
+        resolved = get_corporate_contract_service().resolve_contract_pricing(
+            product_ids=list(catalogue),
+            fallback_prices=catalogue,
+            contract=contract,
+            payment_method=payment_method,
+        )
+        return {product_id: Decimal(str(resolved[product_id]["unit_price"])) for product_id in catalogue}
 
     @staticmethod
     def _add_on_held(user_id: int, product_ids: List[int]) -> set:
@@ -689,7 +711,7 @@ class CartService:
             raise NotFoundError(f"User with ID {user_id} not found")
 
         # Final validation
-        validated_items, errors, codes = self._validate_cart_lines(items, user, None)
+        validated_items, errors, codes = self._validate_cart_lines(items, user, None, self._contract_scope(user, None))
         if errors:
             self._refuse_invalid_cart(errors, codes)
 
@@ -973,12 +995,15 @@ class CartService:
             }
 
         user = User.query.get(user_id)
+        scope = self._contract_scope(user, None)
         priced_lines = []
         for cart_item in cart.cart_items:
             product = cart_item.product
             if not product or not product.is_active:
                 continue
-            priced_lines.append((cart_item, product, self._price_cart_line(product, cart_item.quantity, user)))
+            priced_lines.append(
+                (cart_item, product, self._price_cart_line(product, cart_item.quantity, None, scope=scope))
+            )
 
         price_courtesy = self._apply_courtesy([line for _, _, line in priced_lines], user)
         items_with_details = []
@@ -1085,32 +1110,26 @@ class CartService:
         return apply_courtesy(lines, user_id=user.id, at=get_utc_now(), is_subscription_order=False, claim=False)
 
     def _price_cart_line(
-        self, product: Product, quantity: int, user: Optional[User], payment_method: Optional[str] = None
+        self, product: Product, quantity: int, payment_method: Optional[str], *, scope: ContractScope
     ) -> Dict[str, Any]:
         """One cart line as `apply_courtesy` reads it: the catalogue price (what an order is charged), then the contract
-        resolver's rule for `payment_method` (spec 2026-10-09 §4.1; before a method is chosen that is the catalogue)."""
-        from business_app.services.corporate_contract_service import PRICING_SOURCE_FALLBACK
+        resolver's rule for `payment_method` under `scope.contract` (spec 2026-10-09 §4.1; before a method is chosen
+        that is the catalogue). With no address yet, `contract_price_at_checkout` is the scope's hint."""
+        from business_app.utils.service_factory import get_corporate_contract_service
 
-        unit_price = Decimal(str(product.calculate_price(quantity=quantity)))
-        contract_product_price_id, pricing_source, contract_price_at_checkout = None, PRICING_SOURCE_FALLBACK, False
-
-        # The resolver's refusal (`ValidationError`, two active contracts cover the product) reaches the caller as
-        # before; any other error (a database error) too: it is never priced at the catalogue (owner-decisions O12).
-        user_id = getattr(user, "id", None)
-        if user_id:
-            from business_app.utils.service_factory import get_corporate_contract_service
-
-            resolution = get_corporate_contract_service().resolve_contract_pricing_for_user_product(
-                user_id=user_id,
-                product_id=product.id,
-                fallback_price=unit_price,
-                payment_method=payment_method,
-            )
-            row = resolution["contract_price_row"]
-            unit_price = Decimal(str(resolution["unit_price"]))
-            contract_product_price_id = row.id if row is not None else None
-            pricing_source = resolution["pricing_source"]
-            contract_price_at_checkout = bool(resolution["contract_price_at_checkout"])
+        resolution = get_corporate_contract_service().resolve_contract_pricing_for_product(
+            product.id,
+            Decimal(str(product.calculate_price(quantity=quantity))),
+            contract=scope.contract,
+            payment_method=payment_method,
+        )
+        row = resolution["contract_price_row"]
+        unit_price = Decimal(str(resolution["unit_price"]))
+        contract_product_price_id = row.id if row is not None else None
+        pricing_source = resolution["pricing_source"]
+        contract_price_at_checkout = (
+            bool(resolution["contract_price_at_checkout"]) or product.id in scope.hint_product_ids
+        )
 
         # The coming catalogue price: a line priced on a chosen method reads its pricing source; a neutral quote
         # (the bot's estimate, the cart) reads whether a contract price will apply at checkout.

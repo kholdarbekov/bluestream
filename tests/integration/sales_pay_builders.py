@@ -576,10 +576,10 @@ def make_order(
     from business_app.utils.payment_projection import get_payment_projection
     from shared.enums import PaymentMethod
 
+    address = _delivery_address(customer, outlet)
     if method == PaymentMethod.BUSINESS_ACCOUNT.value:
         assert paid_at is None, "a business-account order is paid at creation; there is nothing to collect"
-        _workplace_contract(db, customer, [product for product, _quantity in lines])
-    address = _delivery_address(customer, outlet)
+        _workplace_contract(db, customer, [product for product, _quantity in lines], address)
     office = _office(db)
     order_data = {
         "items": [{"product_id": product.id, "quantity": quantity} for product, quantity in lines],
@@ -680,11 +680,12 @@ def _delivery_address(customer, outlet):
     return address
 
 
-def _workplace_contract(db, customer, products):
+def _workplace_contract(db, customer, products, address):
     """An active UNITS contract covering every product, priced at the product's own base
     price, so a business-account order totals exactly what the cash order would
     (`CorporateContractService.validate_business_account_order`). Its validity is checked
-    against the wall clock at creation, hence a start date of yesterday."""
+    against the wall clock at creation, hence a start date of yesterday. It is bound to `address`, the delivery's,
+    as the admin binds it (spec 2026-12-07 §3)."""
     from datetime import UTC, timedelta
 
     from business_app.models.corporate import (
@@ -696,8 +697,12 @@ def _workplace_contract(db, customer, products):
     )
     from shared.enums import CorporateContractTrackingMode
 
+    from business_app.services.corporate_contract_service import CorporateContractService
+
     contract = CorporateContract.query.filter_by(user_id=customer.id).first()
     if contract is not None:
+        CorporateContractService().add_contract_address(contract.id, address.id)
+        db.session.commit()
         return contract
     contract = CorporateContract(
         user_id=customer.id,
@@ -735,6 +740,8 @@ def _workplace_contract(db, customer, products):
                 is_active=True,
             )
         )
+    db.session.commit()
+    CorporateContractService().set_contract_addresses(contract.id, [address.id])
     db.session.commit()
     return contract
 

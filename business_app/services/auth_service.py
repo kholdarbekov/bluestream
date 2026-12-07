@@ -1877,9 +1877,11 @@ class AuthService:
         # Spec §7.3: a grouped address has no balance row of its own, so the
         # IntegrityError below never fires for exactly the members who share a
         # pool. The route's @handle_api_exception already forwards error_code.
+        from business_app.services.corporate_contract_service import CorporateContractService
         from business_app.services.customer_link_service import CustomerLinkService
 
         CustomerLinkService.assert_address_not_in_place_group(address_id)
+        CorporateContractService.assert_address_not_on_contract(address_id)
 
         from business_app.models.subscription import Subscription
 
@@ -2016,6 +2018,7 @@ class AuthService:
             and may_sign_in(caller)
             # Never offer a merge that auto_link_accounts would refuse
             and not CrossPlatformSyncService.merge_blocked_by_canonical_link(existing_user, caller)
+            and not CrossPlatformSyncService.merge_blocked_by_contract_address(caller)
         )
 
         existing_user_masked = None
@@ -2063,6 +2066,11 @@ class AuthService:
             web_user, telegram_user
         ):
             raise ConflictError(get_translation("api.auth.accounts_linking_failed"))
+        # The bot account the merge would absorb holds an address on a company contract (spec 2026-12-07 §9 Q2).
+        if CrossPlatformSyncService.merge_blocked_by_contract_address(telegram_user):
+            raise ConflictError(
+                get_translation("api.auth.error.merge_contract_address"), error_code="ACCOUNT_MERGE_CONTRACT_ADDRESS"
+            )
 
         link_key = f"phone_link:{telegram_id}"
         link_data = {
@@ -2089,7 +2097,10 @@ class AuthService:
         user and tokens returned are its own.
         """
         import json
-        from business_app.services.cross_platform_sync_service import cross_platform_sync_service
+        from business_app.services.cross_platform_sync_service import (
+            CrossPlatformSyncService,
+            cross_platform_sync_service,
+        )
 
         # Every refusal carries an `error_code`: the bot branches on it, never on the translated message.
         link_key = f"phone_link:{telegram_id}"
@@ -2143,6 +2154,13 @@ class AuthService:
                 self.redis_client.delete(link_key)
                 raise ConflictError(
                     get_translation("api.auth.phone_already_linked_to_telegram"), error_code="PHONE_LINK_NOT_AVAILABLE"
+                )
+            # An address of the caller was put on a company contract since the code was sent (spec 2026-12-07 §9 Q2)
+            if CrossPlatformSyncService.merge_blocked_by_contract_address(telegram_user):
+                self.redis_client.delete(link_key)
+                raise ConflictError(
+                    get_translation("api.auth.error.merge_contract_address"),
+                    error_code="ACCOUNT_MERGE_CONTRACT_ADDRESS",
                 )
             # The caller was banned or deactivated since the code was sent (R8d)
             if not may_sign_in(telegram_user):

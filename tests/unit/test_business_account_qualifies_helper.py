@@ -119,30 +119,40 @@ def test_workplace_all_covered_sufficient_balance_qualifies(db):
     user = _make_user(UserType.ENTITY, EntitySubtype.WORKPLACE)
     contract, price_row = _make_units_contract(user.id, product, prepaid_units=10)
     items = _items(product, price_row, contract, 3)
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is True
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=contract) is True
 
 
 def test_individual_does_not_qualify(db):
     product = _make_product()
     user = _make_user(UserType.INDIVIDUAL)
     items = [{"product_id": product.id, "contract_id": None, "contract_product_price_id": None, "quantity": 1}]
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is False
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=None) is False
 
 
 def test_grocery_does_not_qualify(db):
     product = _make_product()
     user = _make_user(UserType.ENTITY, EntitySubtype.GROCERY_STORE)
     items = [{"product_id": product.id, "contract_id": None, "contract_product_price_id": None, "quantity": 1}]
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is False
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=None) is False
 
 
 def test_uncovered_line_does_not_qualify(db):
     product = _make_product()
     user = _make_user(UserType.ENTITY, EntitySubtype.WORKPLACE)
-    _make_units_contract(user.id, product, prepaid_units=10)
+    contract, _ = _make_units_contract(user.id, product, prepaid_units=10)
     # Line carries NO contract linkage → not covered.
     items = [{"product_id": product.id, "contract_id": None, "contract_product_price_id": None, "quantity": 1}]
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is False
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=contract) is False
+
+
+def test_delivery_no_contract_covers_does_not_qualify(db):
+    """A personal address (spec 2026-12-07 §3): no contract covers the delivery, so even a fully covered basket
+    does not qualify."""
+    product = _make_product()
+    user = _make_user(UserType.ENTITY, EntitySubtype.WORKPLACE)
+    contract, price_row = _make_units_contract(user.id, product, prepaid_units=10)
+    items = _items(product, price_row, contract, 1)
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=None) is False
 
 
 def test_insufficient_balance_without_debt_does_not_qualify(db):
@@ -150,7 +160,7 @@ def test_insufficient_balance_without_debt_does_not_qualify(db):
     user = _make_user(UserType.ENTITY, EntitySubtype.WORKPLACE)
     contract, price_row = _make_units_contract(user.id, product, prepaid_units=2, allows_debt=False)
     items = _items(product, price_row, contract, 5)  # 5 requested > 2 prepaid
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is False
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=contract) is False
 
 
 def test_insufficient_balance_with_debt_qualifies(db):
@@ -158,4 +168,4 @@ def test_insufficient_balance_with_debt_qualifies(db):
     user = _make_user(UserType.ENTITY, EntitySubtype.WORKPLACE)
     contract, price_row = _make_units_contract(user.id, product, prepaid_units=2, allows_debt=True)
     items = _items(product, price_row, contract, 5)
-    assert CorporateContractService().order_qualifies_for_business_account(user, items) is True
+    assert CorporateContractService().order_qualifies_for_business_account(user, items, contract=contract) is True

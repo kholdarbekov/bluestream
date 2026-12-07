@@ -52,6 +52,9 @@ SKIP_OUT_OF_STOCK = "out_of_stock"
 SKIP_BELOW_MINIMUM = "below_minimum"
 SKIP_CUSTOMER_BARRED = "customer_barred"
 SKIP_COD_DEBT_LIMIT = "cod_debt_limit"
+# Bank Transfer to an address no company contract covers (spec 2026-12-07 §4): the admin unbound it after the
+# subscription was set up. Refused, not retried: the next run would be refused the same way.
+SKIP_ADDRESS_NOT_COVERED = "address_not_covered"
 
 # The `OrderService.create_order` error codes that are §2.8 refusals. Only these, a product that no longer
 # exists (`refusal_reason`), the customer-barred pre-check and a passed date skip a delivery. Any other failure
@@ -63,6 +66,7 @@ REFUSAL_REASONS = {
     "ORDER_PRODUCT_UNAVAILABLE": SKIP_OUT_OF_STOCK,
     "ORDER_MIN_AMOUNT": SKIP_BELOW_MINIMUM,
     "ORDER_ITEM_BELOW_MIN_QUANTITY": SKIP_BELOW_MINIMUM,
+    "BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED": SKIP_ADDRESS_NOT_COVERED,
 }
 
 

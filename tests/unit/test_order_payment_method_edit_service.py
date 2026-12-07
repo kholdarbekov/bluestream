@@ -119,6 +119,8 @@ def _make_order(user, status, payment_method, total=Decimal("36000.00")):
 
 
 def _add_contract_item(order, product, contract, price_row, quantity=2, unit_price=Decimal("18000.00")):
+    # An order with a contract-priced line was placed under that contract (spec 2026-12-07 §3).
+    order.contract_id = contract.id
     item = OrderItem(
         order_id=order.id,
         product_id=product.id,

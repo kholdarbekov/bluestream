@@ -39,8 +39,10 @@ def _cart_lines(client, headers):
     return response.get_json()["data"]["cart"]
 
 
-def _estimate(client, headers, items, payment_method="absent"):
+def _estimate(client, headers, items, payment_method="absent", delivery_address_id=None):
     body = {"items": [{"product_id": p.id, "quantity": q} for p, q in items]}
+    if delivery_address_id is not None:
+        body["delivery_address_id"] = delivery_address_id
     if payment_method != "absent":
         body["payment_method"] = payment_method
     response = client.post(ESTIMATE, json=body, headers=headers)
@@ -76,11 +78,12 @@ def test_the_estimate_lines_state_it_on_every_rail_and_before_one_is_chosen(
 
 @pytest.mark.parametrize("method, expected", [("absent", None), ("cash", None), ("business_account", None), ("click", BLOCK)])
 def test_a_contract_customers_lines_state_no_coming_price(app, db, client, announced, method, expected):
-    user, _address = make_workplace(db)
+    user, office = make_workplace(db)
     make_contract(db, user, announced.p19)
     headers = customer_headers(app, user)
 
-    estimate = _estimate(client, headers, [(announced.p19, 2)], method)
+    # The bot's checkout quote carries the chosen address; the contract prices its bound office (spec 2026-12-07).
+    estimate = _estimate(client, headers, [(announced.p19, 2)], method, delivery_address_id=office.id)
     assert estimate["items"][0]["upcoming_price"] == expected
 
     if method == "absent":

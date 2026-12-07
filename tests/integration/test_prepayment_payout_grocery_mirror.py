@@ -113,7 +113,7 @@ def _grocery_door_surplus(client, headers, db, store):
     -30,000 (contract credit), lifetime collected 130,000. Returns (contract, door event id).
     """
     contract, _ = _make_grocery_amount_contract(db, store)
-    order, _payment = delivered_cod_order(db, store, total=Decimal("100000.00"))
+    order, _payment = delivered_cod_order(db, store, total=Decimal("100000.00"), contract_id=contract.id)
     CorporateContractService().charge_on_delivery(order)
     db.session.commit()
     event_id = _collect(client, headers, store.id, 130000, order_id=order.id)
@@ -329,6 +329,7 @@ def test_cancelled_card_credit_mirrors_on_the_payment_collect(client, db, admin_
         status=OrderStatus.CANCELLED,
         payment_method=PaymentMethod.CARD,
         payment_status=PaymentStatus.COMPLETED,
+        contract_id=contract.id,
     )
     contracts = CorporateContractService()
     # The electronic payment mirror, exactly as PaymentService posts it on completion.

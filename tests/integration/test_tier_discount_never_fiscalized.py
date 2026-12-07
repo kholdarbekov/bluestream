@@ -314,6 +314,11 @@ def loyalty_eligible_workplace(db, sample_product):
         )
     )
     db.session.commit()
+    # Bound to the office, as the admin binds it (spec 2026-12-07 §3: a contract prices only its bound addresses).
+    from business_app.services.corporate_contract_service import CorporateContractService
+
+    CorporateContractService().set_contract_addresses(contract.id, [address.id])
+    db.session.commit()
     return user, address
 
 

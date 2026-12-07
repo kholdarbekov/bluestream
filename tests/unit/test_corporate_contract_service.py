@@ -18,7 +18,7 @@ from business_app.models.corporate import (
 )
 from business_app.models.order import Order, OrderItem
 from business_app.models.product import Product, ProductCategory
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
 from business_app.services.corporate_contract_service import CorporateContractService
 from shared.enums import (
     CorporateContractTrackingMode,
@@ -157,23 +157,18 @@ def test_the_cash_price_overrides_the_catalogue_on_cash(db, sample_user):
 
     _create_contract_price(contract.id, product.id, Decimal("12500.00"))
 
-    overridden = service.resolve_contract_pricing_for_user_product(
-        user_id=sample_user.id,
-        product_id=product.id,
-        fallback_price=Decimal("15000.00"),
-        payment_method="cash",
+    overridden = service.resolve_contract_pricing_for_product(
+        product.id, Decimal("15000.00"), contract=contract, payment_method="cash"
     )["unit_price"]
-    fallback = service.resolve_contract_pricing_for_user_product(
-        user_id=sample_user.id,
-        product_id=999999,
-        fallback_price=Decimal("15000.00"),
-    )["unit_price"]
+    fallback = service.resolve_contract_pricing_for_product(999999, Decimal("15000.00"), contract=contract)[
+        "unit_price"
+    ]
 
     assert overridden == Decimal("12500.00")
     assert fallback == Decimal("15000.00")
 
 
-def test_resolve_pricing_for_user_products_returns_contract_and_fallback(db, sample_user):
+def test_resolve_contract_pricing_returns_contract_and_fallback(db, sample_user):
     sample_user.user_type = "entity"
     sample_user.entity_subtype = EntitySubtype.WORKPLACE
     db.session.commit()
@@ -184,8 +179,8 @@ def test_resolve_pricing_for_user_products_returns_contract_and_fallback(db, sam
     uncovered_product = _create_product("Fallback Map Water", Decimal("15000.00"))
     price_row = _create_contract_price(contract.id, covered_product.id, Decimal("19000.00"))
 
-    pricing_map = service.resolve_pricing_for_user_products(
-        user_id=sample_user.id,
+    pricing_map = service.resolve_contract_pricing(
+        contract=contract,
         product_ids=[covered_product.id, uncovered_product.id],
         fallback_prices={
             covered_product.id: Decimal("18000.00"),
@@ -205,15 +200,15 @@ def test_resolve_pricing_for_user_products_returns_contract_and_fallback(db, sam
     assert pricing_map[uncovered_product.id]["contract_price_row"] is None
 
 
-def test_resolve_pricing_for_user_products_uses_fallback_for_individual_user(db, sample_user):
+def test_resolve_contract_pricing_without_a_contract_is_the_catalogue(db, sample_user):
     sample_user.user_type = "individual"
     db.session.commit()
 
     service = CorporateContractService()
     product = _create_product("Individual Fallback Water", Decimal("17000.00"))
 
-    pricing_map = service.resolve_pricing_for_user_products(
-        user_id=sample_user.id,
+    pricing_map = service.resolve_contract_pricing(
+        contract=None,
         product_ids=[product.id],
         fallback_prices={product.id: Decimal("17000.00")},
     )
@@ -345,7 +340,8 @@ def test_update_contract_can_toggle_allows_debt(db, sample_user):
     assert updated.allows_debt is True
 
 
-def test_resolve_contract_pricing_rejects_overlapping_matching_contracts(db, sample_user):
+def test_resolve_contract_pricing_prices_only_the_given_contract(db, sample_user):
+    """Two contracts pricing one product: the delivery's contract decides (spec 2026-12-07 §3), never the other."""
     sample_user.user_type = "entity"
     sample_user.entity_subtype = EntitySubtype.WORKPLACE
     db.session.commit()
@@ -381,15 +377,15 @@ def test_resolve_contract_pricing_rejects_overlapping_matching_contracts(db, sam
     )
     db.session.commit()
 
-    try:
-        service.resolve_contract_pricing_for_user_product(
-            user_id=sample_user.id,
-            product_id=product.id,
-            fallback_price=Decimal("15000.00"),
-        )
-        assert False, "Expected ambiguous contract pricing to raise ValidationError"
-    except ValidationError as exc:
-        assert "Ambiguous contract pricing" in str(exc)
+    one = service.resolve_contract_pricing_for_product(
+        product.id, Decimal("15000.00"), contract=contract_one, payment_method="cash"
+    )
+    two = service.resolve_contract_pricing_for_product(
+        product.id, Decimal("15000.00"), contract=contract_two, payment_method="cash"
+    )
+
+    assert (one["contract"].id, one["unit_price"]) == (contract_one.id, Decimal("12500.00"))
+    assert (two["contract"].id, two["unit_price"]) == (contract_two.id, Decimal("12000.00"))
 
 
 def test_preview_contract_price_overlaps_returns_conflict_details(db, sample_user):
@@ -424,6 +420,7 @@ def test_validate_business_account_order_requires_every_item_to_be_contract_back
     db.session.commit()
 
     service = CorporateContractService()
+    contract, _ = _create_contract_and_account(sample_user.id)
 
     try:
         service.validate_business_account_order(
@@ -436,6 +433,7 @@ def test_validate_business_account_order_requires_every_item_to_be_contract_back
                     "contract_product_price_id": None,
                 }
             ],
+            contract=contract,
         )
         assert False, "Expected ValidationError"
     except ValidationError as exc:
@@ -470,6 +468,7 @@ def test_validate_business_account_order_rejects_insufficient_balance_when_debt_
                     "contract_product_price_id": price_row.id,
                 }
             ],
+            contract=contract,
         )
         assert False, "Expected ValidationError"
     except ValidationError as exc:
@@ -497,6 +496,7 @@ def test_validate_business_account_order_allows_shortage_when_contract_allows_de
                 "contract_product_price_id": price_row.id,
             }
         ],
+        contract=contract,
     )
 
 
@@ -525,6 +525,7 @@ def test_validate_business_account_order_skips_balance_check_for_non_prepayment_
                 "contract_product_price_id": price_row.id,
             }
         ],
+        contract=contract,
     )
 
 
@@ -1298,10 +1299,16 @@ def test_topup_from_cash_collection_excludes_released_reserves_from_denominator(
                              quantity=1, unit_price=unit_price, total_price=unit_price))
     db.session.commit()
 
-    # Reserve line A, then release it (edit removed line A).
+    # Reserve line A, then release it and drop the line, as OrderEditService._apply_items removes a line
+    # (ledger FK nulled, item deleted).
     service.reserve_for_order(order.id)
     db.session.commit()
     service.release_for_order(order.id, reason="edit removed line A")
+    item_a = order.order_items[0]
+    CorporatePrepaymentLedger.query.filter_by(order_item_id=item_a.id).update(
+        {"order_item_id": None}, synchronize_session=False
+    )
+    order.order_items.remove(item_a)
     db.session.commit()
 
     # Edit adds line B; re-reserve (A stays released-not-consumed, B open).
@@ -1727,12 +1734,23 @@ def entity_user_without_subtype(db):
         amount=Decimal("70000.00"),
     )
     db.session.commit()
+    _bind_to_new_address(db, service, user, contract)
 
     user._contract = contract
     user._account = account
     user._product = product
     user._price_row = price_row
     return user
+
+
+def _bind_to_new_address(db, service, user, contract):
+    """Bound to an address of the user, so an empty answer proves the user check, not an unbound contract."""
+    address = UserAddress(user_id=user.id, title="Office", full_address="Office 1", city="Tashkent",
+                          latitude=41.31, longitude=69.28)
+    db.session.add(address)
+    db.session.commit()
+    service.set_contract_addresses(contract.id, [address.id])
+    db.session.commit()
 
 
 @pytest.fixture
@@ -1810,13 +1828,19 @@ class TestBusinessAccountGateParity:
                 amount=Decimal("70000.00"),
             )
             db.session.commit()
+            _bind_to_new_address(db, service, sample_user, contract)
 
-            assert service.get_business_account_balances(sample_user) == []
-            assert service.user_can_use_business_account(sample_user) is False
+            assert service.get_business_account_balances(sample_user, delivery_address_id=None) == []
+            assert service.user_can_use_business_account(sample_user, delivery_address_id=None) is False
 
     def test_offer_gate_rejects_entity_with_null_subtype(self, app, db, entity_user_without_subtype):
         with app.app_context():
-            assert CorporateContractService().get_business_account_balances(entity_user_without_subtype) == []
+            assert (
+                CorporateContractService().get_business_account_balances(
+                    entity_user_without_subtype, delivery_address_id=None
+                )
+                == []
+            )
 
     def test_validator_rejects_entity_with_null_subtype(self, app, db, entity_user_without_subtype):
         # order_items are fully contract-covered and well within the funded
@@ -1835,18 +1859,22 @@ class TestBusinessAccountGateParity:
                             "contract_product_price_id": user._price_row.id,
                         }
                     ],
+                    contract=user._contract,
                 )
 
     def test_offered_implies_validator_passes(self, app, db, workplace_user_with_contract, contract_covered_items):
         """Property: if the menu offers business_account, creating the order must work."""
         with app.app_context():
             service = CorporateContractService()
-            offered = service.order_qualifies_for_business_account(workplace_user_with_contract, contract_covered_items)
+            contract = workplace_user_with_contract._contract
+            offered = service.order_qualifies_for_business_account(
+                workplace_user_with_contract, contract_covered_items, contract=contract
+            )
             # Guard against a vacuously-true property test: this fixture must actually
             # produce an offered==True case, or the assertion below never executes.
             assert offered is True
             service.validate_business_account_order(
-                user=workplace_user_with_contract, order_items=contract_covered_items
+                user=workplace_user_with_contract, order_items=contract_covered_items, contract=contract
             )  # must not raise
 
 
@@ -1875,10 +1903,23 @@ def _setup_amount_grocery_contract(db, user):
     return CorporateContractService(), contract, account
 
 
+def _contract_order(db, user, contract):
+    """An order placed under the contract (its delivery address bound to it): collections follow `orders.contract_id`
+    (spec 2026-12-07 §3)."""
+    order = Order(
+        order_number=f"ORD-{uuid4().hex[:8]}", user_id=user.id, status=OrderStatus.DELIVERED,
+        subtotal=Decimal("50000.00"), delivery_fee=Decimal("0.00"), total_amount=Decimal("50000.00"),
+        order_source="web", contract_id=contract.id,
+    )
+    db.session.add(order)
+    db.session.commit()
+    return order
+
+
 def test_reverse_order_collection_amount_mode_restores_outstanding(db, sample_user):
     service, contract, account = _setup_amount_grocery_contract(db, sample_user)
     service.settle_order_collection(
-        user=sample_user, order_id=555, collected_amount=Decimal("50000.00"),
+        user=sample_user, order_id=_contract_order(db, sample_user, contract).id, collected_amount=Decimal("50000.00"),
         source="delivery_completion", cash_event_id=9101, actor_user_id=sample_user.id,
     )
     db.session.commit()
@@ -1901,7 +1942,7 @@ def test_reverse_order_collection_amount_mode_restores_outstanding(db, sample_us
 def test_reverse_order_collection_amount_mode_idempotent(db, sample_user):
     service, contract, account = _setup_amount_grocery_contract(db, sample_user)
     service.settle_order_collection(
-        user=sample_user, order_id=556, collected_amount=Decimal("30000.00"),
+        user=sample_user, order_id=_contract_order(db, sample_user, contract).id, collected_amount=Decimal("30000.00"),
         source="delivery_completion", cash_event_id=9102,
     )
     db.session.commit()

@@ -85,8 +85,16 @@ def _method_value(method: Any) -> Optional[str]:
     return method.value if hasattr(method, "value") else str(method)
 
 
-def quote_order_for_rail(order: Order, payment_method: PaymentMethodLike) -> RailQuote:
-    """What `order` would cost on `payment_method`. Writes nothing."""
+ORDER_CONTRACT = object()
+"""The default `contract` of the rail quote: the contract the order recorded (`contract_for_order`). Any other value
+(a contract, or None) is a what-if: the contract a move to another address would put the order under
+(spec 2026-12-07 §5)."""
+
+
+def quote_order_for_rail(
+    order: Order, payment_method: PaymentMethodLike, *, contract: Any = ORDER_CONTRACT
+) -> RailQuote:
+    """What `order` would cost on `payment_method` under `contract`. Writes nothing."""
     from business_app.services.corporate_contract_service import (
         PRICING_SOURCE_FALLBACK,
         CorporateContractService,
@@ -94,6 +102,8 @@ def quote_order_for_rail(order: Order, payment_method: PaymentMethodLike) -> Rai
     from business_app.services.loyalty_service import LoyaltyService, tier_discount_for_rail
 
     service = CorporateContractService()
+    if contract is ORDER_CONTRACT:
+        contract = service.contract_for_order(order)
     items = sorted(order.order_items, key=lambda line: line.id or 0)
     lines = []
     for item in items:
@@ -116,12 +126,11 @@ def quote_order_for_rail(order: Order, payment_method: PaymentMethodLike) -> Rai
             lines.append(unchanged)
             continue
 
-        resolution = service.resolve_contract_pricing_for_user_product(
-            user_id=order.user_id,
-            product_id=item.product_id,
-            fallback_price=Decimal(str(item.product.calculate_price(quantity=quantity))),
+        resolution = service.resolve_contract_pricing_for_product(
+            item.product_id,
+            Decimal(str(item.product.calculate_price(quantity=quantity))),
+            contract=contract,
             payment_method=payment_method,
-            effective_at=order.created_at,
         )
         row = resolution["contract_price_row"]
         if row is None and item.contract_product_price_id is None:
@@ -190,6 +199,7 @@ def reprice_order_for_rail(
     order: Order,
     payment_method: PaymentMethodLike,
     *,
+    contract: Any = ORDER_CONTRACT,
     actor_user_id: Optional[int] = None,
     reason: Optional[str] = None,
 ) -> RailQuote:
@@ -199,7 +209,7 @@ def reprice_order_for_rail(
     `payment.amount` / `outstanding_amount` themselves, off `order.total_amount`, because each
     method change rebuilds the payment differently.
     """
-    quote = quote_order_for_rail(order, payment_method)
+    quote = quote_order_for_rail(order, payment_method, contract=contract)
     if not quote.changed:
         return quote
 

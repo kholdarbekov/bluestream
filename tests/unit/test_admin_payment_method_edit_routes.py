@@ -122,6 +122,7 @@ def qualifying_order(db, workplace_user, sample_product, covered_contract):
         loyalty_discount=Decimal("0.00"),
         total_amount=Decimal("36000.00"),
         payment_method=PaymentMethod.CASH,
+        contract_id=contract.id,  # placed at the contract's address (spec 2026-12-07 §3)
     )
     db.session.add(order)
     db.session.flush()

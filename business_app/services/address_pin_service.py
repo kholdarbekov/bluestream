@@ -137,13 +137,29 @@ class AddressPinService:
     ) -> UserAddress:
         """The one branch every edit and move takes: a pin that changes goes through `change_pin`; anything else is
         the plain write, which never carries a point. A null, invalid or sub-metre point clears or moves nothing:
-        written plainly, it would skip every rule, and repeated small steps could walk a pin under a carried order."""
+        written plainly, it would skip every rule, and repeated small steps could walk a pin under a carried order.
+
+        A customer's write (`customer_rules`) that changes the pin or the written line of an address a company
+        contract covers is refused (ADDRESS_ON_CONTRACT, spec 2026-12-07 §9 Q2): the contract prices deliveries to
+        that place. Its title and door details stay the customer's; staff may change everything."""
+        if customer_rules and cls._moves_the_place(address, fields):
+            from business_app.services.corporate_contract_service import CorporateContractService
+
+            CorporateContractService.assert_address_not_on_contract(address.id)
         if pin_changed(address, fields):
             return cls.change_pin(
                 address, fields, actor=actor, customer_rules=customer_rules, confirm_duplicate=confirm_duplicate
             )
         cls._write_plain(address, fields)
         return address
+
+    @staticmethod
+    def _moves_the_place(address: UserAddress, fields: Mapping[str, Any]) -> bool:
+        """Does this write change where the address is: its pin, or a part of its written line?"""
+        return pin_changed(address, fields) or any(
+            field in fields and (fields[field] or None) != (getattr(address, field) or None)
+            for field in ADDRESS_LOCATION_FIELDS
+        )
 
     @staticmethod
     def _write_plain(address: UserAddress, fields: Mapping[str, Any]) -> None:

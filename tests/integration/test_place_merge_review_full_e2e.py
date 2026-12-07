@@ -3372,7 +3372,10 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 711 -> 712: the address-guard follow-ups (2026-11-23, Task 6) added PUT
     # /api/v1/admin/sales/outlets/<int:outlet_id>/pin (admin_sales.move_outlet_pin_admin), the outlet's Move pin,
     # which moves the address it holds too. Unrelated to place-merge; only the estate-wide count moved.
-    assert len(routes) == 712
+    # 712 -> 715: contract <-> address binding (2026-12-07) added GET /api/v1/admin/corporate/contracts/unbound and
+    # GET + PUT /api/v1/admin/corporate/contracts/<int:contract_id>/addresses, the Contracts page's "choose addresses"
+    # window. Unrelated to place-merge; only the estate-wide count moved.
+    assert len(routes) == 715
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

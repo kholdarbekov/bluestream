@@ -13,6 +13,7 @@ from business_app.models.corporate import (
     CorporatePrepaymentBalance,
 )
 from business_app.models.user import User, UserAddress
+from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.services.staff_service import StaffService
 from business_app.utils.password_security import hash_password
 from shared.enums import CorporateContractTrackingMode, EntitySubtype, PaymentMethod, UserRole, UserType
@@ -87,7 +88,7 @@ def test_phone_order_without_method_defaults_to_business_account(
     db.session.commit()
 
     # Ordered quantity (2) must not exceed prepaid_units for qualification.
-    _make_units_contract(db, sample_user.id, sample_product, prepaid_units=10)
+    contract, _price_row = _make_units_contract(db, sample_user.id, sample_product, prepaid_units=10)
 
     operator = _create_operator_user()
     db.session.add(operator)
@@ -104,6 +105,9 @@ def test_phone_order_without_method_defaults_to_business_account(
     )
     db.session.add(address)
     db.session.commit()
+    # The contract covers the office it is bound to (spec 2026-12-07 §3).
+    CorporateContractService().set_contract_addresses(contract.id, [address.id])
+    db.session.commit()
 
     order = StaffService.create_phone_order(
         operator_id=operator.id,
@@ -117,5 +121,6 @@ def test_phone_order_without_method_defaults_to_business_account(
     )
 
     assert order.payment_method == PaymentMethod.BUSINESS_ACCOUNT
+    assert order.contract_id == contract.id
     assert order.order_items[0].contract_id is not None
     assert order.order_items[0].contract_product_price_id is not None

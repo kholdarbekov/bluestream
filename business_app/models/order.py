@@ -102,6 +102,12 @@ class Order(db.Model, TimestampMixin):
 
     # Delivery information
     delivery_address_id = Column(Integer, ForeignKey("addresses.id"), nullable=True)
+    # The contract that covered the delivery address when the order was placed or last moved, or NULL for a personal
+    # order (spec 2026-12-07). Written ONLY at placement and by the address change; everything later in the order's
+    # life reads it through `CorporateContractService.contract_for_order`, never the address bindings.
+    contract_id = Column(
+        Integer, ForeignKey("corporate_contracts.id", name="fk_orders_contract_id"), nullable=True, index=True
+    )
     # the address pin at the DELIVERED transition, stored raw; read by the address move cap
     delivered_pin_latitude = Column(Float, nullable=True)
     delivered_pin_longitude = Column(Float, nullable=True)
@@ -257,6 +263,7 @@ class Order(db.Model, TimestampMixin):
             "loyalty_discount": self.loyalty_discount,
             "tier_discount": self.tier_discount,
             "total_amount": self.total_amount,
+            "contract_id": self.contract_id,
             "delivery_date": self.delivery_date.isoformat() if self.delivery_date else None,
             "delivery_window": format_delivery_window(self.delivery_window_start, self.delivery_window_end),
             "is_paid": self.is_paid,

@@ -832,6 +832,7 @@ class StaffAPIClient:
         items: List[Dict],
         payment_method: Optional[str] = None,
         price_list: bool = False,
+        delivery_address_id: Optional[int] = None,
     ) -> APIResponse:
         """Price a basket FOR THE CLIENT — the only money the operator screen renders.
 
@@ -851,12 +852,17 @@ class StaffAPIClient:
         ``price_list=True`` is the product list's quote: each line publishes
         ``phone_orderable`` (can it go on a phone order now) instead of the
         backend refusing the whole list for one unavailable product.
+
+        ``delivery_address_id`` is the address the order ships to: a contract prices only the addresses it is
+        bound to (spec 2026-12-07 §3), so the quote must name it.
         """
         data = {'items': items}
         if payment_method:
             data['payment_method'] = payment_method
         if price_list:
             data["price_list"] = True
+        if delivery_address_id is not None:
+            data['delivery_address_id'] = delivery_address_id
         return await self._make_request(
             'POST',
             f'{config.business_api.operator_endpoint}/users/{user_id}/order-estimate',

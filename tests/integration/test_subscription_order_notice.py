@@ -855,6 +855,48 @@ class TestASkippedDelivery:
             )
         ]
 
+    def test_bank_transfer_to_an_address_off_the_contract_is_skipped_with_its_reason(
+        self, db, clock, sample_product, published, bot
+    ):
+        """Spec 2026-12-07 §4: the admin unbound the subscription's address from the company contract. Billing is
+        refused with BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED, skips that delivery once and tells the customer why."""
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        seed_translations(db, ["api.subscriptions.skip_reason.address_not_covered"])
+        user, address = make_workplace(db)
+        contract, _ = make_contract(db, user, sample_product)
+        user.telegram_id = CHAT_ID
+        user.is_bot_active = True
+        user.preferred_language = "en"
+        db.session.commit()
+        sub_id = _subscription(db, user, address, sample_product, payment_method=PaymentMethod.BUSINESS_ACCOUNT)
+        CorporateContractService().set_contract_addresses(contract.id, [])
+        db.session.commit()
+        clock.at(WEDNESDAY)
+
+        process_daily_subscription_billing()
+
+        assert _orders(db, sub_id) == []
+        assert _row(db, sub_id).next_delivery_date == THURSDAY + WEEK
+        [log] = _logs(db, sub_id, subscription_notices.DELIVERY_SKIPPED)
+        assert (log.extra_data["skipped_by"], log.extra_data["reason_code"], log.extra_data["skipped_dates"]) == (
+            "system", subscription_notices.SKIP_ADDRESS_NOT_COVERED, ["2027-01-07"]
+        )
+        assert published == [log.id]
+
+        send_subscription_notice_task(log.id)
+
+        [call] = bot.calls
+        assert call == _notice(
+            log.id,
+            "subscription_delivery_skipped",
+            subscription_id=sub_id,
+            subscription_name="Water",
+            skipped_dates=["2027-01-07"],
+            reason="bank transfer works at your company's contract addresses, and this address isn't on the contract",
+            next_delivery_date="2027-01-14",
+        )
+
     @pytest.mark.parametrize(
         "make_unorderable, reason_code, reason",
         [

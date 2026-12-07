@@ -1897,8 +1897,8 @@ class OrderHandlers(BaseHandler):
             # kept: a line the server drops (inactive product) keeps the raw
             # figure, and the bot kept adding it to a total the server's
             # `subtotal` excludes. Order creation, meanwhile, prices through
-            # `resolve_contract_pricing_for_user_product`
-            # (order_service.py:1461).
+            # `resolve_contract_pricing_for_product` under the delivery
+            # address's contract (`OrderService._process_order_items`).
             #
             # `cart_items[].total_price` and `cart['subtotal']` are both composed
             # by `CartService.get_cart_summary` — one calculation, the same one

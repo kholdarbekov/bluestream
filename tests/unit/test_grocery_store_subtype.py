@@ -24,7 +24,7 @@ from business_app.models.corporate import (
     CorporatePrepaymentLedger,
 )
 from business_app.models.order import Order
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.services.staff_service import StaffService
 from shared.enums import OrderStatus, PaymentMethod, UserRole, UserType
@@ -86,10 +86,12 @@ def _make_amount_contract(user_id: int) -> CorporateContract:
     return contract
 
 
-def _make_order(user_id: int, total_amount: Decimal) -> Order:
+def _make_order(user_id: int, total_amount: Decimal, contract: CorporateContract) -> Order:
+    """An order placed at an address the contract is bound to records it (spec 2026-12-07 §3)."""
     order = Order(
         order_number=f"ORD-{uuid4().hex[:8]}",
         user_id=user_id,
+        contract_id=contract.id,
         status=OrderStatus.PENDING,
         subtotal=total_amount,
         delivery_fee=Decimal("0.00"),
@@ -105,7 +107,7 @@ def test_charge_on_delivery_posts_money_charge(db):
     """A 225 000 UZS grocery order delivered creates a CHARGE for the same amount."""
     user = _make_grocery_user()
     contract = _make_amount_contract(user.id)
-    order = _make_order(user.id, Decimal("225000.00"))
+    order = _make_order(user.id, Decimal("225000.00"), contract)
 
     service = CorporateContractService()
     entry = service.charge_on_delivery(order=order, delivery_id=None, actor_user_id=None)
@@ -125,8 +127,8 @@ def test_charge_on_delivery_posts_money_charge(db):
 
 def test_charge_on_delivery_is_idempotent(db):
     user = _make_grocery_user()
-    _make_amount_contract(user.id)
-    order = _make_order(user.id, Decimal("100000.00"))
+    contract = _make_amount_contract(user.id)
+    order = _make_order(user.id, Decimal("100000.00"), contract)
 
     service = CorporateContractService()
     first = service.charge_on_delivery(order=order)
@@ -147,7 +149,7 @@ def test_record_money_collection_reduces_outstanding(db):
     """120 000 UZS collected against a 225 000 UZS debt leaves 105 000 outstanding."""
     user = _make_grocery_user()
     contract = _make_amount_contract(user.id)
-    order = _make_order(user.id, Decimal("225000.00"))
+    order = _make_order(user.id, Decimal("225000.00"), contract)
 
     service = CorporateContractService()
     service.charge_on_delivery(order=order)
@@ -171,7 +173,7 @@ def test_over_collection_drives_outstanding_negative(db):
     """Cash collected beyond debt becomes credit (negative outstanding)."""
     user = _make_grocery_user()
     contract = _make_amount_contract(user.id)
-    order = _make_order(user.id, Decimal("100000.00"))
+    order = _make_order(user.id, Decimal("100000.00"), contract)
 
     service = CorporateContractService()
     service.charge_on_delivery(order=order)
@@ -192,7 +194,7 @@ def test_validate_business_account_rejects_grocery_store(db):
     service = CorporateContractService()
 
     with pytest.raises(ValidationError):
-        service.validate_business_account_order(user=user, order_items=[{"product_id": 1, "units": 1}])
+        service.validate_business_account_order(user=user, order_items=[{"product_id": 1, "units": 1}], contract=None)
 
 
 def test_get_client_payment_methods_omits_business_account_for_grocery(db):
@@ -244,9 +246,15 @@ def test_business_account_entry_flagged_is_default_when_eligible(db):
     """An eligible workplace user (active contract, not grocery) gets BUSINESS_ACCOUNT
     flagged is_default=True, so operator/admin pickers can pre-select it."""
     user = _make_workplace_user()
-    _make_amount_contract(user.id)
+    contract = _make_amount_contract(user.id)
+    office = UserAddress(user_id=user.id, title="Office", full_address="Office 1", city="Tashkent",
+                         latitude=41.31, longitude=69.24)
+    db.session.add(office)
+    db.session.commit()
+    CorporateContractService().set_contract_addresses(contract.id, [office.id])
+    db.session.commit()
 
-    methods = StaffService.get_client_payment_methods(user.id)
+    methods = StaffService.get_client_payment_methods(user.id, delivery_address_id=office.id)
     business_account_entries = [
         m for m in methods["available_methods"] if m["method"] == PaymentMethod.BUSINESS_ACCOUNT.value
     ]

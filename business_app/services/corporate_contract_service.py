@@ -1,5 +1,6 @@
 """Corporate contract and prepayment accounting workflows."""
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from sqlalchemy.orm import joinedload
 from business_app import db
 from business_app.models.corporate import (
     CorporateContract,
+    CorporateContractAddress,
     CorporateContractProductPrice,
     CorporateContractStatus,
     CorporatePrepaymentAccount,
@@ -23,15 +25,17 @@ from business_app.models.corporate import (
 from business_app.models.order import Order, OrderItem
 from business_app.models.payment import CashCollectionEvent
 from business_app.models.product import Product
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
 from business_app.services.cash_collection_service import ORDER_CANCEL_CREDIT_FLOW
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
-from shared.enums import PaymentMethod, UserType
+from shared.enums import PaymentMethod, SubscriptionStatus, UserType
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.translations import get_translation
 from shared.enums import CorporateContractTrackingMode
 from shared.payment_methods import canonical_rail
 
+
+logger = logging.getLogger(__name__)
 
 PRICING_SOURCE_FALLBACK = "fallback"
 
@@ -86,6 +90,29 @@ class MirrorPlan:
     blocking_reasons: List[str]
 
 
+@dataclass(frozen=True)
+class ReserveFate:
+    """What became of one RESERVE row: THE rule every consume / release / reverse / top-up / re-reserve reads.
+
+    A reserve ends exactly one way: CONSUMEd on delivery (``consume:reserve:<id>``), RELEASEd by a cancel or a
+    pre-delivery edit (``release:reserve:<id>``), or reversed by a payment-method move off business_account
+    (``reverse:reserve:<id>``). A reserve closed without a consume holds no units: it is never consumed, released
+    again or funded, and its order item gets a fresh reserve when it is reserved again.
+    """
+
+    consume: Optional[CorporatePrepaymentLedger]
+    release: Optional[CorporatePrepaymentLedger]
+    reversal: Optional[CorporatePrepaymentLedger]
+
+    @property
+    def is_dead(self) -> bool:
+        return self.consume is None and (self.release is not None or self.reversal is not None)
+
+    @property
+    def is_open(self) -> bool:
+        return self.consume is None and self.release is None and self.reversal is None
+
+
 class CorporateContractService:
     """Service for corporate contract pricing and prepayment ledgers."""
 
@@ -128,8 +155,14 @@ class CorporateContractService:
         self,
         user: User,
         order_items: List[Dict[str, Any]],
+        *,
+        contract: Optional[CorporateContract],
     ) -> None:
-        """Ensure business-account settlement is only used for eligible corporate orders."""
+        """Ensure business-account settlement is only used for eligible corporate orders.
+
+        `contract` is the contract covering the delivery: `contract_for_delivery` for an order being placed,
+        `contract_for_order` for a placed one. None (a personal address) refuses with
+        BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED; every line must be covered by THAT contract."""
         if not user or not user.is_entity_user:
             raise ValidationError(
                 self._translate(
@@ -161,6 +194,15 @@ class CorporateContractService:
                 )
             )
 
+        if contract is None:
+            raise ValidationError(
+                self._translate(
+                    "api.orders.error.business_account_address_not_covered",
+                    "Bank Transfer is available for deliveries to your company's contract address.",
+                ),
+                error_code="BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED",
+            )
+
         if not order_items:
             raise ValidationError(
                 self._translate(
@@ -170,11 +212,7 @@ class CorporateContractService:
             )
 
         effective_at = self._normalize_effective_at()
-        contract_ids = {item.get("contract_id") for item in order_items if item.get("contract_id")}
-        contracts = self._get_contracts_for_business_account_validation(
-            user_id=user.id,
-            contract_ids=contract_ids,
-        )
+        contracts = {contract.id: contract}
         validation_errors = self._collect_business_account_contract_errors(
             order_items=order_items,
             contracts=contracts,
@@ -206,6 +244,8 @@ class CorporateContractService:
         self,
         user: User,
         order_items: List[Dict[str, Any]],
+        *,
+        contract: Optional[CorporateContract],
     ) -> bool:
         """Non-raising mirror of ``validate_business_account_order``.
 
@@ -215,7 +255,7 @@ class CorporateContractService:
         the hard validator can never diverge.
         """
         try:
-            self.validate_business_account_order(user=user, order_items=order_items)
+            self.validate_business_account_order(user=user, order_items=order_items, contract=contract)
             return True
         except ValidationError:
             return False
@@ -226,30 +266,6 @@ class CorporateContractService:
         if units == units.to_integral():
             return str(int(units))
         return format(units.normalize(), "f")
-
-    def _get_contracts_for_business_account_validation(
-        self,
-        *,
-        user_id: int,
-        contract_ids: set[int],
-    ) -> Dict[int, CorporateContract]:
-        if not contract_ids:
-            return {}
-
-        contracts = (
-            CorporateContract.query.options(
-                joinedload(CorporateContract.product_prices).joinedload(CorporateContractProductPrice.product),
-                joinedload(CorporateContract.prepayment_account)
-                .joinedload(CorporatePrepaymentAccount.product_balances)
-                .joinedload(CorporatePrepaymentBalance.product),
-            )
-            .filter(
-                CorporateContract.user_id == user_id,
-                CorporateContract.id.in_(contract_ids),
-            )
-            .all()
-        )
-        return {contract.id: contract for contract in contracts}
 
     def _collect_business_account_contract_errors(
         self,
@@ -581,11 +597,305 @@ class CorporateContractService:
             raise NotFoundError("Corporate contract not found")
         return contract
 
-    def get_active_contract_for_user(self, user_id: int) -> Optional[CorporateContract]:
-        contracts = self.list_active_contracts_for_user(user_id=user_id)
-        if len(contracts) == 1:
-            return contracts[0]
-        return None
+    # --- Coverage: which contract applies to a delivery (spec 2026-12-07 §3) -------------------------------------
+    # THE rule. A contract applies to a delivery only at an address bound to it, and at most one contract is in force
+    # at an address at a time (`_refuse_address_overlap`). `contract_for_delivery` decides at placement and on a move;
+    # the order records the answer (`orders.contract_id`) and everything later reads `contract_for_order`. Nothing
+    # outside this service reads `corporate_contract_addresses`.
+
+    def contract_for_delivery(
+        self, user_id: int, address_id: Optional[int], effective_at: Optional[datetime] = None
+    ) -> Optional[CorporateContract]:
+        """The contract in force at `effective_at` bound to `address_id` for this legal-entity user, or None. No
+        address → None: an order with no address is never under a contract."""
+        if address_id is None or not self._is_legal_entity_user(User.query.get(user_id)):
+            return None
+        effective_at = self._normalize_effective_at(effective_at)
+        contracts = (
+            CorporateContract.query.join(
+                CorporateContractAddress, CorporateContractAddress.contract_id == CorporateContract.id
+            )
+            .options(
+                joinedload(CorporateContract.product_prices).joinedload(CorporateContractProductPrice.product),
+                joinedload(CorporateContract.prepayment_account)
+                .joinedload(CorporatePrepaymentAccount.product_balances)
+                .joinedload(CorporatePrepaymentBalance.product),
+            )
+            .filter(
+                CorporateContract.user_id == user_id,
+                CorporateContractAddress.address_id == address_id,
+                *self._active_contract_criteria(effective_at),
+            )
+            .order_by(CorporateContract.start_date.desc(), CorporateContract.id.desc())
+            .all()
+        )
+        if len(contracts) > 1:
+            # The binding write and the contract update refuse an overlap; a second answer means data written
+            # around them. The newest contract wins, and the log says so.
+            logger.error(
+                "Address %s of user %s has %s contracts in force: %s; using %s",
+                address_id,
+                user_id,
+                len(contracts),
+                [c.contract_number for c in contracts],
+                contracts[0].contract_number,
+            )
+        return contracts[0] if contracts else None
+
+    @staticmethod
+    def contract_for_order(order: Optional[Order]) -> Optional[CorporateContract]:
+        """The contract the order was placed (or last moved) under, while that contract is still live (`is_active` and
+        ACTIVE). Its period is not re-checked: the order was placed inside it. Never reads the address bindings, so
+        binding or unbinding an address never changes a placed order."""
+        contract_id = getattr(order, "contract_id", None)
+        if contract_id is None:
+            return None
+        contract = db.session.get(CorporateContract, contract_id)
+        if contract is None or not contract.is_active or contract.status != CorporateContractStatus.ACTIVE:
+            return None
+        return contract
+
+    @classmethod
+    def amount_contract_for_order(cls, order: Optional[Order]) -> Optional[CorporateContract]:
+        """The order's own contract when it is AMOUNT-mode (a grocery store's money debt), else None: the one answer
+        to "is this order's money on a contract" for its reserve skip, its delivery charge and its collections."""
+        contract = cls.contract_for_order(order)
+        if contract is None or contract.tracking_mode != CorporateContractTrackingMode.AMOUNT:
+            return None
+        return contract
+
+    def bound_contracts_for_user(
+        self, user_id: int, effective_at: Optional[datetime] = None
+    ) -> List[CorporateContract]:
+        """The user's contracts in force with at least one bound address: the answer for a screen that has no
+        address yet (the catalogue's "contract price at checkout" hint, a payment menu before the address step)."""
+        return [
+            contract
+            for contract in self.list_active_contracts_for_user(user_id=user_id, effective_at=effective_at)
+            if contract.addresses
+        ]
+
+    def contract_price_hint_product_ids(self, user_id: Optional[int]) -> set:
+        """Products a contract price waits for at checkout on SOME address of the account: the hint a catalogue card
+        or a cart with no address shows (`contract_price_at_checkout`). It never prices anything."""
+        if not user_id:
+            return set()
+        return {
+            row.product_id
+            for contract in self.bound_contracts_for_user(user_id)
+            for row in contract.product_prices
+            if row.is_active and row.has_contract_price
+        }
+
+    @staticmethod
+    def contract_address_ids(contract_id: int) -> List[int]:
+        return [
+            row.address_id
+            for row in CorporateContractAddress.query.filter_by(contract_id=contract_id)
+            .order_by(CorporateContractAddress.address_id)
+            .all()
+        ]
+
+    @staticmethod
+    def is_contract_address(address_id: int) -> bool:
+        """Is this address bound to any contract (live or not)? The edit/delete/merge guards' question."""
+        return bool(db.session.query(exists().where(CorporateContractAddress.address_id == address_id)).scalar())
+
+    @classmethod
+    def assert_address_not_on_contract(cls, address_id: int) -> None:
+        """The delete guard and the customer edit guard (spec 2026-12-07 §9 Q2): an address a contract covers keeps
+        its place until an admin unbinds it. Raises ValidationError ADDRESS_ON_CONTRACT."""
+        if cls.is_contract_address(address_id):
+            raise ValidationError(
+                cls._translate(
+                    "api.addresses.error.on_contract",
+                    "This address is on your company's contract, so it can't be changed or removed here. "
+                    "Write to us in Support and we'll update it.",
+                ),
+                error_code="ADDRESS_ON_CONTRACT",
+            )
+
+    @staticmethod
+    def user_holds_contract_address(user_id: int) -> bool:
+        """Does any address of this user sit on a contract? An account merge would carry it to another user."""
+        return bool(
+            db.session.query(
+                exists().where(CorporateContractAddress.address_id == UserAddress.id, UserAddress.user_id == user_id)
+            ).scalar()
+        )
+
+    @staticmethod
+    def _is_live_contract(contract: CorporateContract) -> bool:
+        """A contract that is, or may again be, in force: the ones that may not share an address in overlapping
+        periods. A terminated or deactivated contract never comes back into force."""
+        return bool(contract.is_active) and contract.status != CorporateContractStatus.TERMINATED
+
+    def _refuse_address_overlap(self, contract: CorporateContract, address_id: int) -> None:
+        if not self._is_live_contract(contract):
+            return
+        others = (
+            CorporateContract.query.join(
+                CorporateContractAddress, CorporateContractAddress.contract_id == CorporateContract.id
+            )
+            .filter(CorporateContractAddress.address_id == address_id, CorporateContract.id != contract.id)
+            .all()
+        )
+        for other in others:
+            if self._is_live_contract(other) and self._date_ranges_overlap(
+                contract.start_date, contract.end_date, other.start_date, other.end_date
+            ):
+                raise ValidationError(
+                    self._translate(
+                        "api.corporate.error.contract_address_overlap",
+                        "This address is already covered by contract {contract_number} for an overlapping period.",
+                        contract_number=other.contract_number,
+                    ),
+                    error_code="CONTRACT_ADDRESS_OVERLAP",
+                )
+
+    def set_contract_addresses(
+        self, contract_id: int, address_ids: Iterable[int], actor_user_id: Optional[int] = None
+    ) -> List[int]:
+        """Replace the contract's addresses with `address_ids` (the customer's own addresses only; no overlap with
+        another live contract on the same address). Placed orders are untouched: they keep `orders.contract_id`.
+        Flushes; the caller commits. Returns the bound ids."""
+        contract = CorporateContract.query.filter_by(id=contract_id).with_for_update().first()
+        if contract is None:
+            raise NotFoundError("Corporate contract not found")
+        wanted = sorted({int(address_id) for address_id in address_ids or []})
+        addresses = UserAddress.query.filter(UserAddress.id.in_(wanted)).all() if wanted else []
+        if len(addresses) != len(wanted) or any(address.user_id != contract.user_id for address in addresses):
+            raise ValidationError(
+                self._translate(
+                    "api.corporate.error.contract_address_foreign",
+                    "A contract can only cover its own customer's addresses.",
+                ),
+                error_code="CONTRACT_ADDRESS_FOREIGN",
+            )
+        for address_id in wanted:
+            self._refuse_address_overlap(contract, address_id)
+
+        before = self.contract_address_ids(contract.id)
+        for row in list(contract.addresses):
+            if row.address_id not in wanted:
+                contract.addresses.remove(row)
+        for address_id in wanted:
+            if address_id not in before:
+                contract.addresses.append(
+                    CorporateContractAddress(address_id=address_id, created_by_user_id=actor_user_id)
+                )
+        db.session.flush()
+        if before != wanted:
+            audit_logger.log_event(
+                event_type=AuditEventType.SETTINGS_CHANGED,
+                action="corporate_contract_addresses_set",
+                severity=AuditSeverity.MEDIUM,
+                resource_type="corporate_contract",
+                resource_id=str(contract.id),
+                additional_data={"before": before, "after": wanted, "actor_user_id": actor_user_id},
+            )
+        return wanted
+
+    def add_contract_address(self, contract_id: int, address_id: int, actor_user_id: Optional[int] = None) -> None:
+        """Bind one more address (idempotent): `set_contract_addresses` with the current set plus `address_id`."""
+        current = self.contract_address_ids(contract_id)
+        if address_id not in current:
+            self.set_contract_addresses(contract_id, current + [address_id], actor_user_id=actor_user_id)
+
+    def contract_addresses_view(self, contract_id: int) -> Dict[str, Any]:
+        """The admin's "choose addresses" window (spec 2026-12-07 §6): every address of the contract's customer, ticked
+        when the contract covers it, with its open orders (they keep the contract they were placed under), and the
+        customer's Bank Transfer subscriptions whose address the contract does not cover (their next billing will be
+        refused until the admin binds it or the customer changes the method)."""
+        from business_app.models.subscription import Subscription
+        from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
+
+        contract = CorporateContract.query.get(contract_id)
+        if contract is None:
+            raise NotFoundError("Corporate contract not found")
+        bound = set(self.contract_address_ids(contract.id))
+        addresses = UserAddress.query.filter_by(user_id=contract.user_id).order_by(UserAddress.id).all()
+        open_counts = dict(
+            db.session.query(Order.delivery_address_id, func.count(Order.id))
+            .filter(Order.user_id == contract.user_id, Order.status.in_(ACTIVE_ORDER_STATUSES))
+            .group_by(Order.delivery_address_id)
+            .all()
+        )
+        off_contract = Subscription.query.filter(
+            Subscription.user_id == contract.user_id,
+            Subscription.payment_method == PaymentMethod.BUSINESS_ACCOUNT,
+            Subscription.status.in_([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAUSED]),
+        )
+        if bound:
+            off_contract = off_contract.filter(~Subscription.delivery_address_id.in_(bound))
+        off_contract = off_contract.order_by(Subscription.id).all()
+        return {
+            "contract_id": contract.id,
+            "addresses": [
+                {
+                    "id": address.id,
+                    "title": address.title,
+                    "full_address": address.full_address,
+                    "latitude": address.latitude,
+                    "longitude": address.longitude,
+                    "bound": address.id in bound,
+                    "open_orders_count": int(open_counts.get(address.id, 0)),
+                }
+                for address in addresses
+            ],
+            "bank_transfer_subscriptions_off_contract": [
+                {
+                    "id": subscription.id,
+                    "address_id": subscription.delivery_address_id,
+                    "next_delivery_date": (
+                        subscription.next_delivery_date.isoformat() if subscription.next_delivery_date else None
+                    ),
+                }
+                for subscription in off_contract
+            ],
+        }
+
+    def unbound_contracts_view(self) -> List[Dict[str, Any]]:
+        """The Contracts page's banner list: each contract in force that covers no address (`unbound_contracts`)."""
+        contracts = self.unbound_contracts()
+        user_ids = {contract.user_id for contract in contracts}
+        address_counts = (
+            dict(
+                db.session.query(UserAddress.user_id, func.count(UserAddress.id))
+                .filter(UserAddress.user_id.in_(user_ids))
+                .group_by(UserAddress.user_id)
+                .all()
+            )
+            if user_ids
+            else {}
+        )
+        rows = []
+        for contract in contracts:
+            user = contract.user
+            rows.append(
+                {
+                    "id": contract.id,
+                    "contract_number": contract.contract_number,
+                    "name": contract.name,
+                    "user_id": contract.user_id,
+                    "user_display": (user.company_name or user.full_name) if user is not None else None,
+                    "address_count": int(address_counts.get(contract.user_id, 0)),
+                }
+            )
+        return rows
+
+    def unbound_contracts(self) -> List[CorporateContract]:
+        """Active contracts covering no address: they apply nowhere (owner decision 2) until an admin binds them."""
+        return (
+            CorporateContract.query.options(joinedload(CorporateContract.user))
+            .filter(
+                CorporateContract.is_active.is_(True),
+                CorporateContract.status == CorporateContractStatus.ACTIVE,
+                ~exists().where(CorporateContractAddress.contract_id == CorporateContract.id),
+            )
+            .order_by(CorporateContract.id)
+            .all()
+        )
 
     def list_active_contracts_for_user(
         self,
@@ -662,40 +972,38 @@ class CorporateContractService:
             accounts.extend(User.query.filter(User.id.in_(ordered[start : start + 500])).all())
         return {user.id for user in accounts if self._is_legal_entity_user(user)}
 
-    def resolve_contract_pricing_for_user_product(
+    def resolve_contract_pricing_for_product(
         self,
-        user_id: int,
         product_id: int,
         fallback_price: Decimal,
         *,
+        contract: Optional[CorporateContract],
         payment_method: Union[str, PaymentMethod, None] = None,
-        effective_at: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """One product's coverage and its price on ``payment_method`` (see the batch resolver)."""
-        return self.resolve_pricing_for_user_products(
-            user_id=user_id,
+        """One product's coverage and its price on ``payment_method`` (see `resolve_contract_pricing`)."""
+        return self.resolve_contract_pricing(
             product_ids=[product_id],
             fallback_prices={product_id: fallback_price},
+            contract=contract,
             payment_method=payment_method,
-            effective_at=effective_at,
         )[int(product_id)]
 
-    def resolve_pricing_for_user_products(
+    def resolve_contract_pricing(
         self,
         *,
-        user_id: int,
         product_ids: List[int],
         fallback_prices: Dict[int, Decimal],
+        contract: Optional[CorporateContract],
         payment_method: Union[str, PaymentMethod, None] = None,
-        effective_at: Optional[datetime] = None,
     ) -> Dict[int, Dict[str, Any]]:
-        """Coverage and price for several products of one user.
+        """Coverage and price for several products under `contract`, the one contract covering the delivery.
 
-        COVERAGE (``contract`` / ``contract_price_row``) does not depend on the method: the row
-        that covers a product covers it on every rail. The PRICE does, through
-        ``contract_price_for_method``. ``contract_price_at_checkout`` tells a pre-method screen that
-        a contract price is waiting (spec §4.4). Two active contracts covering one product are
-        refused on every method.
+        The caller says which contract applies (REQUIRED, no default): `contract_for_delivery` before or at placement
+        and on a move, `contract_for_order` for a placed order, None for a personal address or a screen with no address
+        (spec 2026-12-07 §3). COVERAGE (``contract`` / ``contract_price_row``) does not depend on the method: the
+        contract's active row for a product covers it on every rail. The PRICE does, through
+        ``contract_price_for_method``. ``contract_price_at_checkout`` tells a pre-method screen that a contract price is
+        waiting (spec 2026-10-09 §4.4).
         """
         unique_product_ids: List[int] = []
         for product_id in product_ids or []:
@@ -709,28 +1017,10 @@ class CorporateContractService:
             int(product_id): Decimal(str(price)) for product_id, price in (fallback_prices or {}).items()
         }
         coverage: Dict[int, Optional[CorporateContractProductPrice]] = {pid: None for pid in unique_product_ids}
-
-        if self._is_legal_entity_user(User.query.get(user_id)):
-            effective_at = self._normalize_effective_at(effective_at)
-            matches_by_product_id: Dict[int, List[CorporateContractProductPrice]] = defaultdict(list)
-            for contract in self.list_active_contracts_for_user(user_id=user_id, effective_at=effective_at):
-                for price_row in contract.product_prices:
-                    if price_row.is_active and price_row.product_id in coverage:
-                        matches_by_product_id[price_row.product_id].append(price_row)
-
-            for product_id, matches in matches_by_product_id.items():
-                if len(matches) > 1:
-                    contract_numbers = [row.contract.contract_number for row in matches if row.contract]
-                    raise ValidationError(
-                        self._translate(
-                            "api.orders.error.ambiguous_contract_pricing",
-                            "Ambiguous contract pricing for product "
-                            f"{product_id}. Multiple active contracts match: {', '.join(contract_numbers)}",
-                            product_id=product_id,
-                            contract_numbers=", ".join(contract_numbers),
-                        )
-                    )
-                coverage[product_id] = matches[0]
+        if contract is not None:
+            for price_row in contract.product_prices:
+                if price_row.is_active and price_row.product_id in coverage:
+                    coverage[price_row.product_id] = price_row
 
         pricing_map: Dict[int, Dict[str, Any]] = {}
         for product_id in unique_product_ids:
@@ -916,6 +1206,18 @@ class CorporateContractService:
         if existing:
             raise ValidationError("contract_number already exists")
 
+        # Spec 2026-12-07 §3: a contract applies only at the addresses it covers, so a customer who has addresses
+        # names them now; one with none yet gets them bound later from the Contracts page.
+        address_ids = list(payload.get("address_ids") or [])
+        if not address_ids and UserAddress.query.filter_by(user_id=user_id).first() is not None:
+            raise ValidationError(
+                self._translate(
+                    "api.corporate.error.contract_addresses_required",
+                    "Choose the addresses this contract covers.",
+                ),
+                error_code="CONTRACT_ADDRESSES_REQUIRED",
+            )
+
         status_raw = payload.get("status", CorporateContractStatus.ACTIVE.value)
         try:
             status = CorporateContractStatus(status_raw)
@@ -969,6 +1271,8 @@ class CorporateContractService:
         db.session.add(account)
         db.session.flush()
         self._validate_contract_price_overlaps(contract)
+        if address_ids:
+            self.set_contract_addresses(contract.id, address_ids, actor_user_id=actor_user_id)
         return contract
 
     def update_contract(
@@ -1012,6 +1316,9 @@ class CorporateContractService:
 
         contract.updated_by_user_id = actor_user_id
         self._validate_contract_price_overlaps(contract)
+        # New dates or a reactivation must not put two live contracts on one address at once.
+        for address_id in self.contract_address_ids(contract.id):
+            self._refuse_address_overlap(contract, address_id)
         db.session.flush()
         return contract
 
@@ -1292,6 +1599,31 @@ class CorporateContractService:
             .all()
         )
 
+    @staticmethod
+    def reserve_fate(reserve_entry: CorporatePrepaymentLedger) -> ReserveFate:
+        rid = reserve_entry.id
+        keys = {
+            "consume": f"consume:reserve:{rid}",
+            "release": f"release:reserve:{rid}",
+            "reversal": f"reverse:reserve:{rid}",
+        }
+        rows = CorporatePrepaymentLedger.query.filter(
+            CorporatePrepaymentLedger.idempotency_key.in_(list(keys.values()))
+        ).all()
+        by_key = {row.idempotency_key: row for row in rows}
+        return ReserveFate(**{field: by_key.get(key) for field, key in keys.items()})
+
+    @staticmethod
+    def _get_order_item_reserve_entries(order_item_id: int) -> List[CorporatePrepaymentLedger]:
+        return (
+            CorporatePrepaymentLedger.query.filter(
+                CorporatePrepaymentLedger.order_item_id == order_item_id,
+                CorporatePrepaymentLedger.event_type == CorporatePrepaymentEventType.RESERVE,
+            )
+            .order_by(CorporatePrepaymentLedger.id.asc())
+            .all()
+        )
+
     def reserve_for_order(self, order_id: int, actor_user_id: Optional[int] = None) -> List[CorporatePrepaymentLedger]:
         order = Order.query.options(
             joinedload(Order.order_items).joinedload(OrderItem.product),
@@ -1313,11 +1645,11 @@ class CorporateContractService:
             and order_method_value != PaymentMethod.BUSINESS_ACCOUNT.value
         ):
             return []
-        # Grocery-store users with an active AMOUNT-mode contract skip
+        # A grocery-store order placed under an AMOUNT-mode contract skips
         # per-product unit reservation; money debt is posted at delivery via
         # charge_on_delivery. Legacy grocery-store users still on a UNITS-mode
         # (bottle) contract fall through to the normal reservation path.
-        if order.user and order.user.is_grocery_store and self.get_active_amount_contract_for_user(order.user.id):
+        if order.user and order.user.is_grocery_store and self.amount_contract_for_order(order):
             return []
         lines = self._get_prepayment_lines_for_order(order.order_items)
         if not lines:
@@ -1329,8 +1661,19 @@ class CorporateContractService:
 
         for line in lines:
             order_item = line["order_item"]
-            idempotency_key = f"reserve:order_item:{order_item.id}"
-            existing = CorporatePrepaymentLedger.query.filter_by(idempotency_key=idempotency_key).first()
+            item_reserves = self._get_order_item_reserve_entries(order_item.id)
+            # The item's live reserve (open or consumed) is the idempotent answer. A dead one (released by a
+            # pre-delivery edit) holds nothing, so the item is reserved afresh under the next generation key.
+            existing = next((entry for entry in item_reserves if not self.reserve_fate(entry).is_dead), None)
+            base_key = f"reserve:order_item:{order_item.id}"
+            # Count the keys taken, not the item's rows: an edit that removes a line nulls its rows' order_item_id.
+            taken = CorporatePrepaymentLedger.query.filter(
+                or_(
+                    CorporatePrepaymentLedger.idempotency_key == base_key,
+                    CorporatePrepaymentLedger.idempotency_key.like(f"{base_key}:%"),
+                )
+            ).count()
+            idempotency_key = base_key if taken == 0 else f"{base_key}:{taken + 1}"
             if existing:
                 ledger_entries.append(existing)
                 total_reserved_units += Decimal(str(existing.units or 0))
@@ -1401,18 +1744,15 @@ class CorporateContractService:
         total_consumed_units = Decimal("0.00")
 
         for reserve_entry in reserve_entries:
+            fate = self.reserve_fate(reserve_entry)
+            if fate.consume is not None:
+                ledger_entries.append(fate.consume)
+                total_consumed_units += Decimal(str(fate.consume.units or 0))
+                continue
+            if fate.is_dead:
+                # Released, or reversed by a move off business_account: the contract no longer pays for it.
+                continue
             idempotency_key = f"consume:reserve:{reserve_entry.id}"
-            existing = CorporatePrepaymentLedger.query.filter_by(idempotency_key=idempotency_key).first()
-            if existing:
-                ledger_entries.append(existing)
-                total_consumed_units += Decimal(str(existing.units or 0))
-                continue
-
-            already_released = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"release:reserve:{reserve_entry.id}"
-            ).first()
-            if already_released:
-                continue
 
             balance = CorporatePrepaymentBalance.query.filter_by(id=reserve_entry.balance_id).with_for_update().first()
             if not balance:
@@ -1445,6 +1785,8 @@ class CorporateContractService:
             total_consumed_units += units
 
         db.session.flush()
+        if not ledger_entries:
+            return []
 
         audit_logger.log_event(
             event_type=AuditEventType.ORDER_DELIVERED,
@@ -1474,17 +1816,17 @@ class CorporateContractService:
         ledger_entries: List[CorporatePrepaymentLedger] = []
 
         for reserve_entry in reserve_entries:
-            already_consumed = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"consume:reserve:{reserve_entry.id}"
-            ).first()
-            if already_consumed:
+            fate = self.reserve_fate(reserve_entry)
+            if fate.consume is not None:
+                continue
+            if fate.release is not None:
+                ledger_entries.append(fate.release)
+                continue
+            if fate.reversal is not None:
+                # Already handed back by a move off business_account; releasing again would double-decrement.
                 continue
 
             idempotency_key = f"release:reserve:{reserve_entry.id}"
-            existing = CorporatePrepaymentLedger.query.filter_by(idempotency_key=idempotency_key).first()
-            if existing:
-                ledger_entries.append(existing)
-                continue
 
             balance = CorporatePrepaymentBalance.query.filter_by(id=reserve_entry.balance_id).with_for_update().first()
             if not balance:
@@ -1538,9 +1880,8 @@ class CorporateContractService:
 
         ledger_entries: List[CorporatePrepaymentLedger] = []
         for reserve_entry in reserve_entries:
-            consume_row = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"consume:reserve:{reserve_entry.id}"
-            ).first()
+            fate = self.reserve_fate(reserve_entry)
+            consume_row = fate.consume
 
             if consume_row is not None:
                 idempotency_key = f"reverse:consume:{consume_row.id}"
@@ -1567,14 +1908,9 @@ class CorporateContractService:
                 continue
 
             # No consume: reverse the still-open reserve (mirror release_for_order).
+            if fate.is_dead:
+                continue
             idempotency_key = f"reverse:reserve:{reserve_entry.id}"
-            if CorporatePrepaymentLedger.query.filter_by(idempotency_key=idempotency_key).first():
-                continue
-            already_released = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"release:reserve:{reserve_entry.id}"
-            ).first()
-            if already_released:
-                continue
             balance = CorporatePrepaymentBalance.query.filter_by(id=reserve_entry.balance_id).with_for_update().first()
             if not balance:
                 raise NotFoundError("Corporate prepayment balance not found")
@@ -1657,9 +1993,10 @@ class CorporateContractService:
         delivery_id: Optional[int] = None,
         actor_user_id: Optional[int] = None,
     ) -> Optional[CorporatePrepaymentLedger]:
-        """Post a CHARGE ledger entry for an AMOUNT-mode contract on delivery.
+        """Post a CHARGE ledger entry on delivery against the order's own AMOUNT-mode contract.
 
-        Idempotent: a second call for the same order returns the existing entry.
+        None when the order was not placed under one (a delivery to an address no contract covers, spec 2026-12-07
+        §3): its money is the customer's own. Idempotent: a second call for the same order returns the existing entry.
         """
         if not order:
             raise ValidationError("Order is required")
@@ -1668,10 +2005,9 @@ class CorporateContractService:
         if not user or not user.is_grocery_store:
             return None
 
-        contract = self.get_active_amount_contract_for_user(user.id)
-        if not contract:
-            raise ValidationError("No active AMOUNT-mode contract found for grocery store user")
-        self._require_amount_contract(contract)
+        contract = self.amount_contract_for_order(order)
+        if contract is None:
+            return None
 
         idempotency_key = f"charge:order:{order.id}"
         existing = CorporatePrepaymentLedger.query.filter_by(idempotency_key=idempotency_key).first()
@@ -1951,14 +2287,12 @@ class CorporateContractService:
         # surviving line after an edit-after-payment.
         balance_target_units: Dict[int, Decimal] = {}
         total_contract_amount = Decimal("0.00")
+        fates = {entry.id: self.reserve_fate(entry) for entry in reserve_entries}
         for entry in reserve_entries:
-            consumed = CorporatePrepaymentLedger.query.filter_by(idempotency_key=f"consume:reserve:{entry.id}").first()
-            was_released = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"release:reserve:{entry.id}"
-            ).first()
-            if was_released is not None and consumed is None:
+            fate = fates[entry.id]
+            if fate.is_dead:
                 continue
-            src = consumed or entry
+            src = fate.consume or entry
             total_contract_amount += Decimal(str(src.amount or 0))
             if src.balance_id is None:
                 continue
@@ -1978,14 +2312,10 @@ class CorporateContractService:
         new_entry_count = 0
 
         for reserve_entry in reserve_entries:
-            consume_entry = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"consume:reserve:{reserve_entry.id}"
-            ).first()
-            released = CorporatePrepaymentLedger.query.filter_by(
-                idempotency_key=f"release:reserve:{reserve_entry.id}"
-            ).first()
-            if released is not None and consume_entry is None:
-                # Line cancelled before delivery -> nothing to fund.
+            fate = fates[reserve_entry.id]
+            consume_entry = fate.consume
+            if fate.is_dead:
+                # Line cancelled or moved off the contract before delivery -> nothing to fund.
                 continue
 
             # Fund against the settled CONSUME row when present, else the open reserve.
@@ -2121,7 +2451,12 @@ class CorporateContractService:
         if not user or not user.is_grocery_store or amount <= 0:
             return
 
-        amount_contract = self.get_active_amount_contract_for_user(user.id)
+        # Money paid against an order goes to the contract that order was placed under (none for a delivery to an
+        # address no contract covers); money not tied to an order is the account's (spec 2026-12-07 §3).
+        if order_id is not None:
+            amount_contract = self.amount_contract_for_order(db.session.get(Order, order_id))
+        else:
+            amount_contract = self.get_active_amount_contract_for_user(user.id)
         if amount_contract:
             self.record_money_collection(
                 contract=amount_contract,
@@ -2773,48 +3108,47 @@ class CorporateContractService:
         effective_at: Optional[datetime] = None,
     ) -> List[Dict[str, Any]]:
         contracts = self.list_active_contracts_for_user(user_id=user_id, effective_at=effective_at)
-        results: List[Dict[str, Any]] = []
-        for contract in contracts:
-            balance = self.get_balance(contract.id)
-            results.append(
-                {
-                    "contract": {
-                        "id": contract.id,
-                        "contract_number": contract.contract_number,
-                        "name": contract.name,
-                        "currency": contract.currency,
-                        "start_date": contract.start_date.isoformat() if contract.start_date else None,
-                        "end_date": contract.end_date.isoformat() if contract.end_date else None,
-                    },
-                    "balance": balance,
-                }
-            )
-        return results
+        return [self._contract_balance_row(contract) for contract in contracts]
 
-    def user_can_use_business_account(self, user) -> bool:
-        """User-level half of the business-account predicate: a workplace entity
-        with at least one active corporate contract balance.
+    def _contract_balance_row(self, contract: CorporateContract) -> Dict[str, Any]:
+        return {
+            "contract": {
+                "id": contract.id,
+                "contract_number": contract.contract_number,
+                "name": contract.name,
+                "currency": contract.currency,
+                "start_date": contract.start_date.isoformat() if contract.start_date else None,
+                "end_date": contract.end_date.isoformat() if contract.end_date else None,
+            },
+            "balance": self.get_balance(contract.id),
+        }
+
+    def user_can_use_business_account(self, user, *, delivery_address_id: Optional[int]) -> bool:
+        """User-level half of the business-account predicate (`get_business_account_balances` is non-empty).
 
         Used where no cart exists yet (menu render before item selection). The
         item-level half — every line contract-covered, sufficient prepaid units
         or a debt-allowing contract — is enforced by
         ``validate_business_account_order`` at create time.
         """
-        if user is None or not getattr(user, "is_workplace_entity", False):
-            return False
-        return bool(self.get_active_contract_balances_for_user(user.id))
+        return bool(self.get_business_account_balances(user, delivery_address_id=delivery_address_id))
 
-    def get_business_account_balances(self, user) -> List[Dict[str, Any]]:
-        """Active corporate prepayment balances if the user may pay via the
-        business_account method, else [].
+    def get_business_account_balances(self, user, *, delivery_address_id: Optional[int]) -> List[Dict[str, Any]]:
+        """The contract balances Bank Transfer would charge for this delivery, else [] (Bank Transfer not offered).
 
         Only workplace entities qualify. Grocery stores never use prepaid bottle
-        settlement; individuals have no contracts. This is the single source for
-        "is business_account offered to a user".
+        settlement; individuals have no contracts. The contract is the one bound to ``delivery_address_id``
+        (spec 2026-12-07 §3); a menu drawn before the address step (None) offers it when some address of the
+        account is bound. This is the single source for "is business_account offered to a user".
         """
         if user is None or not getattr(user, "is_workplace_entity", False):
             return []
-        return self.get_active_contract_balances_for_user(user.id)
+        if delivery_address_id is None:
+            contracts = self.bound_contracts_for_user(user.id)
+        else:
+            contract = self.contract_for_delivery(user.id, delivery_address_id)
+            contracts = [contract] if contract is not None else []
+        return [self._contract_balance_row(contract) for contract in contracts]
 
     def get_ledger(
         self,

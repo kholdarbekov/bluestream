@@ -141,6 +141,7 @@ def _seed_order_627(db, workplace_user, sample_product, driver):
         total_amount=COLLECTED,
         payment_method=PaymentMethod.CASH,
         is_paid=True,
+        contract_id=contract.id,  # placed at the contract's address (spec 2026-12-07 §3)
     )
     db.session.add(order)
     db.session.flush()

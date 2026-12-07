@@ -220,8 +220,11 @@ def delete_address(address_id):
     from business_app.services.customer_link_service import CustomerLinkService
     from business_app.utils.exceptions import ValidationError as ServiceValidationError
 
+    from business_app.services.corporate_contract_service import CorporateContractService
+
     try:
         CustomerLinkService.assert_address_not_in_place_group(address_id)
+        CorporateContractService.assert_address_not_on_contract(address_id)
     except ServiceValidationError as exc:
         return validation_error_response(errors={"address": exc.message}, error_code=exc.error_code)
 

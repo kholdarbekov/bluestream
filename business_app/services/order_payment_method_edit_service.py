@@ -168,8 +168,12 @@ class OrderPaymentMethodEditService:
             blocking.append(f"cash_only_items: {', '.join(p.name for p in cash_only_products(products))}")
 
         if target == "business_account":
-            if not self.corporate_service.order_qualifies_for_business_account(
-                order.user, self._order_items_as_dicts(order)
+            # The order's own contract (spec 2026-12-07 §3): a workplace's order to a personal address has none.
+            contract = self.corporate_service.contract_for_order(order)
+            if contract is None and order.user is not None and order.user.is_workplace_entity:
+                blocking.append("business_account_address_not_covered")
+            elif not self.corporate_service.order_qualifies_for_business_account(
+                order.user, self._order_items_as_dicts(order), contract=contract
             ):
                 blocking.append("not_business_account_eligible")
             # Round-trip guard: blocks re-entry INTO business_account once this
@@ -229,16 +233,10 @@ class OrderPaymentMethodEditService:
             warnings.append("delivered_business_account_marking_codes_may_need_manual_review")
 
         # The admin confirms against the money that will be written (spec 2026-10-09 §5.2): the
-        # same quote `apply_edit`'s re-price applies. Ambiguous contract coverage (two active
-        # contracts on one product; contract writes refuse it, legacy data may not) makes that
-        # re-price raise, so it blocks the edit here rather than breaking the admin order page.
+        # same quote `apply_edit`'s re-price applies.
         from business_app.services.rail_pricing import quote_order_for_rail
 
-        new_total: Optional[Decimal] = None
-        try:
-            new_total = quote_order_for_rail(order, target).total
-        except ValidationError as exc:
-            blocking.append(f"ambiguous_contract_pricing: {exc}")
+        new_total: Optional[Decimal] = quote_order_for_rail(order, target).total
 
         return PaymentMethodEditPlan(
             order_id=order.id,
@@ -508,51 +506,10 @@ class OrderPaymentMethodEditService:
         actor_user_id: int,
         bypass_cod_check: bool = False,
     ) -> PaymentMethodEditResult:
-        from business_app.services.cash_collection_service import CashCollectionService
-        from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
-
-        payment = order.payment
-        warnings = list(plan.warnings) + self._marking_codes_consumed_warnings(payment)
+        warnings = list(plan.warnings) + self._marking_codes_consumed_warnings(order.payment)
 
         with atomic_transaction():
-            # 1. Return prepaid units to availability first (idempotent; no-op if
-            #    this order never reserved/consumed any).
-            self.corporate_service.reverse_order_prepayment(order.id, reason=reason, actor_user_id=actor_user_id)
-
-            # 1b. THE PRICE FOLLOWS THE RAIL (spec 2026-10-09 §5.2 #3): the contract CASH price, and
-            #     the tier discount only if `LoyaltyService.quote_tier_discount` grants it (customer-placed
-            #     bot/web order, not staff-entered or subscription). Before step 2, so the fresh
-            #     COD obligation is priced off the re-priced total.
-            from business_app.services.rail_pricing import reprice_order_for_rail
-
-            reprice_order_for_rail(order, PaymentMethod.CASH, actor_user_id=actor_user_id, reason=reason)
-
-            # 2. Flip method and reset the payment to a fresh COD obligation.
-            #    ensure_cod_payment_for_order requires order.payment_method ==
-            #    CASH already, and does NOT reset a COMPLETED payment back to
-            #    PENDING itself — the explicit reset here is what establishes
-            #    the new-method obligation before the projection sync.
-            order.payment_method = PaymentMethod.CASH
-            if payment is not None:
-                payment.payment_method = PaymentMethod.CASH
-                payment.status = PaymentStatus.PENDING
-                payment.amount_collected = Decimal("0.00")
-                payment.amount = order.total_amount
-                payment.outstanding_amount = order.total_amount
-                payment.paid_at = None
-            order.is_paid = False
-            db.session.flush()
-
-            cash_service = CashCollectionService()
-            payment = cash_service.ensure_cod_payment_for_order(order, actor_user_id=actor_user_id)
-
-            # 3. CASH never requires Click fiscalization; mark it NOT_REQUIRED
-            #    rather than leaving a stale fiscalization row behind. Never let
-            #    a fiscal hiccup abort an otherwise valid unwind.
-            try:
-                PaymentFiscalizationService().queue_click_fiscalization(payment.id, actor_user_id=actor_user_id)
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.error("Failed to mark fiscalization NOT_REQUIRED for order %s: %s", order.id, exc)
+            self.move_to_cash_in_transaction(order=order, reason=reason, actor_user_id=actor_user_id)
 
         audit_logger.log_event(
             event_type=AuditEventType.PAYMENT_PROCESSED,
@@ -579,6 +536,54 @@ class OrderPaymentMethodEditService:
             money_action="cod_obligation_created",
             warnings=warnings,
         )
+
+    def move_to_cash_in_transaction(self, *, order: Order, reason: str, actor_user_id: Optional[int]) -> None:
+        """Turn a Bank Transfer order into a fresh cash-on-delivery obligation, inside the caller's transaction: the
+        payment-method change (`_unwind_to_cash`) and an address move that takes the order off its contract
+        (`OrderAddressChangeService.change`, spec 2026-12-07 §5). The caller holds the order's row lock. Writes no
+        audit event: each caller records its own."""
+        from business_app.services.cash_collection_service import CashCollectionService
+        from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
+
+        payment = order.payment
+        # 1. Return prepaid units to availability first (idempotent; no-op if
+        #    this order never reserved/consumed any).
+        self.corporate_service.reverse_order_prepayment(order.id, reason=reason, actor_user_id=actor_user_id)
+
+        # 1b. THE PRICE FOLLOWS THE RAIL (spec 2026-10-09 §5.2 #3): the contract CASH price, and
+        #     the tier discount only if `LoyaltyService.quote_tier_discount` grants it (customer-placed
+        #     bot/web order, not staff-entered or subscription). Before step 2, so the fresh
+        #     COD obligation is priced off the re-priced total.
+        from business_app.services.rail_pricing import reprice_order_for_rail
+
+        reprice_order_for_rail(order, PaymentMethod.CASH, actor_user_id=actor_user_id, reason=reason)
+
+        # 2. Flip method and reset the payment to a fresh COD obligation.
+        #    ensure_cod_payment_for_order requires order.payment_method ==
+        #    CASH already, and does NOT reset a COMPLETED payment back to
+        #    PENDING itself — the explicit reset here is what establishes
+        #    the new-method obligation before the projection sync.
+        order.payment_method = PaymentMethod.CASH
+        if payment is not None:
+            payment.payment_method = PaymentMethod.CASH
+            payment.status = PaymentStatus.PENDING
+            payment.amount_collected = Decimal("0.00")
+            payment.amount = order.total_amount
+            payment.outstanding_amount = order.total_amount
+            payment.paid_at = None
+        order.is_paid = False
+        db.session.flush()
+
+        cash_service = CashCollectionService()
+        payment = cash_service.ensure_cod_payment_for_order(order, actor_user_id=actor_user_id)
+
+        # 3. CASH never requires Click fiscalization; mark it NOT_REQUIRED
+        #    rather than leaving a stale fiscalization row behind. Never let
+        #    a fiscal hiccup abort an otherwise valid unwind.
+        try:
+            PaymentFiscalizationService().queue_click_fiscalization(payment.id, actor_user_id=actor_user_id)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.error("Failed to mark fiscalization NOT_REQUIRED for order %s: %s", order.id, exc)
 
     def _unwind_to_click(
         self, *, order: Order, plan: PaymentMethodEditPlan, reason: str, actor_user_id: int

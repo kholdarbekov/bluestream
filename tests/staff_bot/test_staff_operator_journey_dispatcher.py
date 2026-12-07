@@ -1124,6 +1124,7 @@ async def test_picking_a_method_requotes_the_basket_on_it_and_the_confirm_screen
     assert quotes[-1].data == {
         "items": [{"product_id": BIG_BOTTLE_ID, "quantity": 3}],
         "payment_method": "cash",
+        "delivery_address_id": EXISTING_ADDRESS_ID,
     }
     await operator.send(ops.text("Eshik oldiga qoldiring"))
     summary = last_screen(operator)

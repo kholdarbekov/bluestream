@@ -108,8 +108,12 @@ def delivered_cod_order(
     created_at=None,
     payment_method=PaymentMethod.CASH,
     payment_status=PaymentStatus.PENDING,
+    contract_id=None,
 ):
     """Delivered order + payment. Defaults to COD, so existing callers are unchanged.
+
+    `contract_id` is the contract the order was placed under (`orders.contract_id`, spec 2026-12-07 §3): a grocery
+    store's charge and collections follow it.
 
     `payment_method` / `payment_status` exist so the electronic-receivable shape
     can be expressed: a CLICK payment, PARTIALLY_PAID, amount > amount_collected
@@ -129,6 +133,7 @@ def delivered_cod_order(
         total_amount=total,
         payment_method=payment_method,
         delivery_address_id=address.id if address is not None else None,
+        contract_id=contract_id,
         created_at=ts,
     )
     db.session.add(order)

@@ -18,7 +18,7 @@ from business_app.models.corporate import (
     CorporateContractStatus,
     CorporatePrepaymentAccount,
 )
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
 from business_app.services.corporate_contract_service import CorporateContractService
 from shared.enums import CorporateContractTrackingMode, EntitySubtype, UserRole, UserType
 
@@ -106,31 +106,46 @@ def _make_active_contract(user_id: int) -> CorporateContract:
 
 def test_individual_user_has_no_business_account_balances(db):
     user = _make_individual_user()
-    assert CorporateContractService().get_business_account_balances(user) == []
+    assert CorporateContractService().get_business_account_balances(user, delivery_address_id=None) == []
 
 
 def test_grocery_store_has_no_business_account_balances(db):
     """Grocery stores must never get business_account even with an active contract."""
     grocery = _make_grocery_user()
     _make_active_contract(grocery.id)
-    assert CorporateContractService().get_business_account_balances(grocery) == []
+    assert CorporateContractService().get_business_account_balances(grocery, delivery_address_id=None) == []
 
 
 def test_workplace_without_active_contract_has_no_balances(db):
     wp = _make_workplace_user()
     # No contract created — no active balances.
-    assert CorporateContractService().get_business_account_balances(wp) == []
+    assert CorporateContractService().get_business_account_balances(wp, delivery_address_id=None) == []
 
 
-def test_workplace_with_active_contract_has_balances(db):
+def test_workplace_with_active_contract_has_balances_at_its_bound_address(db):
     wp = _make_workplace_user()
-    _make_active_contract(wp.id)
-    result = CorporateContractService().get_business_account_balances(wp)
-    assert len(result) >= 1
-    # Returned list items should have the expected contract key.
-    assert "contract" in result[0]
+    contract = _make_active_contract(wp.id)
+    office = UserAddress(user_id=wp.id, title="Office", full_address="Office 1", city="Tashkent",
+                         latitude=41.31, longitude=69.28)
+    home = UserAddress(user_id=wp.id, title="Home", full_address="Home 1", city="Tashkent",
+                       latitude=41.32, longitude=69.25)
+    db.session.add_all([office, home])
+    db.session.commit()
+    service = CorporateContractService()
+    assert service.get_business_account_balances(wp, delivery_address_id=None) == []  # unbound: applies nowhere
+
+    service.set_contract_addresses(contract.id, [office.id])
+    db.session.commit()
+
+    at_office = service.get_business_account_balances(wp, delivery_address_id=office.id)
+    assert [row["contract"]["id"] for row in at_office] == [contract.id]
+    assert service.get_business_account_balances(wp, delivery_address_id=home.id) == []
+    # Before the address step: offered, because some address of the account is bound.
+    assert [row["contract"]["id"] for row in service.get_business_account_balances(wp, delivery_address_id=None)] == [
+        contract.id
+    ]
 
 
 def test_none_user_returns_empty_list(db):
     """None guard: should never raise."""
-    assert CorporateContractService().get_business_account_balances(None) == []
+    assert CorporateContractService().get_business_account_balances(None, delivery_address_id=None) == []

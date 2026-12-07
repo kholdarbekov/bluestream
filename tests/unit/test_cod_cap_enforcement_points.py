@@ -70,6 +70,7 @@ class TestOrderCreationPlaceCap:
                 order_data,
                 user=u3,
                 order_items=[],
+                contract=None,
                 bypass_cod_check=False,
             )
         assert exc.value.error_code == "COD_DEBT_LIMIT_REACHED"
@@ -83,7 +84,7 @@ class TestOrderCreationPlaceCap:
             "delivery_address": {"delivery_address_id": a3.id},
         }
         method = OrderService()._resolve_payment_method(
-            order_data, user=u3, order_items=[], bypass_cod_check=True
+            order_data, user=u3, order_items=[], contract=None, bypass_cod_check=True
         )
         assert method == PaymentMethod.CASH
 
@@ -98,6 +99,7 @@ class TestOrderCreationPlaceCap:
             {"payment_method": "cash", "delivery_address": {"delivery_address_id": addr.id}},
             user=u,
             order_items=[],
+            contract=None,
             bypass_cod_check=False,
         )
         assert method == PaymentMethod.CASH
@@ -110,7 +112,7 @@ class TestOrderCreationPlaceCap:
         u = make_user(db)
         assert (
             OrderService()._resolve_payment_method(
-                {"payment_method": "cash"}, user=u, order_items=[], bypass_cod_check=False
+                {"payment_method": "cash"}, user=u, order_items=[], contract=None, bypass_cod_check=False
             )
             == PaymentMethod.CASH
         )
@@ -119,6 +121,7 @@ class TestOrderCreationPlaceCap:
                 {"payment_method": "cash", "delivery_address": None},
                 user=u,
                 order_items=[],
+                contract=None,
                 bypass_cod_check=False,
             )
             == PaymentMethod.CASH
@@ -666,6 +669,7 @@ class TestSubscriptionPlaceCapSkip:
                 },
                 user=u3,
                 order_items=[],
+                contract=None,
                 bypass_cod_check=False,
             )
         assert exc.value.error_code == "COD_DEBT_LIMIT_REACHED"

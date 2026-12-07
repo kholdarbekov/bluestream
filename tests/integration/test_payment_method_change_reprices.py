@@ -197,31 +197,3 @@ def test_business_account_to_click_starts_the_click_window(app, db, admin_user, 
     assert resp.status_code == 200, resp.get_data(as_text=True)
     order = _reload(order.id)
     assert before <= ensure_utc(order.online_payable_since) <= after
-
-
-def test_ambiguous_contract_coverage_blocks_the_edit_instead_of_breaking_the_order_page(
-    app, db, admin_user, sample_product
-):
-    """Two active contracts covering one product (legacy data; contract writes refuse the overlap).
-
-    The admin order page must still load, and the preview must say why the edit is refused, because
-    the re-price inside apply would raise on the same ambiguity.
-    """
-    user, address = make_workplace(db)
-    order = _place(app, user, address, sample_product, "cash")
-    make_contract(db, user, sample_product)
-    make_contract(db, user, sample_product)
-
-    detail = app.test_client().get(f"/api/v1/admin/orders/{order.id}", headers=admin_headers(app, admin_user))
-    preview = app.test_client().post(
-        f"/api/v1/admin/orders/{order.id}/payment-method/preview",
-        json={"new_method": "business_account"},
-        headers=admin_headers(app, admin_user),
-    )
-
-    assert detail.status_code == 200, detail.get_data(as_text=True)
-    assert "business_account" not in detail.get_json()["data"]["order"]["allowed_target_methods"]
-    assert preview.status_code == 200, preview.get_data(as_text=True)
-    plan = preview.get_json()["data"]
-    assert any(reason.startswith("ambiguous_contract_pricing") for reason in plan["blocking_reasons"])
-    assert plan["new_total"] is None

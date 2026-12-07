@@ -61,6 +61,7 @@ from business_app.models.corporate import (  # noqa: E402
 )
 from business_app.models.user import UserAddress  # noqa: E402
 from business_app.services.cart_service import CartService  # noqa: E402
+from business_app.services.corporate_contract_service import CorporateContractService  # noqa: E402
 from business_app.services.order_service import OrderService  # noqa: E402
 from shared.enums import EntitySubtype  # noqa: E402
 from tests.telegram_bot.helpers import (  # noqa: E402
@@ -129,8 +130,27 @@ def contract_customer(db, sample_user, sample_product):
             is_active=True,
         )
     )
+    # The office the contract is bound to (spec 2026-12-07 §3): the contract prices deliveries there only.
+    office = UserAddress(
+        user_id=sample_user.id,
+        title="Office",
+        full_address="Office Street 1, Tashkent",
+        street_address="Office Street 1",
+        city="Tashkent",
+        latitude=41.31,
+        longitude=69.28,
+        is_default=True,
+    )
+    db.session.add(office)
+    db.session.commit()
+    CorporateContractService().set_contract_addresses(contract.id, [office.id])
     db.session.commit()
     return sample_user
+
+
+def _office_id(user_id):
+    """The address the customer picked in the bot (`selected_address_id`): the contract's office."""
+    return UserAddress.query.filter_by(user_id=user_id, title="Office").one().id
 
 
 @pytest.fixture
@@ -148,19 +168,7 @@ def stocked_cart(db, contract_customer, sample_product):
 
 @pytest.fixture
 def delivery_address(db, contract_customer):
-    address = UserAddress(
-        user_id=contract_customer.id,
-        title="Office",
-        full_address="Office Street 1, Tashkent",
-        street_address="Office Street 1",
-        city="Tashkent",
-        latitude=41.31,
-        longitude=69.28,
-        is_default=True,
-    )
-    db.session.add(address)
-    db.session.commit()
-    return address
+    return db.session.get(UserAddress, _office_id(contract_customer.id))
 
 
 def _served_cart(user_id):
@@ -177,6 +185,7 @@ def _served_estimate(user_id, product_id, quantity, payment_method):
     return CartService().calculate_cart_estimate(
         user_id=user_id,
         items=[{"product_id": product_id, "quantity": quantity}],
+        delivery_address_id=_office_id(user_id),
         payment_method=payment_method,
     )
 
@@ -689,7 +698,7 @@ def _post_estimate(client, user_id, product_id, payment_method):
         "/api/v1/orders/cart/estimate",
         json={
             "items": [{"product_id": product_id, "quantity": QUANTITY}],
-            "delivery_address_id": None,
+            "delivery_address_id": _office_id(user_id),
             "payment_method": payment_method,
             "reward_id": None,
         },

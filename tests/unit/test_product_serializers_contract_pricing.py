@@ -10,7 +10,9 @@ from business_app.models.corporate import (
     CorporateContractProductPrice,
     CorporateContractStatus,
 )
+from business_app.models.user import UserAddress
 from business_app.serializers.product_serializers import serialize_product
+from business_app.services.corporate_contract_service import CorporateContractService
 from shared.enums import EntitySubtype
 
 
@@ -38,6 +40,12 @@ def test_serialize_product_states_the_catalogue_and_flags_the_contract_price(sam
             is_active=True,
         )
     )
+    # The hint needs the contract bound to one of the customer's addresses (spec 2026-12-07 §4).
+    office = UserAddress(user_id=sample_user.id, title="Office", full_address="Office 1", city="Tashkent",
+                         latitude=41.31, longitude=69.28)
+    db.session.add(office)
+    db.session.commit()
+    CorporateContractService().set_contract_addresses(contract.id, [office.id])
     db.session.commit()
 
     payload = serialize_product(sample_product, language="en", user=sample_user, quantity=1)

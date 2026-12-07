@@ -471,7 +471,8 @@ def test_apply_zero_when_original_event_has_no_notes(
     assert result.replacement_event_id is not None
 
 
-def _make_grocery_amount_contract(db, user):
+def _make_grocery_amount_contract(db, user, order=None):
+    """A grocery AMOUNT contract; `order`, when given, was placed under it (its address bound; spec 2026-12-07 §3)."""
     user.user_type = "entity"
     user.entity_subtype = EntitySubtype.GROCERY_STORE
     db.session.commit()
@@ -489,6 +490,8 @@ def _make_grocery_amount_contract(db, user):
     db.session.flush()
     account = CorporatePrepaymentAccount(contract_id=contract.id, is_active=True)
     db.session.add(account)
+    if order is not None:
+        order.contract_id = contract.id
     db.session.commit()
     return contract, account
 
@@ -499,7 +502,7 @@ def test_apply_downward_reverses_corporate_overcollection_for_grocery(
     """54k->40k on a grocery AMOUNT contract must net -40k, not -94k: the original
     COLLECT is reversed before the replacement re-mirrors the corrected amount."""
     order, delivery = delivered_cod
-    contract, account = _make_grocery_amount_contract(db, sample_user)
+    contract, account = _make_grocery_amount_contract(db, sample_user, order)
     svc = CashCollectionService()
     _seed(svc, sample_user, delivery_driver, order, delivery, "54000")
     db.session.refresh(account)
@@ -520,7 +523,7 @@ def test_apply_zero_reverses_corporate_collection_for_grocery(
     """Correcting a grocery COD collection down to 0 must fully unwind the contract
     mirror — otherwise the store's balance stays permanently over-settled."""
     order, delivery = delivered_cod
-    contract, account = _make_grocery_amount_contract(db, sample_user)
+    contract, account = _make_grocery_amount_contract(db, sample_user, order)
     svc = CashCollectionService()
     _seed(svc, sample_user, delivery_driver, order, delivery, "54000")
 

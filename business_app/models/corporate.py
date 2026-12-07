@@ -119,6 +119,13 @@ class CorporateContract(db.Model, TimestampMixin):
         "CorporatePrepaymentLedger",
         back_populates="contract",
     )
+    # The delivery addresses the contract covers (spec 2026-12-07). Read through CorporateContractService only.
+    addresses = relationship(
+        "CorporateContractAddress",
+        back_populates="contract",
+        cascade="all, delete-orphan",
+        order_by="CorporateContractAddress.address_id",
+    )
 
     @property
     def prepayment_balances(self):
@@ -179,6 +186,24 @@ class CorporateContract(db.Model, TimestampMixin):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class CorporateContractAddress(db.Model):
+    """One delivery address a contract covers. A contract applies to an order only at its bound addresses, and at most
+    one contract is in force at an address at any moment (`CorporateContractService.set_contract_addresses` refuses an
+    overlap). The address row is never deleted while bound (ON DELETE RESTRICT)."""
+
+    __tablename__ = "corporate_contract_addresses"
+    __table_args__ = (UniqueConstraint("contract_id", "address_id", name="uq_corporate_contract_address"),)
+
+    id = Column(Integer, primary_key=True)
+    contract_id = Column(Integer, ForeignKey("corporate_contracts.id", ondelete="CASCADE"), nullable=False, index=True)
+    address_id = Column(Integer, ForeignKey("addresses.id", ondelete="RESTRICT"), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    contract = relationship("CorporateContract", back_populates="addresses")
+    address = relationship("UserAddress")
 
 
 class CorporateContractProductPrice(db.Model, TimestampMixin):

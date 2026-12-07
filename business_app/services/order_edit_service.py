@@ -783,12 +783,13 @@ class OrderEditService:
                 # A NEW line is priced the way the order would have priced it: THE contract rule on
                 # the order's payment method (spec 2026-10-09 §5.5), never the contract-blind
                 # catalogue alone. Coverage is recorded on the line as at creation.
-                resolution = CorporateContractService().resolve_contract_pricing_for_user_product(
-                    user_id=order.user_id,
-                    product_id=product.id,
-                    fallback_price=Decimal(str(product.calculate_price(quantity=new_qty))),
+                # Under the contract the order recorded (spec 2026-12-07 §3), whatever its address's binding is now.
+                contracts = CorporateContractService()
+                resolution = contracts.resolve_contract_pricing_for_product(
+                    product.id,
+                    Decimal(str(product.calculate_price(quantity=new_qty))),
+                    contract=contracts.contract_for_order(order),
                     payment_method=order.payment_method,
-                    effective_at=order.created_at,
                 )
                 unit_price = resolution["unit_price"]
                 row = resolution["contract_price_row"]
@@ -1124,10 +1125,16 @@ class OrderEditService:
         covered = zero
         if owed > zero and self.cash_service.credit_may_pay(payment):
             covered = min(owed, self.cash_service.estimate_settleable_credit_for_order(order) + returned)
+        # What the order no longer needs comes back as the customer's credit only on a rail whose money is cash
+        # (`grown_extra_is_cash`). A business-account order's money is the contract's: an edit down gives its units
+        # back through the ledger (`_cascade_corporate`), never as balance too (owner Q1; prod order 2268).
+        credit_back = max(zero, card_held - new_total)
+        if payment is not None and not grown_extra_is_cash(payment.payment_method):
+            credit_back = zero
         return PaidEditMoney(
             card_held=card_held,
             balance_returned=returned,
-            credit_back=max(zero, card_held - new_total),
+            credit_back=credit_back,
             owed=owed,
             covered=covered,
             to_pay=owed - covered,
@@ -1465,8 +1472,8 @@ class OrderEditService:
         Strategy: release_for_order() clears reserves still in RESERVE state
         (idempotent on already-released or already-consumed entries — they
         are skipped). After items are applied we call reserve_for_order()
-        again, which keys on the NEW order_item.id and so will not double-up
-        on still-existing reserves (skipped via existing-idempotency-key).
+        again: an item whose reserve was just released gets a fresh reserve
+        at its edited quantity (`ReserveFate.is_dead`), a new item its first.
         For DELIVERED orders the corporate consume already happened; v1
         does NOT attempt to reverse consume entries — instead it records a
         warning that the consume snapshot is now stale.
@@ -2011,26 +2018,7 @@ class OrderEditService:
         # Unpaid (PENDING / CONFIRMED before payment): payment hasn't been
         # collected yet, so we can freely re-price the row to the new total.
         if not settled:
-            payment.amount = new_total
-            payment.outstanding_amount = max(Decimal("0.00"), new_total - collected)
-            # Keep the de-dup identity in sync with the new attempt scope —
-            # a stale key would let a later create_payment miss this row.
-            if payment.user_id is not None and payment.payment_method is not None:
-                payment.idempotency_key = Payment.compute_idempotency_key(
-                    order_id=payment.order_id,
-                    user_id=payment.user_id,
-                    amount=new_total,
-                    payment_method=payment.payment_method,
-                )
-            db.session.flush()
-            # A live prepaid_reservation may now exceed what this order can
-            # still absorb (edited DOWN below the reserved amount). Trim it to
-            # the new capacity so the excess goes back to the customer's
-            # available balance instead of staying locked, invisible, against
-            # an order too small to ever consume it.
-            self.cash_service.trim_reserved_prepayment_to_capacity(payment, actor_user_id=actor_user_id)
-            self.cash_service.settle_reserved_prepayment_if_covered(payment, actor_user_id=actor_user_id)
-            db.session.flush()
+            self.cash_service.reprice_unpaid_payment(payment, new_total, actor_user_id=actor_user_id)
             return
 
         # The payment holds money (paid cash post-delivery, a card-paid order in any status, a card order that

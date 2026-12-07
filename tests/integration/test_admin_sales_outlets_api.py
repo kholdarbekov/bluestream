@@ -412,7 +412,8 @@ def _chain_account(db, admin_user, *, phone="+998901115511", company="Chinor"):
     )
     db.session.commit()
     get_corporate_contract_service().create_contract(
-        {"user_id": account.id, "contract_number": "CHAIN-0001", "name": f"{company} chain"},
+        {"user_id": account.id, "contract_number": "CHAIN-0001", "name": f"{company} chain",
+         "address_ids": [address.id]},
         actor_user_id=admin_user.id,
     )
     db.session.commit()

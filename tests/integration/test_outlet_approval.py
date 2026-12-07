@@ -81,6 +81,9 @@ def test_approve_creates_customer_address_and_amount_contract(db, admin_user, re
     contracts = get_corporate_contract_service()
     contract = contracts.get_active_amount_contract_for_user(user.id)
     assert contract is not None and contract.contract_number.startswith(f"SA-{outlet.id}-")
+    # The contract covers the store's address (spec 2026-12-07): an order placed there records it.
+    assert contracts.contract_address_ids(contract.id) == [address.id]
+    assert contracts.contract_for_delivery(user.id, address.id).id == contract.id
 
     # The exact call that raised for every store before this feature: charging a delivered order.
     order = Order(
@@ -89,6 +92,7 @@ def test_approve_creates_customer_address_and_amount_contract(db, admin_user, re
         subtotal=Decimal("90000"),
         total_amount=Decimal("90000"),
         delivery_address_id=address.id,
+        contract_id=contract.id,
         order_source="web",
     )
     db.session.add(order)
@@ -124,6 +128,62 @@ def test_approve_is_idempotent_and_resumes_after_a_failed_step(db, admin_user, r
     assert done.stage == "active"
     assert User.query.count() == user_count  # no second customer
     assert OutletService.approve(requested.id, actor_id=admin_user.id).stage == "active"  # third call: no-op
+
+
+def test_branch_outlet_joins_the_existing_amount_contract(db, admin_user, agent, requested):
+    """A second shop of the same chain, attached to the account, adds its own address to the one contract."""
+    first = OutletService.approve(requested.id, actor_id=admin_user.id)
+    branch = OutletService.create(
+        agent.id, {**GROCERY, "name": "Bahor market 2", "latitude": 41.35, "longitude": 69.20}, force=True
+    )
+    OutletService.request_activation(branch, agent.id)
+
+    branch = OutletService.approve(branch.id, actor_id=admin_user.id, attach=True)
+
+    contracts = get_corporate_contract_service()
+    [contract] = contracts.list_active_contracts_for_user(first.user_id)
+    assert branch.user_id == first.user_id and branch.address_id != first.address_id
+    assert contracts.contract_address_ids(contract.id) == sorted([first.address_id, branch.address_id])
+
+
+def test_approval_refused_when_another_live_contract_covers_the_shop_address(db, admin_user, agent):
+    """The store's address is already under another live contract of an overlapping period: the contract step is
+    refused, the outlet stays awaiting activation and the store's contract gains no address."""
+    from business_app.models.corporate import CorporateContract, CorporateContractStatus, CorporatePrepaymentAccount
+    from shared.enums import CorporateContractTrackingMode
+
+    phone = "+998901113344"
+    user = _customer(db, phone, company="Bahor", subtype=EntitySubtype.GROCERY_STORE)
+    shop = UserAddress(user_id=user.id, title="Shop", full_address="Shop 1", city="Tashkent",
+                       latitude=PIN[0], longitude=PIN[1])
+    db.session.add(shop)
+
+    def contract(number, start):
+        row = CorporateContract(user_id=user.id, contract_number=number, name=number, is_active=True,
+                                status=CorporateContractStatus.ACTIVE, start_date=start, currency="UZS",
+                                tracking_mode=CorporateContractTrackingMode.AMOUNT)
+        db.session.add(row)
+        db.session.flush()
+        db.session.add(CorporatePrepaymentAccount(contract_id=row.id, is_active=True))
+        return row
+
+    current = contract("CUR-1", datetime.now(UTC) - timedelta(days=1))
+    upcoming = contract("NEXT-1", datetime.now(UTC) + timedelta(days=30))
+    db.session.commit()
+    contracts = get_corporate_contract_service()
+    contracts.set_contract_addresses(upcoming.id, [shop.id])
+    db.session.commit()
+    outlet = OutletService.create(agent.id, {**GROCERY, "contact": {"name": "Z", "phone": phone}}, force=True)
+    OutletService.request_activation(outlet, agent.id)
+
+    with pytest.raises(ValidationError) as excinfo:
+        OutletService.approve(outlet.id, actor_id=admin_user.id)
+
+    assert excinfo.value.error_code == "SALES_APPROVAL_STEP_FAILED" and excinfo.value.details == {"step": "contract"}
+    assert "NEXT-1" in excinfo.value.message
+    assert Outlet.query.get(outlet.id).stage == "activation_requested"
+    assert contracts.contract_address_ids(current.id) == []
+    assert contracts.contract_address_ids(upcoming.id) == [shop.id]
 
 
 def test_approve_links_an_existing_matching_customer_and_refuses_a_mismatch(db, admin_user, agent):

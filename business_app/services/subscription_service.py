@@ -128,13 +128,15 @@ class _AddressPlan:
     orders already placed that move to `address` too, the ones that stay where they are with
     `OrderAddressChangeService.customer_move_refusal`'s code, and whether the method (the one named, else the
     subscription's) is on the new address's payment menu, `payment_methods`. An order already at `address` is in
-    neither list."""
+    neither list. `new_totals` holds, for each moving order whose price the move changes (a move across company
+    contracts, spec 2026-12-07 §5), the total `OrderAddressChangeService.quote_move` gives: the one the move writes."""
 
     address: UserAddress
     moves: Tuple[Order, ...]
     stays: Tuple[Tuple[Order, str], ...]
     payment_method_offered: bool
     payment_methods: List[Dict[str, Any]]
+    new_totals: Dict[int, Decimal] = dataclass_field(default_factory=dict)
 
 
 @dataclass
@@ -2143,12 +2145,16 @@ class SubscriptionService:
 
         moves: List[Order] = []
         stays: List[Tuple[Order, str]] = []
+        new_totals: Dict[int, Decimal] = {}
         for order in self._orders_in_play(subscription.id):
             if order.delivery_date is None:
                 continue
             code = OrderAddressChangeService.customer_move_refusal(order, address, actor=actor)
             if code is None:
                 moves.append(order)
+                quote = OrderAddressChangeService.quote_move(order, address)
+                if quote.changes:
+                    new_totals[order.id] = quote.new_total
             elif code != "CURRENT":
                 stays.append((order, code))
         method = payment_method or subscription.payment_method
@@ -2159,6 +2165,7 @@ class SubscriptionService:
             stays=tuple(stays),
             payment_method_offered=self.menu_offers(menu, method),
             payment_methods=menu,
+            new_totals=new_totals,
         )
 
     @staticmethod
@@ -2354,7 +2361,13 @@ class SubscriptionService:
                 "address_change": {
                     "delivery_address_id": address.id,
                     "address_label": subscription_display.address_label(address),
-                    "moves": [_order_ref(order) for order in plan.moves],
+                    "moves": [
+                        {
+                            **_order_ref(order),
+                            **({"new_total": float(plan.new_totals[order.id])} if order.id in plan.new_totals else {}),
+                        }
+                        for order in plan.moves
+                    ],
                     "stays": [_kept_ref(order, code) for order, code in plan.stays],
                     "payment_method_offered": plan.payment_method_offered,
                     "payment_methods": plan.payment_methods,

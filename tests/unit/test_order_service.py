@@ -34,7 +34,7 @@ class TestOrderService:
 
     def test_process_order_items_invalid_structure(self, order_service, sample_user):
         with pytest.raises(ValidationError, match="Each item must have product_id and quantity"):
-            order_service._process_order_items([{"product_id": 1}], user_id=sample_user.id)
+            order_service._process_order_items([{"product_id": 1}], contract=None)
 
     def test_process_order_items_success(self, order_service, sample_product, sample_user, monkeypatch):
         availability = [
@@ -51,7 +51,7 @@ class TestOrderService:
 
         items, subtotal = order_service._process_order_items([
             {"product_id": sample_product.id, "quantity": 2}
-        ], user_id=sample_user.id)
+        ], contract=None)
 
         assert len(items) == 1
         assert items[0]["product_id"] == sample_product.id
@@ -83,7 +83,7 @@ class TestOrderService:
         with pytest.raises(ValidationError, match="minimum order quantity is 5"):
             order_service._process_order_items(
                 [{"product_id": sample_product.id, "quantity": 2}],
-                user_id=sample_user.id,
+                contract=None,
             )
 
     def test_create_order_below_the_floor_carries_the_code_and_the_floor(

@@ -1861,12 +1861,12 @@ def test_a_collection_naming_a_held_cash_order_is_refused(
     assert _hold_of(order_id).status == "pending"
 
 
-def test_an_edit_down_of_a_held_business_account_order_still_rebooks_its_refund(
+def test_an_edit_down_of_a_held_business_account_order_books_no_cash_refund(
     client, db, workplace, sales_agent_auth_headers, admin_claim_headers, sample_product
 ):
-    """The one collection that may name a held order: an ADMIN_ADJUSTMENT that pays nothing on it, here the order
-    edit's refund rebook. The held business-account order was paid at booking, so its payment is no ledger
-    receivable; the edit down returns money to the customer's balance and books nothing on the order."""
+    """The held business-account order was paid from the contract at booking, so its payment is no ledger
+    receivable. An edit down gives the units back to the contract and books NO cash credit (2026-12-07, prod order
+    2268: the old edit booked the difference as the company's cash too, a double refund); the hold stays pending."""
     from business_app.models.payment import CashCollectionEvent
     from business_app.utils.payment_projection import is_ledger_receivable
 
@@ -1885,8 +1885,7 @@ def test_an_edit_down_of_a_held_business_account_order_still_rebooks_its_refund(
     )
 
     assert edited.status_code == 200, edited.get_data(as_text=True)
-    rebooks = CashCollectionEvent.query.filter_by(order_id=order.id, source="admin_adjustment").all()
-    assert len(rebooks) == 1
+    assert CashCollectionEvent.query.filter_by(order_id=order.id, source="admin_adjustment").all() == []
     assert _hold_of(order.id).status == "pending"
 
 

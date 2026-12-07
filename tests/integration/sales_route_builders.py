@@ -14,6 +14,7 @@ from business_app.models.corporate import (
     CorporatePrepaymentBalance,
 )
 from business_app.models.sales import Outlet, OutletContact
+from business_app.models.user import UserAddress
 from shared.enums import CorporateContractTrackingMode
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, OUTLETS
 from tests.unit.test_outlet_dedupe import PIN
@@ -116,5 +117,10 @@ def fund_business_account(db, user_id, product):
             is_active=True,
         )
     )
+    db.session.commit()
+    # Bound to the outlet's address(es), as the admin binds it (spec 2026-12-07 §3: a contract prices only its bound addresses).
+    from business_app.services.corporate_contract_service import CorporateContractService
+
+    CorporateContractService().set_contract_addresses(contract.id, [a.id for a in UserAddress.query.filter_by(user_id=user_id)])
     db.session.commit()
     return contract

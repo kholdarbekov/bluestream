@@ -51,6 +51,7 @@ beforeEach(() => {
   adminService.getCorporateContractLedger.mockResolvedValue({ data: { items: [] } });
   adminService.getProducts.mockResolvedValue({ data: { items: [{ id: 3, name: 'Water 19L', catalogue_unit_price: 15000 }] } });
   adminService.getUsers.mockResolvedValue({ data: { items: [] } });
+  adminService.getUnboundCorporateContracts.mockResolvedValue({ data: { contracts: [] } });
   adminService.updateCorporateContractPrices.mockResolvedValue({ success: true, data: { prices: [] } });
 });
 

@@ -12,6 +12,7 @@ preview publishes and `change(for_customer=True)` re-asks under its locks.
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from business_app import db
@@ -58,6 +59,35 @@ class AddressChangeOutcome:
     driver_payload: Optional[Dict[str, Any]]
     # The audit event's `additional_data`: the history diff, the order number and the history id.
     audit: Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class AddressMoveQuote:
+    """What moving an order to an address does to its contract, price and method (spec 2026-12-07 §5): THE one answer
+    the Change address options publish (`effect`) and `change` applies, so what the admin saw is what is written.
+
+    `refusal` is a `disabled_reason`: ADDRESS_OTHER_CONTRACT (a Bank Transfer order cannot move onto another
+    contract) or PAID_PRICE_CHANGE (the price would change on an order whose payment already holds money). `to_cash`:
+    a Bank Transfer order leaving its contract becomes a cash order."""
+
+    current_contract_id: Optional[int]
+    new_contract_id: Optional[int]
+    new_payment_method: Optional[str]
+    new_total: Decimal
+    changes: bool
+    to_cash: bool = False
+    refusal: Optional[str] = None
+
+    @property
+    def contract_changes(self) -> bool:
+        return self.new_contract_id != self.current_contract_id
+
+    def effect(self) -> Dict[str, Any]:
+        return {
+            "changes": self.changes,
+            "new_payment_method": self.new_payment_method,
+            "new_total": float(self.new_total),
+        }
 
 
 class AddressChangeResult(NamedTuple):
@@ -123,20 +153,78 @@ class OrderAddressChangeService:
             for uid in (OutletService.due_owner_id(outlet), outlet.onboarded_by_user_id)
         } - {None}
 
+    @staticmethod
+    def _payment_holds_money(order: Order) -> bool:
+        payment = order.payment
+        return bool(order.is_paid) or (
+            payment is not None and Decimal(str(payment.amount_collected or 0)) > Decimal("0.00")
+        )
+
+    @classmethod
+    def quote_move(cls, order: Order, address: UserAddress) -> AddressMoveQuote:
+        """What moving `order` to `address` does (spec 2026-12-07 §5). The contract is the new address's
+        (`contract_for_delivery`), compared with the one the order recorded (`contract_for_order`):
+
+        * the same contract (or none on both sides): nothing changes but the address;
+        * a Bank Transfer order onto no contract: it becomes cash, priced for cash at the new address;
+        * a Bank Transfer order onto another contract: refused (ADDRESS_OTHER_CONTRACT);
+        * any other order: re-priced for its own method under the new address's contract (`quote_order_for_rail`),
+          refused (PAID_PRICE_CHANGE) when the price would change on an order whose payment already holds money.
+        Writes nothing."""
+        from business_app.services.corporate_contract_service import CorporateContractService
+        from business_app.services.rail_pricing import quote_order_for_rail
+
+        contracts = CorporateContractService()
+        current = contracts.contract_for_order(order)
+        new = contracts.contract_for_delivery(order.user_id, address.id)
+        current_id = current.id if current is not None else None
+        new_id = new.id if new is not None else None
+        method = order.payment_method.value if order.payment_method is not None else None
+        total = Decimal(str(order.total_amount or 0))
+        # Staying at its own address never changes the order's contract, even when that contract no longer covers it
+        # (an admin unbound the address after the order was placed): the order keeps the contract it was placed under.
+        if address.id == order.delivery_address_id:
+            return AddressMoveQuote(current_id, current_id, method, total, changes=False)
+        unchanged = AddressMoveQuote(current_id, new_id, method, total, changes=False)
+        if new_id == current_id:
+            return unchanged
+        if order.payment_method == PaymentMethod.BUSINESS_ACCOUNT:
+            if new is not None:
+                return AddressMoveQuote(
+                    current_id, new_id, method, total, changes=False, refusal="ADDRESS_OTHER_CONTRACT"
+                )
+            quote = quote_order_for_rail(order, PaymentMethod.CASH, contract=None)
+            return AddressMoveQuote(current_id, None, PaymentMethod.CASH.value, quote.total, changes=True, to_cash=True)
+        quote = quote_order_for_rail(order, order.payment_method, contract=new)
+        if not quote.changed:
+            return unchanged
+        refusal = "PAID_PRICE_CHANGE" if cls._payment_holds_money(order) else None
+        return AddressMoveQuote(current_id, new_id, method, quote.total, changes=True, refusal=refusal)
+
     @classmethod
     def _disabled_reason(
-        cls, order: Order, address: UserAddress, *, actor: User, current: List[Outlet], target: List[Outlet]
+        cls,
+        order: Order,
+        address: UserAddress,
+        *,
+        actor: User,
+        current: List[Outlet],
+        target: List[Outlet],
+        quote: Optional[AddressMoveQuote] = None,
     ) -> Optional[str]:
-        """Why this address cannot take the order, or None. The first match wins."""
+        """Why this address cannot take the order, or None. The first match wins. `quote` is `quote_move`'s answer
+        for this address when the caller already has it."""
         if address.id == order.delivery_address_id:
             return "CURRENT"
         if address.latitude is None or address.longitude is None:
             return "NO_PIN"
         if not is_in_delivery_zone(address.latitude, address.longitude):
             return "OUTSIDE_ZONE"
-        if order.payment_method == PaymentMethod.CASH and CashCollectionService().place_cod_capped(
-            order.user_id, address.id
-        ):
+        quote = quote if quote is not None else cls.quote_move(order, address)
+        if quote.refusal is not None:
+            return quote.refusal
+        pays_cash = order.payment_method == PaymentMethod.CASH or quote.to_cash
+        if pays_cash and CashCollectionService().place_cod_capped(order.user_id, address.id):
             return "COD_PLACE_CAPPED"
         if any(pay_rules.self_decision_refused(subject, actor) for subject in cls.pay_subjects(current, target)):
             return "SALES_PAY_SELF_DECISION"
@@ -200,12 +288,15 @@ class OrderAddressChangeService:
         options = []
         for address in addresses:
             target = OutletService.outlets_for_delivery(order.user_id, address.id)
-            reason = cls._disabled_reason(order, address, actor=actor, current=current, target=target)
+            quote = cls.quote_move(order, address)
+            reason = cls._disabled_reason(order, address, actor=actor, current=current, target=target, quote=quote)
             options.append(
                 {
                     **address.to_dict(),
                     "selectable": reason is None,
                     "disabled_reason": reason,
+                    # The contract, price and method the move would give (spec 2026-12-07 §5): `change` applies this.
+                    "contract_effect": quote.effect(),
                     "branch": cls._branch_view(target, address.id),
                     "agent_differs": current_owners != {OutletService.due_owner_id(o) for o in target},
                 }
@@ -246,9 +337,11 @@ class OrderAddressChangeService:
 
         One transaction. It locks the delivery, then the order, in the reschedule's order, and
         re-asks `block_code` and the option predicate for this one address. It writes the address and
-        the copied-notes cleanup (D12), then runs `destination_changed`: the driver holding the stop,
+        the copied-notes cleanup (D12), applies `quote_move`'s contract answer (`_apply_contract_move`: a new
+        contract re-prices the order, a Bank Transfer order leaving its contract becomes cash; spec 2026-12-07 §5,
+        which replaces R5 for a move across contracts), then runs `destination_changed`: the driver holding the stop,
         the distance and pool ETA (D11), the history row (D6) and the stale route metrics (D9). The
-        delivery status, the driver, the price and the commission subjects never move (R5, R9, R12),
+        delivery status, the driver and the commission subjects never move (R9, R12),
         and nothing customer-visible is written (R4). After the commit, `run_post_commit` runs.
 
         `for_customer`: the customer's subscription address change moves the order (spec 2026-10-27 §17 Q6). Its
@@ -259,8 +352,8 @@ class OrderAddressChangeService:
         Raises NotFoundError (ORDER_NOT_FOUND), ConflictError (ORDER_AWAITING_STAFF_APPROVAL),
         ForbiddenError (SALES_PAY_SELF_DECISION), or ValidationError with ORDER_ADDRESS_LOCKED,
         DELIVERY_ADDRESS_LOCKED, INVALID_DELIVERY_ADDRESS, ADDRESS_CURRENT, ADDRESS_NO_PIN,
-        ADDRESS_OUTSIDE_ZONE, COD_DEBT_LIMIT_REACHED or (the customer's) ORDER_WITH_DRIVER. Nothing is written when
-        it raises.
+        ADDRESS_OUTSIDE_ZONE, ADDRESS_OTHER_CONTRACT, ADDRESS_MOVE_REPRICES_PAID_ORDER, COD_DEBT_LIMIT_REACHED or
+        (the customer's) ORDER_WITH_DRIVER. Nothing is written when it raises.
         """
         from business_app.services.order_service import OrderService
         from business_app.utils.transactions import atomic_transaction
@@ -274,11 +367,14 @@ class OrderAddressChangeService:
             old, old_id = order.delivery_address, order.delivery_address_id  # None on a legacy order (RF4)
             current = OutletService.outlets_for_delivery(order.user_id, old_id)
             target = OutletService.outlets_for_delivery(order.user_id, new.id)
+            quote = cls.quote_move(order, new)
             if for_customer:
                 reason = cls.customer_move_refusal(order, new, actor=actor)
                 cls._refuse_customer_move(order, reason, actor=actor, current=current, target=target)
             else:
-                cls._refuse_unpickable(cls._disabled_reason(order, new, actor=actor, current=current, target=target))
+                cls._refuse_unpickable(
+                    cls._disabled_reason(order, new, actor=actor, current=current, target=target, quote=quote)
+                )
             # R13: a non-admin pay subject is refused here (SALES_PAY_SELF_DECISION, the option's
             # reason); an admin one is recorded. A list, so every subject is checked.
             self_decided = any(
@@ -295,6 +391,7 @@ class OrderAddressChangeService:
                 and order.delivery_notes == old.delivery_instructions
             ):
                 order.delivery_notes = None
+            cls._apply_contract_move(order, quote, actor=actor, reason=(note or "").strip() or cls.MOVE_REASON)
             outcome = cls.destination_changed(
                 order,
                 delivery,
@@ -308,6 +405,16 @@ class OrderAddressChangeService:
                     "branch_before": cls._branch_view(current, old_id),
                     "branch_after": cls._branch_view(target, new.id),
                     "self_decided": self_decided,
+                    # Only a move across contracts records them: every other move's history stays as it was.
+                    **(
+                        {
+                            "contract_before": quote.current_contract_id,
+                            "contract_after": quote.new_contract_id,
+                            "contract_effect": quote.effect(),
+                        }
+                        if quote.contract_changes
+                        else {}
+                    ),
                 },
                 moved_outlet_ids=tuple(sorted(outlet.id for outlet in cls.moved_outlets(current, target))),
             )
@@ -316,6 +423,44 @@ class OrderAddressChangeService:
         return AddressChangeResult(
             db.session.get(Order, order_id), outcome.driver_telegram_id is not None, self_decided
         )
+
+    # The note the re-price and the Bank Transfer → cash step record when the move carries none.
+    MOVE_REASON = "order moved to another address"
+
+    @staticmethod
+    def _apply_contract_move(order: Order, quote: AddressMoveQuote, *, actor: User, reason: str) -> None:
+        """Apply `quote_move`'s answer on the locked order, after its address is written (spec 2026-12-07 §5). A Bank
+        Transfer order leaving its contract becomes cash (`move_to_cash_in_transaction`: its reservation reversed, its
+        price for cash). Any other order that changes contract has its unit reservation (a legacy grocery bottle
+        contract's) reversed, is re-priced for its method under the new contract, re-reserved where that contract
+        reserves, and its unpaid payment follows the new total. Nothing moves when the contract does not."""
+        from business_app.models.payment import Payment
+        from business_app.services.corporate_contract_service import CorporateContractService
+        from business_app.services.order_payment_method_edit_service import OrderPaymentMethodEditService
+        from business_app.services.rail_pricing import reprice_order_for_rail
+
+        if not quote.contract_changes:
+            return
+        order.contract_id = quote.new_contract_id
+        if quote.to_cash:
+            OrderPaymentMethodEditService().move_to_cash_in_transaction(
+                order=order, reason=reason, actor_user_id=actor.id
+            )
+            return
+        contracts = CorporateContractService()
+        contracts.reverse_order_prepayment(order.id, reason=reason, actor_user_id=actor.id)
+        reprice_order_for_rail(order, order.payment_method, actor_user_id=actor.id, reason=reason)
+        contracts.reserve_for_order(order.id, actor_user_id=actor.id)
+        if quote.changes and order.payment is not None:
+            payment = (
+                Payment.query.filter_by(id=order.payment.id)
+                .with_for_update(of=Payment, key_share=True)
+                .populate_existing()
+                .one()
+            )
+            CashCollectionService().reprice_unpaid_payment(
+                payment, Decimal(str(order.total_amount or 0)), actor_user_id=actor.id
+            )
 
     @classmethod
     def destination_changed(
@@ -433,6 +578,16 @@ class OrderAddressChangeService:
             raise ValidationError("This address has no map pin", error_code="ADDRESS_NO_PIN")
         if reason == "OUTSIDE_ZONE":
             raise ValidationError("This address is outside the delivery area", error_code="ADDRESS_OUTSIDE_ZONE")
+        if reason == "ADDRESS_OTHER_CONTRACT":
+            raise ValidationError(
+                "A Bank Transfer order cannot move to an address of another contract",
+                error_code="ADDRESS_OTHER_CONTRACT",
+            )
+        if reason == "PAID_PRICE_CHANGE":
+            raise ValidationError(
+                "This order is already paid and its price would change at this address",
+                error_code="ADDRESS_MOVE_REPRICES_PAID_ORDER",
+            )
         if reason == "COD_PLACE_CAPPED":
             raise ValidationError(
                 "Cash on delivery is unavailable at this address: its workplace has reached the cash debt limit",

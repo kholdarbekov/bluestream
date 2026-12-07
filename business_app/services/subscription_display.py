@@ -232,6 +232,10 @@ def address_consequences(plan, method) -> List[str]:
         when = display_labels.date_long(order.delivery_date)
         if order.id in stays:
             lines.append(action_text("address.order_stays", date=when, address=address_label(order.delivery_address)))
+        elif order.id in plan.new_totals:
+            # A move across company contracts re-prices the order (spec 2026-12-07 §5): the total the move writes.
+            total = display_labels.money(plan.new_totals[order.id])
+            lines.append(action_text("address.order_moves_new_total", date=when, total=total))
         else:
             lines.append(action_text("address.order_moves", date=when))
     if not plan.payment_method_offered:

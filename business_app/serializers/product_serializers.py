@@ -6,7 +6,6 @@ This file contains Pydantic models for product-related data serialization
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
-from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -15,7 +14,6 @@ from business_app.models.product import Product
 from business_app.serializers.types import MoneyFloat
 from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.stock_ownership import customer_stock_quantity, is_van_stock_owned, stock_status
-from business_app.utils.exceptions import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -503,8 +501,8 @@ def resolve_product_pricing(product, user, quantity: int) -> Dict[str, Any]:
 
     Three keys. ``current_price`` is the catalogue: a card is drawn before a payment method exists,
     and no price rule changes it. ``contract_price_at_checkout`` says a contract price will apply at
-    checkout. Both come from the contract resolver, called with no method, so the rule stays in one
-    place. ``upcoming_price`` is the announced coming price block (``upcoming_price_block``), or None.
+    checkout on some address of the account (`contract_price_hint_product_ids`). ``upcoming_price``
+    is the announced coming price block (``upcoming_price_block``), or None.
 
     The catalogue is ``Product.catalogue_unit_price``, what an order is charged for one unit (the
     discount price when one is set), the same figure the server cart starts from
@@ -522,28 +520,14 @@ def resolve_product_pricing(product, user, quantity: int) -> Dict[str, Any]:
     # (`LoyaltyService.quote_tier_discount`) — never a catalogue price. Do not
     # restore it.
 
-    contract_price_at_checkout = False
-    user_id = getattr(user, "id", None)
-    if user_id:
-        try:
-            from business_app.utils.service_factory import get_corporate_contract_service
+    # A catalogue card has no address: it shows the catalogue, with the hint when a contract price waits at checkout
+    # on some address of the account (spec 2026-12-07 §4). A database error reaches the route's 500 handler, never a
+    # silent catalogue hint (owner-decisions O12).
+    from business_app.utils.service_factory import get_corporate_contract_service
 
-            resolution = get_corporate_contract_service().resolve_contract_pricing_for_user_product(
-                user_id=user_id,
-                product_id=product.id,
-                fallback_price=Decimal(str(effective_price)),
-            )
-            effective_price = float(resolution["unit_price"])
-            contract_price_at_checkout = bool(resolution["contract_price_at_checkout"])
-        except ValidationError as exc:
-            # The resolver's refusal (two active contracts cover the product): the card shows the catalogue. Any other
-            # error (a database error) reaches the route's 500 handler, never a catalogue price (owner-decisions O12).
-            logger.warning(
-                "Failed to resolve contract price for user_id=%s product_id=%s: %s",
-                user_id,
-                getattr(product, "id", None),
-                exc,
-            )
+    contract_price_at_checkout = product.id in get_corporate_contract_service().contract_price_hint_product_ids(
+        getattr(user, "id", None)
+    )
 
     from business_app.services.price_change.publication import upcoming_price_block
 

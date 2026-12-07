@@ -37,8 +37,11 @@ def client(app):
     return app.test_client()
 
 
-def _operator_estimate(client, headers, user, items, method):
+def _operator_estimate(client, headers, user, items, method, delivery_address_id=None):
+    """The operator bot's quote: it names the address the operator picked first (spec 2026-12-07 §3)."""
     body = {"items": [{"product_id": p.id, "quantity": q} for p, q in items]}
+    if delivery_address_id is not None:
+        body["delivery_address_id"] = delivery_address_id
     if method is not None:
         body["payment_method"] = method
     response = client.post(OPERATOR_ESTIMATE.format(user.id), json=body, headers=headers)
@@ -63,10 +66,10 @@ def test_the_operator_quote_states_the_announced_price(
 def test_the_operator_quote_of_a_contract_line_states_none(
     db, client, announced, operator_auth_headers, method, expected
 ):
-    user, _address = make_workplace(db)
+    user, office = make_workplace(db)
     make_contract(db, user, announced.p19)
 
-    data = _operator_estimate(client, operator_auth_headers, user, [(announced.p19, 2)], method)
+    data = _operator_estimate(client, operator_auth_headers, user, [(announced.p19, 2)], method, office.id)
 
     line = data["items"][0]
     assert line["upcoming_price"] == expected
@@ -76,10 +79,10 @@ def test_the_operator_quote_of_a_contract_line_states_none(
 
 
 def test_the_operator_quote_of_a_business_account_line_states_none(db, client, announced, operator_auth_headers):
-    user, _address = make_workplace(db)
+    user, office = make_workplace(db)
     make_contract(db, user, announced.p19)
 
-    data = _operator_estimate(client, operator_auth_headers, user, [(announced.p19, 2)], "business_account")
+    data = _operator_estimate(client, operator_auth_headers, user, [(announced.p19, 2)], "business_account", office.id)
 
     assert data["items"][0]["upcoming_price"] is None
 

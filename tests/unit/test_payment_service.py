@@ -473,6 +473,7 @@ class TestGroceryContractSettlementOnElectronicCompletion:
             contract_id=contract.id, is_active=True, outstanding_amount=Decimal("50000.00")
         )
         db.session.add(account)
+        sample_order.contract_id = contract.id  # placed at the store's bound address (spec 2026-12-07 §3)
         db.session.commit()
 
         payment = Payment(

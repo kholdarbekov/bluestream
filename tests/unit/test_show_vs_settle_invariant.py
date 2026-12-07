@@ -525,6 +525,11 @@ _PREVIEW_SURFACES: Dict[Tuple[str, str], Union[Tuple[str, str], Tuple[Tuple[str,
         "business_app.services.order_payment_method_edit_service",
         "OrderPaymentMethodEditService.preview",
     ): ("apply_edit", "self.preview("),
+    # The Change address window's per-address contract effect (spec 2026-12-07 §5): `change` applies the same quote.
+    ("business_app.services.order_address_change_service", "OrderAddressChangeService.quote_move"): (
+        "change",
+        "cls.quote_move(",
+    ),
     ("business_app.services.order_edit_service", "OrderEditService.preview"): (
         "apply_edit",
         "self._build_plan(",

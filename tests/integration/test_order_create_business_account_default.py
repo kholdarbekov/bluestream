@@ -68,7 +68,7 @@ def workplace_address(db, workplace_user):
 
 
 @pytest.fixture
-def covered_contract(db, workplace_user, sample_product):
+def covered_contract(db, workplace_user, workplace_address, sample_product):
     contract = CorporateContract(
         user_id=workplace_user.id,
         contract_number=f"C-{uuid4().hex[:10]}",
@@ -104,6 +104,11 @@ def covered_contract(db, workplace_user, sample_product):
             is_active=True,
         )
     )
+    db.session.commit()
+    # Bound to the office, as the admin binds it (spec 2026-12-07 §3: a contract prices only its bound addresses).
+    from business_app.services.corporate_contract_service import CorporateContractService
+
+    CorporateContractService().set_contract_addresses(contract.id, [workplace_address.id])
     db.session.commit()
     return contract
 

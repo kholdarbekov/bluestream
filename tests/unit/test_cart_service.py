@@ -4,7 +4,7 @@ Unit tests for CartService aligned with current implementation.
 
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -64,45 +64,35 @@ class TestCartService:
         assert "delivery" in estimate
         assert "validation" in estimate
 
-    def test_calculate_cart_estimate_uses_contract_price_for_entity_user(
+    def test_calculate_cart_estimate_uses_contract_price_only_at_the_contract_address(
         self,
         cart_service,
-        sample_user,
         sample_product,
         db,
     ):
-        sample_user.user_type = "entity"
-        db.session.add(sample_user)
+        """The contract cash price at the bound office; the catalogue at the same customer's home (spec 2026-12-07)."""
+        from business_app.models.user import UserAddress
+        from tests.integration.contract_pricing_factory import CASH, CATALOGUE, make_contract, make_workplace
+
+        user, office = make_workplace(db)
+        make_contract(db, user, sample_product)
+        home = UserAddress(user_id=user.id, title="Home", full_address="Home 1", city="Tashkent",
+                           latitude=41.35, longitude=69.25)
+        db.session.add(home)
         db.session.commit()
 
-        corporate_service = MagicMock()
-        corporate_service.resolve_contract_pricing_for_user_product.return_value = {
-            "unit_price": Decimal("12500.00"),
-            "contract": None,
-            "contract_price_row": None,
-            "pricing_source": "contract_cash",
-            "contract_price_at_checkout": True,
-        }
-
-        with patch(
-            "business_app.utils.service_factory.get_corporate_contract_service",
-            return_value=corporate_service,
-        ):
+        def unit_price(address):
             # D5 (spec 2026-10-09): a contract price applies only on a NAMED method.
             estimate = cart_service.calculate_cart_estimate(
-                sample_user.id,
+                user.id,
                 [{"product_id": sample_product.id, "quantity": 2}],
+                delivery_address_id=address.id,
                 payment_method="cash",
             )
+            return Decimal(str(estimate["items"][0]["unit_price"]))
 
-        assert estimate["items"][0]["unit_price"] == 12500.0
-        assert estimate["items"][0]["subtotal"] == 25000.0
-        corporate_service.resolve_contract_pricing_for_user_product.assert_called_once_with(
-            user_id=sample_user.id,
-            product_id=sample_product.id,
-            fallback_price=Decimal("15000.0"),
-            payment_method="cash",
-        )
+        assert unit_price(office) == CASH
+        assert unit_price(home) == CATALOGUE
 
     def test_calculate_cart_estimate_uses_reservation_aware_inventory(self, cart_service, sample_user, sample_product):
         cart_service._inventory_service = MagicMock()

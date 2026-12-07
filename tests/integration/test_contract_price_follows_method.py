@@ -9,6 +9,7 @@ import pytest
 
 from business_app import db as _db
 from business_app.models.order import Order
+from business_app.models.user import UserAddress
 from shared.enums import PaymentMethod, UserRole
 from tests.integration.contract_pricing_factory import (
     BANK,
@@ -145,24 +146,6 @@ def test_a_basket_below_the_minimum_at_the_contract_price_is_refused_by_the_quot
     assert body["details"]["items_subtotal"] == 18000.0, body
 
 
-@pytest.mark.parametrize("method", ["cash", "business_account", "click"])
-def test_two_contracts_covering_one_product_are_refused_on_every_method(app, db, world, sample_product, method):
-    """Review Focus #4: coverage is resolved before the method, so Click cannot slip past it."""
-    user, address, _row = world
-    make_contract(db, user, sample_product)
-
-    resp = post_order(
-        app,
-        customer_headers(app, user),
-        product_id=sample_product.id,
-        address_id=address.id,
-        payment_method=method,
-        quantity=QUANTITY,
-    )
-    assert resp.status_code == 400, resp.get_data(as_text=True)
-    assert "Ambiguous contract pricing" in resp.get_data(as_text=True)
-
-
 # --------------------------------------------------------------------------- #
 # Phone orders: the operator's quote on a method is what the phone order charges
 # --------------------------------------------------------------------------- #
@@ -174,7 +157,9 @@ def operator(db):
 
 
 def _operator_estimate(app, operator_user, client_id, product, payment_method=None):
-    body = {"items": [{"product_id": product.id, "quantity": QUANTITY}]}
+    """The operator bot's quote: it names the address the operator picked first (spec 2026-12-07 §3)."""
+    address = UserAddress.query.filter_by(user_id=client_id).order_by(UserAddress.id).first()
+    body = {"items": [{"product_id": product.id, "quantity": QUANTITY}], "delivery_address_id": address.id}
     if payment_method is not None:
         body["payment_method"] = payment_method
     resp = app.test_client().post(

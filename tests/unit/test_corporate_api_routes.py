@@ -78,6 +78,7 @@ def test_admin_corporate_contract_list_route_delegates_to_service(
 ):
     stub_contract = _ContractStub(allows_debt=True)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.list_contracts.return_value = {
         "items": [stub_contract],
         "total": 1,
@@ -116,6 +117,7 @@ def test_admin_create_corporate_contract_route_forwards_loyalty_eligibility(
 ):
     stub_contract = _ContractStub(contract_id=19, is_loyalty_points_eligible=True)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.create_contract.return_value = stub_contract
     monkeypatch.setattr("business_app.api.admin.get_corporate_contract_service", lambda: service)
 
@@ -146,6 +148,7 @@ def test_admin_create_corporate_contract_route_forwards_allows_debt(
 ):
     stub_contract = _ContractStub(contract_id=21, allows_debt=True)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.create_contract.return_value = stub_contract
     monkeypatch.setattr("business_app.api.admin.get_corporate_contract_service", lambda: service)
 
@@ -174,6 +177,7 @@ def test_admin_update_corporate_contract_route_forwards_loyalty_eligibility(
 ):
     stub_contract = _ContractStub(contract_id=23, is_loyalty_points_eligible=False)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.update_contract.return_value = stub_contract
     monkeypatch.setattr("business_app.api.admin.get_corporate_contract_service", lambda: service)
 
@@ -199,6 +203,7 @@ def test_admin_update_corporate_contract_route_forwards_allows_debt(
 ):
     stub_contract = _ContractStub(contract_id=24, allows_debt=True)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.update_contract.return_value = stub_contract
     monkeypatch.setattr("business_app.api.admin.get_corporate_contract_service", lambda: service)
 
@@ -221,6 +226,7 @@ def test_admin_corporate_topup_route_delegates_to_service(
     monkeypatch,
 ):
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.topup_contract.return_value = SimpleNamespace(
         to_dict=lambda: {"id": 901, "event_type": "topup", "units": 5.0, "product_id": 44}
     )
@@ -267,6 +273,7 @@ def test_admin_corporate_overlap_preview_route_delegates_to_service(
     monkeypatch,
 ):
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.preview_contract_price_overlaps.return_value = {
         "has_conflicts": True,
         "summary": {
@@ -433,6 +440,7 @@ def test_staff_operator_corporate_balance_endpoint_handles_missing_contract(
 ):
     operator = _create_operator_user(db)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.get_active_contract_balances_for_user.return_value = []
     monkeypatch.setattr("business_app.api.staff.get_corporate_contract_service", lambda: service)
 
@@ -456,6 +464,7 @@ def test_staff_operator_corporate_balance_endpoint_returns_balance(
     operator = _create_operator_user(db)
     contract = _ContractStub(contract_id=44)
     service = Mock()
+    service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.get_active_contract_balances_for_user.return_value = [
         {
             "contract": {

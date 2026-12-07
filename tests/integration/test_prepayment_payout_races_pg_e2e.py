@@ -1093,7 +1093,7 @@ def test_a_contract_adjustment_behind_a_grocery_return_posts_on_the_returned_bal
     contract, _account = _make_grocery_amount_contract(pg_db, store)
     contract_id = contract.id
     order, _payment = delivered_cod_order(
-        pg_db, store, address=make_address(pg_db, store), total=Decimal("100000.00")
+        pg_db, store, address=make_address(pg_db, store), total=Decimal("100000.00"), contract_id=contract_id
     )
     CorporateContractService().charge_on_delivery(order)
     pg_db.session.commit()
@@ -1188,7 +1188,7 @@ def test_a_grocery_trip_return_holds_the_contract_account_before_it_takes_the_se
     contract, _account = _make_grocery_amount_contract(pg_db, store)
     store_id, contract_id = store.id, contract.id
     order, _payment = delivered_cod_order(
-        pg_db, store, address=make_address(pg_db, store), total=Decimal("100000.00")
+        pg_db, store, address=make_address(pg_db, store), total=Decimal("100000.00"), contract_id=contract_id
     )
     CorporateContractService().charge_on_delivery(order)
     pg_db.session.commit()

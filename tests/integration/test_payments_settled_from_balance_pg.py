@@ -155,7 +155,7 @@ def test_downgrade_refuses_while_a_payment_was_settled_from_balance():
         app = _migration_app(url)
         with app.app_context():
             config = app.extensions["migrate"].migrate.get_config()
-            command.upgrade(config, "head")
+            command.upgrade(config, REVISION)
             assert _revision(db.engine) == REVISION
 
             user_id = db.session.execute(
@@ -191,7 +191,7 @@ def test_downgrade_restores_the_old_check_when_nothing_needs_the_flag():
         app = _migration_app(url)
         with app.app_context():
             config = app.extensions["migrate"].migrate.get_config()
-            command.upgrade(config, "head")
+            command.upgrade(config, REVISION)
 
             command.downgrade(config, PARENT_REVISION)
             assert _revision(db.engine) == PARENT_REVISION
@@ -200,7 +200,7 @@ def test_downgrade_restores_the_old_check_when_nothing_needs_the_flag():
             assert "settled_from_balance" not in old_check
             assert "collected_by IS NOT NULL" in old_check
 
-            command.upgrade(config, "head")
+            command.upgrade(config, REVISION)
             assert _revision(db.engine) == REVISION
             assert _has_flag_column(db.engine)
             assert "settled_from_balance" in _check_def(db.engine)

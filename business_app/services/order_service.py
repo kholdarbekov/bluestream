@@ -163,6 +163,7 @@ class PricedOrder:
     tier_discount: Decimal  # quoted on the net subtotal
     total_amount: Decimal  # before a redeemed reward, which `create_order` applies inside its transaction
     courtesy_entry: Optional[PriceCourtesy]  # set only when the courtesy lowered a line; locked when claimed
+    contract: Optional[Any] = None  # the CorporateContract covering the delivery address (spec 2026-12-07), or None
 
 
 class OrderService:
@@ -376,6 +377,8 @@ class OrderService:
             tier_discount=priced.tier_discount,
             total_amount=priced.total_amount,
             delivery_address_id=order_data["delivery_address"]["delivery_address_id"],
+            # The contract covering that address when the order is placed (spec 2026-12-07 §3): the order keeps it.
+            contract_id=priced.contract.id if priced.contract is not None else None,
             payment_method=priced.payment_method,
             # A subscription-generated order is an ordinary order that happens to
             # carry a subscription_id — nothing downstream may branch on origin. Two exceptions:
@@ -655,9 +658,15 @@ class OrderService:
         # Coverage first (spec 2026-10-09 §4.2): each line's covering contract row, priced at the
         # catalogue. The business-account default and its validator read contract_id /
         # contract_product_price_id, which do not depend on the method. The PRICE does.
+        # The contract is the one covering THIS delivery address (spec 2026-12-07 §3), and the order records it.
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        contract = CorporateContractService().contract_for_delivery(
+            user.id, (order_data.get("delivery_address") or {}).get("delivery_address_id")
+        )
         items, _catalogue_subtotal = self._process_order_items(
             order_data["items"],
-            user_id=user.id,
+            contract=contract,
             is_cash_order=self._requested_method_is_cash(order_data),
             record_audit=claim,
         )
@@ -669,6 +678,7 @@ class OrderService:
             order_data,
             user=user,
             order_items=items,
+            contract=contract,
             bypass_cod_check=bypass_cod_check,
         )
         items = self._price_items_for_method(items, payment_method)
@@ -764,6 +774,7 @@ class OrderService:
             tier_discount=tier_discount,
             total_amount=total_amount,
             courtesy_entry=courtesy_entry,
+            contract=contract,
         )
 
     def get_order(self, order_id: int, user_id: int = None) -> Order:
@@ -2190,6 +2201,7 @@ class OrderService:
         *,
         user: User,
         order_items: List[Dict[str, Any]],
+        contract,
         bypass_cod_check: bool,
     ) -> PaymentMethod:
         """Resolve the order's payment method, or raise.
@@ -2227,7 +2239,9 @@ class OrderService:
             # Requirement: workplace-entity orders whose lines are ALL
             # contract-covered default to business-account settlement.
             try:
-                CorporateContractService().validate_business_account_order(user=user, order_items=order_items)
+                CorporateContractService().validate_business_account_order(
+                    user=user, order_items=order_items, contract=contract
+                )
             except ValidationError as exc:
                 raise ValidationError("payment_method is required") from exc
             assert_method_allowed_for_basket(PaymentMethod.BUSINESS_ACCOUNT, products)
@@ -2249,7 +2263,9 @@ class OrderService:
             )
 
         if payment_method == PaymentMethod.BUSINESS_ACCOUNT:
-            CorporateContractService().validate_business_account_order(user=user, order_items=order_items)
+            CorporateContractService().validate_business_account_order(
+                user=user, order_items=order_items, contract=contract
+            )
 
         return payment_method
 
@@ -2338,13 +2354,15 @@ class OrderService:
     def _process_order_items(
         self,
         items_data: List[Dict[str, Any]],
-        user_id: int,
+        *,
+        contract,
         order_id: Optional[int] = None,
         is_cash_order: bool = False,
         record_audit: bool = True,
     ) -> Tuple[List[Dict[str, Any]], Decimal]:
-        """Process and validate order items with comprehensive inventory checks. `record_audit=False` (a quote) writes
-        no audit row."""
+        """Process and validate order items with comprehensive inventory checks. `contract` is the CorporateContract
+        covering the delivery address (`contract_for_delivery`), or None. `record_audit=False` (a quote) writes no
+        audit row."""
         processed_items = []
         subtotal = Decimal("0.00")
 
@@ -2414,10 +2432,8 @@ class OrderService:
                 )
 
             fallback_price = Decimal(str(product.calculate_price(quantity=quantity)))
-            resolution = corporate_service.resolve_contract_pricing_for_user_product(
-                user_id=user_id,
-                product_id=product.id,
-                fallback_price=fallback_price,
+            resolution = corporate_service.resolve_contract_pricing_for_product(
+                product.id, fallback_price, contract=contract
             )
             unit_price = Decimal(str(resolution["unit_price"]))
             total_price = line_money(unit_price, quantity).total_price
@@ -2879,7 +2895,8 @@ class OrderService:
             corporate_service = CorporateContractService()
             amount_contract = None
             if order.user and order.user.is_grocery_store:
-                amount_contract = corporate_service.get_active_amount_contract_for_user(order.user.id)
+                # The order's own contract (spec 2026-12-07 §3), never the account's.
+                amount_contract = corporate_service.amount_contract_for_order(order)
 
             if amount_contract:
                 corporate_service.charge_on_delivery(

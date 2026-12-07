@@ -61,7 +61,7 @@ vi.mock('antd', async () => {
 const HANDLED = {
   handledErrorCodes: ['ORDER_ADDRESS_LOCKED', 'DELIVERY_ADDRESS_LOCKED', 'ORDER_AWAITING_STAFF_APPROVAL',
     'INVALID_DELIVERY_ADDRESS', 'ADDRESS_CURRENT', 'ADDRESS_NO_PIN', 'ADDRESS_OUTSIDE_ZONE', 'COD_DEBT_LIMIT_REACHED',
-    'SALES_PAY_SELF_DECISION'],
+    'SALES_PAY_SELF_DECISION', 'ADDRESS_OTHER_CONTRACT', 'ADDRESS_MOVE_REPRICES_PAID_ORDER'],
 };
 const KEYS = [['orders'], ['dispatchSnapshot'], ['dispatchSnapshotOverlay'], ['dispatchRouteGeometry'],
   ['deliveries'], ['customerMapPins'], ['dashboard']];
@@ -330,4 +330,41 @@ it('shows no pin line when the diff has no pin_moved_m', async () => {
   const detailModal = await expandHistory();
   await within(detailModal).findByText('Address: Home: Chilonzor 5 → Office: Yunusobod 7');
   expect(within(detailModal).queryByText(/Pin moved/)).toBeNull();
+});
+
+// Spec 2026-12-07 §5: a move across company contracts re-prices the order; the window shows the backend's
+// `contract_effect` (the quote the save applies) and greys the addresses the contract rule refuses.
+const CONTRACT_OPTIONS = [
+  { ...HOME, selectable: false, disabled_reason: 'CURRENT', branch: null, agent_differs: false,
+    contract_effect: { changes: false, new_payment_method: 'business_account', new_total: 24000 } },
+  { id: 904, title: 'Flat', full_address: 'Mirobod 2', is_default: false, selectable: true, disabled_reason: null,
+    branch: null, agent_differs: false,
+    contract_effect: { changes: true, new_payment_method: 'cash', new_total: 30000 } },
+  { id: 905, title: 'Plant', full_address: 'Bektemir 1', is_default: false, selectable: false,
+    disabled_reason: 'ADDRESS_OTHER_CONTRACT', branch: null, agent_differs: false,
+    contract_effect: { changes: false, new_payment_method: 'business_account', new_total: 24000 } },
+];
+
+it('names the new total and method of a move that re-prices the order, and greys another contract', async () => {
+  mount({ options: optionsData({ options: CONTRACT_OPTIONS, driver: null }) });
+  const modal = await openModal();
+  openSelect(modal);
+  await waitFor(() => expect(dropdownOptions()).toHaveLength(3));
+  const byTitle = (title) => dropdownOptions().find((o) => o.getAttribute('title') === title);
+  expect(byTitle('Plant: Bektemir 1 — Another company contract')).toHaveClass('ant-select-item-option-disabled');
+  const flat = 'Flat: Mirobod 2 — New total 30,000 UZS · paid by cash';
+  expect(byTitle(flat)).not.toHaveClass('ant-select-item-option-disabled');
+
+  fireEvent.click(byTitle(flat));
+  expect(await within(modal).findByText('New total 30,000 UZS · paid by cash', { selector: '.ant-alert-message' }))
+    .toBeInTheDocument();
+});
+
+it('shows the paid-order refusal inline', async () => {
+  mount({ options: optionsData({ options: CONTRACT_OPTIONS, driver: null }) });
+  adminService.changeOrderAddress.mockRejectedValue(apiError(400, 'ADDRESS_MOVE_REPRICES_PAID_ORDER'));
+  const modal = await openModal();
+  await pick(modal, 'Flat: Mirobod 2 — New total 30,000 UZS · paid by cash');
+  fireEvent.click(within(modal).getByRole('button', { name: 'Save' }));
+  expect(await within(modal).findByText('Paid order: the price would change')).toBeInTheDocument();
 });

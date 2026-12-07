@@ -21,6 +21,10 @@ const CATEGORY_SAVE_CONFIG = { handledErrorCodes: ['PRODUCT_CATEGORY_KIND_LOCKED
 const SUBSCRIPTION_ITEMS_CONFIG = { handledErrorCodes: ['SUBSCRIPTION_PRODUCT_NOT_SUBSCRIBABLE'] };
 const REWARD_SAVE_CONFIG = { handledErrorCodes: ['REWARD_PRODUCT_NOT_ELIGIBLE'] };
 const CONTRACT_PRICES_CONFIG = { handledErrorCodes: ['CONTRACT_BANK_PRICE_CASH_ONLY'] };
+// The contract's addresses window words its own refusals (ContractAddressesModal `ADDRESS_ERROR_COPY`).
+export const CONTRACT_ADDRESSES_CONFIG = {
+  handledErrorCodes: ['CONTRACT_ADDRESS_OVERLAP', 'CONTRACT_ADDRESS_FOREIGN'],
+};
 // A status change that deactivates a driver who still has van stock business is refused (STAFF_DRIVER_HOLDS_STOCK);
 // the Users page words it itself (`holdsStockRefusalText`).
 const USER_STATUS_CONFIG = { handledErrorCodes: STAFF_HOLDS_STOCK_CODES };
@@ -766,6 +770,26 @@ class AdminService {
 
   async updateCorporateContractPrices(contractId, prices) {
     const response = await api.put(`/admin/corporate/contracts/${contractId}/prices`, { prices }, CONTRACT_PRICES_CONFIG);
+    return response.data;
+  }
+
+  // The addresses a contract covers (spec 2026-12-07 §6): it applies only to deliveries there.
+  async getCorporateContractAddresses(contractId) {
+    const response = await api.get(`/admin/corporate/contracts/${contractId}/addresses`);
+    return response.data;
+  }
+
+  async setCorporateContractAddresses(contractId, addressIds) {
+    const response = await api.put(
+      `/admin/corporate/contracts/${contractId}/addresses`,
+      { address_ids: addressIds },
+      CONTRACT_ADDRESSES_CONFIG,
+    );
+    return response.data;
+  }
+
+  async getUnboundCorporateContracts() {
+    const response = await api.get('/admin/corporate/contracts/unbound');
     return response.data;
   }
 

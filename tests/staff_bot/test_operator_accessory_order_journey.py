@@ -79,6 +79,8 @@ PRICE_LIST = {
         {"product_id": PUMP_ID, "quantity": 1},
     ],
     "price_list": True,
+    # The address the operator picked first: a contract prices only its bound addresses (spec 2026-12-07 §3).
+    "delivery_address_id": EXISTING_ADDRESS_ID,
 }
 
 
@@ -328,7 +330,10 @@ async def test_a_pump_published_unorderable_is_marked_and_refused_and_water_neve
 
     quotes = [c.data for c in backend_calls(harness, "POST", ESTIMATE_ENDPOINT)]
     # The cart's quote (refused), then a fresh price list for the list drawn under the refusal.
-    assert quotes[1:] == [{"items": [{"product_id": PUMP_ID, "quantity": 1}]}, PRICE_LIST]
+    assert quotes[1:] == [
+        {"items": [{"product_id": PUMP_ID, "quantity": 1}], "delivery_address_id": EXISTING_ADDRESS_ID},
+        PRICE_LIST,
+    ]
     assert f"❌ {_curated('staff.error.api.stock_unavailable', 'en')}" in _said(harness)
     assert harness.application.user_data[DEFAULT_DRIVER_TELEGRAM_ID]["new_order"]["items"] == []
     assert harness.conversation_state(STATE) == SELECT_PRODUCTS

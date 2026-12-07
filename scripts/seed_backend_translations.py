@@ -506,6 +506,35 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Business Account to\'lov usuli faqat ish joyi hisoblari uchun mavjud.',
         'ru': 'Способ оплаты Business Account доступен только для счетов рабочих мест.'
     },
+    # Contract ↔ address binding (spec 2026-12-07): a contract prices and pays only at the addresses it covers.
+    'api.orders.error.business_account_address_not_covered': {
+        'en': "Bank Transfer is available for deliveries to your company's contract address.",
+        'uz': "Bank o'tkazmasi kompaniyangiz shartnomasidagi manzilga yetkazib berishda mavjud.",
+        'ru': 'Банковский перевод доступен для доставки по адресу из договора вашей компании.',
+    },
+    'api.corporate.error.contract_address_overlap': {
+        'en': 'This address is already covered by contract {contract_number} for an overlapping period.',
+        'uz': "Bu manzil kesishuvchi davr uchun {contract_number} shartnomasiga allaqachon kiritilgan.",
+        'ru': 'Этот адрес уже покрыт договором {contract_number} на пересекающийся период.',
+    },
+    'api.corporate.error.contract_address_foreign': {
+        'en': "A contract can only cover its own customer's addresses.",
+        'uz': "Shartnoma faqat o'z mijozining manzillarini qamrab oladi.",
+        'ru': 'Договор может покрывать только адреса своего клиента.',
+    },
+    'api.corporate.error.contract_addresses_required': {
+        'en': 'Choose the addresses this contract covers.',
+        'uz': 'Shartnoma qamrab oladigan manzillarni tanlang.',
+        'ru': 'Выберите адреса, которые покрывает договор.',
+    },
+    'api.auth.error.merge_contract_address': {
+        'en': "This Telegram account holds an address on a company contract, so it can't be joined to another "
+              "account. Write to us in Support and we'll help.",
+        'uz': "Bu Telegram hisobida kompaniya shartnomasidagi manzil bor, shuning uchun uni boshqa hisobga "
+              "qo'shib bo'lmaydi. Yordam bo'limida bizga yozing, yordam beramiz.",
+        'ru': 'В этом Telegram-аккаунте есть адрес из договора компании, поэтому его нельзя объединить с другим '
+              'аккаунтом. Напишите нам в Поддержку, и мы поможем.',
+    },
     'api.orders.error.ambiguous_contract_pricing': {
         'en': 'Ambiguous contract pricing for product {product_id}. Multiple active contracts match: {contract_numbers}',
         'uz': '{product_id} mahsulot uchun shartnoma narxi noaniq. Bir nechta faol shartnoma mos keldi: {contract_numbers}',
@@ -917,6 +946,14 @@ BACKEND_TRANSLATIONS = {
         'en': 'Cannot delete your only address',
         'uz': 'Yagona manzilingizni o\'chirib bo\'lmaydi',
         'ru': 'Нельзя удалить единственный адрес'
+    },
+    'api.addresses.error.on_contract': {
+        'en': "This address is on your company's contract, so it can't be changed or removed here. "
+              "Write to us in Support and we'll update it.",
+        'uz': "Bu manzil kompaniyangiz shartnomasida, shuning uchun uni bu yerda o'zgartirib yoki o'chirib "
+              "bo'lmaydi. Yordam bo'limida bizga yozing, biz yangilaymiz.",
+        'ru': 'Этот адрес указан в договоре вашей компании, поэтому здесь его нельзя изменить или удалить. '
+              'Напишите нам в Поддержку, и мы его обновим.',
     },
     'api.addresses.error.address_string_required': {
         'en': 'Address string is required',
@@ -1513,6 +1550,11 @@ BACKEND_TRANSLATIONS = {
         'en': 'your account cannot place orders right now',
         'uz': 'hisobingiz hozircha buyurtma bera olmaydi',
         'ru': 'с вашего аккаунта сейчас нельзя оформлять заказы'
+    },
+    'api.subscriptions.skip_reason.address_not_covered': {
+        'en': "bank transfer works at your company's contract addresses, and this address isn't on the contract",
+        'uz': "bank o'tkazmasi kompaniyangiz shartnomasidagi manzillarda ishlaydi, bu manzil esa shartnomada yo'q",
+        'ru': 'банковский перевод работает по адресам из договора вашей компании, а этого адреса в договоре нет',
     },
     'api.subscriptions.skip_reason.cod_debt_limit': {
         'en': 'pay-on-delivery is on hold until your open deliveries are settled',
@@ -3187,6 +3229,76 @@ BACKEND_TRANSLATIONS = {
         'en': 'Money (Grocery Store)',
         'uz': 'Pul (Oziq-ovqat do\'koni)',
         'ru': 'Деньги (Продуктовый магазин)'
+    },
+    # Contract ↔ address binding (spec 2026-12-07 §6): the Contracts page and its "choose addresses" window.
+    'ui.corporate.addresses.title': {
+        'en': 'Addresses this contract covers',
+        'uz': 'Shartnoma qamrab oladigan manzillar',
+        'ru': 'Адреса, которые покрывает договор',
+    },
+    'ui.corporate.addresses.label': {'en': 'Addresses', 'uz': 'Manzillar', 'ru': 'Адреса'},
+    'ui.corporate.addresses.count': {
+        'en': '{{count}} addresses', 'uz': '{{count}} ta manzil', 'ru': 'Адресов: {{count}}',
+    },
+    'ui.corporate.addresses.unbound': {
+        'en': 'None: applies to no delivery',
+        'uz': "Yo'q: hech bir yetkazib berishga qo'llanilmaydi",
+        'ru': 'Нет: не применяется ни к одной доставке',
+    },
+    'ui.corporate.addresses.choose': {'en': 'Choose addresses', 'uz': 'Manzillarni tanlash', 'ru': 'Выбрать адреса'},
+    'ui.corporate.addresses.hint': {
+        'en': 'The contract prices and pays only for deliveries to the addresses ticked here. '
+              'Orders already placed keep the contract they were placed under.',
+        'uz': "Shartnoma narxi va to'lovi faqat shu yerda belgilangan manzillarga yetkazib berishga qo'llanadi. "
+              "Allaqachon berilgan buyurtmalar o'z shartnomasida qoladi.",
+        'ru': 'Цены и оплата по договору действуют только для доставок по отмеченным здесь адресам. '
+              'Уже оформленные заказы остаются на своём договоре.',
+    },
+    'ui.corporate.addresses.hint_create': {
+        'en': 'The contract prices and pays only for deliveries to these addresses.',
+        'uz': "Shartnoma narxi va to'lovi faqat shu manzillarga yetkazib berishga qo'llanadi.",
+        'ru': 'Цены и оплата по договору действуют только для доставок по этим адресам.',
+    },
+    'ui.corporate.addresses.required': {
+        'en': 'Choose at least one address',
+        'uz': 'Kamida bitta manzilni tanlang',
+        'ru': 'Выберите хотя бы один адрес',
+    },
+    'ui.corporate.addresses.none': {
+        'en': 'This customer has no saved address yet.',
+        'uz': "Bu mijozda hali saqlangan manzil yo'q.",
+        'ru': 'У этого клиента пока нет сохранённых адресов.',
+    },
+    'ui.corporate.addresses.open_orders': {
+        'en': '{{count}} open orders', 'uz': '{{count}} ta ochiq buyurtma', 'ru': 'Открытых заказов: {{count}}',
+    },
+    'ui.corporate.addresses.subscriptions_off_contract': {
+        'en': 'Bank Transfer subscriptions at an address the contract does not cover: their next delivery will be skipped',
+        'uz': "Shartnoma qamrab olmagan manzildagi bank o'tkazmasi obunalari: keyingi yetkazib berish o'tkazib yuboriladi",
+        'ru': 'Подписки с оплатой банковским переводом по адресу вне договора: их следующая доставка будет пропущена',
+    },
+    'ui.corporate.addresses.subscription_line': {
+        'en': 'Subscription #{{id}}', 'uz': 'Obuna #{{id}}', 'ru': 'Подписка #{{id}}',
+    },
+    'ui.corporate.addresses.saved': {
+        'en': 'Contract addresses saved',
+        'uz': 'Shartnoma manzillari saqlandi',
+        'ru': 'Адреса договора сохранены',
+    },
+    'ui.corporate.addresses.error_overlap': {
+        'en': 'Another contract already covers this address for an overlapping period.',
+        'uz': "Bu manzil kesishuvchi davr uchun boshqa shartnomaga allaqachon kiritilgan.",
+        'ru': 'Этот адрес уже покрыт другим договором на пересекающийся период.',
+    },
+    'ui.corporate.addresses.error_foreign': {
+        'en': "A contract can only cover its own customer's addresses.",
+        'uz': "Shartnoma faqat o'z mijozining manzillarini qamrab oladi.",
+        'ru': 'Договор может покрывать только адреса своего клиента.',
+    },
+    'ui.corporate.addresses.banner': {
+        'en': '{{count}} contracts cover no address, so they apply to no delivery',
+        'uz': "{{count}} ta shartnoma hech bir manzilni qamrab olmaydi, shuning uchun hech bir yetkazib berishga qo'llanilmaydi",
+        'ru': 'Договоров без адресов: {{count}}. Они не применяются ни к одной доставке',
     },
     'ui.corporate.outstanding_amount': {
         'en': 'Outstanding (debt)',
@@ -7864,6 +7976,27 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         "O'z maoshingizga ta'sir qiladi",
         'Затрагивает вашу собственную оплату',
     ),
+    # Contract ↔ address binding (spec 2026-12-07 §4): a move between contracts re-prices the order.
+    'ui.orders.change_address_reason_address_other_contract': _ui_tr(
+        'Another company contract',
+        'Boshqa kompaniya shartnomasi',
+        'Другой договор компании',
+    ),
+    'ui.orders.change_address_reason_paid_price_change': _ui_tr(
+        'Paid order: the price would change',
+        "To'langan buyurtma: narx o'zgarib qoladi",
+        'Оплаченный заказ: цена изменится',
+    ),
+    'ui.orders.change_address_effect': _ui_tr(
+        'New total {{total}} · paid by {{method}}',
+        "Yangi jami {{total}} · to'lov: {{method}}",
+        'Новая сумма {{total}} · оплата: {{method}}',
+    ),
+    'ui.orders.change_address_method_cash': _ui_tr('cash', 'naqd', 'наличными'),
+    'ui.orders.change_address_method_business_account': _ui_tr(
+        'bank transfer', "bank o'tkazmasi", 'банковский перевод',
+    ),
+    'ui.orders.change_address_method_click': _ui_tr('Click', 'Click', 'Click'),
     'ui.orders.change_address_error_locked': _ui_tr(
         'This order can no longer change its address.',
         "Bu buyurtmaning manzilini endi o'zgartirib bo'lmaydi.",
@@ -11683,6 +11816,11 @@ SUBSCRIPTION_ADDRESS_CHANGE_TRANSLATIONS = {
         'en': 'Your delivery on {date} moves there too.',
         'uz': "Bu yetkazish ham shu manzilga o'tadi: {date}.",  # NATIVE-READ
         'ru': 'Эта доставка тоже переедет туда: {date}.',  # NATIVE-READ
+    },
+    'api.subscriptions.actions.address.order_moves_new_total': {
+        'en': 'Your delivery on {date} moves there too, at the price for that address: {total}.',
+        'uz': "Bu yetkazish ham shu manzilga o'tadi, o'sha manzil narxida: {date}, {total}.",
+        'ru': 'Эта доставка тоже переедет туда, по цене для этого адреса: {date}, {total}.',
     },
     'api.subscriptions.actions.address.order_stays': {
         'en': 'Your delivery on {date} still goes to {address}.',

@@ -397,6 +397,26 @@ NOT_STAFF_FACING: dict[str, str] = {
     # The receiver's count of a transfer.
     "BOTTLE_TRANSFER_COUNT_INCOMPLETE": f"{_BOT_NEVER_SENDS}: the bot answers every line the backend publishes in "
     f"lines{_FALLBACK}",
+    # Which addresses a contract covers (spec 2026-12-07 §3): the admin Contracts page only.
+    "CONTRACT_ADDRESS_FOREIGN": f"{_NOT_ON_ROUTE} (corporate_contract_service.py set_contract_addresses: admin "
+    "/admin/corporate/contracts/<id>/addresses)",
+    "CONTRACT_ADDRESS_OVERLAP": f"{_NOT_ON_ROUTE} (corporate_contract_service.py set_contract_addresses / "
+    "update_contract: admin /admin/corporate/contracts*; an outlet approval's contract step reaches the staff bot "
+    "as SALES_APPROVAL_STEP_FAILED)",
+    # Moving an order across contracts (spec 2026-12-07 §5): the admin Change address window, and the customer's
+    # subscription address change as a per-order reason_code; no staff-bot route moves an order's address.
+    "ADDRESS_OTHER_CONTRACT": f"{_NOT_ON_ROUTE} (order_address_change_service.py _refuse_unpickable: admin "
+    "/admin/orders/<id>/delivery-address)",
+    "ADDRESS_MOVE_REPRICES_PAID_ORDER": f"{_NOT_ON_ROUTE} (order_address_change_service.py _refuse_unpickable: admin "
+    "/admin/orders/<id>/delivery-address)",
+    # Spec 2026-12-07 §9 Q2: a customer's own address edit/delete, the admin's user-address delete, and the
+    # customer bot's phone-link merge; contract creation needs its addresses (admin Contracts page).
+    "ADDRESS_ON_CONTRACT": f"{_NOT_ON_ROUTE} (corporate_contract_service.py assert_address_not_on_contract: "
+    "customer /addresses, /auth/addresses and admin /admin/users/<id>/addresses)",
+    "ACCOUNT_MERGE_CONTRACT_ADDRESS": f"{_NOT_ON_ROUTE} (auth_service.py send_phone_link_otp / "
+    "verify_phone_link_and_merge_accounts: the customer bot's /auth/link-phone-account)",
+    "CONTRACT_ADDRESSES_REQUIRED": f"{_NOT_ON_ROUTE} (corporate_contract_service.py create_contract: admin "
+    "/admin/corporate/contracts)",
 }
 
 

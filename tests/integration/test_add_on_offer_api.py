@@ -329,46 +329,21 @@ def workplace(app, db):
     return SimpleNamespace(user=user, address=address, headers=customer_headers(app, user))
 
 
-def test_a_candidate_two_contracts_cover_is_skipped_not_refused(client, db, workplace, bottle, pump):
-    """Two active contracts both price the pump (`ambiguous_contract_pricing`): the customer never asked for it, so
-    the confirmation quote of their water still answers 200, with no add-on."""
-    from tests.integration.contract_pricing_factory import make_contract
-
-    make_contract(db, workplace.user, pump, bank=None, cash=Decimal("50000.00"))
-    make_contract(db, workplace.user, pump, bank=None, cash=Decimal("55000.00"))
-
-    assert offered(client, workplace, [(bottle, 2)]) is None
-
-
-def test_with_the_dearest_unpriceable_the_next_candidate_is_offered(
-    client, db, workplace, bottle, pump, manager_claim_headers
-):
-    from tests.integration.contract_pricing_factory import make_contract
-
-    handle = stocked(
-        client, manager_claim_headers, make_accessory(db, name="Ko'tarish dastagi", price=30000, suggest=True)
-    )
-    make_contract(db, workplace.user, pump, bank=None, cash=Decimal("50000.00"))
-    make_contract(db, workplace.user, pump, bank=None, cash=Decimal("55000.00"))
-
-    assert offered(client, workplace, [(bottle, 2)]) == the_offer(handle, 30000)
-
-
 def test_a_database_error_pricing_a_candidate_is_not_swallowed(client, monkeypatch, ali, bottle, pump):
-    """Only a refused price (`ValidationError`, e.g. `ambiguous_contract_pricing`) skips a candidate. A database
-    error is not logged away into a session that can no longer run a statement: the quote fails with it."""
+    """A database error pricing the candidates is not logged away into a session that can no longer run a
+    statement: the quote fails with it."""
     from sqlalchemy.exc import OperationalError
 
     from business_app.services.corporate_contract_service import CorporateContractService
 
-    real = CorporateContractService.resolve_pricing_for_user_products
+    real = CorporateContractService.resolve_contract_pricing
 
     def failing(self, *, product_ids, **kwargs):
         if pump.id in product_ids:
             raise OperationalError("SELECT contract prices", {}, Exception("server closed the connection"))
         return real(self, product_ids=product_ids, **kwargs)
 
-    monkeypatch.setattr(CorporateContractService, "resolve_pricing_for_user_products", failing)
+    monkeypatch.setattr(CorporateContractService, "resolve_contract_pricing", failing)
 
     response = client.post(QUOTE, json=bot_confirm_quote(ali, [(bottle, 2)], "cash"), headers=ali.headers)
 

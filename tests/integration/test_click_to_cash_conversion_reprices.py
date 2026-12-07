@@ -208,22 +208,3 @@ def test_the_admin_order_detail_publishes_no_cash_settlement_figure_for_a_cash_o
 
     assert "cash_settlement_amount" in detail
     assert detail["cash_settlement_amount"] is None
-
-
-def test_ambiguous_contract_coverage_still_lets_the_driver_list_render(app, db, driver, sample_product):
-    """Two active contracts covering one product (legacy data; contract writes refuse the overlap).
-
-    The cash quote cannot be resolved, so that order publishes no cash figure and shows its
-    `expected_cash_to_collect`; the driver's list must not fail as a whole.
-    """
-    user, address = make_workplace(db)
-    order, _delivery = _unpaid_click_order_at_the_door(app, user, address, sample_product, driver)
-    make_contract(db, user, sample_product)
-    make_contract(db, user, sample_product)
-
-    resp = app.test_client().get("/api/v1/staff/delivery/active", headers=customer_headers(app, driver))
-
-    assert resp.status_code == 200, resp.get_data(as_text=True)
-    item = next(row for row in resp.get_json()["data"]["items"] if row["order_id"] == order.id)
-    assert item["cash_settlement_amount"] is None
-    assert item["expected_cash_to_collect"] == float(CATALOGUE * QUANTITY + _fee(order))

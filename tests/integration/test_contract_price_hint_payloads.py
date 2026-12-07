@@ -3,6 +3,7 @@
 import pytest
 
 from business_app import db as _db
+from business_app.models.user import UserAddress
 from shared.enums import UserRole
 from tests.integration.contract_pricing_factory import (
     BANK,
@@ -72,7 +73,9 @@ def test_the_cart_states_the_catalogue_and_flags_the_contract_price(app, db, wor
 )
 def test_the_admin_picker_prices_the_chosen_method(app, db, admin_user, world, sample_product, method, price, source):
     user, _row = world
-    params = {"per_page": 100, "is_active": "true", "pricing_user_id": user.id}
+    # The admin create form sends the chosen delivery address (Orders.js `pricingScope`, spec 2026-12-07 §4).
+    office = UserAddress.query.filter_by(user_id=user.id).one()
+    params = {"per_page": 100, "is_active": "true", "pricing_user_id": user.id, "delivery_address_id": office.id}
     if method is not None:
         params["payment_method"] = method
     resp = app.test_client().get(

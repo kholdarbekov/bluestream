@@ -72,8 +72,12 @@ def make_contract(
     prepaid_units=Decimal("50.00"),
     tracking_mode=CorporateContractTrackingMode.UNITS,
     allows_debt=False,
+    bind=True,
 ):
-    """An active contract covering `product` at `bank` / `cash` (either may be None)."""
+    """An active contract covering `product` at `bank` / `cash` (either may be None).
+
+    ``bind`` binds it to every address `user` has now, through the admin's own write (spec 2026-12-07 §3: a
+    contract applies only at its bound addresses). ``bind=False`` leaves it unbound (applies nowhere)."""
     contract = CorporateContract(
         user_id=user.id,
         contract_number=f"C-{uuid4().hex[:10]}",
@@ -111,6 +115,12 @@ def make_contract(
             )
         )
     db.session.commit()
+    if bind:
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        address_ids = [a.id for a in UserAddress.query.filter_by(user_id=user.id).order_by(UserAddress.id)]
+        CorporateContractService().set_contract_addresses(contract.id, address_ids)
+        db.session.commit()
     return contract, row
 
 

@@ -384,14 +384,19 @@ const Orders = () => {
   // The listed price is the price of the payment method in play (spec 2026-10-09 §4.3): the
   // create form's chosen method, or the edited order's own method. The server prices it.
   const pricingPaymentMethod = isEditItemsModalVisible ? selectedOrder?.payment_method : watchedPaymentMethod;
+  // A contract prices only its own delivery address (spec 2026-12-07): the edited order's recorded contract, else
+  // the one covering the address picked in the create form.
+  const pricingScope = isEditItemsModalVisible && selectedOrder
+    ? { pricing_order_id: selectedOrder.id }
+    : (watchedAddressId ? { delivery_address_id: watchedAddressId } : {});
   const { data: productsData } = useQuery({
-    queryKey: ['products-for-order', selectedUserId, pricingPaymentMethod || null],
+    queryKey: ['products-for-order', selectedUserId, pricingPaymentMethod || null, pricingScope],
 
     queryFn: () =>
       adminService.getProducts({
         per_page: 100,
         is_active: true,
-        ...(selectedUserId ? { pricing_user_id: selectedUserId } : {}),
+        ...(selectedUserId ? { pricing_user_id: selectedUserId, ...pricingScope } : {}),
         ...(selectedUserId && pricingPaymentMethod ? { payment_method: pricingPaymentMethod } : {}),
       }),
 

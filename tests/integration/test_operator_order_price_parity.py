@@ -192,7 +192,8 @@ def _served_products(client, app, operator_user):
     return response.get_json()["data"]
 
 
-def _post_estimate(client, app, operator_user, client_id, items, payment_method=None, price_list=False):
+def _post_estimate(client, app, operator_user, client_id, items, payment_method=None, price_list=False,
+                   delivery_address_id=None):
     """The REAL order-estimate route, called with a real operator JWT, with the body
     ``StaffAPIClient.get_operator_order_estimate`` builds (``price_list`` for the product list's quote)."""
     token = _operator_token(app, operator_user)
@@ -201,6 +202,8 @@ def _post_estimate(client, app, operator_user, client_id, items, payment_method=
         body["payment_method"] = payment_method
     if price_list:
         body["price_list"] = True
+    if delivery_address_id is not None:
+        body["delivery_address_id"] = delivery_address_id
     return client.post(
         f"/api/v1/staff/operator/users/{client_id}/order-estimate",
         json=body,
@@ -216,8 +219,10 @@ def _estimate_off_the_wire(client, app, operator_user):
     exact mistake that produced the 0-UZS bug this file was opened for.
     """
 
-    async def _call(_token, client_id, items, payment_method=None, price_list=False):
-        response = _post_estimate(client, app, operator_user, client_id, items, payment_method, price_list)
+    async def _call(_token, client_id, items, payment_method=None, price_list=False, delivery_address_id=None):
+        response = _post_estimate(
+            client, app, operator_user, client_id, items, payment_method, price_list, delivery_address_id
+        )
         if response.status_code != 200:
             return MagicMock(success=False, data=None, error=response.get_json())
         return _ok(response.get_json()["data"])
@@ -449,7 +454,7 @@ def test_an_empty_cart_still_renders(
 
 
 @pytest.fixture
-def contract_client(db, sample_user, priced_product):
+def contract_client(db, sample_user, priced_product, client_address):
     """``sample_user`` on an active corporate contract at 9 000/unit.
 
     Contract pricing only applies to LEGAL-ENTITY users
@@ -483,6 +488,11 @@ def contract_client(db, sample_user, priced_product):
             is_active=True,
         )
     )
+    db.session.commit()
+    # Bound to the client's address, as the admin binds it (spec 2026-12-07 §3: a contract prices only its bound addresses).
+    from business_app.services.corporate_contract_service import CorporateContractService
+
+    CorporateContractService().set_contract_addresses(contract.id, [client_address.id])
     db.session.commit()
     return sample_user
 
@@ -571,6 +581,7 @@ def test_the_estimate_equals_what_the_order_charges_for_a_contract_client(
         client, app, operator, contract_client.id,
         [{"product_id": priced_product.id, "quantity": QUANTITY}],
         payment_method="cash",
+        delivery_address_id=client_address.id,
     )
     assert response.status_code == 200, response.get_data(as_text=True)
     estimate = response.get_json()["data"]

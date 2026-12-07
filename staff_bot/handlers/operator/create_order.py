@@ -121,7 +121,7 @@ class CreateOrderHandler(BaseHandler):
             stamped.append(row)
         return stamped
 
-    async def _client_quote_lines(self, token: str, client_id, products: list):
+    async def _client_quote_lines(self, token: str, order_data: dict, products: list):
         """Ask the server what THIS CLIENT pays per unit, for the whole catalogue.
 
         Returns ``(quoted_line_by_product_id, error_response_or_None)``; a line
@@ -131,6 +131,7 @@ class CreateOrderHandler(BaseHandler):
         plausible wrong number read down the phone with confidence is worse than
         an error the operator can see.
         """
+        client_id = (order_data or {}).get('client_id')
         product_ids = [p.get('id') for p in (products or []) if (p or {}).get('id') is not None]
         if not product_ids or not client_id:
             return {}, None
@@ -143,6 +144,7 @@ class CreateOrderHandler(BaseHandler):
                 token, client_id,
                 [{'product_id': pid, 'quantity': 1} for pid in product_ids],
                 price_list=True,
+                delivery_address_id=order_data.get('delivery_address_id'),
             )
 
         if not response.success:
@@ -173,6 +175,7 @@ class CreateOrderHandler(BaseHandler):
                 order_data.get('client_id'),
                 [{'product_id': i['product_id'], 'quantity': i['quantity']} for i in items],
                 payment_method=payment_method,
+                delivery_address_id=order_data.get('delivery_address_id'),
             )
 
         if not response.success:
@@ -377,7 +380,7 @@ class CreateOrderHandler(BaseHandler):
             # resolve it FOR THE CLIENT, not for the operator holding the token.
             # The same quote publishes which products cannot go on a phone order now.
             client_lines, quote_error = await self._client_quote_lines(
-                token, context.user_data.get('new_order', {}).get('client_id'), products,
+                token, context.user_data.get('new_order') or {}, products,
             )
             if quote_error is not None:
                 await self._handle_api_response_error(update, quote_error, language)
@@ -546,9 +549,7 @@ class CreateOrderHandler(BaseHandler):
         were: the marks only inform, and the cart's quote still refuses."""
         products = list(context.user_data.get("available_products", {}).values())
         client_lines, quote_error = await self._client_quote_lines(
-            token,
-            (context.user_data.get("new_order") or {}).get("client_id"),
-            products,
+            token, context.user_data.get("new_order") or {}, products,
         )
         if quote_error is not None or not client_lines:
             return

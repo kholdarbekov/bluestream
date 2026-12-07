@@ -30,6 +30,7 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 
 import adminService from '../services/adminService';
+import ContractAddressesModal from '../components/corporate/ContractAddressesModal';
 import { formatDateTimeShort } from '../utils/dateUtils';
 import { fetchAllPages } from '../utils/pagination';
 import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
@@ -62,6 +63,8 @@ const buildContractPayload = (values) => ({
   end_date: values.end_date || undefined,
   currency: values.currency || 'UZS',
   notes: values.notes || '',
+  // Only the create form asks for addresses; an edit changes them in the addresses window, so it sends none.
+  ...(values.address_ids ? { address_ids: values.address_ids } : {}),
   is_active: values.is_active !== false,
   is_loyalty_points_eligible: values.is_loyalty_points_eligible === true,
   allows_debt: values.allows_debt === true,
@@ -89,10 +92,13 @@ const CorporateContracts = () => {
   const [pricesOverlapPreview, setPricesOverlapPreview] = useState(null);
   // The product whose bank-transfer price the last save refused (CONTRACT_BANK_PRICE_CASH_ONLY `details.product_id`).
   const [bankPriceRefusedFor, setBankPriceRefusedFor] = useState(null);
+  // The contract whose addresses window is open (null: closed).
+  const [addressesContractId, setAddressesContractId] = useState(null);
 
   const [contractForm] = Form.useForm();
   const [topupForm] = Form.useForm();
   const [pricesForm] = Form.useForm();
+  const formUserId = Form.useWatch('user_id', contractForm);
 
   // Debounce the raw search box into the term we actually send to the server,
   // so we issue one request after typing settles rather than one per keystroke.
@@ -151,6 +157,21 @@ const CorporateContracts = () => {
     ),
     enabled: isPricesDrawerOpen,
   });
+
+  // Contracts that cover no address apply nowhere (spec 2026-12-07 §6): the banner asks the admin to choose them.
+  const unboundQuery = useQuery({
+    queryKey: ['corporate-contracts-unbound'],
+    queryFn: () => adminService.getUnboundCorporateContracts(),
+  });
+  const unboundContracts = unboundQuery.data?.data?.contracts || [];
+
+  // The new contract's customer's addresses, for the create form's "addresses it covers" choice.
+  const customerAddressesQuery = useQuery({
+    queryKey: ['corporate-contract-customer-addresses', formUserId],
+    queryFn: () => adminService.getUserAddresses(formUserId),
+    enabled: isContractModalOpen && !editingContract && Boolean(formUserId),
+  });
+  const customerAddresses = customerAddressesQuery.data?.data?.addresses || [];
 
   const contractDetailQuery = useQuery({
     queryKey: ['corporate-contract-detail', selectedContractId],
@@ -683,6 +704,21 @@ const contractBalanceQuery = useQuery({
 
   return (
     <div>
+      {unboundContracts.length > 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={t('ui.corporate.addresses.banner', '{{count}} contracts cover no address, so they apply to no delivery', { count: unboundContracts.length })}
+          description={unboundContracts.map((contract) => `${contract.contract_number} (${contract.user_display})`).join(', ')}
+          action={(
+            <Button size="small" onClick={() => setAddressesContractId(unboundContracts[0].id)}>
+              {t('ui.corporate.addresses.choose', 'Choose addresses')}
+            </Button>
+          )}
+        />
+      ) : null}
+
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         <Col xs={24} sm={8}>
           <Card>
@@ -842,6 +878,18 @@ const contractBalanceQuery = useQuery({
                         ? t('ui.corporate.tracking_mode_amount', 'Money (Grocery Store)')
                         : t('ui.corporate.tracking_mode_units', 'Units (Workplace)')}
                     </Tag>
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t('ui.corporate.addresses.label', 'Addresses')} span={2}>
+                    <Space>
+                      {(selectedContract.address_ids || []).length > 0 ? (
+                        t('ui.corporate.addresses.count', '{{count}} addresses', { count: selectedContract.address_ids.length })
+                      ) : (
+                        <Tag color="red">{t('ui.corporate.addresses.unbound', 'None: applies to no delivery')}</Tag>
+                      )}
+                      <Button size="small" onClick={() => setAddressesContractId(selectedContract.id)}>
+                        {t('ui.corporate.addresses.choose', 'Choose addresses')}
+                      </Button>
+                    </Space>
                   </Descriptions.Item>
                 </Descriptions>
 
@@ -1071,6 +1119,7 @@ const contractBalanceQuery = useQuery({
                   showSearch
                   placeholder={t('ui.corporate.select_customer', 'Select customer')}
                   optionFilterProp="children"
+                  onChange={() => contractForm.setFieldsValue({ address_ids: [] })}
                 >
                   {corporateUsers.map((user) => (
                     <Option key={user.id} value={user.id}>
@@ -1091,6 +1140,23 @@ const contractBalanceQuery = useQuery({
               </Form.Item>
             </Col>
           </Row>
+
+          {!editingContract && formUserId && customerAddresses.length > 0 ? (
+            <Form.Item
+              name="address_ids"
+              label={t('ui.corporate.addresses.title', 'Addresses this contract covers')}
+              extra={t('ui.corporate.addresses.hint_create', 'The contract prices and pays only for deliveries to these addresses.')}
+              rules={[{ required: true, message: t('ui.corporate.addresses.required', 'Choose at least one address') }]}
+            >
+              <Select mode="multiple" placeholder={t('ui.corporate.addresses.choose', 'Choose addresses')}>
+                {customerAddresses.map((address) => (
+                  <Option key={address.id} value={address.id}>
+                    {[address.title, address.full_address].filter(Boolean).join(': ')}
+                  </Option>
+                ))}
+              </Select>
+            </Form.Item>
+          ) : null}
 
           <Row gutter={16}>
             <Col span={12}>
@@ -1187,6 +1253,12 @@ const contractBalanceQuery = useQuery({
           {renderOverlapPreview(contractOverlapPreview)}
         </Form>
       </Modal>
+
+      <ContractAddressesModal
+        contractId={addressesContractId}
+        open={addressesContractId != null}
+        onClose={() => setAddressesContractId(null)}
+      />
 
       <Modal
         title={t('ui.corporate.topup', 'Top Up Prepayment')}

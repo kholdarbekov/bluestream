@@ -20,7 +20,8 @@ def test_format_order_card_marks_cash_as_already_collected_when_settled():
     )
 
     assert "Cash already collected" in card
-    assert "Cash to collect now: 0" in card
+    # The "already collected" flag says it; a "To collect: 0" line would repeat it.
+    assert "Cash to collect now" not in card
 
 
 def test_format_order_card_states_paid_and_cash_due():

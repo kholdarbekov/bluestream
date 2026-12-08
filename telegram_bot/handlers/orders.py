@@ -1193,7 +1193,7 @@ class OrderHandlers(BaseHandler):
         back_callback: str,
         show_change: bool = False,
     ) -> None:
-        """Render the 'Delivering to: …' confirmation step.
+        """Render the 'Deliver to this address?' confirmation card.
 
         Shown either when the user has only one saved address (single-address
         auto-skip) or when a Quick Order auto-selected one of several

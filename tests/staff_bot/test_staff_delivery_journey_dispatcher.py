@@ -182,6 +182,9 @@ DELIVERY_KEYS = (
     "staff.delivery.delivered_success",
     "staff.delivery.cash_recorded",
     "staff.delivery.payment.cash",
+    "staff.delivery.paid_label",
+    "staff.delivery.cash_to_collect_now",
+    "staff.delivery.cash_already_collected",
     "staff.route.all_done",
     "staff.route.card_header",
     "staff.route.start_this_stop",
@@ -561,6 +564,49 @@ async def test_the_pool_gives_every_order_its_own_view_and_accept_buttons(bot):
     ]
     assert "#BS-1001" in cards[0].text and "#BS-1002" in cards[1].text
     assert "Yunusobod" in cards[1].text, "each card must describe its OWN order"
+
+
+async def test_a_pool_card_names_a_lone_product_and_says_paid_in_full_once(bot):
+    """A driver reads a pool card at a glance: what to carry, and whether to take cash.
+
+    A one-product order names the product (a bare "1 items" made the driver open
+    the details to learn what it was). A fully paid cash order says "already
+    collected" once; a "To collect now: 0" line above it said the same thing
+    twice. An order with several products keeps its count, and an order with
+    cash due keeps its to-collect line.
+    """
+    driver, labels = await sign_in(bot)
+    bot.desk.pool = [
+        pool_row(
+            501, "BS-1001",
+            total_amount=88650, expected_cash_to_collect=0, amount_paid=88650,
+            item_count=1, items=[{"product_name": "Bluestream 18.9L", "quantity": 3}],
+        ),
+        pool_row(
+            502, "BS-1002",
+            amount_paid=0, item_count=2,
+            items=[
+                {"product_name": "Bluestream 18.9L", "quantity": 2},
+                {"product_name": "Cup", "quantity": 1},
+            ],
+        ),
+    ]
+
+    await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
+
+    _header, paid_card, due_card = bot.telegram.shown
+    paid_lines = paid_card.text.splitlines()
+    assert "📝 Bluestream 18.9L ×3" in paid_lines
+    assert f"✅ {copy_for('staff.delivery.cash_already_collected')}" in paid_lines
+    assert not any(copy_for("staff.delivery.cash_to_collect_now") in line for line in paid_lines)
+
+    due_lines = due_card.text.splitlines()
+    assert f"📝 2 {copy_for('staff.items')}" in due_lines
+    assert (
+        f"💵 {copy_for('staff.delivery.cash_to_collect_now')}: {format_currency(150000, language='en')}"
+        in due_lines
+    )
+    assert not any(copy_for("staff.delivery.cash_already_collected") in line for line in due_lines)
 
 
 async def test_reopening_the_pool_from_the_menu_starts_at_page_one_again(bot):

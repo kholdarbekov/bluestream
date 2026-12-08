@@ -349,14 +349,17 @@ def has_cash_due(payload: Dict[str, Any]) -> bool:
         return False
 
 
-def format_paid_and_due_lines(payload: Dict[str, Any], language: str) -> list:
+def format_paid_and_due_lines(
+    payload: Dict[str, Any], language: str, *, include_zero_due: bool = True,
+) -> list:
     """`Paid` and `Cash to collect` lines under the total: Total = Paid + To collect.
 
     Both figures are the server's (`amount_paid`, `expected_cash_to_collect`)
     and add up to the total by construction; balance still reserved against
     the order is named inside the paid line. The paid line is omitted for a
     non-cash order with nothing paid yet, and for a payload without
-    `amount_paid`.
+    `amount_paid`. `include_zero_due=False` drops a `To collect: 0` line, for a
+    caller that says "paid in full" on a line of its own.
     """
     cod = get_cod_cash_projection(payload)
     to_collect = cod['expected_cash_to_collect']
@@ -379,10 +382,11 @@ def format_paid_and_due_lines(payload: Dict[str, Any], language: str) -> list:
             )
             paid_line += f" ({from_balance})"
         lines.append(paid_line)
-    lines.append(
-        f"💵 {i18n.get('staff.delivery.cash_to_collect_now', language)}: "
-        f"{format_currency(to_collect, language=language)}"
-    )
+    if to_collect > 0 or include_zero_due:
+        lines.append(
+            f"💵 {i18n.get('staff.delivery.cash_to_collect_now', language)}: "
+            f"{format_currency(to_collect, language=language)}"
+        )
     return lines
 
 
@@ -435,13 +439,14 @@ def format_money_block(
     Gated on `has_cash_due` — the server-computed figure — rather than on the
     payment rail. `or payment == 'cash'` is retained so a fully-paid COD
     order still shows its block with the "paid in full" flag, which is
-    existing behaviour drivers rely on.
+    existing behaviour drivers rely on. That flag replaces the `To collect: 0`
+    line, which would say the same thing twice.
     """
     payment = order.get('payment_method', '')
     if not (has_cash_due(order) or payment == 'cash'):
         return []
 
-    lines = format_paid_and_due_lines(order, language)
+    lines = format_paid_and_due_lines(order, language, include_zero_due=False)
     if include_place_lines:
         lines.extend(format_place_cod_lines(order, language))
     if get_cod_cash_projection(order)['expected_cash_to_collect'] <= 0:
@@ -553,7 +558,12 @@ def format_order_card(order: Dict[str, Any], language: str) -> str:
     else:
         lines.append(f"💰 {total}")
     lines.extend(format_money_block(order, language, include_place_lines=True))
-    lines.append(f"📝 {item_count} {i18n.get('staff.items', language)}")
+    # A one-product order names it ("19 litrlik suv ×2"); a count says nothing more.
+    item_labels = format_delivery_item_labels(order)
+    if len(item_labels) == 1 and item_count <= 1:
+        lines.append(f"📝 {item_labels[0]}")
+    else:
+        lines.append(f"📝 {item_count} {i18n.get('staff.items', language)}")
 
     if delivery_notes:
         lines.append(f"💬 {delivery_notes}")

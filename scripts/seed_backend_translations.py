@@ -6115,14 +6115,14 @@ BACKEND_TRANSLATIONS = {
     # Telegram Checkout (telegram.checkout.*)
     # ============================================================================
     'telegram.checkout.delivering_to': {
-        'en': '📍 Delivering to:',
-        'uz': '📍 Yetkazib berish manzili:',
-        'ru': '📍 Доставка по адресу:'
+        'en': '📍 Deliver to this address?',
+        'uz': '📍 Shu manzilga yetkazib beraylikmi?',
+        'ru': '📍 Доставить по этому адресу?'
     },
-    'telegram.checkout.continue': {
-        'en': '✅ Continue',
-        'uz': '✅ Davom etish',
-        'ru': '✅ Продолжить'
+    'telegram.checkout.deliver_here': {
+        'en': '✅ Yes, deliver here',
+        'uz': '✅ Ha, shu manzilga',
+        'ru': '✅ Да, по этому адресу'
     },
     'telegram.checkout.change_address': {
         'en': '🔁 Change address',

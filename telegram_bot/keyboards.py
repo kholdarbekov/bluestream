@@ -872,7 +872,7 @@ class OrderKeyboards:
             sets `back_callback='menu_products'` so Back returns to the
             screen the user actually came from.
 
-        The Continue button uses the existing `address_{id}` callback so the
+        The Yes, deliver here button uses the existing `address_{id}` callback so the
         downstream payment flow is unchanged.
 
         `show_change` adds a 'Change address' button that returns to the full
@@ -883,7 +883,7 @@ class OrderKeyboards:
         """
         address_id = address['id']
         buttons = [
-            [{'text': i18n.get('telegram.checkout.continue', language),
+            [{'text': i18n.get('telegram.checkout.deliver_here', language),
               'callback_data': f'address_{address_id}'}],
         ]
 
@@ -891,10 +891,10 @@ class OrderKeyboards:
             buttons.append([{'text': i18n.get('telegram.checkout.change_address', language),
                              'callback_data': 'checkout_change_address'}])
 
-        buttons.extend([
-            [{'text': i18n.get('telegram.address.add_new', language),
-              'callback_data': 'add_new_address_checkout'}],
-            [{'text': i18n.get('telegram.back', language), 'callback_data': back_callback}],
+        buttons.append([
+            {'text': i18n.get('telegram.address.add_new', language),
+             'callback_data': 'add_new_address_checkout'},
+            {'text': i18n.get('telegram.back', language), 'callback_data': back_callback},
         ])
         return KeyboardBuilder.build_inline_keyboard(buttons)
 

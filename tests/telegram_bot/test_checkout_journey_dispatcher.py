@@ -144,6 +144,7 @@ PRODUCTS = {
 # key renders as in production too — so no test here can lean on a translation
 # that does not exist.
 TRANSLATIONS = {
+    ("uz", "telegram.checkout.deliver_here"): "✅ Ha, shu manzilga",
     "telegram.currency.uzs": "so'm",
     "telegram.orders.grand_total": "Grand total: {amount} so'm",
     "telegram.orders.estimate_tier_line": "{tier_name} discount -{percentage}%: -{amount} so'm",
@@ -1871,6 +1872,39 @@ async def test_every_button_the_checkout_journey_renders_is_claimed_by_a_handler
                 f"debug logger claims it, so the customer gets a spinner and "
                 f"then silence"
             )
+
+
+def _rows(message):
+    return [[b["callback_data"] for b in row] for row in message.reply_markup["inline_keyboard"]]
+
+
+async def test_single_address_card_asks_deliver_here_with_add_new_and_back_on_one_row(bot, shop, user):
+    add_address(bot, 900, "Uy", "Chilonzor 15")
+    await fill_cart(bot, user, BOTTLE_19L, quantity=3)
+    await bot.send(user.tap("cart_view"))
+    await bot.send(user.tap("cart_checkout"))
+
+    card = bot.telegram.last_shown()
+    assert _rows(card) == [["address_900"], ["add_new_address_checkout", "back_to_cart"]]
+    assert card.button_labels()[0] == "✅ Ha, shu manzilga"
+    assert "Uy" in card.text
+
+    await bot.send(user.tap("address_900"))
+    (methods_query,) = backend_calls(bot, "GET", "/api/v1/payments/methods")
+    assert methods_query.params["delivery_address_id"] == 900
+
+
+async def test_your_usual_card_with_several_addresses_keeps_change_address_on_its_own_row(bot, shop, user):
+    add_address(bot, 900, "Uy", "Chilonzor 15")
+    add_address(bot, 901, "Ish", "Yunusobod 3")
+    bot.backend.route("GET", "/api/v1/orders/quick-reorder", lambda _call: {"data": {"quick_reorder_suggestions": [
+        {"product_id": BOTTLE_19L, "product_name": "Aqua Element 19L", "suggested_quantity": 2, "in_stock": True},
+    ]}})
+
+    await bot.send(user.tap("quick_usual"))
+
+    card = bot.telegram.last_shown()
+    assert _rows(card) == [["address_900"], ["checkout_change_address"], ["add_new_address_checkout", "menu_products"]]
 
 
 async def test_the_quantity_screens_checkout_button_reaches_checkout_too(

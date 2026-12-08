@@ -366,7 +366,7 @@ class QuickOrderHandlers(BaseHandler):
 
         ``source='reorder'`` (Repeat last, Order again) goes
         straight to the payment picker on a saved address, whatever the address
-        count. ``'quick_order'`` (Your usual) keeps the "Delivering to" card,
+        count. ``'quick_order'`` (Your usual) keeps the "Deliver to this address?" card,
         whose Back button opens the products menu instead of the cart.
         """
         context.user_data['checkout_source'] = source

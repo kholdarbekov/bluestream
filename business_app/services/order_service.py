@@ -588,6 +588,12 @@ class OrderService:
                     logger.exception("Failed to release inventory after rollback for order %s", order.id)
             raise ValidationError(f"Failed to create order: {str(e)}")
 
+        # A try-out customer's first order picks up their trial bottles (spec 2026-12-08 §1.2). After the order's
+        # commit, in a transaction of its own; it never raises, so the order stands whatever it does.
+        from business_app.services.tryout_service import TryoutService
+
+        TryoutService.on_order_placed(order.id)
+
         # Instant COD confirmation for trusted customers: skip the PENDING
         # verification gate when the customer has a delivery history. First-time
         # COD customers stay PENDING and are confirmed by the

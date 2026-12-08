@@ -118,4 +118,27 @@ describe('Tryouts page', () => {
     await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('An error occurred'));
     errorSpy.mockRestore();
   });
+
+  it('tags an outlet try-out whose first order is placed as ready to approve', async () => {
+    tryoutService.getTryouts.mockResolvedValue({
+      items: [{
+        id: 1, tryout_number: 'TRY-1001', trial_contact: { full_name: 'Jane Doe', phone: '+998901234567' },
+        status: 'active', outcome: 'pending', outstanding_bottles_total: 0, pickup_state: 'not_due', return_due_at: null,
+        can_convert: true, awaiting_approval: true, first_order: { id: 9, order_number: 'AD-9', created_at: '2026-12-08T10:00:00Z' },
+      }],
+      total: 1,
+      summary: {},
+    });
+    render(<Tryouts />, { wrapper: createWrapper() });
+    const row = await rowOf();
+
+    expect(within(row).getByText('First order placed — ready to approve')).toBeInTheDocument();
+  });
+
+  it('draws no ready-to-approve tag when nothing awaits approval', async () => {
+    render(<Tryouts />, { wrapper: createWrapper() });
+    const row = await rowOf();
+
+    expect(within(row).queryByText('First order placed — ready to approve')).toBeNull();
+  });
 });

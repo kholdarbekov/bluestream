@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_PAGE_SIZE, TRYOUT_LINK_PARAM } from '../utils/constants';
 import {
   Alert,
   Badge,
@@ -36,11 +36,12 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 
 import adminService from '../services/adminService';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
-import { apiErrorCode } from '../utils/apiError';
+import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import { vanLabel } from '../components/vanStock/vanLabel';
 
 const { Text } = Typography;
@@ -57,6 +58,7 @@ const EVENT_TYPE_COLORS = {
   fine_reversed: 'orange',
   fine_paid: 'green',
   initial_balance: 'geekblue',
+  tryout_transfer: 'lime',
 };
 
 // Default (English) labels — also used as the t() defaultValue fallback.
@@ -69,6 +71,7 @@ const EVENT_TYPE_LABELS = {
   fine_reversed: 'Fine Reversed',
   fine_paid: 'Fine Paid',
   initial_balance: 'Initial Balance',
+  tryout_transfer: 'Try-out transfer',
 };
 
 // Page sizes for the two place-ledger drawers. They are part of each drawer's
@@ -415,6 +418,28 @@ const BottleTracking = () => {
   // eslint-disable-next-line security/detect-object-injection
   const eventTypeLabel = (val) => t(`event_${val}`, { defaultValue: EVENT_TYPE_LABELS[val] || val });
 
+  // A try-out transfer row names its try-out and links to that try-out's drawer.
+  const renderEventCell = (val, record) => (
+    <>
+      {/* eslint-disable-next-line security/detect-object-injection */}
+      <Tag color={EVENT_TYPE_COLORS[val] || 'default'}>
+        {eventTypeLabel(val)}
+      </Tag>
+      {record?.entry_metadata?.tryout_id ? (
+        <Link to={`/tryouts?${TRYOUT_LINK_PARAM}=${record.entry_metadata.tryout_id}`}>
+          {record.entry_metadata.tryout_number || `#${record.entry_metadata.tryout_id}`}
+        </Link>
+      ) : null}
+      {record?.entry_metadata?.driver_name ? (
+        <div>
+          <Text type="secondary">
+            {t('ledger_driver', { defaultValue: 'Driver: {{name}}', name: record.entry_metadata.driver_name })}
+          </Text>
+        </div>
+      ) : null}
+    </>
+  );
+
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState('balances');
 
@@ -462,12 +487,32 @@ const BottleTracking = () => {
   const [placeDetailOpen, setPlaceDetailOpen] = useState(false);
   const [placeDetailTarget, setPlaceDetailTarget] = useState(null);
 
+  // One idempotency key per opening of the Adjust dialog: a retry or double-click re-sends the SAME key (the
+  // server replays instead of double-writing); closing and reopening mints a fresh one.
+  const adjustmentKeyRef = useRef(null);
+  useEffect(() => {
+    if (adjustmentOpen) adjustmentKeyRef.current = crypto.randomUUID();
+  }, [adjustmentOpen]);
+
   // Forms
   const [adjustmentForm] = Form.useForm();
   const [initialBalanceForm] = Form.useForm();
   const [fineForm] = Form.useForm();
 
   // --- Queries ---
+  const { data: adjustmentDriversData } = useQuery({
+    queryKey: ['bottle-adjustment-drivers'],
+    queryFn: () => adminService.getAdjustmentDrivers(),
+    enabled: adjustmentOpen,
+  });
+  // `name` is the backend's one display rule for the driver (full name, else phone), the same the ledger row stores.
+  const adjustmentDriverOptions = (adjustmentDriversData?.data?.items || []).map((d) => ({
+    value: d.driver_user_id,
+    label: `${d.name} — ${t('adjust_driver_trip', { defaultValue: 'trip' })} ${d.session_ref}${
+      d.role === 'co_driver' ? ` (${t('adjust_driver_co_driver', { defaultValue: 'co-driver' })})` : ''
+    }`,
+  }));
+
   const { data: dashboardData, isLoading: dashboardLoading } = useQuery({
     queryKey: ['bottle-dashboard'],
     queryFn: () => adminService.getBottleDashboard(),
@@ -642,7 +687,12 @@ const BottleTracking = () => {
 
   // --- Mutations ---
   const adjustmentMutation = useMutation({
-    mutationFn: (data) => adminService.createBottleAdjustment(data),
+    mutationFn: ({ driver_user_id: driverUserId, ...values }) =>
+      adminService.createBottleAdjustment({
+        ...values,
+        ...(driverUserId ? { driver_user_id: driverUserId } : {}),
+        idempotency_key: adjustmentKeyRef.current,
+      }),
 
     onSuccess: () => {
       message.success(t('balance_adjusted', { defaultValue: 'Balance adjusted' }));
@@ -651,7 +701,11 @@ const BottleTracking = () => {
       refreshAll();
     },
 
-    onError: (err) => message.error(err?.response?.data?.error || t('adjust_failed', { defaultValue: 'Failed to adjust balance' })),
+    // Braces matter: message.error() returns a thenable that resolves when the toast closes, and react-query
+    // awaits onError's result, which would keep the dialog's OK button loading (and a retry blocked) for ~3s.
+    onError: (err) => {
+      message.error(extractApiErrorMessage(err, t('adjust_failed', { defaultValue: 'Failed to adjust balance' })));
+    },
   });
 
   const initialBalanceMutation = useMutation({
@@ -899,12 +953,7 @@ const BottleTracking = () => {
       title: t('event', { defaultValue: 'Event' }),
       dataIndex: 'event_type',
       key: 'event_type',
-      render: (val) => (
-        // eslint-disable-next-line security/detect-object-injection
-        <Tag color={EVENT_TYPE_COLORS[val] || 'default'}>
-          {eventTypeLabel(val)}
-        </Tag>
-      ),
+      render: renderEventCell,
     },
     {
       title: t('quantity', { defaultValue: 'Quantity' }),
@@ -1026,12 +1075,7 @@ const BottleTracking = () => {
       title: t('event', { defaultValue: 'Event' }),
       dataIndex: 'event_type',
       key: 'event_type',
-      render: (val) => (
-        // eslint-disable-next-line security/detect-object-injection
-        <Tag color={EVENT_TYPE_COLORS[val] || 'default'}>
-          {eventTypeLabel(val)}
-        </Tag>
-      ),
+      render: renderEventCell,
     },
     {
       title: t('qty', { defaultValue: 'Qty' }),
@@ -1076,12 +1120,7 @@ const BottleTracking = () => {
       title: t('event', { defaultValue: 'Event' }),
       dataIndex: 'event_type',
       key: 'event_type',
-      render: (val) => (
-        // eslint-disable-next-line security/detect-object-injection
-        <Tag color={EVENT_TYPE_COLORS[val] || 'default'}>
-          {eventTypeLabel(val)}
-        </Tag>
-      ),
+      render: renderEventCell,
     },
     {
       title: t('qty', { defaultValue: 'Qty' }),
@@ -1443,6 +1482,19 @@ const BottleTracking = () => {
             rules={[{ required: true }]}
           >
             <InputNumber style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item
+            name="driver_user_id"
+            label={t('adjust_driver_label', { defaultValue: 'Driver (optional)' })}
+            extra={t('adjust_driver_help', {
+              defaultValue: "+N counts as delivered from this driver's trip, −N as empties collected",
+            })}
+          >
+            <Select
+              allowClear
+              options={adjustmentDriverOptions}
+              placeholder={t('adjust_driver_none', { defaultValue: 'No driver — balance only' })}
+            />
           </Form.Item>
           <Form.Item name="notes" label={t('notes', { defaultValue: 'Notes' })} rules={[{ required: true }]}>
             <Input.TextArea rows={2} />

@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 
 import BottleTracking from '../../pages/BottleTracking';
 import adminService from '../../services/adminService';
@@ -174,7 +175,7 @@ const SOLO_HIT = searchHit({
 const createWrapper = () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return ({ children }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter><QueryClientProvider client={queryClient}>{children}</QueryClientProvider></MemoryRouter>
   );
 };
 
@@ -232,6 +233,7 @@ beforeEach(() => {
   adminService.getCustomerPlaceSummary.mockResolvedValue({ data: { addresses: [] } });
   adminService.searchAddresses.mockResolvedValue({ data: { addresses: [] } });
   adminService.createBottleAdjustment.mockResolvedValue({ data: {} });
+  adminService.getAdjustmentDrivers.mockResolvedValue({ data: { items: [] } });
   adminService.setBottleInitialBalance.mockResolvedValue({ data: {} });
   adminService.createBottleFine.mockResolvedValue({ data: {} });
 });
@@ -309,6 +311,7 @@ describe('Adjust modal writes to the place with no member', () => {
       address_id: 44,
       adjustment: 3,
       notes: 'recount',
+      idempotency_key: expect.any(String),
     });
   });
 
@@ -327,7 +330,128 @@ describe('Adjust modal writes to the place with no member', () => {
       address_id: 51,
       adjustment: 2,
       notes: 'recount',
+      idempotency_key: expect.any(String),
     });
+  });
+});
+
+const DRIVERS = [
+  { driver_user_id: 7, name: 'Akmal', session_id: 70, session_ref: 'TRIP-70', role: 'owner' },
+  { driver_user_id: 8, name: 'Bobur', session_id: 71, session_ref: 'TRIP-71', role: 'co_driver' },
+];
+
+const openAdjust = async (user) => {
+  await clickRowAction(user, 'Adjust', 'office');
+  const modal = await screen.findByText('Adjust Bottle Balance').then(() => currentModal());
+  await typeInto(user, modal, 'Adjustment', '3');
+  await typeInto(user, modal, 'Notes', 'recount');
+  return modal;
+};
+
+describe('Adjust modal driver picker and idempotency key', () => {
+  beforeEach(() => {
+    adminService.getAdjustmentDrivers.mockResolvedValue({ data: { items: DRIVERS } });
+  });
+
+  it('fetches the drivers only once the modal opens', async () => {
+    const user = userEvent.setup();
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    await screen.findByText('office');
+    expect(adminService.getAdjustmentDrivers).not.toHaveBeenCalled();
+    await openAdjust(user);
+    await waitFor(() => expect(adminService.getAdjustmentDrivers).toHaveBeenCalled());
+  });
+
+  it('posts no driver_user_id when none is chosen', async () => {
+    const user = userEvent.setup();
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    await openAdjust(user);
+    await submitModal(user);
+    await waitFor(() => expect(adminService.createBottleAdjustment).toHaveBeenCalled());
+    expect(adminService.createBottleAdjustment.mock.calls[0][0]).not.toHaveProperty('driver_user_id');
+  });
+
+  it('labels a nameless driver with the name the backend publishes (his phone), never its own fallback', async () => {
+    adminService.getAdjustmentDrivers.mockResolvedValue({
+      data: {
+        items: [{ driver_user_id: 9, name: '+998901112233', session_id: 72, session_ref: 'TRIP-72', role: 'owner' }],
+      },
+    });
+    const user = userEvent.setup();
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    const modal = await openAdjust(user);
+    const item = [...modal.querySelectorAll('.ant-form-item')].find((el) =>
+      el.querySelector('label')?.textContent?.includes('Driver (optional)')
+    );
+    await user.click(within(item).getByRole('combobox'));
+    expect(await screen.findByText('+998901112233 — trip TRIP-72')).toBeTruthy();
+    expect(screen.queryByText(/#9/)).toBeNull();
+  });
+
+  it('posts the chosen driver, labelled with name, trip and co-driver role', async () => {
+    const user = userEvent.setup();
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    const modal = await openAdjust(user);
+    const item = [...modal.querySelectorAll('.ant-form-item')].find((el) =>
+      el.querySelector('label')?.textContent?.includes('Driver (optional)')
+    );
+    await user.click(within(item).getByRole('combobox'));
+    const dropdown = await waitFor(() => {
+      const el = document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)');
+      expect(el).not.toBeNull();
+      return el;
+    });
+    expect(within(dropdown).getByText('Akmal — trip TRIP-70')).toBeTruthy();
+    await user.click(within(dropdown).getByText('Bobur — trip TRIP-71 (co-driver)'));
+    await submitModal(user);
+    await waitFor(() => expect(adminService.createBottleAdjustment).toHaveBeenCalled());
+    expect(adminService.createBottleAdjustment.mock.calls[0][0]).toEqual({
+      address_id: 44,
+      adjustment: 3,
+      notes: 'recount',
+      driver_user_id: 8,
+      idempotency_key: expect.any(String),
+    });
+  });
+
+  it('keeps the same key across a retry and mints a new one when the modal reopens', async () => {
+    const user = userEvent.setup();
+    adminService.createBottleAdjustment
+      .mockRejectedValueOnce({ response: { data: { message: 'busy' } } })
+      .mockResolvedValue({ data: {} });
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    await openAdjust(user);
+    await submitModal(user);
+    await waitFor(() => expect(adminService.createBottleAdjustment).toHaveBeenCalledTimes(1));
+    await screen.findByText('busy');
+    await waitFor(() =>
+      expect(within(currentModal()).getByText('OK').closest('button').className).not.toContain('ant-btn-loading')
+    );
+    await submitModal(user);
+    await waitFor(() => expect(adminService.createBottleAdjustment).toHaveBeenCalledTimes(2));
+    const [first, second] = adminService.createBottleAdjustment.mock.calls.map((c) => c[0].idempotency_key);
+    expect(first).toBe(second);
+    expect(first).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+
+    await waitFor(() => expect(document.querySelector('.ant-modal-wrap')?.style.display).toBe('none'));
+    await openAdjust(user);
+    await submitModal(user);
+    await waitFor(() => expect(adminService.createBottleAdjustment).toHaveBeenCalledTimes(3));
+    expect(adminService.createBottleAdjustment.mock.calls[2][0].idempotency_key).not.toBe(first);
+  });
+
+  it('shows the server message when the driver has no open trip', async () => {
+    const user = userEvent.setup();
+    adminService.createBottleAdjustment.mockRejectedValue({
+      response: {
+        status: 400,
+        data: { success: false, message: 'This driver has no open trip', error_code: 'BOTTLE_ADJUSTMENT_NO_OPEN_TRIP' },
+      },
+    });
+    renderPage({ balances: [SHARED_PLACE_ROW] });
+    await openAdjust(user);
+    await submitModal(user);
+    expect(await screen.findByText('This driver has no open trip')).toBeTruthy();
   });
 });
 

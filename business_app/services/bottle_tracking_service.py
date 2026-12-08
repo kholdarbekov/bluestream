@@ -390,10 +390,12 @@ BALANCE_DECOUPLED_LEDGER_KEY_PREFIXES = ("merge_backfill:",)
 #      without (3) one driver can replay a single token to silently suppress
 #      collections and fines at OTHER customers, at HTTP 200, with no ledger row
 #      and no session-tally bump.
-# Neither namespace collides with PLACE_LEVEL_ / BALANCE_DECOUPLED_ prefixes, so
+# No namespace collides with PLACE_LEVEL_ / BALANCE_DECOUPLED_ prefixes, so
 # the `notlike()` conservation split is unaffected — a client-keyed collection
-# stays INCLUDED in its member's own-sum, which is correct.
-CLIENT_IDEMPOTENCY_NAMESPACES = ("collect", "fine")
+# stays INCLUDED in its member's own-sum, which is correct. "adjust" is the admin
+# Adjust Balance dialog's per-opening key (`POST /admin/bottles/adjustment`); its
+# dedup hit is compared by `admin_adjust_balance` (BOTTLE_ADJUSTMENT_KEY_CONFLICT).
+CLIENT_IDEMPOTENCY_NAMESPACES = ("collect", "fine", "adjust")
 CLIENT_IDEMPOTENCY_TOKEN_PATTERN = re.compile(r"\A[A-Za-z0-9_-]{8,64}\Z")
 
 
@@ -1329,6 +1331,7 @@ class BottleTrackingService:
         is_delivery = event_type in (
             BottleLedgerEventType.DELIVERY,
             BottleLedgerEventType.INITIAL_BALANCE,
+            BottleLedgerEventType.TRYOUT_TRANSFER,
         )
         is_return = event_type in (
             BottleLedgerEventType.RETURN_ON_DELIVERY,
@@ -1659,24 +1662,51 @@ class BottleTrackingService:
         notes: str,
         *,
         idempotency_key: Optional[str] = None,
+        driver_user_id: Optional[int] = None,
     ) -> BottleLedger:
         """Admin manually adjusts a PLACE's balance. Positive = more bottles owed.
 
         `idempotency_key` (optional) makes the write replay-safe: a second call
         with the same key returns the stored row and moves nothing. A key hit
         counts as a replay only when the stored row has the same address,
-        quantity and ADMIN_ADJUSTMENT type; any other match is a
+        quantity, ADMIN_ADJUSTMENT type and named driver; any other match is a
         `BOTTLE_ADJUSTMENT_KEY_CONFLICT` (409), never a silent no-op.
 
         `user_id=None` means "no member named" — the admin adjusts the place, and
         the audit stamp is derived (see `resolve_place_attribution_user_id`).
         An explicitly named one is FENCED: see `_authorised_place_attribution`,
         the shared funnel this now goes through with the other two admin bodies.
+
+        `driver_user_id` (optional, spec 2026-12-08 Part 2) names the driver who did it off-system: +N counts N
+        delivered on his trip, -N counts N empties collected from customers. Only a trip `adjustment_trip_for` gives
+        (open, never reopened; his own or the one he co-drives), else `BOTTLE_ADJUSTMENT_NO_OPEN_TRIP`; a fractional
+        N is `BOTTLE_ADJUSTMENT_FRACTIONAL_WITH_DRIVER` (trip counters are whole bottles). Both are refused before
+        the ledger write. The tally lands after it, on a new row only (a replay tallies nothing), in the Delivered
+        path's lock order: the place's rows, then the trip row. A trip closed or changed meanwhile refuses, and the
+        rollback removes the ledger row. Without a driver: the place only, as before.
         """
         if not notes:
             raise ValidationError("Notes are required for admin adjustments")
         scope, user_id = self._authorised_place_attribution(user_id, address_id)
         quantity = self._as_decimal(adjustment)
+        metadata = {"source": "admin_adjustment"}
+        trip = None
+        if driver_user_id is not None:
+            driver_user_id = int(driver_user_id)
+            if quantity != quantity.to_integral_value():
+                raise ValidationError(
+                    "A fractional adjustment cannot name a driver",
+                    error_code="BOTTLE_ADJUSTMENT_FRACTIONAL_WITH_DRIVER",
+                )
+            trip = self.adjustment_trip_for(driver_user_id)
+            if trip is None:
+                self._refuse_no_open_trip()
+            # Audit snapshot at write time: the ledger row shows who did it even after a rename.
+            metadata.update(
+                driver_user_id=driver_user_id,
+                session_id=trip.id,
+                driver_name=self.adjustment_driver_name(driver_user_id),
+            )
         entry, created = self._create_ledger_entry_with_status(
             user_id=user_id,
             address_id=address_id,
@@ -1686,18 +1716,78 @@ class BottleTrackingService:
             notes=notes,
             idempotency_key=idempotency_key,
             scope=scope,
-            metadata={"source": "admin_adjustment"},
+            metadata=metadata,
         )
         if not created and (
             int(entry.address_id) != int(address_id)
             or entry.event_type != BottleLedgerEventType.ADMIN_ADJUSTMENT
             or self._as_decimal(entry.quantity) != quantity
+            or (entry.entry_metadata or {}).get("driver_user_id") != driver_user_id
         ):
             raise ConflictError(
                 "idempotency_key was already used for a different adjustment",
                 error_code="BOTTLE_ADJUSTMENT_KEY_CONFLICT",
             )
+        if created and trip is not None:
+            n = int(quantity)
+            locked = self.adjustment_trip_for(driver_user_id, lock=True)
+            if (
+                locked is None
+                or locked.id != trip.id
+                or not self.add_to_session_tallies(locked, delivered=max(n, 0), collected=max(-n, 0))
+            ):
+                self._refuse_no_open_trip()
         return entry
+
+    @staticmethod
+    def _refuse_no_open_trip() -> NoReturn:
+        raise ValidationError("This driver has no open trip", error_code="BOTTLE_ADJUSTMENT_NO_OPEN_TRIP")
+
+    def adjustment_trip_for(self, driver_user_id: int, *, lock: bool = False) -> Optional[DriverBottleSession]:
+        """THE rule of which trip an admin bottle adjustment naming this driver counts on (spec 2026-12-08 Part 2):
+        his effective trip (`get_effective_session`: his own open trip, else the open one he co-drives) when it was
+        never reopened, else None. A reopened trip is an earlier day's, opened again for an order edit; a closed one
+        is sealed. `admin_adjust_balance` refuses without it and `drivers_on_open_trips` lists by it. `lock` as in
+        `get_effective_session`."""
+        session = self.get_effective_session(int(driver_user_id), lock=lock)
+        if session is None or session.reopened_at is not None:
+            return None
+        return session
+
+    @staticmethod
+    def adjustment_driver_name(driver_user_id: int) -> str:
+        """THE name a driver an adjustment names goes by: his full name, else his phone, else his id. The picker
+        (`drivers_on_open_trips`) and the ledger row's audit snapshot (`admin_adjust_balance`) both read it."""
+        driver = db.session.get(User, int(driver_user_id))
+        return ((driver.full_name or driver.phone) if driver else "") or str(driver_user_id)
+
+    def drivers_on_open_trips(self) -> List[Dict[str, Any]]:
+        """The drivers an admin adjustment can name, for its picker: every owner and ACTIVE co-driver of an OPEN trip
+        that `adjustment_trip_for` gives a trip, as `{driver_user_id, name, session_id, session_ref, role}` (`role`
+        "owner" or "co_driver"), sorted by name. Read-only, no lock."""
+        open_trips = DriverBottleSession.query.filter(DriverBottleSession.status == DriverBottleSessionStatus.OPEN)
+        candidates = {row.driver_user_id for row in open_trips} | {
+            row.member_driver_id
+            for row in DriverSessionMembership.query.filter(
+                DriverSessionMembership.status == DriverSessionMembershipStatus.ACTIVE,
+                DriverSessionMembership.session_id.in_(open_trips.with_entities(DriverBottleSession.id)),
+            )
+        }
+        rows = []
+        for driver_id in sorted(int(c) for c in candidates):
+            trip = self.adjustment_trip_for(driver_id)
+            if trip is None:
+                continue
+            rows.append(
+                {
+                    "driver_user_id": driver_id,
+                    "name": self.adjustment_driver_name(driver_id),
+                    "session_id": trip.id,
+                    "session_ref": trip.session_ref,
+                    "role": "owner" if int(trip.driver_user_id) == driver_id else "co_driver",
+                }
+            )
+        return sorted(rows, key=lambda row: (row["name"].casefold(), row["driver_user_id"]))
 
     @transactional
     def set_initial_balance(
@@ -2600,6 +2690,81 @@ class BottleTrackingService:
     # ------------------------------------------------------------------
     # Read operations
     # ------------------------------------------------------------------
+
+    def record_tryout_transfer(
+        self,
+        user_id: int,
+        address_id: int,
+        quantity: Decimal,
+        *,
+        tryout_id: int,
+        tryout_number: Optional[str],
+        by_product: Dict[int, Decimal],
+        actor_user_id: Optional[int],
+    ) -> BottleLedger:
+        """Move a try-out's trial bottles onto the place's normal balance (+quantity).
+
+        NOT `@transactional`: the caller owns the transaction (this runs inside
+        the first-order flow). Keyed by the try-out so a replay returns the
+        stored row and moves nothing.
+        """
+        scope, user_id = self._authorised_place_attribution(user_id, address_id)
+        entry, _created = self._create_ledger_entry_with_status(
+            user_id=user_id,
+            address_id=address_id,
+            event_type=BottleLedgerEventType.TRYOUT_TRANSFER,
+            quantity=self._as_decimal(quantity),
+            actor_user_id=actor_user_id,
+            idempotency_key=f"tryout_transfer:{tryout_id}",
+            scope=scope,
+            metadata={
+                "source": "tryout_transfer",
+                "tryout_id": tryout_id,
+                "tryout_number": tryout_number,
+                "by_product": {str(pid): float(units) for pid, units in by_product.items()},
+            },
+        )
+        return entry
+
+    @staticmethod
+    def tryout_bottles_in_place(address_id: int) -> Decimal:
+        """How many of the place's current bottles came from try-outs.
+
+        Transferred in, minus what the place has handed back since the first
+        transfer, floored at 0 and never more than the place actually holds.
+        """
+        scope = BottleTrackingService.resolve_scope(address_id)
+        ledger_filter = scope.ledger_filter()
+        transfer_type = BottleLedgerEventType.TRYOUT_TRANSFER
+        first_id = (
+            db.session.query(func.min(BottleLedger.id))
+            .filter(*ledger_filter, BottleLedger.event_type == transfer_type)
+            .scalar()
+        )
+        if first_id is None:
+            return Decimal("0")
+        transferred = (
+            db.session.query(func.coalesce(func.sum(BottleLedger.quantity), 0))
+            .filter(*ledger_filter, BottleLedger.event_type == transfer_type)
+            .scalar()
+        )
+        returned = (
+            db.session.query(func.coalesce(func.sum(func.abs(BottleLedger.quantity)), 0))
+            .filter(
+                *ledger_filter,
+                BottleLedger.id > first_id,
+                BottleLedger.event_type.in_(
+                    [
+                        BottleLedgerEventType.RETURN_ON_DELIVERY,
+                        BottleLedgerEventType.STANDALONE_COLLECTION,
+                    ]
+                ),
+            )
+            .scalar()
+        )
+        remaining = Decimal(str(transferred or 0)) - Decimal(str(returned or 0))
+        held = max(Decimal("0"), BottleTrackingService.get_place_balance(address_id))
+        return max(Decimal("0"), min(remaining, held))
 
     @staticmethod
     def get_place_balance(address_id: int) -> Decimal:

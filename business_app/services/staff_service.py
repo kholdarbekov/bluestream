@@ -3571,6 +3571,11 @@ class StaffService:
         PaymentService().initialize_order_payment(order.id, actor_user_id=operator_id)
         db.session.refresh(order)
 
+        # A try-out customer's first order picks up their trial bottles (spec 2026-12-08 §1.2). It never raises.
+        from business_app.services.tryout_service import TryoutService
+
+        TryoutService.on_order_placed(order.id)
+
         # Log activity
         StaffService._log_activity(
             user_id=operator_id,

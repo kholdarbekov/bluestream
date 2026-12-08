@@ -219,8 +219,21 @@ def create_bottle_adjustment():
         adjustment=data["adjustment"],
         actor_user_id=current_user_id,
         notes=data["notes"].strip(),
+        # The dialog's token is client input: validated and namespaced per admin (`adjust:client:{admin}:{token}`),
+        # so it can never claim a server key (`tryout_transfer:{id}`, `shared_place:{case}:{leg}`).
+        idempotency_key=service.compose_client_idempotency_key("adjust", current_user_id, data.get("idempotency_key")),
+        driver_user_id=data.get("driver_user_id"),
     )
     return success_response(data=entry.to_dict(), message="Balance adjusted successfully")
+
+
+@admin_bottles_bp.route("/bottles/adjustment-drivers", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@validate_admin_action(["view_orders", "manage_orders"])
+def list_adjustment_drivers():
+    """The drivers an adjustment can name: those on an open trip now (`BottleTrackingService.adjustment_trip_for`)."""
+    return success_response(data={"items": BottleTrackingService().drivers_on_open_trips()})
 
 
 @admin_bottles_bp.route("/bottles/initial-balance", methods=["POST"])

@@ -52,6 +52,11 @@ class BottleAdjustmentRequest(BaseModel):
     address_id: int
     adjustment: float
     notes: str
+    # Optional: the driver whose open trip counts it (+N delivered, -N empties collected); absent, the place only.
+    driver_user_id: Optional[int] = None
+    # Optional: one per dialog opening, so a double-click records once. The route validates and namespaces it
+    # (`BottleTrackingService.compose_client_idempotency_key("adjust", ...)`: 8-64 of A-Z a-z 0-9 _ -).
+    idempotency_key: Optional[str] = Field(None, max_length=255)
 
     model_config = _FINITE_QUANTITY_CONFIG
 

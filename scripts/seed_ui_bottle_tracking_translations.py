@@ -162,6 +162,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "resolve": "Resolve",
         "page_title": "Bottle Tracking",
         "refresh": "Refresh",
+        "ledger_driver": "Driver: {{name}}",
+        "adjust_driver_label": "Driver (optional)",
+        "adjust_driver_help": "+N counts as delivered from this driver's trip, −N as empties collected",
+        "adjust_driver_none": "No driver — balance only",
+        "adjust_driver_trip": "trip",
+        "adjust_driver_co_driver": "co-driver",
         "adjust_balance_title": "Adjust Bottle Balance",
         "adjustment_label": "Adjustment (positive = add bottles to customer, negative = remove)",
         "set_initial_balance_title": "Set Initial Bottle Balance",
@@ -203,6 +209,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_reversed": "Fine Reversed",
         "event_fine_paid": "Fine Paid",
         "event_initial_balance": "Initial Balance",
+        "event_tryout_transfer": "Try-out transfer",
     },
     "uz": {
         "trip_col_loaded": "Yuklangan",  # NATIVE-READ
@@ -325,6 +332,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "resolve": "Hal qilish",
         "page_title": "Butilkalarni kuzatish",
         "refresh": "Yangilash",
+        "ledger_driver": "Haydovchi: {{name}}",
+        "adjust_driver_label": "Haydovchi (ixtiyoriy)",
+        "adjust_driver_help": "+N shu haydovchi reysidan yetkazilgan, −N yig'ilgan bo'sh idishlar sifatida hisoblanadi",
+        "adjust_driver_none": "Haydovchisiz — faqat balans",
+        "adjust_driver_trip": "reys",
+        "adjust_driver_co_driver": "hamhaydovchi",
         "adjust_balance_title": "Butilka balansini o'zgartirish",
         "adjustment_label": "Tuzatish (musbat = mijozga butilka qo'shish, manfiy = ayirish)",
         "set_initial_balance_title": "Boshlang'ich butilka balansini o'rnatish",
@@ -361,6 +374,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_reversed": "Jarima bekor qilindi",
         "event_fine_paid": "Jarima to'landi",
         "event_initial_balance": "Boshlang'ich balans",
+        "event_tryout_transfer": "Sinov o'tkazmasi",
     },
     "ru": {
         "trip_col_loaded": "Загружено",  # NATIVE-READ
@@ -483,6 +497,12 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "resolve": "Разрешить",
         "page_title": "Отслеживание бутылок",
         "refresh": "Обновить",
+        "ledger_driver": "Водитель: {{name}}",
+        "adjust_driver_label": "Водитель (необязательно)",
+        "adjust_driver_help": "+N засчитывается как доставленные в рейсе этого водителя, −N как собранная пустая тара",
+        "adjust_driver_none": "Без водителя — только баланс",
+        "adjust_driver_trip": "рейс",
+        "adjust_driver_co_driver": "второй водитель",
         "adjust_balance_title": "Корректировка баланса бутылок",
         "adjustment_label": "Корректировка (положительное = добавить бутылки клиенту, отрицательное = списать)",
         "set_initial_balance_title": "Установить начальный баланс бутылок",
@@ -519,6 +539,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_reversed": "Штраф отменён",
         "event_fine_paid": "Штраф оплачен",
         "event_initial_balance": "Начальный баланс",
+        "event_tryout_transfer": "Перенос пробной выдачи",
     },
 }
 

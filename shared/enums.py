@@ -231,6 +231,7 @@ class TryoutBottleLedgerEventType(Enum):
     PICKUP = 'pickup'
     ADJUSTMENT = 'adjustment'
     VOID = 'void'
+    TRANSFER = 'transfer'
 
 
 class UserGender(Enum):
@@ -250,6 +251,7 @@ class BottleLedgerEventType(Enum):
     FINE_REVERSED = 'fine_reversed'
     FINE_PAID = 'fine_paid'
     INITIAL_BALANCE = 'initial_balance'
+    TRYOUT_TRANSFER = 'tryout_transfer'
 
 
 class BottleFineStatus(Enum):

@@ -59,6 +59,7 @@
     "route_position": null,
     "status": "assigned",
     "total_amount": 30000.0,
+    "tryout_bottles_in_balance": 0.0,
     "van_shortfall": []
    }
   ],

@@ -442,6 +442,7 @@ def test_a_well_formed_token_composes_into_its_namespace():
     compose = BottleTrackingService.compose_client_idempotency_key
     assert compose("collect", 7, TOKEN) == f"collect:client:7:{TOKEN}"
     assert compose("fine", 7, TOKEN) == f"fine:client:7:{TOKEN}"
+    assert compose("adjust", 7, TOKEN) == f"adjust:client:7:{TOKEN}"
     assert compose("collect", 7, "a" * 8) == "collect:client:7:" + "a" * 8
     assert compose("collect", 7, "a" * 64) == "collect:client:7:" + "a" * 64
     assert compose("collect", 7, "A-b_9" + "x" * 3) == "collect:client:7:A-b_9xxx"

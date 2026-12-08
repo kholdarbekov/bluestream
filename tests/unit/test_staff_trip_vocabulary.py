@@ -120,6 +120,7 @@ RU_BOTTLE_BALANCE_KEYS = frozenset({
     "staff.delivery.enter_bottle_count",
     "staff.delivery.bottles_return_prompt",
     "staff.delivery.bottles_return_prompt_no_balance",
+    "staff.delivery.bottles_return_prompt_tryout",
     # The try-out pickup.
     "staff.tryout.no_active",
     "staff.tryout.outstanding",

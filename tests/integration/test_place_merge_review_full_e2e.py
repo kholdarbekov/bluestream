@@ -3375,7 +3375,9 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 712 -> 715: contract <-> address binding (2026-12-07) added GET /api/v1/admin/corporate/contracts/unbound and
     # GET + PUT /api/v1/admin/corporate/contracts/<int:contract_id>/addresses, the Contracts page's "choose addresses"
     # window. Unrelated to place-merge; only the estate-wide count moved.
-    assert len(routes) == 715
+    # 715 -> 716: the try-out first-order build (2026-12-08) added GET /api/v1/admin/bottles/adjustment-drivers
+    # (the Adjust Balance window's open-trip driver picker). Unrelated to place-merge; only the estate-wide count moved.
+    assert len(routes) == 716
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

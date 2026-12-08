@@ -105,6 +105,8 @@ AUDIT: list[tuple[str, str]] = [
     ("TRYOUT_NOT_FOUND", "staff.error.api.tryout_not_found"),
     ("TRYOUT_TASK_TAKEN", "staff.error.api.tryout_task_taken"),
     ("TRYOUT_TASK_COMPLETED", "staff.error.api.tryout_task_completed"),
+    # Try-out first order (2026-12-08): a pickup the first order cancelled (its bottles moved to the balance).
+    ("TRYOUT_TASK_CANCELLED", "staff.error.api.tryout_task_cancelled"),
     ("TRYOUT_PICKUP_EXCEEDS_OUTSTANDING", "staff.error.api.tryout_pickup_exceeds"),
     ("TRYOUT_PHONE_INVALID", "staff.error.api.tryout_phone_invalid"),
     ("TRYOUT_PRODUCT_UNAVAILABLE", "staff.error.api.tryout_product_unavailable"),

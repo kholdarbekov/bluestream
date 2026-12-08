@@ -1257,6 +1257,17 @@ class StatusUpdateHandler(BaseHandler):
             return 0
         return int(balance) if balance.is_integer() else balance
 
+    def _get_tryout_share(self, context: ContextTypes.DEFAULT_TYPE) -> float:
+        """How many of the place's bottles came from a try-out (0 when absent).
+
+        Integral values come back as `int` so the prompt reads "2", never "2.0".
+        """
+        delivery_info = context.user_data.get('current_delivery', {})
+        tryout = float(delivery_info.get('tryout_bottles_in_balance', 0) or 0)
+        if tryout <= 0:
+            return 0
+        return int(tryout) if tryout.is_integer() else tryout
+
     def _get_place_signed_balance(self, context: ContextTypes.DEFAULT_TYPE) -> float:
         """The place's SIGNED balance; negative means over-returned.
 
@@ -1278,9 +1289,16 @@ class StatusUpdateHandler(BaseHandler):
         suggested = self._get_suggested_return_count(context)
         keyboard = DeliveryKeyboards.bottle_return_options(language, delivery_id, suggested)
         if suggested > 0:
-            message = i18n.get(
-                'staff.delivery.bottles_return_prompt', language, balance=suggested
-            )
+            tryout = self._get_tryout_share(context)
+            if tryout > 0:
+                message = i18n.get(
+                    'staff.delivery.bottles_return_prompt_tryout', language,
+                    balance=suggested, tryout=tryout,
+                )
+            else:
+                message = i18n.get(
+                    'staff.delivery.bottles_return_prompt', language, balance=suggested
+                )
         else:
             signed = self._get_place_signed_balance(context)
             if signed < 0:

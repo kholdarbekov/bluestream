@@ -37,6 +37,7 @@ SPEC_KEYS = {
     "telegram.bottles.event.fine_reversed",
     "telegram.bottles.event.fine_paid",
     "telegram.bottles.event.initial_balance",
+    "telegram.bottles.event.tryout_transfer",
 }
 
 # Keys whose values are formatted with str.format kwargs (i18n.py:88-90).

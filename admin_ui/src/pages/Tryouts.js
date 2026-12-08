@@ -454,8 +454,18 @@ const Tryouts = () => {
       title: t('outcome', { defaultValue: 'Outcome' }),
       dataIndex: 'outcome',
       key: 'outcome',
-      // eslint-disable-next-line security/detect-object-injection
-      render: (value) => <Tag color={OUTCOME_COLORS[value] || 'default'}>{value}</Tag>,
+      render: (value, record) => {
+        // eslint-disable-next-line security/detect-object-injection
+        const color = OUTCOME_COLORS[value] || 'default';
+        return (
+          <>
+            <Tag color={color}>{value}</Tag>
+            {record.awaiting_approval ? (
+              <Tag color="lime">{t('first_order_ready_to_approve', { defaultValue: 'First order placed — ready to approve' })}</Tag>
+            ) : null}
+          </>
+        );
+      },
     },
     {
       title: t('outstanding_bottles', { defaultValue: 'Outstanding Bottles' }),
@@ -674,6 +684,9 @@ const Tryouts = () => {
                         ? `#${selectedTryout.converted_user.id} ${selectedTryout.converted_user.full_name || t('user_fallback', { defaultValue: 'User' })} (${selectedTryout.converted_user.phone || '-'})`
                         : '-'}
                     </Descriptions.Item>
+                    <Descriptions.Item label={t('first_order', { defaultValue: 'First order' })} span={2}>
+                      {selectedTryout.first_order?.order_number || '-'}
+                    </Descriptions.Item>
                     <Descriptions.Item label={t('notes', { defaultValue: 'Notes' })} span={2}>{selectedTryout.notes || '-'}</Descriptions.Item>
                   </Descriptions>
                 ),
@@ -722,7 +735,14 @@ const Tryouts = () => {
                     pagination={false}
                     dataSource={selectedTryout.ledger || []}
                     columns={[
-                      { title: t('event', { defaultValue: 'Event' }), dataIndex: 'event_type', key: 'event_type' },
+                      {
+                        title: t('event', { defaultValue: 'Event' }),
+                        dataIndex: 'event_type',
+                        key: 'event_type',
+                        render: (value) => (value === 'transfer'
+                          ? t('ledger_event_transfer', { defaultValue: 'Moved to customer balance' })
+                          : value),
+                      },
                       { title: t('product', { defaultValue: 'Product' }), dataIndex: 'product_name', key: 'product_name' },
                       { title: t('units_col', { defaultValue: 'Units' }), dataIndex: 'units', key: 'units' },
                       { title: t('occurred', { defaultValue: 'Occurred' }), dataIndex: 'occurred_at', key: 'occurred_at', render: (value) => formatDateTimeShort(value) },

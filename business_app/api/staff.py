@@ -406,6 +406,16 @@ def _customer_bottle_balance(order) -> float:
     return max(0.0, float(place_balance or 0))
 
 
+def _tryout_bottles_in_balance(order) -> float:
+    """The try-out share of the place's bottles (0 if none) — the driver is told
+    which of the empties he should collect came from a try-out."""
+    if not order or not order.delivery_address_id:
+        return 0.0
+    from business_app.services.bottle_tracking_service import BottleTrackingService
+
+    return float(BottleTrackingService.tryout_bottles_in_place(order.delivery_address_id))
+
+
 def _place_bottle_balance_signed(order) -> float:
     """The place's SIGNED balance — negative means over-returned.
 
@@ -550,6 +560,8 @@ def get_active_deliveries():
                 ),
                 # Empties the customer currently holds at this address (return anchor).
                 "customer_bottle_balance": _customer_bottle_balance(order),
+                # Of those, the bottles that came from a try-out (0 when none).
+                "tryout_bottles_in_balance": _tryout_bottles_in_balance(order),
                 # The place's SIGNED balance — additional to the clamped anchor above,
                 # so the driver can be told when the place is over-returned.
                 "place_bottle_balance_signed": _place_bottle_balance_signed(order),

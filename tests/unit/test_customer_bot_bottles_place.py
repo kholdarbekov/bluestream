@@ -389,6 +389,17 @@ def test_ledger_lines_do_not_prefix_the_viewers_own_entries():
 
 
 @pytest.mark.unit
+def test_tryout_transfer_row_renders_unsigned_quantity():
+    items = [
+        {"event_type": "tryout_transfer", "order_id": None, "quantity": 2.0,
+         "occurred_at": "2026-07-20T10:00:00+00:00", "order_number": None},
+    ]
+    assert _render_ledger_lines(items, "en") == [
+        "telegram.bottles.event.tryout_transfer (20.07.2026): 2"
+    ]
+
+
+@pytest.mark.unit
 def test_ledger_lines_unchanged_when_the_row_has_no_member_fields():
     """Back-compat: rows without member_name/is_own (ungrouped address, older
     payloads) render exactly as before."""

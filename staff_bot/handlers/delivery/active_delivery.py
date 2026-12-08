@@ -311,6 +311,7 @@ class ActiveDeliveryHandler(BaseHandler):
                 # Returnable bottles
                 'expected_returnable_bottles': delivery.get('expected_returnable_bottles', 0),
                 'customer_bottle_balance': delivery.get('customer_bottle_balance', 0),
+                'tryout_bottles_in_balance': delivery.get('tryout_bottles_in_balance', 0),
                 # SIGNED place balance — the clamped anchor above can never go
                 # below 0, so this is the only way the at-door prompt can tell
                 # "over-returned" from "no empties on record". This snapshot is

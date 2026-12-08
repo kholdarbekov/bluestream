@@ -15,11 +15,14 @@ from flask import current_app
 from flask_jwt_extended import create_access_token
 
 from business_app.models.shared_place_case import SharedPlaceCase
+from business_app.models.tryout import TryoutBottleLedger
 from business_app.models.user import UserAddress
 from business_app.services.auth_service import AuthService
+from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.tryout_service import TryoutService
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
+from shared.enums import TryoutBottleLedgerEventType
 from tests.integration.shared_place_builders import (
     BASE_LAT,
     BASE_LNG,
@@ -646,9 +649,14 @@ def test_detail_tolerates_missing_or_changed_candidates(db, admin_claim_headers)
     }
 
 
-def test_detail_lists_tryout_trial_bottles(db, admin_claim_headers, admin_user, sample_product):
+def test_detail_lists_tryout_trial_bottles(db, admin_claim_headers, admin_user, sample_product, monkeypatch):
     """S9: the trial bottles still out on a try-out converted into this account, read live. A settled try-out stays
-    listed with 0 out: the screen must still tell the admin to book +returned with D, not to Close (spec §9)."""
+    listed with 0 out: the screen must still tell the admin to book +returned with D, not to Close (spec §9).
+
+    An older case: the try-out was converted before conversion moved trial bottles onto the balance (spec 2026-12-08
+    §1.4), so they are still out on the try-out. The move is switched off to build that state.
+    """
+    monkeypatch.setattr(TryoutService, "transfer_trial_bottles_to_customer", staticmethod(lambda *_a: Decimal("0")))
     sample_product.is_tryout_eligible = True
     sample_product.tracks_returnable_bottles = True
     sample_product.returnable_bottles_per_unit = Decimal("1.00")
@@ -685,6 +693,39 @@ def test_detail_lists_tryout_trial_bottles(db, admin_claim_headers, admin_user, 
     assert TryoutService.convert_tryout(no_handoff.id, admin_user.id)["action"] == "linked_existing_user"
 
     assert [row["tryout_id"] for row in _detail(case.id, admin_claim_headers)["tryouts"]] == [tryout.id]
+
+
+def test_detail_leaves_out_a_tryout_whose_bottles_moved_to_the_balance(db, admin_claim_headers, admin_user, sample_product):
+    """A try-out whose trial bottles moved onto the customer's balance (spec 2026-12-08 §1.3, here by Convert) has
+    nothing left to settle: the case screen must not list it, or its "+N" hint books the same bottles twice.
+
+    The case's place is another address of the account, ~1.1 km from the try-out's: the bottles stay at the try-out's
+    address (it holds them), so the first order there returns empties onto a zero balance and opens the case.
+    """
+    sample_product.is_tryout_eligible = True
+    sample_product.tracks_returnable_bottles = True
+    sample_product.returnable_bottles_per_unit = Decimal("1.00")
+    sample_product.stock_quantity = 10
+    db.session.commit()
+    payload = _build_payload(sample_product.id, quantity=2, complete_handoff=True)
+    payload["trial_contact"]["phone"] = "+998792219001"  # the +99879 block; the contact phone check accepts it
+    payload["address"]["latitude"] = BASE_LAT
+    payload["address"]["longitude"] = BASE_LNG
+    tryout = TryoutService.create_tryout(payload, admin_user.id)
+    converted = TryoutService.convert_tryout(tryout.id, admin_user.id)  # the admin's Convert: the real move
+    u = converted["user"]
+    tryout_address = UserAddress.query.filter_by(user_id=u.id).one()
+    (moved,) = TryoutBottleLedger.query.filter_by(
+        tryout_id=tryout.id, event_type=TryoutBottleLedgerEventType.TRANSFER
+    ).all()
+    assert moved.units == Decimal("2")
+    assert TryoutService.get_outstanding_bottles_by_product(TryoutService.get_tryout(tryout.id)) == {}
+    other_place = pinned_address(db, u, BASE_LAT + FAR, BASE_LNG)
+
+    case, *_ = _delivered(db, u, other_place, quantity=2, returned=2)
+
+    assert BottleTrackingService.get_place_balance(tryout_address.id) == Decimal("2")
+    assert _detail(case.id, admin_claim_headers)["tryouts"] == []
 
 
 # --------------------------------------------------------------------------------------------------------------------

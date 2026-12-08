@@ -459,7 +459,8 @@ export default function SharedPlaceCaseDetail({ caseId, onViewUser }) {
     );
   }
   // Every converted try-out that handed trial bottles over, settled ones included (0 out): settling it is the
-  // admin's first step, and the hint must still be there when they come back (spec §9: then D, not Close).
+  // admin's first step, and the hint must still be there when they come back (spec §9: then D, not Close). The
+  // backend leaves out a try-out whose bottles already moved onto the balance (spec 2026-12-08 §1.3).
   if ((detail.tryouts || []).length) {
     facts.push(
       <Space key="tryouts" direction="vertical" size={2}>

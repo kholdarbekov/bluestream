@@ -1,9 +1,10 @@
 """Try-out product and bottle-custody workflows."""
 
+import logging
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import or_
 from sqlalchemy.orm import joinedload, selectinload
@@ -37,12 +38,15 @@ from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoun
 from business_app.utils.translations import get_translation
 from business_app.utils.validators import normalize_phone_number
 
+logger = logging.getLogger(__name__)
+
 
 class TryoutService:
     """Business logic for try-outs and bottle custody."""
 
     DEFAULT_RETURN_DUE_DAYS = 14
     DUE_SOON_DAYS = 2
+    TRANSFER_NOTE = "Bottles moved to customer balance"
 
     @staticmethod
     def _as_decimal(value: Any) -> Decimal:
@@ -244,66 +248,92 @@ class TryoutService:
         }
 
     @staticmethod
-    def _upsert_converted_user_address(
-        auth_service: AuthService,
-        user_id: int,
-        snapshot: Dict[str, Any],
-        *,
-        outlet_linked: bool,
-        actor_id: int,
-    ) -> None:
-        """Put the try-out's address on the customer without duplicating one they already hold (spec §6.4).
+    def _matching_account_address(
+        user_id: int, snapshot: Dict[str, Any], *, outlet_linked: bool
+    ) -> Tuple[Optional[UserAddress], bool]:
+        """The customer's own saved address that is the try-out's place, read-only (spec §6.4; 2026-12-08 §1.5).
 
-        A try-out of a customer (not outlet-linked) whose pin is within the duplicate radius of one of their own
-        saved addresses adopts the nearest one: its pin, title and written line stay, it becomes the default, and
-        the try-out's door notes fill it only when it has none. Otherwise the address with the same written line is
-        updated, and never has its pin moved by the customer rules: a pinless one takes the snapshot's pin as an
-        admin write (the zone check still applies), or, when an outlet holds it, the outlet's pin if it has one, with
-        the outlet moving too. Otherwise a new address is added, the admin having confirmed it.
+        A try-out of a customer (not outlet-linked) matches the nearest of their addresses within the duplicate
+        radius of its pin; otherwise the newest address with the same written line matches. Returns the address
+        (None when nothing matches) and whether it matched by the radius.
         """
-        from business_app.services.address_guard_service import (
-            as_point,
-            outlets_holding,
-            pin_changed,
-            possible_duplicates,
-        )
-        from business_app.services.address_pin_service import AddressPinService
+        from business_app.services.address_guard_service import possible_duplicates
 
-        notes = snapshot.get("delivery_notes")
-        latitude, longitude = snapshot.get("latitude"), snapshot.get("longitude")
         if not outlet_linked:
-            candidates = possible_duplicates(user_id, latitude, longitude)
+            candidates = possible_duplicates(user_id, snapshot.get("latitude"), snapshot.get("longitude"))
             if candidates:
-                nearest = candidates[0][0]
-                if notes and not nearest.delivery_instructions:
-                    auth_service.update_user_address(user_id, nearest.id, {"delivery_instructions": notes})
-                if not nearest.is_default:
-                    auth_service.set_default_user_address(user_id, nearest.id)
-                return
+                return candidates[0][0], True
+        line = snapshot.get("full_address")
+        existing = next(
+            (
+                address
+                for address in UserAddress.query.filter_by(user_id=user_id).order_by(UserAddress.id.desc())
+                if TryoutService._same_written_line(address.full_address, line)
+            ),
+            None,
+        )
+        return existing, False
 
+    @staticmethod
+    def _same_written_line(account_line: Optional[str], tryout_line: Optional[str]) -> bool:
+        """THE "same written line" rule of a try-out's place (spec 2026-12-08 §1.2): both lines written, equal once
+        their surrounding spaces are dropped. `_matching_account_address` and `tryout_place_address_id` both ask it."""
+        return bool(tryout_line and tryout_line.strip()) and (account_line or "").strip() == tryout_line.strip()
+
+    @staticmethod
+    def _converted_address_payload(snapshot: Dict[str, Any], *, is_default: bool) -> Dict[str, Any]:
+        """The try-out's address as an account address payload (the admin write's shape)."""
         payload = {
             "title": snapshot.get("label") or "Try-out",
             "full_address": snapshot.get("full_address"),
             "district": snapshot.get("district"),
             "city": snapshot.get("city") or "Tashkent",
-            "latitude": latitude,
-            "longitude": longitude,
-            "is_default": True,
+            "latitude": snapshot.get("latitude"),
+            "longitude": snapshot.get("longitude"),
+            "is_default": is_default,
         }
         # The address's own key: `update_user_address` takes no `delivery_notes`, so a conversion onto an existing
         # address used to drop the try-out's door notes. Only real notes are handed over: a try-out without any must
         # not wipe the door notes that address already holds.
+        notes = snapshot.get("delivery_notes")
         if notes:
             payload["delivery_instructions"] = notes
-        existing = (
-            UserAddress.query.filter_by(
-                user_id=user_id,
-                full_address=payload["full_address"],
-            )
-            .order_by(UserAddress.id.desc())
-            .first()
-        )
-        if existing:
+        return payload
+
+    @staticmethod
+    def _upsert_converted_user_address(
+        user_id: int,
+        snapshot: Dict[str, Any],
+        *,
+        outlet_linked: bool,
+        actor_id: int,
+    ) -> int:
+        """Put the try-out's address on the customer without duplicating one they already hold (spec §6.4), and
+        return the id of the address it adopted, updated or added.
+
+        The address `_matching_account_address` finds is used. One matched by the duplicate radius is adopted: its
+        pin, title and written line stay, it becomes the default, and the try-out's door notes fill it only when it
+        has none. One matched by the written line is updated, and never has its pin moved by the customer rules: a
+        pinless one takes the snapshot's pin as an admin write (the zone check still applies), or, when an outlet
+        holds it, the outlet's pin if it has one, with the outlet moving too. Otherwise a new address is added, the
+        admin having confirmed it.
+        """
+        from business_app.services.address_guard_service import as_point, outlets_holding, pin_changed
+        from business_app.services.address_pin_service import AddressPinService
+
+        auth_service = AuthService()
+        notes = snapshot.get("delivery_notes")
+        existing, nearby = TryoutService._matching_account_address(user_id, snapshot, outlet_linked=outlet_linked)
+        if existing is not None and nearby:
+            if notes and not existing.delivery_instructions:
+                auth_service.update_user_address(user_id, existing.id, {"delivery_instructions": notes})
+            if not existing.is_default:
+                auth_service.set_default_user_address(user_id, existing.id)
+            return existing.id
+
+        payload = TryoutService._converted_address_payload(snapshot, is_default=True)
+        if existing is not None:
+            latitude, longitude = payload["latitude"], payload["longitude"]
             # An outlet holding the address moves its pin with it (spec 2026-11-23 §4.3): the first pin goes through
             # the outlet path, so the staff OUTLET rule never blocks a conversion. An outlet with a pin keeps it and
             # the address takes it: the try-out point may be a geocoder guess, which must not move a sales geofence.
@@ -328,9 +358,54 @@ class TryoutService:
             auth_service.update_user_address(
                 user_id, existing.id, {k: v for k, v in payload.items() if k not in ("latitude", "longitude")}
             )
-            return
+            return existing.id
 
-        auth_service.add_user_address(user_id, payload, confirm_duplicate=True)
+        return auth_service.add_user_address(user_id, payload, confirm_duplicate=True).id
+
+    @staticmethod
+    def tryout_place_address_id(
+        tryout: ProductTryout, user_id: int, *, candidate_address_id: Optional[int] = None
+    ) -> int:
+        """The customer's address the try-out's trial bottles belong to (spec 2026-12-08 §1.2 step 2).
+
+        In this order: the candidate (the first order's address) when it is the same place as the try-out — the
+        same place scope as the account address matching the try-out, or within the duplicate radius of the
+        try-out's pin, or the same written line; else the account address matching the try-out
+        (`_matching_account_address`); else the try-out's address added to the account as a non-default address,
+        through the same admin write a conversion adds with (the zone check applies), flushed, never committed:
+        this is one step of the caller's transaction (a hand-off under `_lock_tryout`, the first-order hook).
+        """
+        from business_app.services.address_guard_service import possible_duplicates
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        snapshot = tryout.address_snapshot or {}
+        matched, _ = TryoutService._matching_account_address(
+            user_id, snapshot, outlet_linked=tryout.outlet_id is not None
+        )
+        candidate = (
+            UserAddress.query.filter_by(id=candidate_address_id, user_id=user_id).first()
+            if candidate_address_id is not None
+            else None
+        )
+        if candidate is not None:
+            same_place = (
+                (
+                    matched is not None
+                    and BottleTrackingService.resolve_scope(candidate.id)
+                    == BottleTrackingService.resolve_scope(matched.id)
+                )
+                or any(
+                    address.id == candidate.id
+                    for address, _ in possible_duplicates(user_id, snapshot.get("latitude"), snapshot.get("longitude"))
+                )
+                or TryoutService._same_written_line(candidate.full_address, snapshot.get("full_address"))
+            )
+            if same_place:
+                return candidate.id
+        if matched is not None:
+            return matched.id
+        payload = TryoutService._converted_address_payload(snapshot, is_default=False)
+        return AuthService().add_user_address(user_id, payload, confirm_duplicate=True, commit=False).id
 
     @staticmethod
     def _validate_and_build_items(items_payload: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -433,17 +508,18 @@ class TryoutService:
         )
 
     @staticmethod
+    def _open_pickup_tasks(tryout: ProductTryout) -> List[TryoutTask]:
+        return [
+            task
+            for task in (tryout.tasks or [])
+            if TryoutService._status_value(task.task_type) == TryoutTaskType.PICKUP.value
+            and TryoutService._status_value(task.status)
+            in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
+        ]
+
+    @staticmethod
     def _get_open_pickup_task(tryout: ProductTryout) -> Optional[TryoutTask]:
-        return next(
-            (
-                task
-                for task in (tryout.tasks or [])
-                if TryoutService._status_value(task.task_type) == TryoutTaskType.PICKUP.value
-                and TryoutService._status_value(task.status)
-                in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
-            ),
-            None,
-        )
+        return next(iter(TryoutService._open_pickup_tasks(tryout)), None)
 
     @staticmethod
     def _assign_tryout_number(tryout: ProductTryout) -> None:
@@ -460,7 +536,10 @@ class TryoutService:
             event_type = TryoutService._status_value(entry.event_type)
             if event_type == TryoutBottleLedgerEventType.HANDOFF.value:
                 totals[entry.product_id] += units
-            elif event_type == TryoutBottleLedgerEventType.PICKUP.value:
+            elif event_type in (
+                TryoutBottleLedgerEventType.PICKUP.value,
+                TryoutBottleLedgerEventType.TRANSFER.value,
+            ):
                 totals[entry.product_id] -= units
             elif event_type == TryoutBottleLedgerEventType.ADJUSTMENT.value:
                 totals[entry.product_id] += units
@@ -472,13 +551,25 @@ class TryoutService:
         return {product_id: units for product_id, units in outstanding.items() if units > 0}
 
     @staticmethod
+    def _was_transferred(tryout: ProductTryout) -> bool:
+        """The try-out's trial bottles were moved onto the customer's balance (it has a `TRANSFER` row): a try-out
+        moves once (spec 2026-12-08 §1.3)."""
+        return any(
+            TryoutService._status_value(entry.event_type) == TryoutBottleLedgerEventType.TRANSFER.value
+            for entry in (tryout.bottle_ledger_entries or [])
+        )
+
+    @staticmethod
     def converted_tryouts_with_trial_bottles(user_ids: List[int]) -> List[Dict[str, Any]]:
         """Every try-out converted into one of these accounts that handed trial bottles over, oldest first, with the
         trial bottles still out (0 once settled).
 
         A settled try-out stays listed: the shared-place case screen must still tell the admin to book the returned
         empties with "Customer's own bottles" after settling it, not to Close (spec 2026-11-10 §9). A try-out with no
-        bottle ledger entry never handed any over, so it explains no empties and is left out.
+        bottle ledger entry never handed any over, so it explains no empties and is left out. So is one whose trial
+        bottles moved onto the customer's balance (a `TRANSFER` row, spec 2026-12-08 §1.3): they are already on the
+        balance at the try-out's place, and the screen's "+N" would book them a second time. The hint stays for older
+        cases, settled by hand.
 
         A converted account can carry several try-outs (`converted_user_id` is not unique). The total is the
         float the Tryouts page shows (`serialize_tryout`'s sum, in its product order).
@@ -494,7 +585,7 @@ class TryoutService:
         )
         rows = []
         for tryout in tryouts:
-            if not tryout.bottle_ledger_entries:
+            if not tryout.bottle_ledger_entries or TryoutService._was_transferred(tryout):
                 continue
             outstanding = TryoutService.get_outstanding_bottles_by_product(tryout)
             total = sum((float(units) for _, units in sorted(outstanding.items())), 0.0)
@@ -593,16 +684,7 @@ class TryoutService:
         if TryoutService._compute_total_returnables_due(tryout) <= 0:
             return None
 
-        existing = next(
-            (
-                task
-                for task in (tryout.tasks or [])
-                if TryoutService._status_value(task.task_type) == TryoutTaskType.PICKUP.value
-                and TryoutService._status_value(task.status)
-                in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
-            ),
-            None,
-        )
+        existing = TryoutService._get_open_pickup_task(tryout)
         if existing:
             return existing
 
@@ -614,6 +696,60 @@ class TryoutService:
             due_at=tryout.return_due_at,
             notes="Auto-created pickup task",
         )
+
+    @staticmethod
+    def transfer_trial_bottles_to_customer(
+        tryout: ProductTryout, user_id: int, address_id: int, actor_user_id: Optional[int]
+    ) -> Decimal:
+        """Move the try-out's trial bottles still out onto the customer's normal bottle balance at `address_id`
+        (spec 2026-12-08 §1.3) and settle the try-out's own book; returns the units moved (0 when none).
+
+        One `bottle_ledger` row (+M, `TRYOUT_TRANSFER`), one `TRANSFER` try-out row per product, the open pickup
+        tasks cancelled, the status re-synced. A try-out moves once: its bottle row is keyed by the try-out, so a
+        try-out that already has a `TRANSFER` row moves nothing more. No driver trip is touched: the hand-off
+        counted these bottles out of the van, and the customer's return will count them in. Flushes only; the
+        caller holds `_lock_tryout` and owns the commit.
+        """
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        if TryoutService._was_transferred(tryout):
+            return Decimal("0")
+        outstanding = TryoutService.get_outstanding_bottles_by_product(tryout)
+        total = sum(outstanding.values(), Decimal("0"))
+        if total <= 0:
+            return Decimal("0")
+
+        bottle_row = BottleTrackingService().record_tryout_transfer(
+            user_id,
+            address_id,
+            total,
+            tryout_id=tryout.id,
+            tryout_number=tryout.tryout_number,
+            by_product=outstanding,
+            actor_user_id=actor_user_id,
+        )
+        moved_at = datetime.now(UTC)
+        for product_id, units in sorted(outstanding.items()):
+            db.session.add(
+                TryoutBottleLedger(
+                    tryout_id=tryout.id,
+                    product_id=product_id,
+                    actor_user_id=actor_user_id,
+                    event_type=TryoutBottleLedgerEventType.TRANSFER,
+                    units=units,
+                    occurred_at=moved_at,
+                    notes=TryoutService.TRANSFER_NOTE,
+                    idempotency_key=f"transfer:tryout:{tryout.id}:product:{product_id}",
+                    entry_metadata={"bottle_ledger_id": bottle_row.id},
+                )
+            )
+        for task in TryoutService._open_pickup_tasks(tryout):
+            task.status = TryoutTaskStatus.CANCELLED
+            task.notes = TryoutService.TRANSFER_NOTE
+        db.session.flush()
+        db.session.expire(tryout, ["bottle_ledger_entries"])
+        TryoutService._sync_tryout_status(tryout)
+        return total
 
     @staticmethod
     def _serialize_outstanding_products(tryout: ProductTryout) -> List[Dict[str, Any]]:
@@ -668,8 +804,24 @@ class TryoutService:
             None,
         )
         converted_user = tryout.converted_user
+        first_order = tryout.first_order
         return {
             **tryout.to_dict(),
+            "first_order": (
+                {
+                    "id": first_order.id,
+                    "order_number": first_order.order_number,
+                    "created_at": first_order.created_at.isoformat() if first_order.created_at else None,
+                }
+                if first_order
+                else None
+            ),
+            # An outlet try-out whose first order is placed stays PENDING until a manager approves the outlet.
+            "awaiting_approval": bool(
+                tryout.first_order_id
+                and tryout.outlet_id
+                and TryoutService._status_value(tryout.outcome) == TryoutOutcome.PENDING.value
+            ),
             "trial_contact": tryout.trial_contact.to_dict() if tryout.trial_contact else None,
             "items": [item.to_dict() for item in tryout.items],
             "tasks": [TryoutService.serialize_task(task) for task in sorted(tryout.tasks, key=lambda item: item.id)],
@@ -850,7 +1002,18 @@ class TryoutService:
                     )
 
         db.session.expire(tryout, ["bottle_ledger_entries"])
-        TryoutService._ensure_pickup_task(tryout, actor_user_id, assigned_driver_user_id=task.assigned_driver_user_id)
+        if tryout.converted_user_id:
+            # Converted before its hand-off (spec 2026-12-08 §1.5): the bottles go straight onto the customer's
+            # balance, so no pickup task is sent for them. The hand-off's own trip tally above is the only one.
+            if TryoutService.get_outstanding_bottles_by_product(tryout):
+                address_id = TryoutService.tryout_place_address_id(tryout, tryout.converted_user_id)
+                TryoutService.transfer_trial_bottles_to_customer(
+                    tryout, tryout.converted_user_id, address_id, actor_user_id
+                )
+        else:
+            TryoutService._ensure_pickup_task(
+                tryout, actor_user_id, assigned_driver_user_id=task.assigned_driver_user_id
+            )
         TryoutService._sync_tryout_status(tryout)
 
     @staticmethod
@@ -868,11 +1031,7 @@ class TryoutService:
 
     @staticmethod
     def complete_handoff_task(task_id: int, actor_user_id: int, notes: Optional[str] = None) -> ProductTryout:
-        tryout_id = db.session.query(TryoutTask.tryout_id).filter(TryoutTask.id == task_id).scalar()
-        if tryout_id is None:
-            raise NotFoundError("Try-out task not found", error_code="TRYOUT_TASK_NOT_FOUND")
-        TryoutService._lock_tryout(tryout_id)
-        task = TryoutService._load_task(task_id, fresh=True)
+        task = TryoutService._load_task_locked(task_id)
         if TryoutService._status_value(task.task_type) != TryoutTaskType.HANDOFF.value:
             raise ValidationError("Task is not a handoff task")
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
@@ -908,10 +1067,31 @@ class TryoutService:
         return TryoutService._load_task(task.id)
 
     @staticmethod
+    def _load_task_locked(task_id: int) -> TryoutTask:
+        """The task, re-read under its try-out's lock (`_lock_tryout`, taken first, as the first-order hook and the
+        hand-off take it): a task write waits for a hook moving the same try-out's bottles, then reads what it did."""
+        tryout_id = db.session.query(TryoutTask.tryout_id).filter(TryoutTask.id == task_id).scalar()
+        if tryout_id is None:
+            raise NotFoundError("Try-out task not found", error_code="TRYOUT_TASK_NOT_FOUND")
+        TryoutService._lock_tryout(tryout_id)
+        return TryoutService._load_task(task_id, fresh=True)
+
+    @staticmethod
+    def _refuse_cancelled_task(task: TryoutTask) -> None:
+        """A cancelled task stays cancelled. Only the transfer cancels one (spec 2026-12-08 §1.3): its bottles moved
+        onto the customer's balance, so they are collected with the customer's order, never by this task."""
+        if TryoutService._status_value(task.status) == TryoutTaskStatus.CANCELLED.value:
+            raise ConflictError(
+                "This task was cancelled: its bottles moved to the customer's balance",
+                error_code="TRYOUT_TASK_CANCELLED",
+            )
+
+    @staticmethod
     def assign_task(task_id: int, driver_user_id: int) -> TryoutTask:
-        task = TryoutService._load_task(task_id)
+        task = TryoutService._load_task_locked(task_id)
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
             raise ConflictError("Completed task cannot be reassigned")
+        TryoutService._refuse_cancelled_task(task)
         task.assigned_driver_user_id = TryoutService._resolve_driver_user_id(driver_user_id)
         task.status = TryoutTaskStatus.ASSIGNED
         db.session.commit()
@@ -919,9 +1099,10 @@ class TryoutService:
 
     @staticmethod
     def accept_task(task_id: int, driver_user_id: int) -> TryoutTask:
-        task = TryoutService._load_task(task_id)
+        task = TryoutService._load_task_locked(task_id)
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
             raise ConflictError("Completed task cannot be accepted", error_code="TRYOUT_TASK_COMPLETED")
+        TryoutService._refuse_cancelled_task(task)
         if task.assigned_driver_user_id and task.assigned_driver_user_id != driver_user_id:
             raise ConflictError("Task is already assigned to another driver", error_code="TRYOUT_TASK_TAKEN")
         task.assigned_driver_user_id = driver_user_id
@@ -938,11 +1119,14 @@ class TryoutService:
         notes: Optional[str] = None,
         idempotency_key: Optional[str] = None,
     ) -> ProductTryout:
-        task = TryoutService._load_task(task_id)
+        # Under the try-out's lock before the outstanding count is read: a pickup racing the first-order transfer
+        # would otherwise book PICKUP and TRANSFER for the same bottles.
+        task = TryoutService._load_task_locked(task_id)
         if TryoutService._status_value(task.task_type) != TryoutTaskType.PICKUP.value:
             raise ValidationError("Task is not a pickup task")
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
             raise ConflictError("Pickup task already completed", error_code="TRYOUT_TASK_COMPLETED")
+        TryoutService._refuse_cancelled_task(task)
 
         task.assigned_driver_user_id = TryoutService._driver_user_id_or_actor(
             task.assigned_driver_user_id, actor_user_id
@@ -1205,8 +1389,7 @@ class TryoutService:
         user = User.query.filter_by(phone=normalized_contact_phone).first()
         action = "linked_existing_user"
         if not user:
-            auth_service = AuthService()
-            user = auth_service.create_user_by_admin(
+            user = AuthService().create_user_by_admin(
                 phone=normalized_contact_phone,
                 first_name=contact.first_name,
                 last_name=contact.last_name,
@@ -1215,25 +1398,125 @@ class TryoutService:
                 created_by_admin_id=actor_user_id,
             )
             action = "created_user"
-        else:
-            auth_service = AuthService()
         snapshot = tryout.address_snapshot or {}
-        TryoutService._upsert_converted_user_address(
-            auth_service,
+        address_id = TryoutService._upsert_converted_user_address(
             user.id,
             snapshot,
             outlet_linked=tryout.outlet_id is not None,
             actor_id=int(actor_user_id),
         )
+        # The address writes above commit. The try-out's lock from here to the commit queues this against a
+        # hand-off being completed, and the bottle book is re-read under it (spec 2026-12-08 §1.4).
+        TryoutService._lock_tryout(tryout_id)
+        db.session.expire(tryout, ["bottle_ledger_entries", "tasks"])
         tryout.converted_user_id = user.id
         tryout.converted_at = datetime.now(UTC)
         tryout.outcome = TryoutOutcome.CONVERTED
+        TryoutService.transfer_trial_bottles_to_customer(tryout, user.id, address_id, int(actor_user_id))
         db.session.commit()
         return {
             "tryout": TryoutService._load_tryout(tryout_id),
             "action": action,
             "user": user,
         }
+
+    @staticmethod
+    def _open_tryouts_query(phone: str):
+        """The rule of spec 2026-12-08 §1.1, as one query: the trial contact's phone is `phone`, the outcome is still
+        pending, the try-out is not cancelled, its hand-off is done, and no order has picked it up yet. Oldest
+        first. `open_tryouts_for_customer` lists it; the hook re-asks it for one try-out under that try-out's lock."""
+        return (
+            ProductTryout.query.join(TrialContact, ProductTryout.trial_contact_id == TrialContact.id)
+            .filter(
+                TrialContact.phone == phone,
+                ProductTryout.outcome == TryoutOutcome.PENDING,
+                ProductTryout.status != TryoutStatus.CANCELLED,
+                ProductTryout.handoff_completed_at.isnot(None),
+                ProductTryout.first_order_id.is_(None),
+            )
+            .order_by(ProductTryout.created_at.asc(), ProductTryout.id.asc())
+        )
+
+    @staticmethod
+    def open_tryouts_for_customer(user: User) -> List[ProductTryout]:
+        """The try-outs a first order by `user` picks up (spec 2026-12-08 §1.1), oldest first: the trial contact's
+        phone is the account's (both normalized). Linked second-phone accounts are not checked."""
+        phone = normalize_phone_number(user.phone) if user.phone else None
+        if not phone:
+            return []
+        return TryoutService._open_tryouts_query(phone).all()
+
+    @staticmethod
+    def on_order_placed(order_id: int) -> None:
+        """The first-order hook (spec 2026-12-08 §1.2). Called by both order constructors after the order has
+        committed; never raises.
+
+        Acts only on the account's first order ever (no other `orders` row for the account, whatever its status). A
+        later order that finds open try-outs on the phone logs the skip at INFO (ids only): nothing retries it.
+        Each try-out `open_tryouts_for_customer` finds is taken under its lock: it records the order as its first
+        order, its trial bottles move onto the account's balance at `tryout_place_address_id`, and one with no outlet
+        is converted to the account (no address upsert, the default address untouched). An outlet's try-out is left
+        for the admin to approve. One transaction of its own: any failure rolls back only this work, is logged, and
+        the order stands.
+        """
+        from business_app.models.order import Order
+        from business_app.utils.transactions import atomic_transaction
+
+        tryout_id: Optional[int] = None
+        try:
+            with atomic_transaction():
+                order = db.session.get(Order, order_id)
+                if order is None:
+                    return
+                user_id = int(order.user_id)
+                earlier = (
+                    db.session.query(Order.id)
+                    .filter(Order.user_id == user_id, Order.id != order.id)
+                    .order_by(Order.id.asc())
+                    .first()
+                )
+                user = db.session.get(User, user_id)
+                if user is None:
+                    return
+                if earlier is not None:
+                    # Never retried: a try-out skipped here waits for the admin's Convert, so the skip is logged.
+                    skipped = [tryout.id for tryout in TryoutService.open_tryouts_for_customer(user)]
+                    if skipped:
+                        logger.info(
+                            "[TRYOUT] first-order hook skipped: not the account's first order order=%s user=%s "
+                            "earlier_order=%s tryouts=%s",
+                            order_id,
+                            user_id,
+                            earlier[0],
+                            skipped,
+                        )
+                    return
+                actor_user_id = int(order.created_by_staff_id) if order.created_by_staff_id is not None else None
+                for candidate in TryoutService.open_tryouts_for_customer(user):
+                    tryout_id = candidate.id
+                    # Re-asked under the lock: a Convert or another hook may have taken it since the list was read.
+                    TryoutService._lock_tryout(tryout_id)
+                    tryout = (
+                        TryoutService._open_tryouts_query(normalize_phone_number(user.phone))
+                        .filter(ProductTryout.id == tryout_id)
+                        .populate_existing()
+                        .first()
+                    )
+                    if tryout is None:
+                        continue
+                    db.session.expire(tryout, ["bottle_ledger_entries", "tasks"])
+                    tryout.first_order_id = order.id
+                    address_id = TryoutService.tryout_place_address_id(
+                        tryout, user_id, candidate_address_id=order.delivery_address_id
+                    )
+                    TryoutService.transfer_trial_bottles_to_customer(tryout, user_id, address_id, actor_user_id)
+                    if tryout.outlet_id is None:
+                        tryout.converted_user_id = user_id
+                        tryout.converted_at = datetime.now(UTC)
+                        tryout.outcome = TryoutOutcome.CONVERTED
+                tryout_id = None
+        except Exception:
+            logger.warning("[TRYOUT] first-order hook failed tryout=%s order=%s", tryout_id, order_id, exc_info=True)
 
     @staticmethod
     def get_tryout(tryout_id: int) -> ProductTryout:

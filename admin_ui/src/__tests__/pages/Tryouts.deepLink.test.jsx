@@ -119,4 +119,20 @@ describe('Tryouts ?tryout_id= deep link', () => {
     expect(await screen.findByText('Try-outs')).toBeInTheDocument();
     expect(tryoutService.getTryout).not.toHaveBeenCalled();
   });
+
+  it('the timeline names a transfer to the customer balance, and the overview names the first order', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/tryouts?tryout_id=7');
+    tryoutService.getTryout.mockResolvedValue({
+      ...tryoutDetail,
+      first_order: { id: 9, order_number: 'AD-9', created_at: '2026-12-08T10:00:00Z' },
+      ledger: [{ id: 1, event_type: 'transfer', product_name: 'Water 19L', units: 2, occurred_at: '2026-12-08T10:00:00Z', notes: null }],
+    });
+    renderTryouts();
+
+    const drawer = await drawerTitled('TRY_000007_26');
+    expect(within(drawer).getByText('AD-9')).toBeInTheDocument();
+    await user.click(within(drawer).getByRole('tab', { name: 'Timeline' }));
+    expect(await within(drawer).findByText('Moved to customer balance')).toBeInTheDocument();
+  });
 });

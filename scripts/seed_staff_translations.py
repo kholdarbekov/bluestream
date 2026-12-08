@@ -2740,6 +2740,11 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Bu topshiriq allaqachon bajarilgan.",
         "ru": "Эта задача уже выполнена.",
     },
+    "staff.error.api.tryout_task_cancelled": {
+        "en": "These bottles were moved to the customer's balance. Collect them with the customer's order.",
+        "uz": "Bu idishlar mijoz balansiga o'tkazildi. Ularni mijozning buyurtmasi bilan birga oling.",
+        "ru": "Эти бутыли переведены на баланс клиента. Заберите их вместе с заказом клиента.",
+    },
     "staff.error.api.tryout_pickup_exceeds": {
         "en": "That's more bottles than this customer still has from the try-out. Check the number.",
         "uz": "Bu mijozda sinovdan qolgan idishlardan ko'proq son kiritildi. Sonni tekshiring.",
@@ -4021,6 +4026,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "How many bottles (18.9 L) did the customer return? At this address: {balance}",
         "uz": "Mijoz nechta idish (18,9 l) qaytardi? Ushbu manzilda: {balance} ta",
         "ru": "Сколько бутылок (18,9 л) вернул клиент? По этому адресу: {balance}",
+    },
+    # Same prompt when some of the place's empties are try-out bottles.
+    "staff.delivery.bottles_return_prompt_tryout": {
+        "en": "How many bottles (18.9 L) did the customer return? At this address: {balance}, of which {tryout} are try-out bottles",
+        "uz": "Mijoz nechta idish (18,9 l) qaytardi? Ushbu manzilda: {balance} ta, shundan {tryout} tasi sinov idishlari",
+        "ru": "Сколько бутылок (18,9 л) вернул клиент? По этому адресу: {balance}, из них {tryout} — пробные",
     },
     # TRUE ZERO only — the over-returned arm has its own key
     # (staff.delivery.bottles_return_prompt_over_returned), because there the

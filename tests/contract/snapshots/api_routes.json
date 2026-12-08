@@ -182,6 +182,13 @@
     "rule": "/api/v1/admin/bottles/adjustment"
   },
   {
+    "endpoint": "admin_bottles.list_adjustment_drivers",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/bottles/adjustment-drivers"
+  },
+  {
     "endpoint": "admin_bottles.list_bottle_balances",
     "methods": [
       "GET"

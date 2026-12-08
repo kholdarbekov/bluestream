@@ -1633,6 +1633,11 @@ class AdminService {
     return response.data;
   }
 
+  async getAdjustmentDrivers() {
+    const response = await api.get('/admin/bottles/adjustment-drivers');
+    return response.data;
+  }
+
   async setBottleInitialBalance(data) {
     const response = await api.post('/admin/bottles/initial-balance', data);
     return response.data;

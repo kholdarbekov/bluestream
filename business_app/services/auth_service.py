@@ -1767,10 +1767,12 @@ class AuthService:
         *,
         confirm_duplicate: bool = False,
         point_source: Optional[str] = None,
+        commit: bool = True,
     ) -> UserAddress:
         """Create address for a user. A point within the duplicate radius of one of their saved addresses is
         refused with a 409 naming it, unless `confirm_duplicate`; `point_source` decides whether a move of the
-        nearest one is offered (only a pin the customer placed)."""
+        nearest one is offered (only a pin the customer placed). `commit=False` flushes instead, for a caller
+        whose transaction the address is one step of."""
         from business_app.services.address_guard_service import assert_not_duplicate, is_placed_pin
 
         # Enforce the delivery-zone SSOT before persisting any coordinate.
@@ -1806,7 +1808,10 @@ class AuthService:
             apartment_number=data.get("apartment_number"),
         )
         db.session.add(address)
-        db.session.commit()
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
         return address
 
     def update_user_address(

@@ -126,6 +126,15 @@ class ProductTryout(db.Model, TimestampMixin):
     outlet_id = Column(
         Integer, ForeignKey("outlets.id", name="fk_product_tryouts_outlet_id"), nullable=True, index=True
     )
+    # The account's first order, which moved this try-out's trial bottles onto
+    # the customer's normal balance (NULL until then; set only by the
+    # first-order hook). FK and index named as migration a1c7e5d93b42 writes them.
+    first_order_id = Column(
+        Integer,
+        ForeignKey("orders.id", name="fk_product_tryouts_first_order_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     status = Column(
         SqlEnum(
             TryoutStatus,
@@ -158,6 +167,7 @@ class ProductTryout(db.Model, TimestampMixin):
     trial_contact = relationship("TrialContact", back_populates="tryouts")
     converted_user = relationship("User", foreign_keys=[converted_user_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    first_order = relationship("Order", foreign_keys=[first_order_id])
     items = relationship("ProductTryoutItem", back_populates="tryout", cascade="all, delete-orphan")
     tasks = relationship("TryoutTask", back_populates="tryout", cascade="all, delete-orphan")
     bottle_ledger_entries = relationship(
@@ -174,6 +184,7 @@ class ProductTryout(db.Model, TimestampMixin):
             "converted_user_id": self.converted_user_id,
             "created_by_user_id": self.created_by_user_id,
             "outlet_id": self.outlet_id,
+            "first_order_id": self.first_order_id,
             "status": self.status.value if hasattr(self.status, "value") else self.status,
             "outcome": self.outcome.value if hasattr(self.outcome, "value") else self.outcome,
             "source": self.source,

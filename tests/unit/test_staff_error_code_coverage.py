@@ -64,6 +64,9 @@ _ADDRESS_PIN_RULE = (
 # Raised only on paths no staff-bot route reaches. One reason per line.
 NOT_STAFF_FACING: dict[str, str] = {
     "BOTTLE_ADJUSTMENT_KEY_CONFLICT": f"{_NOT_ON_ROUTE} (admin bottle adjustment)",
+    # Spec 2026-12-08 Part 2: only the admin Adjust Balance dialog names a driver (`driver_user_id`).
+    "BOTTLE_ADJUSTMENT_NO_OPEN_TRIP": f"{_NOT_ON_ROUTE} (admin bottle adjustment naming a driver)",
+    "BOTTLE_ADJUSTMENT_FRACTIONAL_WITH_DRIVER": f"{_NOT_ON_ROUTE} (admin bottle adjustment naming a driver)",
     # Customer / admin auth (middleware/auth_middleware.py is used only by /auth/*; staff routes use
     # require_staff_roles, whose codes are mapped).
     "ACCESS_DENIED": f"{_NOT_ON_ROUTE} (auth_middleware.py:269 verify_user_ownership, used by no route)",

@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 
 // Namespace import (not a named import) on purpose: a missing named export is a
 // hard ESM link error that would fail the whole file, hiding which behaviour
@@ -159,7 +160,7 @@ const createWrapper = () => {
     defaultOptions: { queries: { retry: false } },
   });
   return ({ children }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter><QueryClientProvider client={queryClient}>{children}</QueryClientProvider></MemoryRouter>
   );
 };
 
@@ -251,6 +252,51 @@ describe('BottleTracking balances table — place-keyed rows', () => {
     expect(await screen.findByText('Places with Balance')).toBeInTheDocument();
     expect(await screen.findByText('12')).toBeInTheDocument();
     expect(screen.queryByText('Customers with Balance')).not.toBeInTheDocument();
+  });
+
+  it('labels a try-out transfer ledger row and links its try-out', async () => {
+    adminService.getBottleLedger.mockResolvedValue({
+      data: {
+        total: 1,
+        items: [{
+          id: 90, user_id: 3, user_name: 'Jane', address_id: 44, event_type: 'tryout_transfer', quantity: 2,
+          balance_after: 2, occurred_at: '2026-12-08T10:00:00Z',
+          entry_metadata: { tryout_id: 7, tryout_number: 'TRY_000007_26' },
+        }],
+      },
+    });
+    renderBottleTracking({ balances: [SHARED_PLACE_ROW] });
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Ledger' }));
+
+    expect(await screen.findByText('Try-out transfer')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'TRY_000007_26' })).toHaveAttribute('href', '/tryouts?tryout_id=7');
+  });
+
+  it('shows the driver on an adjustment row that named one, and nothing on one that did not', async () => {
+    adminService.getBottleLedger.mockResolvedValue({
+      data: {
+        total: 2,
+        items: [
+          {
+            id: 91, user_id: 3, user_name: 'Jane', address_id: 44, event_type: 'admin_adjustment', quantity: 3,
+            balance_after: 3, occurred_at: '2026-12-08T10:00:00Z',
+            entry_metadata: { source: 'admin_adjustment', driver_user_id: 7, session_id: 70, driver_name: 'Ali Valiyev' },
+          },
+          {
+            id: 92, user_id: 3, user_name: 'Jane', address_id: 44, event_type: 'admin_adjustment', quantity: 1,
+            balance_after: 4, occurred_at: '2026-12-08T11:00:00Z',
+            entry_metadata: { source: 'admin_adjustment' },
+          },
+        ],
+      },
+    });
+    renderBottleTracking({ balances: [SHARED_PLACE_ROW] });
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Ledger' }));
+
+    expect(await screen.findByText('Driver: Ali Valiyev')).toBeInTheDocument();
+    expect(screen.getAllByText(/^Driver:/)).toHaveLength(1);
   });
 
   it('opens the ledger drawer using the representative address id', async () => {

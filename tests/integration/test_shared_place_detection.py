@@ -278,8 +278,9 @@ def test_replayed_status_put_opens_no_second_case(db):
     assert (case.order_id, case.returned_qty) == (order.id, 3)
 
 
-def test_converted_tryout_customer_first_order_opens_case(db, admin_user, sample_product):
-    """S9: a try-out customer's first order is a first order like any other."""
+def test_converted_tryout_customer_first_order_returns_trial_bottles_without_case(db, admin_user, sample_product):
+    """A converted try-out's trial bottles are on the customer's balance (spec 2026-12-08 §1.4), so the first order
+    that brings them back is an ordinary return: no shared-place case."""
     sample_product.is_tryout_eligible = True
     sample_product.tracks_returnable_bottles = True
     sample_product.returnable_bottles_per_unit = Decimal("1.00")
@@ -298,16 +299,13 @@ def test_converted_tryout_customer_first_order_opens_case(db, admin_user, sample
     drv = driver(db, "Botir")
     order, delivery = stop_for(u, address, drv, quantity=2)
 
+    assert BottleTrackingService.get_place_balance(address.id) == Decimal("2")
+
     response = _driver_delivers(drv, delivery, 2)
 
     assert response.status_code == 200, response.get_json()
-    [case] = _cases()
-    assert (case.order_id, case.address_id, case.returned_qty, case.status) == (
-        order.id,
-        address.id,
-        2,
-        "awaiting_driver",
-    )
+    assert _cases() == []
+    assert BottleTrackingService.get_place_balance(address.id) == Decimal("2")
 
 
 # --------------------------------------------------------------------------------------------------------------------

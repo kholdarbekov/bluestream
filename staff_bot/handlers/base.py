@@ -466,6 +466,9 @@ class BaseHandler:
         'TRYOUT_NOT_FOUND': 'staff.error.api.tryout_not_found',
         'TRYOUT_TASK_TAKEN': 'staff.error.api.tryout_task_taken',
         'TRYOUT_TASK_COMPLETED': 'staff.error.api.tryout_task_completed',
+        # A pickup the customer's first order cancelled: its bottles moved onto the customer's balance
+        # (spec 2026-12-08 §1.3), so they are collected with the customer's order, never by this task.
+        'TRYOUT_TASK_CANCELLED': 'staff.error.api.tryout_task_cancelled',
         'TRYOUT_PICKUP_EXCEEDS_OUTSTANDING': 'staff.error.api.tryout_pickup_exceeds',
         'TRYOUT_PHONE_INVALID': 'staff.error.api.tryout_phone_invalid',
         'TRYOUT_PRODUCT_UNAVAILABLE': 'staff.error.api.tryout_product_unavailable',

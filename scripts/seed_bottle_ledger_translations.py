@@ -3,7 +3,7 @@ ledger-history i18n keys (category='telegram', trilingual uz/ru/en).
 
 These are the keys from the 2026-07-11 bottle-delivery-summary design (§3.7):
 the delivered-order Telegram message, the "Report an issue" support flow, and
-the paginated per-address ledger-history view. The eight
+the paginated per-address ledger-history view. The
 ``telegram.bottles.event.*`` labels map one-to-one to ``BottleLedgerEventType``
 values — see tests/unit/test_bottle_translation_keys.py, which fails if this set
 ever drifts from the enum.
@@ -138,6 +138,11 @@ KEYS = {
         "en": "Opening balance",
         "uz": "Boshlang'ich qoldiq",
         "ru": "Начальный остаток",
+    },
+    "telegram.bottles.event.tryout_transfer": {
+        "en": "Try-out bottles",
+        "uz": "Sinov idishlari",
+        "ru": "Пробные бутылки",
     },
 }
 

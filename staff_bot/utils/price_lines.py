@@ -13,7 +13,7 @@ from staff_bot.utils.formatters import escape_html, format_currency, format_loca
 
 
 def upcoming_price_line(upcoming: Any, language: str) -> Optional[str]:
-    """"📅 From 01.02.2027: 20,000 UZS each" for a published `upcoming_price` block, else None."""
+    """"📅 From 01.02.2027: 20,000 UZS" for a published `upcoming_price` block, else None."""
     if not isinstance(upcoming, dict):
         return None
     new_price = upcoming.get('new_price')

@@ -164,15 +164,14 @@ describe('/checkout', () => {
     expect(flat($1('#summary-items .ae-co-line__total').textContent)).toBe('36 000 UZS');
   });
 
-  it('states the coming price under its line', async () => {
+  it('draws no dated coming price on the summary, though the quote publishes one (owner 2026-12-09)', async () => {
     const upcoming = { new_price: 20000, effective_date: '2027-02-01' };
     const quote = { ...QUOTE, items: [{ ...QUOTE.items[0], upcoming_price: upcoming }] };
-    const { $1, $$, island, window } = await boot({ [ESTIMATE]: ok(quote) });
+    const { $1, $$, island } = await boot({ [ESTIMATE]: ok(quote) });
 
-    const line = $1('#summary-items .ae-co-line__upcoming[data-upcoming-price="5"]');
-    expect(line.textContent).toBe(window.AE.upcomingPriceText(upcoming, island.i18n.upcoming_price));
-    expect(line.textContent).not.toBe('');
-    expect($$('#summary-items .ae-co-line__upcoming')).toHaveLength(1);
+    expect($$('#summary-items .ae-co-line__upcoming')).toHaveLength(0);
+    expect($1('#summary-items').textContent).not.toMatch(/2027|20\s?000/);
+    expect(island.i18n.upcoming_price).toBeUndefined();
   });
 
   it('names the product in the visitor’s language and the ways to pay in the page’s words', async () => {

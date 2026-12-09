@@ -176,12 +176,6 @@ def _upcoming_line(upcoming, languages) -> dict:
     }
 
 
-def upcoming_price_template(language: str) -> str:
-    """The coming-price sentence as shipped, `{date}` and `{price}` unfilled, for page scripts that fill it from a
-    price block the API served."""
-    return get_translation(UPCOMING_PRICE_KEY, language)
-
-
 def price_sentence(product_facts: dict, language: str) -> str:
     """The sentence "<name>, <size> — price <price>." for one product, in `language`; "<name> — price <price>." for a
     product with no size. Without its translation row it falls back to "<name> — <price>", so the price is named

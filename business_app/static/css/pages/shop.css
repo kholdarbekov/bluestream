@@ -268,7 +268,6 @@
 .shop-page .shop-cart__name:hover { color: var(--ae-navy); text-decoration: underline; text-underline-offset: 3px; }
 .shop-page .shop-cart__unit { color: var(--ae-ink-soft); font-size: var(--ae-text-small); font-variant-numeric: tabular-nums; }
 /* The coming price under the line's money: plain, never struck through. */
-.shop-page .shop-cart__upcoming { color: var(--ae-ink-soft); font-size: var(--ae-text-small); font-weight: 500; font-variant-numeric: tabular-nums; }
 .shop-page .shop-cart__hint { color: var(--ae-warn); font-size: var(--ae-text-small); font-weight: 700; }
 .shop-page .shop-cart__qty { grid-area: qty; }
 .shop-page .shop-cart__qty .ae-qty__input { display: inline-block; }

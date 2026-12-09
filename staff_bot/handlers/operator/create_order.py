@@ -393,6 +393,7 @@ class CreateOrderHandler(BaseHandler):
             }
 
             text = self._format_cart_summary(context, language)
+            text += self._coming_prices_text(products, language)
             text += f"\n\n{i18n.get('staff.operator.select_products', language)}"
 
             keyboard = OperatorKeyboards.product_list(language, products, self._cart(context))
@@ -424,7 +425,6 @@ class CreateOrderHandler(BaseHandler):
 
             context.user_data['selecting_product_id'] = product_id
 
-            upcoming = upcoming_price_line(product.get(self.CLIENT_UPCOMING_KEY), language)
             # A product the price list published as not orderable now: the mark, not a price to read out.
             offer = (
                 f"❌ {i18n.get('staff.order.out_of_stock', language)}"
@@ -433,8 +433,7 @@ class CreateOrderHandler(BaseHandler):
             )
             text = (
                 f"📦 <b>{escape_html(product.get('name', ''))}</b>\n"
-                f"{offer}\n"
-                f"{upcoming + chr(10) if upcoming else ''}\n"
+                f"{offer}\n\n"
                 f"{i18n.get('staff.operator.select_quantity', language)}"
             )
 
@@ -557,11 +556,24 @@ class CreateOrderHandler(BaseHandler):
             str(row.get("id")): row for row in self._with_display_price(products, client_lines)
         }
 
+    @classmethod
+    def _coming_prices_text(cls, products, language: str) -> str:
+        """The dated coming price of each listed product that has one ("Suv 19L — 📅 From 01.02.2027: 20,000 UZS"),
+        as a block for the product list, else "". The product list is the one operator screen that states it (owner
+        2026-12-09): the quantity screen, cart, payment and confirm do not."""
+        lines = []
+        for product in products or []:
+            upcoming = upcoming_price_line(product.get(cls.CLIENT_UPCOMING_KEY), language)
+            if upcoming:
+                lines.append(f"{escape_html(product.get('name', ''))} — {upcoming}")
+        return "\n\n" + "\n".join(lines) if lines else ""
+
     async def _show_product_list(self, query, context, language: str) -> None:
         """The cart, then the product list drawn from it."""
-        text = self._format_cart_summary(context, language)
-        text += f"\n\n{i18n.get('staff.operator.add_more_or_done', language)}"
         products = list(context.user_data.get('available_products', {}).values())
+        text = self._format_cart_summary(context, language)
+        text += self._coming_prices_text(products, language)
+        text += f"\n\n{i18n.get('staff.operator.add_more_or_done', language)}"
         keyboard = OperatorKeyboards.product_list(language, products, self._cart(context))
         await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
 
@@ -634,6 +646,7 @@ class CreateOrderHandler(BaseHandler):
             text += f"\n\n⚠️ {i18n.get('staff.order.no_rails_basket', language)}"
             await self._reprice_product_list(token, context)
             products = list(context.user_data.get("available_products", {}).values())
+            text += self._coming_prices_text(products, language)
             await query.edit_message_text(
                 text,
                 reply_markup=OperatorKeyboards.product_list(language, products, self._cart(context)),
@@ -882,9 +895,9 @@ class CreateOrderHandler(BaseHandler):
                 f"  • {name} x{qty} — "
                 f"{format_currency(quoted.get('total_price'), language=language)}"
             )
-            for sub_line in (courtesy_line(quoted, language), upcoming_price_line(quoted.get('upcoming_price'), language)):
-                if sub_line:
-                    lines.append(f"    {sub_line}")
+            sub_line = courtesy_line(quoted, language)
+            if sub_line:
+                lines.append(f"    {sub_line}")
 
         lines.append(
             f"\n💰 {i18n.get('staff.operator.subtotal', language)}: "

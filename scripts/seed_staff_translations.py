@@ -4159,12 +4159,13 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Yetkazib berish hisobingiz faolsizlantirilgan. Iltimos, administrator bilan bog'laning.",
         "ru": "Ваша учётная запись курьера деактивирована. Пожалуйста, свяжитесь с администратором.",
     },
-    # Price-change lines on the operator's product, cart and confirm screens (staff_bot/utils/price_lines.py).
-    # Prices, quantities and dates are placeholders the server fills; no digit is typed in the copy.
+    # Price-change lines (staff_bot/utils/price_lines.py): the dated coming price on the operator's product list,
+    # the kept-price split on the cart and confirm screens. Prices, quantities and dates are placeholders the server
+    # fills; no digit is typed in the copy.
     "staff.price_change.upcoming_line": {
-        "en": "From {date}: {price} each",
-        "uz": "{date} dan boshlab: {price} (1 dona)",  # NATIVE-READ
-        "ru": "С {date}: {price} за 1 шт.",  # NATIVE-READ
+        "en": "From {date}: {price}",
+        "uz": "{date} dan boshlab: {price}",  # NATIVE-READ
+        "ru": "С {date}: {price}",  # NATIVE-READ
     },
     "staff.price_change.courtesy_split": {
         "en": "{courtesy_qty} × {courtesy_price} (old price kept) + {regular_qty} × {regular_price}",

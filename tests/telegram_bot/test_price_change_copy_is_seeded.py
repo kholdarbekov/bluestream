@@ -68,3 +68,13 @@ def test_no_price_change_copy_types_a_price_a_currency_or_pressure(key):
         assert not re.search(r"\d{2,}", text), f"{key} [{language}] types a number: {text!r}"
         assert not _CURRENCY_WORDS.search(text), f"{key} [{language}] types the currency word: {text!r}"
         assert not _PRESSURE.search(text), f"{key} [{language}] pressures the customer: {text!r}"
+
+
+def test_the_dated_line_states_the_date_and_price_with_no_per_unit_suffix():
+    """Owner 2026-12-09: "31.12.2026 dan boshlab: 12,000 so'm", not "... (1 dona)". It sits on the product list,
+    under the product's own unit price, so a per-unit word only adds noise."""
+    assert BACKEND_TRANSLATIONS["telegram.price_change.upcoming_line"] == {
+        "en": "From {date}: {price}",
+        "uz": "{date} dan boshlab: {price}",
+        "ru": "С {date}: {price}",
+    }

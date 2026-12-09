@@ -717,9 +717,6 @@ class ProductHandlers(BaseHandler):
         description = self._accessory_description_line(product)
         if description:
             lines.append(description)
-        coming = upcoming_price_line((product.get('pricing') or {}).get('upcoming_price'), language)
-        if coming:
-            lines.append(coming)
         hint = self._contract_price_hint(
             bool((product.get('pricing') or {}).get('contract_price_at_checkout')), language, markdown_v2=False
         )

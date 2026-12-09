@@ -101,9 +101,6 @@ def test_the_coming_price_line_is_composed_from_the_change_row(app, db, announce
     assert facts["price_valid_until"] == date(2027, 1, 31)
     assert product_offer_facts(announced.p10)["upcoming_line"] is None
     assert product_offer_facts(announced.p10)["price_valid_until"] is None
-    from business_app.services.public_offer_service import upcoming_price_template
-
-    assert upcoming_price_template(lang) == shipped(UPCOMING_KEY, lang)
 
 
 PATHS = [*BLOCK_PAGES, "/services"]

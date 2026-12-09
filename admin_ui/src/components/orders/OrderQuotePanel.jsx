@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 import PriceCourtesyStatus from '../priceChange/PriceCourtesyStatus';
 import { courtesyLineParts } from '../../utils/priceCourtesy';
 import { extractApiErrorMessages } from '../../utils/apiError';
-import { formatCalendarDate } from '../../utils/dateUtils';
 import { formatMoneyUZS } from '../../utils/formatMoney';
 
 const Row = ({ label, value, strong }) => (
@@ -16,7 +15,8 @@ const Row = ({ label, value, strong }) => (
 );
 
 // The server's quote of the basket being built, printed as sent. Every figure is a published field: the panel
-// computes no money, and decides no state.
+// computes no money, and decides no state. It states no coming price (`upcoming_price`): product lists do (owner
+// 2026-12-09).
 const OrderQuotePanel = ({ quote, loading, error, priceChanged }) => {
   const { t } = useTranslation();
 
@@ -52,14 +52,6 @@ const OrderQuotePanel = ({ quote, loading, error, priceChanged }) => {
                   .map((part) => `${part.quantity} × ${formatMoneyUZS(part.unitPrice)}`)
                   .join(' + ')}
               </div>
-              {line.upcoming_price ? (
-                <div style={{ fontSize: 12, opacity: 0.7 }}>
-                  {t('ui.order_quote.upcoming', 'From {{date}}: {{price}}', {
-                    date: formatCalendarDate(line.upcoming_price.effective_date),
-                    price: formatMoneyUZS(line.upcoming_price.new_price),
-                  })}
-                </div>
-              ) : null}
             </div>
           ))}
           <Divider style={{ margin: '8px 0' }} />

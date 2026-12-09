@@ -195,7 +195,7 @@ def test_the_checkout_page_renders_in_each_language_with_the_main_address_select
         assert value and not value.startswith(("web.", "api.")), (name, value)
     assert island["i18n"]["courtesy_part"] == SHOP[lang]["web.shop.cart.courtesy_part"]
     assert island["i18n"]["courtesy_thanks"] == SHOP[lang]["web.shop.cart.courtesy_thanks"]
-    assert island["i18n"]["upcoming_price"] == BACKEND_TRANSLATIONS["landing.offer.upcoming_price"][lang]
+    assert "upcoming_price" not in island["i18n"], "checkout states no coming price (owner 2026-12-09)"
     assert "{minimum}" in island["i18n"]["min_amount_title"]
     assert "{remaining}" in island["i18n"]["min_amount_text"]
 

@@ -1,4 +1,5 @@
-"""The coming catalogue price, dated, on the product list and the quantity screen (Task 45).
+"""The coming catalogue price, dated, on the product list ONLY (Task 45; owner 2026-12-09: no dated line on the
+quantity screen, the cart, checkout or order details, and no per-unit suffix in the copy).
 
 Driven through the real dispatcher with the payload the server publishes (`pricing.upcoming_price`
 on `GET /api/v1/products/` and `/products/<id>`). The bot prints the server's two fields; it
@@ -89,7 +90,7 @@ async def test_the_product_list_states_the_coming_price_under_the_changing_produ
     assert_no_swallowed_crash(bot)
 
 
-async def test_the_quantity_screen_states_the_coming_price_under_the_unit_price(bot, monkeypatch, user):
+async def test_the_quantity_screen_does_not_repeat_the_coming_price(bot, monkeypatch, user):
     _shop(bot, monkeypatch)
 
     await bot.send(user.tap("menu_products"))
@@ -99,8 +100,8 @@ async def test_the_quantity_screen_states_the_coming_price_under_the_unit_price(
     lines = body(bot.telegram.last_shown()).split("\n")
     assert lines[0] == "🛒 Aqua Element 19L"
     assert lines[1].startswith("💰 ")
-    assert lines[2] == _line("uz", "20,000 so'm")
-    assert lines[3] == "ℹ️ " + uz("telegram.products.min_order_quantity_label", min_qty=2)
+    assert lines[2] == "ℹ️ " + uz("telegram.products.min_order_quantity_label", min_qty=2)
+    assert "📅" not in body(bot.telegram.last_shown())
     assert_no_swallowed_crash(bot)
 
 
@@ -127,9 +128,9 @@ async def test_the_coming_price_speaks_the_customers_language_and_currency_word(
 
     await bot.send(user.tap("menu_products"))
     await bot.send(user.tap(f"category_{WATER}"))
-    await bot.send(user.tap(f"product_{BOTTLE_19L}"))
 
-    assert body(bot.telegram.last_shown()).split("\n")[2] == _line(language, f"20,000 {word}")
+    changing = bot.telegram.last_shown().text.split("\n\n")[0].split("\n")
+    assert changing[2] == "   " + escape_markdown(_line(language, f"20,000 {word}"), version=2)
     assert_no_swallowed_crash(bot)
 
 
@@ -253,21 +254,21 @@ async def test_a_customer_outside_the_courtesy_sees_the_new_price_and_nothing_el
     assert_no_swallowed_crash(bot)
 
 
-async def test_during_the_notice_the_cart_and_confirm_state_the_coming_price_per_line(bot, monkeypatch, user):
+async def test_during_the_notice_the_cart_and_confirm_show_the_split_but_no_dated_line(bot, monkeypatch, user):
     shop = _shop(bot, monkeypatch, upcoming=None)
     quantity = kept_price_shop(shop, extras={**KEPT, "upcoming_price": dict(UPCOMING)})
     add_address(bot, ADDRESS, "Uy", "Chilonzor 15")
 
     await fill_cart(bot, user, BOTTLE_19L, quantity=quantity)
     await bot.send(user.tap("cart_view"))
-    cart_lines = bot.telegram.last_shown().text.split("\n")
-    at = cart_lines.index("   " + split_line())
-    assert cart_lines[at + 1] == "   " + _line("uz", "20,000 so'm"), "the split first, the dated line second"
+    cart = bot.telegram.last_shown().text
+    assert "   " + split_line() in cart.split("\n")
+    assert "📅" not in cart, "the coming price is told on the product list only"
 
     await reach_confirmation(bot, user, ADDRESS, payment="cash")
-    confirm_lines = bot.telegram.last_shown().text.split("\n")
-    at = confirm_lines.index("   " + html.escape(split_line(), quote=False))
-    assert confirm_lines[at + 1] == "   " + html.escape(_line("uz", "20,000 so'm"), quote=False)
+    confirm = bot.telegram.last_shown().text
+    assert "   " + html.escape(split_line(), quote=False) in confirm.split("\n")
+    assert "📅" not in confirm
     assert_no_swallowed_crash(bot)
 
 
@@ -278,6 +279,7 @@ async def test_the_order_details_of_a_courtesy_order_show_the_split_and_the_char
         "order_items": [{
             "product_id": BOTTLE_19L, "product_name": "Aqua Element 19L", "quantity": 4,
             "unit_price": 20000.0, "total_price": 76000.0, **{k: v for k, v in KEPT.items() if k != "unit_price"},
+            "upcoming_price": dict(UPCOMING),
         }],
     }
     bot.backend.route("GET", "/api/v1/orders/7300", lambda _c: {"data": {"order": order, "delivery": None}})
@@ -290,4 +292,5 @@ async def test_the_order_details_of_a_courtesy_order_show_the_split_and_the_char
     assert "76,000" in lines[at + 1]
     assert lines[at + 2] == "   " + escape_markdown(split_line(), version=2)
     assert "80,000" not in text
+    assert escape_markdown("01.02.2027", version=2) not in text, "the coming price is told on the product list only"
     assert_no_swallowed_crash(bot)

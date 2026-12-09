@@ -347,16 +347,15 @@ describe('/cart signed in: the money is the server cart\'s', () => {
   });
 });
 
-describe('/cart states the coming price', () => {
+// Owner 2026-12-09: the coming price is told on the product lists only, never in the cart or at checkout.
+describe('/cart does not state the coming price', () => {
   const COMING = { new_price: 20000, effective_date: '2027-02-01' };
   const dated = (window, id) => {
     const node = $(window, `.shop-cart__item[data-product-id="${id}"] .shop-cart__upcoming`);
     return node ? { text: node.textContent, hook: node.getAttribute('data-upcoming-price') } : null;
   };
 
-  it('/cart states the coming price: signed in from the server line, signed out from the card', async () => {
-    // Signed in: the server line states it for product 2 (its card does not), and none for product 3 (its card
-    // does: a contract-priced line is never told the catalogue's coming price).
+  it('/cart draws no dated line, signed in (server line) or signed out (card), though both publish one', async () => {
     const catalogue = [
       product(2, 'Вода 19 л', 18000, 2),
       product(3, 'Вода 10 л', 10000, 3, {}, { upcoming_price: { new_price: 12000, effective_date: '2027-02-01' } }),
@@ -365,8 +364,9 @@ describe('/cart states the coming price', () => {
     const signedIn = boot({ dbCart: [{ product_id: 2, quantity: 2 }, { product_id: 3, quantity: 3 }], catalogue, serverLine });
     await settle();
 
-    expect(dated(signedIn.window, 2)).toEqual({ text: `С 1 февраля: 20${NBSP}000 сум.`, hook: '2' });
+    expect(dated(signedIn.window, 2)).toBeNull();
     expect(dated(signedIn.window, 3)).toBeNull();
+    expect($(signedIn.window, '#cart-items-container').textContent).not.toContain('февраля');
 
     // Signed out: the card's block (a guest is charged the public price).
     const signedOut = boot({
@@ -375,7 +375,8 @@ describe('/cart states the coming price', () => {
     });
     await settle();
 
-    expect(dated(signedOut.window, 2)).toEqual({ text: `С 1 февраля: 20${NBSP}000 сум.`, hook: '2' });
+    expect(dated(signedOut.window, 2)).toBeNull();
+    expect($(signedOut.window, '#cart-items-container').textContent).not.toContain('февраля');
     expect(shown(signedOut.window, 'cart-courtesy')).toBe(false);
   });
 });
@@ -570,7 +571,8 @@ describe('/cart: a typed quantity', () => {
     // The money around it is the server's answer for line 2 at 5.
     expect(text(`${LINE2} .shop-cart__unit`)).toBe(`5 × 20${NBSP}000 сум`);
     expect(text(`${LINE2} .shop-cart__line`)).toBe(`100${NBSP}000 сум`);
-    expect(dated()).toEqual([`С 1 февраля: 20${NBSP}000 сум.`]);
+    expect(dated()).toEqual([]);
+    expect(text(LINE2)).not.toContain('февраля');
     ['#summary-subtotal', '#summary-total', '#cart-bar-total'].forEach((selector) => {
       expect(text(selector)).toBe(`130${NBSP}000 сум`);
     });
@@ -586,7 +588,7 @@ describe('/cart: a typed quantity', () => {
     expect(localCart(window)).toEqual([{ product_id: 2, quantity: 5 }, { product_id: 3, quantity: 7 }]);
     expect(text('.shop-cart__item[data-product-id="3"] .shop-cart__line')).toBe(`70${NBSP}000 сум`);
     expect(text('#summary-total')).toBe(`170${NBSP}000 сум`);
-    expect(dated()).toEqual([`С 1 февраля: 20${NBSP}000 сум.`]);
+    expect(dated()).toEqual([]);
   });
 });
 

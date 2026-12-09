@@ -33,7 +33,6 @@ from tests.integration.public_page_builders import (  # noqa: F401 -- offer_skus
     get_page,
     offer_skus,
     seed_copy,
-    shipped,
 )
 from tests.integration.test_web_password_reset_and_change import WEB_HEADERS, _logged_in_browser
 
@@ -177,7 +176,8 @@ def test_the_cart_reads_in_the_visitors_language_and_carries_every_hook(app, db,
             "courtesy_part": "web.shop.cart.courtesy_part",
             "courtesy_thanks": "web.shop.cart.courtesy_thanks",
         }.items()
-    } | {"upcoming_price": shipped("landing.offer.upcoming_price", lang)}
+    }
+    assert "upcoming_price" not in data["i18n"], "the cart states no coming price (owner 2026-12-09)"
     # The thank-you sentence waits for the server's figures: cart.js shows it.
     assert soup.select_one("#cart-courtesy").has_attr("hidden")
     assert data["min_order_amount"] == app.config["MIN_ORDER_AMOUNT"]

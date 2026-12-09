@@ -21,7 +21,7 @@ import bot as bot_module  # noqa: F401  (resolves the bot's own modules first)
 import api_client as api_client_module
 import utils as utils_module
 from token_manager import TokenManager
-from utils import format_date, format_money
+from utils import format_money
 
 # AFTER the bot import, for the sys.path reason test_agent_order_callbacks.py documents.
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS  # noqa: E402
@@ -145,19 +145,15 @@ async def test_a_confirm_drawn_before_the_switch_is_refused_redrawn_and_then_cha
     app, db, sample_user, user_address, sample_product, admin_user, monkeypatch
 ):
     _connected(db, sample_user)  # no order before the announcement: not on the courtesy list
-    change = announced_change(db, sample_product, admin_user, new_price=NEW_PRICE)  # due today, not applied
+    announced_change(db, sample_product, admin_user, new_price=NEW_PRICE)  # due today, not applied
     bot, backend, tokens = await _customer_bot_on_the_real_backend(app, monkeypatch, sample_user)
     tapper = bot.updates()
 
     drawn = (await _reach_confirmation(bot, tapper, sample_product.id, 3, user_address.id)).text
 
     lines = drawn.split("\n")
-    at = lines.index("• Pure Water 19L × 3 — " + format_money(45000.0, "en"))
-    dated = "📅 " + en(
-        "telegram.price_change.upcoming_line",
-        date=format_date(change.change_on.isoformat()), price=format_money(17000.0, "en"),
-    )
-    assert lines[at + 1] == "   " + html.escape(dated, quote=False)
+    assert "• Pure Water 19L × 3 — " + format_money(45000.0, "en") in lines
+    assert "📅" not in drawn, "the coming price is told on the product list only (owner 2026-12-09)"
     assert "UZS" not in drawn
 
     apply_due_price_changes()

@@ -2,7 +2,8 @@
 
 During an announced price change the operator reads figures down the phone, so the
 screens must state what the server quoted: the dated coming price while the notice
-runs, the kept-price split of a courtesy line, and the customer's courtesy status.
+runs (on the product list only, owner 2026-12-09), the kept-price split of a courtesy
+line, and the customer's courtesy status.
 Every quote below is a literal for its basket (never computed here), and the bot's
 own output is compared with it.
 """
@@ -169,14 +170,22 @@ async def test_a_customer_outside_the_courtesy_shows_no_status_line(operator):
     assert "(old price kept)" not in cart.text
 
 
-async def test_during_the_notice_the_product_and_cart_state_the_coming_price(operator):
-    _ops, _c, product, cart = await _to_the_cart(
+async def test_during_the_notice_only_the_product_list_states_the_coming_price(operator):
+    ops, catalogue, product, cart = await _to_the_cart(
         operator, _quote(courtesy_status=STATUS_NONE, upcoming=UPCOMING, courtesy=False),
     )
     coming = "📅 " + _copy("staff.price_change.upcoming_line", date="01.02.2027", price=f"20,000 {UZS}")
+    listed = f"Suv 19L — {coming}"
 
-    assert f"💰 20,000 {UZS}\n{coming}" in product.text, product.text
-    assert f"  • Suv 19L x4 — 80,000 {UZS}\n    {coming}\n" in cart.text, cart.text
+    assert listed in catalogue.text.split("\n"), catalogue.text
+    assert "📅" not in product.text, "the quantity screen does not repeat it"
+    # After a pick the product list is drawn under the cart: the list states it once, the cart line does not.
+    assert listed in cart.text.split("\n"), cart.text
+    assert cart.text.count("📅") == 1, cart.text
+    assert f"  • Suv 19L x4 — 80,000 {UZS}" in cart.text.split("\n")
+
+    await operator.send(ops.tap("staff_op_products_done"))
+    assert "📅" not in last_screen(operator).text, "nor the payment screen"
 
 
 # What a parallel order leaves behind: the courtesy is gone, four bottles cost 80,000.
@@ -234,3 +243,13 @@ async def test_a_courtesy_taken_by_a_parallel_order_redraws_the_summary_with_the
     writes = backend_calls(operator, "POST", CREATE_ORDER_ENDPOINT)
     assert [w.data["expected_total"] for w in writes] == [76000.0, 80000.0]
     assert writes[1].data["items"] == writes[0].data["items"]
+
+
+def test_the_dated_line_copy_has_no_per_unit_suffix():
+    """Owner 2026-12-09: "31.12.2026 dan boshlab: 12,000 so'm", not "... (1 dona)"; the line sits on the product
+    list beside the product's own unit price."""
+    assert {language: _curated("staff.price_change.upcoming_line", language) for language in ("en", "uz", "ru")} == {
+        "en": "From {date}: {price}",
+        "uz": "{date} dan boshlab: {price}",
+        "ru": "С {date}: {price}",
+    }

@@ -1,6 +1,8 @@
 """Customer-bot lines about an announced price change. Plain text: callers escape for their parse mode.
 
-The bot prints the two fields the server publishes and decides nothing.
+The bot prints the two fields the server publishes and decides nothing. The dated coming price is shown on the
+product list only (owner 2026-12-09); the quantity screen, cart, checkout and order details carry only the
+kept-price split.
 """
 
 from typing import Any, Optional
@@ -10,7 +12,7 @@ from utils import format_date, format_money
 
 
 def upcoming_price_line(upcoming: Any, language: str) -> Optional[str]:
-    """"📅 From 01.02.2027: 20,000 so'm each" for a published `upcoming_price` block, else None."""
+    """"📅 From 01.02.2027: 20,000 so'm" for a published `upcoming_price` block, else None."""
     if not isinstance(upcoming, dict):
         return None
     new_price = upcoming.get('new_price')
@@ -52,9 +54,10 @@ def courtesy_thanks(price_courtesy: Any, language: str) -> Optional[str]:
 
 
 def price_line_sub_lines(line: Any, language: str) -> list:
-    """The indented sub-lines under a line, in order: the kept-price split, then the dated coming price."""
-    subs = (courtesy_line(line, language), upcoming_price_line((line or {}).get('upcoming_price'), language))
-    return [f"   {sub}" for sub in subs if sub]
+    """The indented sub-line under a priced line: the kept-price split, if any. The dated coming price is not
+    repeated here; the product list states it (owner 2026-12-09)."""
+    sub = courtesy_line(line, language)
+    return [f"   {sub}"] if sub else []
 
 
 def price_changed_quote(response: Any) -> Optional[dict]:

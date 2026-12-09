@@ -200,7 +200,8 @@ it('redraws from the 409 quote with a calm note and sends the new total next tim
   expect(adminService.createOrderForUser.mock.calls[1][0].expected_total).toBe(80000);
 });
 
-it('shows the dated line during the notice period', async () => {
+// Owner 2026-12-09: the coming price is told on product lists only, never on a create-order quote.
+it('shows no dated line during the notice period, though the quote publishes one', async () => {
   adminService.quoteAdminOrder.mockResolvedValue(quote({
     items: [quoteItem({
       quantity: 2, courtesy_quantity: null, courtesy_unit_price: null, regular_quantity: 2, unit_price: 18000,
@@ -212,7 +213,8 @@ it('shows the dated line during the notice period', async () => {
   }));
   const dialog = await fillBasket();
 
-  expect(await within(dialog).findByText('From Feb 01, 2027: 20,000 UZS')).toBeInTheDocument();
+  expect((await within(dialog).findAllByText('36,000 UZS')).length).toBeGreaterThan(0);
+  expect(within(dialog).queryAllByText(/Feb 01, 2027/)).toHaveLength(0);
 });
 
 it('keeps Create disabled while the basket is being priced', async () => {

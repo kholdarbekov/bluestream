@@ -7,9 +7,8 @@
 // included, the subtotal, the total and the courtesy, never a card price multiplied here. A server line is drawn
 // only while its quantity is the page's: until the server answers a change, that line and the totals read
 // "calculating" and the order floor keeps its last verdict. Every accepted write is followed by one GET /cart/, and
-// only the latest answer is drawn, in place: it repaints the money and leaves the fields and buttons as they are. The
-// coming price is dated under its line: the server line's signed in (none on a contract-priced line), the card's
-// (pricing.upcoming_price) signed out.
+// only the latest answer is drawn, in place: it repaints the money and leaves the fields and buttons as they are. No
+// coming price is dated here: the product lists state it (owner 2026-12-09).
 //
 // Each line's stepper stops at the product's published minimum (inventory.min_order_quantity) and at the published
 // stock (inventory.stock_quantity, an accessory's sellable figure) when the API publishes one (else
@@ -127,21 +126,19 @@
         return Number((product.pricing || {}).current_price) || 0;
     }
 
-    // A line's money text and its dated coming price (see the header): nothing is multiplied signed in.
+    // A line's money text (see the header): nothing is multiplied signed in.
     function lineMoney(item, product, line) {
         if (!isAuthenticated) {
             var price = cardPrice(product);
             return {
                 unit: fill(I18N.unit_price, { price: money(price) }),
-                total: money(price * item.quantity),
-                upcoming: window.AE.upcomingPriceText((product.pricing || {}).upcoming_price, I18N.upcoming_price)
+                total: money(price * item.quantity)
             };
         }
         var current = isCurrent(line, item);
         return {
             unit: current ? window.AE.linePriceText(line, { courtesy_part: I18N.courtesy_part }) : I18N.calculating,
-            total: current ? money(line.total_price) : I18N.calculating,
-            upcoming: window.AE.upcomingPriceText(line && line.upcoming_price, I18N.upcoming_price)
+            total: current ? money(line.total_price) : I18N.calculating
         };
     }
 
@@ -196,11 +193,6 @@
         return '';
     }
 
-    // A line's dated coming price, or nothing.
-    function upcomingHtml(id, text) {
-        return text ? '<span class="shop-cart__upcoming" data-upcoming-price="' + id + '">' + esc(text) + '</span>' : '';
-    }
-
     function lineHtml(item, product, line) {
         var shown = lineMoney(item, product, line);
         var bounds = limits(product);
@@ -218,7 +210,6 @@
             '<div class="shop-cart__info">' +
             '<a class="shop-cart__name" href="' + url + '">' + name + '</a>' +
             '<span class="shop-cart__unit">' + esc(shown.unit) + '</span>' +
-            upcomingHtml(id, shown.upcoming) +
             (below ? '<span class="shop-cart__hint">' + esc(fill(I18N.min_qty_hint, { min: bounds.min })) + '</span>' : '') +
             stockTag(product, item.quantity) +
             '</div>' +
@@ -329,12 +320,8 @@
         }
         drawn.lines.forEach(function (entry, index) {
             var shown = lineMoney(entry.item, entry.product, entry.line);
-            var unit = nodes[index].querySelector('.shop-cart__unit');
-            var dated = nodes[index].querySelector('.shop-cart__upcoming');
-            unit.textContent = shown.unit;
+            nodes[index].querySelector('.shop-cart__unit').textContent = shown.unit;
             nodes[index].querySelector('.shop-cart__line').textContent = shown.total;
-            if (dated) dated.remove();
-            unit.insertAdjacentHTML('afterend', upcomingHtml(entry.product.id, shown.upcoming));
         });
         drawSummary(drawn);
     }

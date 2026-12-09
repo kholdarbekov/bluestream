@@ -203,19 +203,15 @@
             var productImage = productImages.length > 0 ? productImages[0] : PAGE_DATA.default_image;
             var name = product.name || line.product_name;
             // The server's figures only: the units as it priced them (a courtesy line names its kept units) and its
-            // line total; the dated coming price, when one is published, sits under the line.
+            // line total. No coming price is dated here: the product lists state it (owner 2026-12-09).
             var qty = quoted
                 ? window.AE.linePriceText(line, { courtesy_part: I18N.courtesy_part })
                 : '× ' + line.quantity;
-            var upcoming = quoted ? window.AE.upcomingPriceText(line.upcoming_price, I18N.upcoming_price) : '';
             return '<li class="ae-co-line">' +
                 '<img class="ae-co-line__thumb" src="' + escapeHtml(productImage) + '" alt="" width="56" height="56" loading="lazy" data-fallback>' +
                 '<span class="ae-co-line__body">' +
                 '<span class="ae-co-line__name">' + escapeHtml(name) + '</span>' +
                 '<span class="ae-co-line__qty">' + escapeHtml(qty) + '</span>' +
-                (upcoming
-                    ? '<span class="ae-co-line__upcoming" data-upcoming-price="' + escapeHtml(line.product_id) + '">' + escapeHtml(upcoming) + '</span>'
-                    : '') +
                 '</span>' +
                 '<span class="ae-co-line__total">' + (quoted ? escapeHtml(formatPrice(line.total_price)) : '') + '</span>' +
                 '</li>';

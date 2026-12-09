@@ -135,15 +135,16 @@ async def test_an_operator_summary_drawn_before_the_switch_is_refused_redrawn_an
     bot, backend = await _operator_bot_on_the_real_backend(app, db, monkeypatch, operator)
     errors = capture_errors(bot)
 
-    ops, _cart = await _to_the_cart(bot, sample_user, client_address, sample_product, 3)
-    summary = (await _to_the_summary(bot, ops)).text
-
-    lines = summary.split("\n")
-    at = lines.index("  • Pure Water 19L x3 — 45,000 UZS")
+    ops, product_list = await _to_the_cart(bot, sample_user, client_address, sample_product, 3)
     dated = "📅 " + _copy(
         "staff.price_change.upcoming_line", date=format_local_date(change.change_on), price="17,000 UZS",
     )
-    assert lines[at + 1] == "    " + dated, summary
+    assert f"Pure Water 19L — {dated}" in product_list.text.split("\n"), product_list.text
+    summary = (await _to_the_summary(bot, ops)).text
+
+    lines = summary.split("\n")
+    assert "  • Pure Water 19L x3 — 45,000 UZS" in lines
+    assert "📅" not in summary, "the coming price is told on the product list only (owner 2026-12-09)"
     assert f"💰 {_curated('staff.operator.subtotal', 'en')}: 45,000 UZS" in lines
 
     apply_due_price_changes()

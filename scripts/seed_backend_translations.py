@@ -14233,9 +14233,9 @@ BACKEND_TRANSLATIONS.update(ORDER_AND_TERMS_TRANSLATIONS)
 # fields fill; no digit, no typed currency word, no pressure.
 PRICE_CHANGE_BOT_TRANSLATIONS = {
     'telegram.price_change.upcoming_line': {
-        'en': 'From {date}: {price} each',
-        'uz': '{date} dan boshlab: {price} (1 dona)',  # NATIVE-READ
-        'ru': 'С {date}: {price} за 1 шт.',  # NATIVE-READ
+        'en': 'From {date}: {price}',
+        'uz': '{date} dan boshlab: {price}',  # NATIVE-READ
+        'ru': 'С {date}: {price}',  # NATIVE-READ
     },
     'telegram.price_change.courtesy_split': {
         'en': '{courtesy_qty} × {courtesy_price} (your price, kept for you) + {regular_qty} × {regular_price}',
@@ -14693,11 +14693,6 @@ ADMIN_UI_PRICE_CHANGE_TRANSLATIONS = {
         'Could not give the old-price order',
         "Eski narxdagi buyurtmani berib bo'lmadi",  # NATIVE-READ
         'Не удалось дать заказ по старой цене',  # NATIVE-READ
-    ),
-    'ui.order_quote.upcoming': _ui_tr(
-        'From {{date}}: {{price}}',
-        '{{date}} dan: {{price}}',  # NATIVE-READ
-        'С {{date}}: {{price}}',  # NATIVE-READ
     ),
     'ui.order_quote.subtotal': _ui_tr(
         'Subtotal',

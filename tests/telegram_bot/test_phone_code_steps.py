@@ -3,7 +3,7 @@
 
 A code typed within its lifetime still verifies after the customer tapped
 elsewhere. Text that is not a code ends the step and is handled normally. After
-PHONE_OTP_EXPIRY the prompt disarms itself. The prompt has a Cancel button.
+OTP_EXPIRY_SECONDS the prompt disarms itself. The prompt has a Cancel button.
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -12,7 +12,7 @@ import pytest
 
 import utils as utils_module
 from business_app.services.notification_service import OTP_SMS_TEMPLATES
-from shared.business_config import PHONE_OTP_EXPIRY
+from shared.business_config import OTP_EXPIRY_SECONDS
 
 from tests.telegram_bot.menu_keyboard_helpers import expected_labels, menu_sends
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, backend_failure, build_bot_harness
@@ -186,7 +186,7 @@ async def test_text_that_is_not_a_code_reaches_support_and_the_code_stays_live(b
 
 async def test_after_the_code_lifetime_text_then_a_code_both_route_normally(bot, user):
     await arm_the_profile_code(bot, user)
-    age_the_code(bot, PHONE_OTP_EXPIRY + 1)
+    age_the_code(bot, OTP_EXPIRY_SECONDS + 1)
 
     await bot.send(user.text("Kod kelmadi"))
     await bot.send(user.text(CODE))
@@ -224,7 +224,7 @@ async def test_a_prompt_armed_after_the_code_prompt_gets_the_text(bot, user):
 
 async def test_a_code_typed_after_the_code_lifetime_is_not_verified_and_is_routed_normally(bot, user):
     await arm_the_profile_code(bot, user)
-    age_the_code(bot, PHONE_OTP_EXPIRY + 1)
+    age_the_code(bot, OTP_EXPIRY_SECONDS + 1)
 
     await bot.send(user.text(CODE))
 
@@ -235,7 +235,7 @@ async def test_a_code_typed_after_the_code_lifetime_is_not_verified_and_is_route
 
 async def test_a_code_typed_just_inside_the_lifetime_still_verifies(bot, user):
     await arm_the_profile_code(bot, user)
-    age_the_code(bot, PHONE_OTP_EXPIRY - 5)
+    age_the_code(bot, OTP_EXPIRY_SECONDS - 5)
 
     await bot.send(user.text(CODE))
 

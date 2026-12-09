@@ -25,7 +25,7 @@ from shared.constants import (
     SUBSCRIPTION_START_PREFIX,
     WEB_LINK_START_PREFIX,
 )
-from shared.business_config import PHONE_OTP_EXPIRY
+from shared.business_config import OTP_EXPIRY_SECONDS
 from shared.enums import UserType
 from shared.secret_scrub import hide_named
 from shared.user_names import greeting_name, joined_name
@@ -48,14 +48,18 @@ from handlers.address_flow import (
     PHONE_VERIFY_PHONE, PHONE_VERIFY_NAME, PHONE_VERIFY_OTP,
     LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, REGISTER_OTP,
     _ADDRESS_STEPS, _SKIP_TARGETS, _ADDRESS_FIELD_DATA_KEYS,
-    _cleared_by_skip, render_prompt, RenderTarget, handle_input,
+    _cleared_by_skip, render_prompt, RenderTarget, handle_input, field_for_state,
 )
 # The web-link confirm step is registration's own state, not the address flow's,
 # so it comes straight from the leaf module rather than through address_flow.
 from handlers.conversation_states import WEB_LINK_CONFIRM
 from api_client import api_client
 from database import db_manager, BotUserRepository
-from flow_exit import ADDRESS_FLOW_KEYS, PHONE_FLOW_KEYS, PHONE_OTP_SENT_AT, leave_all_flows, put_the_menu_back
+from flow_exit import (
+    ADDRESS_FLOW_KEYS, PHONE_FLOW_KEYS, PHONE_OTP_SENT_AT, address_form_state, leave_all_flows, put_the_menu_back,
+    shows_share_location_keyboard,
+)
+from support_capture import capture_support_message
 from menu_keyboard import is_menu_customer, send_menu_keyboard
 from utils import (
     user_middleware,
@@ -88,7 +92,7 @@ _PROFILE_EDIT_PROMPTS = ('edit_profile_name', 'edit_profile_birthday')
 _ADDRESS_EDIT_PROMPTS = ('edit_address_title', 'edit_address_instructions', 'relocate_address')
 
 # Phone-code lifetime stamps (spec 2026-10-21 §2, "Phone-code steps"). A code is
-# good for `PHONE_OTP_EXPIRY` from the moment its SMS went out, wherever the
+# good for `OTP_EXPIRY_SECONDS` from the moment its SMS went out, wherever the
 # customer tapped since. `PHONE_OTP_ARMED_AT` is the durable `bot_state` companion
 # of `awaiting_input == 'phone_otp'`; `PHONE_OTP_SENT_AT` (from flow_exit, the
 # `user_data` key list's owner) is the `PHONE_VERIFY_OTP` step's in-memory copy,
@@ -934,7 +938,7 @@ class ProfileHandlers(BaseHandler):
 
     # --- Phone-code steps (spec 2026-10-21 §2) ---------------------------------
     #
-    # A code typed within `PHONE_OTP_EXPIRY` of its SMS still verifies, even
+    # A code typed within `OTP_EXPIRY_SECONDS` of its SMS still verifies, even
     # after the customer tapped elsewhere: an exit never disarms `phone_otp`
     # (`flow_exit.PROMPTS_LEFT_BY_EXIT`). Text that is not a code ends the step
     # and is routed like any other message, and after the lifetime the prompt
@@ -945,9 +949,10 @@ class ProfileHandlers(BaseHandler):
                             armed_at: Optional[str] = None) -> None:
         """Arm the code prompt: the in-memory marker and its DURABLE TWIN.
 
-        `user_data` dies with the process, and the customer is reading this code
-        off an SMS that does not. Without the `bot_state` half, the digits they
-        type after a deploy fall through the router to `capture_support_message`
+        `user_data` is kept across a deploy (flow_persistence.py) but not across a
+        Redis outage during one, and the customer is reading this code off an SMS
+        that outlives both. Without the `bot_state` half, the digits they type
+        after such a restart fall through the router to `capture_support_message`
         (silent by design) and a live one-time password lands unredacted in the
         admin Support Inbox while the phone stays unverified.
 
@@ -970,7 +975,7 @@ class ProfileHandlers(BaseHandler):
         Leaving the `bot_state` row armed would be worse than the bug it fixes:
         every later code-shaped message would be read as another verification
         code. `disarm` names only `phone_otp`, so a newer prompt is left alone
-        and a half-finished `address_draft` is not collateral.
+        and the `_PRESERVED_KEYS` are not collateral.
         """
         for name in PHONE_FLOW_KEYS:
             context.user_data.pop(name, None)
@@ -1009,14 +1014,15 @@ class ProfileHandlers(BaseHandler):
 
     @staticmethod
     def phone_code_expired(state: dict) -> bool:
-        """True once the durable prompt's code is past `PHONE_OTP_EXPIRY`.
+        """True once the durable prompt's code is past `OTP_EXPIRY_SECONDS`
+        (the bot prompt lives as long as the code it asks for).
 
         A missing stamp reads as expired. The router stamps an unstamped
         `phone_otp` prompt on first sight before asking, so a missing stamp
         reaches here only when a newer prompt holds `awaiting_input`: the text
         is that prompt's, never a code.
         """
-        return is_stamp_stale(state.get(PHONE_OTP_ARMED_AT), PHONE_OTP_EXPIRY / 60)
+        return is_stamp_stale(state.get(PHONE_OTP_ARMED_AT), OTP_EXPIRY_SECONDS / 60)
 
     async def cancel_phone_otp(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """The Cancel under the profile code prompt: disarm it and show the menu."""
@@ -2604,50 +2610,6 @@ class ProfileHandlers(BaseHandler):
         except Exception as e:
             await self._handle_error(update, exc=e, operation="manage_addresses")
 
-    async def _persist_address_draft(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE, step: str
-    ) -> None:
-        """Dual-write the in-flight `temp_address_data` onto `bot_state`.
-
-        SDD 2026-08-26-address-flow-bot-state, Task 6 (P2): every handler
-        below that mutates `temp_address_data` calls this right after making
-        its change, naming the step the flow is moving TO. Reads still come
-        entirely from `context.user_data` — nothing about how this flow runs
-        changes in this task; the durable copy exists purely so a later phase
-        can resume it after a restart or an interruption. Deliberately never
-        arms `awaiting_input` — see `BotUserRepository.save_address_draft`'s
-        docstring for why arming here, before P3a wires up the read path,
-        would route an escaped text update into `bot.py`'s
-        "invalid input" branch instead of the flow.
-
-        BEST-EFFORT, on purpose: `context.user_data` stays the live source of
-        truth for THIS conversation (nothing reads `address_draft` back yet),
-        so a failure writing the durable twin — a DB hiccup, a disconnected
-        pool — must never abort a flow the customer is actively standing in.
-        Every step handler already wraps its own body the identical way
-        (`except Exception: ... return ConversationHandler.END`) for the same
-        reason. Logged, not silent, so a real regression still surfaces.
-
-        `address_id` is excluded from the `data` snapshot: it already has its
-        own field below (`save_address_draft`'s `address_id=` kwarg is the
-        single source of truth a resume reads it from), so carrying it a
-        second time inside `data` would let the two silently disagree if a
-        future edit ever wrote one without the other (M3, final whole-branch
-        review).
-        """
-        try:
-            addr_data = context.user_data.get('temp_address_data') or {}
-            snapshot = {k: v for k, v in addr_data.items() if k != 'address_id'}
-            await self.user_repo.save_address_draft(
-                update.effective_user.id,
-                step=step,
-                data=snapshot,
-                address_id=addr_data.get('address_id'),
-                origin=context.user_data.get('address_flow_origin'),
-            )
-        except Exception as e:
-            logger.warning(f"Could not persist address draft at step {step!r}: {e}")
-
     async def add_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Start address adding process - entry point for enhanced address flow"""
         try:
@@ -2677,7 +2639,6 @@ class ProfileHandlers(BaseHandler):
 
             # Initialize temp address data
             context.user_data['temp_address_data'] = {}
-            await self._persist_address_draft(update, context, 'location')
 
             # Use enhanced location request with skip option
             location_text = i18n.get('telegram.address.location_prompt_enhanced', language)
@@ -2782,7 +2743,6 @@ class ProfileHandlers(BaseHandler):
                         context.user_data['temp_address_data']['full_address'] = reverse_geocoded_address
                         logger.info(f"Reverse geocoded address: {len(reverse_geocoded_address or '')} characters")
 
-            await self._persist_address_draft(update, context, 'title')
 
             # The menu replaces the location keyboard
             await send_menu_keyboard(
@@ -2833,7 +2793,6 @@ class ProfileHandlers(BaseHandler):
             if 'temp_address_data' not in context.user_data:
                 context.user_data['temp_address_data'] = {}
             context.user_data['temp_address_data']['title'] = title
-            await self._persist_address_draft(update, context, 'title')
 
             # The title step sits at a different position in each flow: a
             # shared pin asks for the title early, right after the location,
@@ -2851,25 +2810,15 @@ class ProfileHandlers(BaseHandler):
             logger.error(f"Traceback: {traceback.format_exc()}")
             return ConversationHandler.END
 
-    async def clear_address_flow_keys(
-        self, context: ContextTypes.DEFAULT_TYPE, telegram_id: int,
-        *, touch_activity: bool = True,
-    ) -> None:
-        """Clear every key an address-creation flow may leave behind, both in
-        `user_data` and in the durable twin now shadowing it.
+    async def clear_address_flow_keys(self, context: ContextTypes.DEFAULT_TYPE, telegram_id: int) -> None:
+        """Clear every key an address-creation flow may leave behind, in
+        `user_data` and in `bot_state`.
 
-        Public because the flow exit (`flow_exit.leave_all_flows`, spec
-        2026-10-21 §2) runs it too: leaving the form for a menu label or a
-        command is a teardown like any other, and like the timeout it keeps an
-        address the pin step already saved (only Cancel discards one).
-
-        `touch_activity=False` is for `address_flow_timeout` ONLY: a timeout
-        fires on a synthetic PTB update, not a customer action, so clearing
-        the draft there must not stamp `last_bot_interaction` (M1, final
-        whole-branch review — see `BotUserRepository.clear_address_draft`'s
-        docstring for the incident). Every other teardown (cancel,
-        cancel-text, a completed save, a flow exit) is a real customer action
-        and keeps the default.
+        Public because the flow exits run it too (`flow_exit.leave_all_flows`
+        for an exit gesture, `flow_exit.leave_address_form` for any other
+        activity, spec 2026-12-08 §5): leaving the form is a teardown like any
+        other, and it keeps an address the pin step already saved (only Cancel
+        discards one).
 
         One list for the `user_data` keys, `flow_exit.ADDRESS_FLOW_KEYS`, so a
         future addition can never again be forgotten at one of the flow's
@@ -2877,31 +2826,18 @@ class ProfileHandlers(BaseHandler):
         was armed by `utils.arm_location_request` but only ever cleared by
         `_route_address_location_entry` popping it off an ARRIVING pin
         (bot.py) — every path that ends the flow WITHOUT a pin (cancel,
-        text-cancel, timeout, or a successful save) left it `True` forever,
+        text-cancel, leaving, or a successful save) left it `True` forever,
         so a customer who armed the checkout keyboard and then backed out
         had every later, unrelated pin misrouted into address creation
         instead of the support inbox. Call this at every such teardown site.
 
-        Also clears `BotUserRepository`'s `address_draft` (SDD
-        2026-08-26-address-flow-bot-state, Task 6) for the identical reason:
-        a cancelled, timed-out, or completed flow must not leave a draft
-        behind for a later phase to wrongly resume into once nothing is
-        actually mid-conversation any more. Turned this from a `@staticmethod`
-        into an instance method for exactly this — `self.user_repo` and a
-        `telegram_id` are both needed to reach the database.
-
-        The database call is BEST-EFFORT for the same reason
-        `_persist_address_draft` is: the `user_data` pops above are what
-        actually end the flow the customer is standing in, so a failure
-        clearing the durable twin must not stop those, or surface as a crash
-        on top of an otherwise-successful cancel/save.
+        The `bot_state` writes below are BEST-EFFORT: the `user_data` pops are
+        what end the flow the customer is standing in, so a failure clearing
+        a durable twin must not stop those, or surface as a crash on top of an
+        otherwise-successful cancel/save.
         """
         for name in ADDRESS_FLOW_KEYS:
             context.user_data.pop(name, None)
-        try:
-            await self.user_repo.clear_address_draft(telegram_id, touch_activity=touch_activity)
-        except Exception as e:
-            logger.warning(f"Could not clear address draft for {telegram_id}: {e}")
         # The pin arming now has a DURABLE twin as well, so this teardown has
         # two halves too. Clearing only the `user_data` pop above would
         # reintroduce the exact 2026-08-26 regression through the new channel:
@@ -2936,8 +2872,14 @@ class ProfileHandlers(BaseHandler):
             # Handle both message and callback query. An edit carries no menu: the
             # bottom keyboard is the way on (spec 2026-10-21 §1).
             if update.callback_query:
+                # An inline Cancel at the share-location step (an idle-form reminder's,
+                # address_reminders.py) leaves that keyboard up unless it is taken down: a
+                # later pin from it would land in the Support Inbox. Read before the edit.
+                share_keyboard_up = shows_share_location_keyboard(address_form_state(update, context))
                 await self._ack(update.callback_query)
                 await self._edit_or_replace_callback_message(update.callback_query, cancel_text)
+                if share_keyboard_up:
+                    await put_the_menu_back(update, context, user_id)
             else:
                 await send_menu_keyboard(
                     context.bot, update.effective_chat.id, user_id, cancel_text, language
@@ -2994,53 +2936,6 @@ class ProfileHandlers(BaseHandler):
             logger.error(f"Error canceling address from text: {e}")
             return ConversationHandler.END
 
-    async def address_flow_timeout(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """The address conversation hit `conversation_timeout` and is over.
-
-        Without this the flow expires in total silence: the customer is left
-        staring at a prompt whose buttons no longer do anything, and the flow's
-        keys survive it in `user_data` — a stale ``address_flow_origin ==
-        'checkout'`` then hijacks the NEXT, unrelated address save and bounces
-        that customer into checkout.
-
-        A timeout is not a cancel: an address already created by the pin flow
-        stays. Only the in-flight flow state is dropped.
-        """
-        try:
-            user_id = update.effective_user.id
-            language = await i18n.get_user_language(user_id)
-
-            addr_data = context.user_data.get('temp_address_data') or {}
-            saved_address_id = addr_data.get('address_id')
-
-            # touch_activity=False: this fires on a SYNTHETIC PTB update, not
-            # something the customer did — see `clear_address_flow_keys`'s
-            # docstring (M1, final whole-branch review).
-            await self.clear_address_flow_keys(context, user_id, touch_activity=False)
-
-            logger.info(
-                f"Address flow timed out for user {user_id} "
-                f"(saved address: {saved_address_id or 'none'})"
-            )
-
-            text = i18n.get(
-                'telegram.address.flow_timed_out_saved' if saved_address_id
-                else 'telegram.address.flow_timed_out',
-                language,
-            )
-
-            # A timeout arrives as a synthetic update carrying whatever the last
-            # real one was, so its chat may be missing.
-            chat = update.effective_chat
-            await send_menu_keyboard(
-                context.bot, chat.id if chat is not None else user_id, user_id, text, language
-            )
-
-        except Exception as e:
-            logger.error(f"Error in address_flow_timeout: {e}")
-
-        return ConversationHandler.END
-
     # ==================== MANUAL ADDRESS ENTRY HANDLERS ====================
 
     async def skip_location_sharing(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3055,7 +2950,6 @@ class ProfileHandlers(BaseHandler):
             if 'temp_address_data' not in context.user_data:
                 context.user_data['temp_address_data'] = {}
             context.user_data['temp_address_data']['location_source'] = 'manual'
-            await self._persist_address_draft(update, context, 'region')
 
             # The menu replaces the location keyboard
             await send_menu_keyboard(
@@ -3096,7 +2990,6 @@ class ProfileHandlers(BaseHandler):
                 context.user_data['temp_address_data'] = {}
             context.user_data['temp_address_data']['region'] = region
             context.user_data['temp_address_data']['city'] = 'Tashkent'
-            await self._persist_address_draft(update, context, 'district')
 
             await self._ack(query)
 
@@ -3163,7 +3056,6 @@ class ProfileHandlers(BaseHandler):
             center = get_district_center(district_key)
             context.user_data['temp_address_data']['hint_lat'] = center[0]
             context.user_data['temp_address_data']['hint_lon'] = center[1]
-            await self._persist_address_draft(update, context, 'street')
 
             await self._ack(query)
 
@@ -3173,9 +3065,9 @@ class ProfileHandlers(BaseHandler):
                 version=2
             )
             # No Skip keyboard - street is required. It still needs an escape:
-            # this state matches any typed text as the answer for up to 24h
-            # (`conversation_timeout`), with no menu on screen to fall back to
-            # (see C1, keyboards.py::ProfileKeyboards._cancel_address_row).
+            # this state matches any typed text as the answer for as long as the
+            # form is open (it has no idle timeout), so the prompt carries its
+            # own Cancel (see C1, keyboards.py::ProfileKeyboards._cancel_address_row).
 
             # A refused edit ("message to edit not found" — the customer
             # deleted the bubble) used to unwind into `except Exception` and
@@ -3253,8 +3145,9 @@ class ProfileHandlers(BaseHandler):
         (`_show_duplicate_prompt`). Deferring it would only POST the same point
         again at the final save. `confirm_duplicate` is the customer's answer
         "save it anyway", sent with this one request and never stored in
-        `temp_address_data`: that dict is the durable draft and the re-pin PUT's
-        source, so a stored confirmation would silently cover a later pin.
+        `temp_address_data`: that dict holds the form's answers so far and is the
+        re-pin PUT's source, so a stored confirmation would silently cover a later
+        pin.
 
         CORRECTS rather than duplicates when this flow already created a row.
         `location_received` is an ENTRY POINT and the conversation sets
@@ -3346,9 +3239,10 @@ class ProfileHandlers(BaseHandler):
     async def _discard_created_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Delete the address an explicitly CANCELLED pin flow already created.
 
-        Cancel is the only exit that means "I do not want this address". Timing
-        out or walking away does not — the customer dropped a pin and named it,
-        and that address is theirs to keep.
+        Cancel is the only exit that means "I do not want this address".
+        Leaving the form (an exit gesture or any other activity, `flow_exit`)
+        does not — the customer dropped a pin and named it, and that address
+        is theirs to keep.
         """
         addr_data = context.user_data.get('temp_address_data') or {}
         address_id = addr_data.get('address_id')
@@ -3459,17 +3353,14 @@ class ProfileHandlers(BaseHandler):
     async def _prompt_address_step(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, field: str
     ):
-        """Render one step's prompt AND dual-write the draft moving to it.
+        """Render the prompt of the step the flow is advancing to, or standing on.
 
-        Every caller of this method — `street_received`, `building_received`,
-        `apartment_received`, `floor_received`, `skip_field_handler`'s
-        non-terminal branch, and the pin branch of `address_title_received` /
-        `address_title_callback` — passes the step the flow is advancing to,
-        so a single `_persist_address_draft` call here covers all of them
-        instead of repeating it at each call site (they only ever call this
-        with a field in `_ADDRESS_STEPS`: building/apartment/floor/
-        delivery_instructions). Persisted BEFORE rendering so the durable
-        draft reflects reality even if sending the prompt itself later fails.
+        `street_received`, `building_received`, `apartment_received`,
+        `floor_received`, `skip_field_handler`'s non-terminal branch, and the
+        pin branch of `address_title_received` / `address_title_callback` pass
+        the step the flow is advancing to (a field in `_ADDRESS_STEPS`:
+        building/apartment/floor/delivery_instructions); `reprompt_step` passes
+        the button-only step it shows again (region/district/geocode_confirm).
 
         `data` is passed through to `render_prompt` on every call, not just
         the fields that currently need it. I3 (final whole-branch review):
@@ -3479,15 +3370,44 @@ class ProfileHandlers(BaseHandler):
         today. But `_render_street` and `_render_geocode_confirm`
         (`handlers/address_flow.py`) both raise `ValueError` without it, and
         every caller here is wrapped in `except Exception: return
-        ConversationHandler.END` — a future caller that reaches this method
-        with `field='street'` or `'geocode_confirm'` (a Task 4 draft-resume
-        driver, say) would silently kill the customer's conversation with no
-        message at all. Passing it unconditionally costs nothing for today's
-        callers and closes that trap for tomorrow's.
+        ConversationHandler.END` — `reprompt_step` reaches this method with
+        `field='geocode_confirm'`, which needs the pin from `data`.
         """
-        await self._persist_address_draft(update, context, field)
         data = context.user_data.get('temp_address_data') or {}
         return await render_prompt(field, language, self._send_for(update, context), data)
+
+    def reprompt_step(self, state: int, *, to_support: bool = False):
+        """The callback that answers free text typed at a step that takes no words by showing that step again.
+
+        Region, district and geocode confirmation take only taps. Text typed there is most likely a
+        mistaken answer ("Toshkent" typed instead of tapped), so the form stays and the step's prompt,
+        with its buttons, is drawn again from the step table (spec 2026-12-08 §5). Registered in
+        bot.py under each such state, so the address conversation claims the text and the flow exit
+        (`flow_exit.FlowExitHandler`) does not end the form for it.
+
+        `to_support` is the share-location step's (owner, 2026-12-09): words there are as likely a
+        message for a person, so they first go to the Support Inbox (`capture_support_message`, silent
+        by design: no ack line; it never raises, so a failed capture still shows the step), and then
+        the step is shown again, which arms the pin prompt and sends the share keyboard anew.
+
+        Returns None, which keeps the conversation in `state`.
+        """
+        field = field_for_state(state)
+        if field is None:
+            raise ValueError(f"no address step renders state {state!r}")
+
+        async def _reprompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
+            if to_support:
+                await capture_support_message(update, context)
+            try:
+                language = await i18n.get_user_language(update.effective_user.id)
+                await self._prompt_address_step(update, context, language, field)
+            except Exception as e:
+                logger.error(f"Could not show the {field} step again: {e}")
+            return None
+
+        _reprompt.__name__ = f"reprompt_{field}"
+        return _reprompt
 
     async def _reject_overlong_detail(self, update: Update, language: str, field: str):
         """Re-prompt the same step when an answer is too long for its column.
@@ -3594,7 +3514,6 @@ class ProfileHandlers(BaseHandler):
             # is a save, not another prompt, so the return value has no
             # `_prompt_address_step` call to feed.
             handle_input('delivery_instructions', instructions, context.user_data['temp_address_data'])
-            await self._persist_address_draft(update, context, 'delivery_instructions')
 
             # A shared pin is already an exact coordinate, so it saves straight
             # away; a manually typed address still has to be geocoded first.
@@ -3636,7 +3555,6 @@ class ProfileHandlers(BaseHandler):
                 # Terminal step. A shared pin is already an exact coordinate, so
                 # it saves straight away; a manually typed address still has to
                 # be geocoded and confirmed first.
-                await self._persist_address_draft(update, context, 'delivery_instructions')
                 if _is_shared_pin_address(context):
                     logger.info("Location already set from sharing, saving address directly")
                     return await self.save_address_final(update, context, is_callback=True)
@@ -3727,8 +3645,8 @@ class ProfileHandlers(BaseHandler):
                 addr_data['longitude'] = center[1]
                 addr_data['full_address'] = address_string
 
-            # Persisted so a RESUMED draft's `geocode_confirm` render
-            # (`_render_geocode_confirm`, address_flow.py) can reproduce the
+            # Kept so a re-shown `geocode_confirm` step (a re-prompt or a
+            # reminder, `_render_geocode_confirm`, address_flow.py) can reproduce the
             # same safety disclosure `confirm_text` gets below
             # (`geocode_note_approximate_center`) — without a producer here,
             # `data['approximate']` stays unset forever and that warning
@@ -3753,7 +3671,6 @@ class ProfileHandlers(BaseHandler):
             if final_lat is not None and final_lng is not None and not is_within_tashkent(final_lat, final_lng):
                 logger.info(f"User {user_id} geocoded to an out-of-zone point")
                 await arm_location_request(context, update.effective_user.id)
-                await self._persist_address_draft(update, context, 'location')
                 await target.reply_text(
                     i18n.get('telegram.address.outside_delivery_area', language),
                     reply_markup=ProfileKeyboards.location_request(
@@ -3785,7 +3702,6 @@ class ProfileHandlers(BaseHandler):
             # refused and end the flow on the last step before the save.
             await self._reply_markdown_or_plain(target, confirm_text, keyboard)
 
-            await self._persist_address_draft(update, context, 'geocode_confirm')
             return ADDRESS_GEOCODE_CONFIRM
 
         except Exception as e:
@@ -3834,7 +3750,6 @@ class ProfileHandlers(BaseHandler):
             # Keep temp address data but reset for potential location share
             if 'temp_address_data' in context.user_data:
                 context.user_data['temp_address_data']['location_source'] = 'retry'
-                await self._persist_address_draft(update, context, 'location')
 
             # Offer location sharing or manual re-entry
             retry_text = i18n.get('telegram.address.retry_location', language)
@@ -3877,7 +3792,6 @@ class ProfileHandlers(BaseHandler):
 
             logger.info(f"User {user_id} selected title: {title}")
             context.user_data['temp_address_data']['title'] = title
-            await self._persist_address_draft(update, context, 'title')
 
             await self._ack(query)
 
@@ -4061,6 +3975,27 @@ class ProfileHandlers(BaseHandler):
         tap made after Use or Move on the newer one with "the form timed out,
         nothing was saved".
         """
+        return await self._draw_duplicate_prompt(
+            context, language, refusal, step=step, target=self._send_for(update, context),
+        )
+
+    async def redraw_duplicate_prompt(self, context: ContextTypes.DEFAULT_TYPE, language: str, target: RenderTarget) -> int:
+        """Draw the stored duplicate prompt again through `target`, buttons and all.
+
+        For text typed at the prompt (`duplicate_prompt_text_received`) and for an idle form's reminder
+        (`address_reminders.send_address_reminder`, which has no update and sends to the chat).
+        """
+        prompt = context.user_data.get('address_duplicate_prompt') or {}
+        refusal = DuplicateRefusal(
+            candidates=prompt.get('candidates') or [], move_address_id=prompt.get('move_address_id'),
+        )
+        return await self._draw_duplicate_prompt(context, language, refusal, step=prompt.get('step'), target=target)
+
+    async def _draw_duplicate_prompt(
+        self, context: ContextTypes.DEFAULT_TYPE, language: str, refusal: DuplicateRefusal, *, step: str,
+        target: RenderTarget,
+    ) -> int:
+        """`_show_duplicate_prompt`'s body, sent through `target`."""
         previous = (context.user_data.get('address_duplicate_prompt') or {}).get('message_id')
         prompt = context.user_data['address_duplicate_prompt'] = {
             'step': step,
@@ -4070,9 +4005,7 @@ class ProfileHandlers(BaseHandler):
         keyboard = ProfileKeyboards.address_duplicate_prompt(
             language, refusal.candidates, move_address_id=refusal.move_address_id,
         )
-        shown = await self._send_for(update, context).send_text(
-            _duplicate_prompt_text(language, refusal.candidates), keyboard,
-        )
+        shown = await target.send_text(_duplicate_prompt_text(language, refusal.candidates), keyboard)
         prompt['message_id'] = getattr(shown, 'message_id', None)
         if previous is not None and shown is not None and previous != shown.message_id:
             try:
@@ -4161,8 +4094,8 @@ class ProfileHandlers(BaseHandler):
         )
 
     async def _end_duplicate_prompt_on_error(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-        """A prompt answer failed unexpectedly: tear the flow down as every other exit does (its keys and the
-        durable draft), then say so and put the menu back."""
+        """A prompt answer failed unexpectedly: tear the flow down as every other exit does (its keys), then say so
+        and put the menu back."""
         try:
             await self.clear_address_flow_keys(context, update.effective_user.id)
         except Exception as e:
@@ -4173,16 +4106,12 @@ class ProfileHandlers(BaseHandler):
         """Typed text while the duplicate prompt is on screen: draw the stored prompt again.
 
         Nothing the prompt asks is answered by text, so nothing is saved, filed
-        to Support or cleared (the durable draft stays). The prompt comes back
+        to Support or cleared (the form's answers stay). The prompt comes back
         below what they typed, so its buttons are in reach.
         """
         try:
             language = await i18n.get_user_language(update.effective_user.id)
-            prompt = context.user_data.get('address_duplicate_prompt') or {}
-            refusal = DuplicateRefusal(
-                candidates=prompt.get('candidates') or [], move_address_id=prompt.get('move_address_id'),
-            )
-            return await self._show_duplicate_prompt(update, context, language, refusal, step=prompt.get('step'))
+            return await self.redraw_duplicate_prompt(context, language, self._send_for(update, context))
         except Exception as e:
             logger.exception(f"Error in duplicate_prompt_text_received: {e}")
             return ADDRESS_DUPLICATE
@@ -4703,7 +4632,7 @@ class ProfileHandlers(BaseHandler):
 
                         # Arm via `arm_awaiting_input`, which read-modify-writes
                         # the document: every key it sets (besides
-                        # `_PRESERVED_KEYS`, e.g. `address_draft`) still belongs
+                        # `_PRESERVED_KEYS`, e.g. `awaiting_location_at`) still belongs
                         # to the single flow being armed here, so
                         # `clear_awaiting_input`/`disarm` can keep assuming that.
                         await self.user_repo.arm_awaiting_input(

@@ -600,6 +600,38 @@ REORDER_REMINDER_LOCAL_TIME = _reminder_knob("REORDER_REMINDER_LOCAL_TIME")
 ADMIN_UI_BASE_URL = _reminder_knob("ADMIN_UI_BASE_URL")
 
 
+# ─── Customer bot: reminders for an idle address form (spec 2026-12-08 §5, D13) ──────────────
+# The form has no idle timeout; a customer who leaves it is reminded instead, then it closes
+# quietly. Read by telegram_bot/address_reminders.py only. `_lenient`, like the reorder knobs:
+# the bot imports this module, so a typo costs a logged error and the default, never a bot that
+# will not start. Times are local (DISPLAY_TIMEZONE, Asia/Tashkent), "HH:MM".
+def _hours_tuple(raw: str) -> tuple:
+    return tuple(int(part) for part in raw.split(",") if part.strip())
+
+
+def hhmm_clock(raw: str) -> str:
+    """A local clock time "H:MM" or "HH:MM" (00:00-23:59) as "HH:MM"; ValueError for anything else, so `_lenient`
+    logs it and keeps the default instead of the consumer crashing on it at import."""
+    hour, minute = raw.split(":")  # ValueError unless exactly one colon
+    if not (hour.isdigit() and minute.isdigit() and len(minute) == 2 and 0 <= int(hour) <= 23 and int(minute) <= 59):
+        raise ValueError(f"not an HH:MM clock time: {raw!r}")
+    return f"{int(hour):02d}:{minute}"
+
+
+# Hours after the last answer that reminders 1, 2 and 3 fall due.
+ADDRESS_REMINDER_OFFSETS_HOURS = _lenient("ADDRESS_REMINDER_OFFSETS_HOURS", (3, 24, 48), _hours_tuple)
+# Hours after the last answer that the form closes, once every reminder has gone out.
+ADDRESS_FORM_CLOSE_HOURS = _lenient("ADDRESS_FORM_CLOSE_HOURS", 72, int)
+# ...but never sooner than this after the last reminder was sent.
+ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS = _lenient("ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS", 24, int)
+# Two reminders are never closer together than this.
+ADDRESS_REMINDER_MIN_GAP_HOURS = _lenient("ADDRESS_REMINDER_MIN_GAP_HOURS", 12, int)
+# Reminders go out only from WINDOW_START to (not at) WINDOW_END; one due outside is sent at NIGHT_SEND.
+ADDRESS_REMINDER_WINDOW_START = _lenient("ADDRESS_REMINDER_WINDOW_START", "09:00", hhmm_clock)
+ADDRESS_REMINDER_WINDOW_END = _lenient("ADDRESS_REMINDER_WINDOW_END", "21:00", hhmm_clock)
+ADDRESS_REMINDER_NIGHT_SEND = _lenient("ADDRESS_REMINDER_NIGHT_SEND", "10:00", hhmm_clock)
+
+
 # --- Driver cash expenses (spec 2026-11-17) ---------------------------------------------------
 # The daily digest lists claims that have waited longer than this.
 DRIVER_EXPENSE_DIGEST_AFTER_HOURS = 24

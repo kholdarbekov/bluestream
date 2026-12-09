@@ -83,9 +83,21 @@ from utils import (
 from keyboards import BUY_PATTERN, MenuKeyboards, ORDERS_PAGE_PATTERN, PRODUCT_PAGE_PATTERN
 from menu_keyboard import MENU_INSTALLER_GROUP, ensure_menu_keyboard_middleware, send_menu_keyboard
 from menu_tap import MenuTapFilter
+import address_reminders
+from flow_conversation import FlowConversationHandler, settle_restored_flows
+from flow_persistence import build_flow_persistence
+from flow_timeouts import (
+    ITEM_MANAGEMENT_TIMEOUT_S,
+    PHONE_VERIFICATION_TIMEOUT_S,
+    REGISTRATION_TIMEOUT_S,
+    SUBSCRIPTION_CREATION_TIMEOUT_S,
+    UPDATE_ITEM_TIMEOUT_S,
+    WEB_LINK_CARD_TIMEOUT_S,
+)
 from flow_exit import (
-    FLOW_EXIT_GROUP, FREE_TEXT_FILTER, ITEM_MANAGEMENT_KEYS, PHONE_FLOW_KEYS, SUBSCRIPTION_CREATION_KEYS,
-    UPDATE_ITEM_KEYS, FlowExitHandler, pending_menu_tap,
+    ADDRESS_CONVERSATION, ADDRESS_FORM_BUTTONS, FLOW_EXIT_GROUP, FREE_TEXT_FILTER, ITEM_MANAGEMENT_KEYS, PHONE_FLOW_KEYS,
+    PIN_FILTER, REPORT_ISSUE_CANCEL_PATTERN, REPORT_ISSUE_PATTERN, SUBSCRIPTION_CREATION_KEYS,
+    SUPPORT_ATTACHMENT_FILTER, UPDATE_ITEM_KEYS, FlowExitHandler, address_form_state, pending_menu_tap,
 )
 
 logger = logging.getLogger('bot')
@@ -162,7 +174,7 @@ class WaterBusinessBot:
           never outlives the flow that armed it). Consume the marker and hand
           off to `location_received` — UNLESS the arming has gone stale (see
           below), in which case treat it as though it were never armed.
-        * `temp_address_data` in `context.user_data` — an address draft is
+        * `temp_address_data` in `context.user_data` — an address form is
           already mid-flow (a re-entrant pin, which `allow_reentry=True`
           routes back through THIS entry point rather than
           `states[ADDRESS_LOCATION]`). Also hand off to `location_received`.
@@ -183,9 +195,7 @@ class WaterBusinessBot:
         If the customer neither pins nor cancels, no timeout ever fires and
         `clear_address_flow_keys` is never reached, so the flag would
         otherwise survive for the life of the process. Treat an arming older
-        than `utils.AWAITING_LOCATION_STALE_MINUTES` as not armed at all —
-        same pattern `handlers/support.py::_is_stale` uses for the concern
-        flow.
+        than `utils.AWAITING_LOCATION_STALE_MINUTES` as not armed at all.
 
         Product ruling 2026-08-25: a pin only belongs to the address flow when
         the bot actually asked for one; an unprompted pin is a support
@@ -286,9 +296,9 @@ class WaterBusinessBot:
         One factory rather than five copies: "say so, drop the flow's keys,
         end" is one rule, and the per-flow parts are its arguments. It lives
         here, beside the registrations, because these five flows have no
-        state to unwind beyond those keys. ``address_conversation`` keeps its
-        own handler in ``handlers/profile.py`` — its copy depends on whether
-        the pin step already saved an address, which only that module knows.
+        state to unwind beyond those keys. ``address_conversation`` has no
+        timeout at all (spec 2026-12-08 §5): an idle form is reminded and then
+        closed quietly by ``address_reminders.py``.
 
         Deliberately NOT wrapped in :meth:`_consumes`: PTB dispatches TIMEOUT
         handlers itself and warns that ApplicationHandlerStop has no effect
@@ -430,6 +440,11 @@ class WaterBusinessBot:
                         )
                     )
                 )
+                # Open flows survive a deploy: PTB restores them in `Application.initialize()`, then runs
+                # `post_init` — which settles their timers — before the updater fetches the backlog
+                # (spec 2026-12-08 §1-2).
+                .persistence(build_flow_persistence(config.redis.url))
+                .post_init(settle_restored_flows)
                 .build()
             )
             logger.info("Telegram Application created successfully!")
@@ -459,6 +474,20 @@ class WaterBusinessBot:
             await self._setup_handlers()
             logger.info("Handlers setup completed!")
 
+            # Reminders for an idle address form, then its quiet close (address_reminders.py).
+            self.application.job_queue.run_repeating(
+                address_reminders.sweep_address_forms,
+                interval=address_reminders.SWEEP_INTERVAL_SECONDS,
+                first=address_reminders.SWEEP_FIRST_SECONDS,
+                name=address_reminders.SWEEP_JOB_NAME,
+            )
+            logger.info(
+                "Address-form sweep %s scheduled: every %s s, first run in %s s",
+                address_reminders.SWEEP_JOB_NAME,
+                address_reminders.SWEEP_INTERVAL_SECONDS,
+                address_reminders.SWEEP_FIRST_SECONDS,
+            )
+
             # Set up bot commands
             logger.info("Setting up bot commands...")
             await self._setup_bot_commands()
@@ -487,6 +516,10 @@ class WaterBusinessBot:
         was invisible to every dispatcher test. Registered here so there is
         one expression of the wiring rather than two that can drift.
         """
+        # Every flow is kept across a deploy (flow_persistence.py). Persistent exactly when the Application has a
+        # persistence, which `initialize()` always gives it; PTB refuses a persistent conversation without one, and
+        # a test harness built without one models a process whose state was lost.
+        flows_persistent = self.application.persistence is not None
 
         # Add middleware to log updates (minimal in production, detailed in DEBUG)
         async def log_all_updates(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -570,16 +603,6 @@ class WaterBusinessBot:
             TypeHandler(Update, ensure_menu_keyboard_middleware), group=MENU_INSTALLER_GROUP
         )
         logger.info("Menu-keyboard installer installed!")
-
-        # Flow exit (spec 2026-10-21 §2): a bottom-keyboard label (as it reads now, or
-        # as the customer still has it installed), /start, /menu, /help, /language or a
-        # legacy menu callback ends every open flow but
-        # signup and disarms the saved prompts. After the quantity-screen
-        # middleware and BEFORE every conversation (group -2), so no step can
-        # take a label as its answer. Never stops dispatch: group 0 then draws
-        # the destination once. See flow_exit.py.
-        self.application.add_handler(FlowExitHandler(), group=FLOW_EXIT_GROUP)
-        logger.info("Flow exit installed!")
 
         # Telegram reachability (spec 2026-10-09 §7.2 a, b). Telegram announces a block or a
         # return as a `my_chat_member` update; its handler reports it from a group of its own (1),
@@ -792,8 +815,10 @@ class WaterBusinessBot:
             # Concern flow off the delivered-summary "Report an issue" button.
             # No conflict with the ^order_ / ^checkout / ^cancel_ / ^menu_support
             # prefixes above ("report_issue_" / "support_cancel" match none of them).
-            CallbackQueryHandler(support_flow_handlers.start_order_issue_report, pattern=r"^report_issue_\d+$"),
-            CallbackQueryHandler(support_flow_handlers.cancel_issue_report, pattern="^support_cancel$"),
+            # The patterns live in flow_exit, which also reads them: these are the report's own taps, which do not
+            # close an armed report the way any other activity does.
+            CallbackQueryHandler(support_flow_handlers.start_order_issue_report, pattern=REPORT_ISSUE_PATTERN),
+            CallbackQueryHandler(support_flow_handlers.cancel_issue_report, pattern=REPORT_ISSUE_CANCEL_PATTERN),
 
             # Sales-agent order proposal pushed by
             # telegram_bot/webhook_server.py::agent_order_proposed_handler.
@@ -856,7 +881,7 @@ class WaterBusinessBot:
                 return await profile_handlers.web_link_timeout(update, context)
             return await registration_timeout(update, context)
 
-        registration_handler = ConversationHandler(
+        registration_handler = FlowConversationHandler(
             entry_points=[
                 CommandHandler("start", profile_handlers.start_registration_new),
                 # CallbackQueryHandler(profile_handlers.start_registration_new, pattern="^/start$")
@@ -937,7 +962,10 @@ class WaterBusinessBot:
             per_chat=True,
             per_user=True,
             name="registration",
-            conversation_timeout=300,  # 5 minutes timeout
+            persistent=flows_persistent,
+            conversation_timeout=REGISTRATION_TIMEOUT_S,
+            # The web-link card lives 10 minutes of its own inside the 3-hour signup.
+            state_timeouts={WEB_LINK_CONFIRM: WEB_LINK_CARD_TIMEOUT_S},
             allow_reentry=True
         )
         self.application.add_handler(registration_handler, group=-2)
@@ -971,7 +999,7 @@ class WaterBusinessBot:
             'telegram.phone.verification_flow_timed_out',
             *PHONE_FLOW_KEYS,
         )
-        phone_verification_handler = ConversationHandler(
+        phone_verification_handler = FlowConversationHandler(
             entry_points=[
                 CallbackQueryHandler(profile_handlers.add_phone_number, pattern="^add_phone_number$"),
             ],
@@ -1025,14 +1053,15 @@ class WaterBusinessBot:
             per_chat=True,
             per_user=True,
             name="phone_verification",
-            conversation_timeout=300,  # 5 minutes timeout
+            persistent=flows_persistent,
+            conversation_timeout=PHONE_VERIFICATION_TIMEOUT_S,
             allow_reentry=True
         )
         self.application.add_handler(phone_verification_handler, group=-2)
         logger.info(f"Phone verification conversation handler registered")
 
         # Address input conversation - Enhanced flow with manual entry support
-        address_handler = ConversationHandler(
+        address_handler = FlowConversationHandler(
             entry_points=[
                 CallbackQueryHandler(
                         self._consumes(profile_handlers.add_address),
@@ -1049,14 +1078,14 @@ class WaterBusinessBot:
                 # pin (address flow) or it is spontaneous (support ticket) —
                 # see that method's docstring.
                 #
-                # filters.VENUE is explicit here rather than relied-upon: a
+                # `PIN_FILTER` names filters.VENUE explicitly rather than relying on it: a
                 # venue share ALSO sets `message.location` (Telegram keeps
                 # that field for backward compatibility), which is an
                 # undocumented external guarantee, not a contract PTB or we
                 # control. Matching VENUE directly means venue capture keeps
                 # working even if Telegram ever stops duplicating the field.
                 MessageHandler(
-                    filters.LOCATION | filters.VENUE,
+                    PIN_FILTER,
                     self._route_address_location_entry(profile_handlers.location_received),
                 ),
                 MessageHandler(
@@ -1095,6 +1124,13 @@ class WaterBusinessBot:
                         filters.TEXT & cancel_tap,
                         self._consumes(profile_handlers.cancel_address_text),
                     ),
+                    # Any other words (owner, 2026-12-09): they reach the Support Inbox, silently, and the step is
+                    # shown again with its share keyboard, so the form stays. A menu label never gets here: the flow
+                    # exit (group -3) reads it first and ends the form.
+                    MessageHandler(
+                        FREE_TEXT_FILTER,
+                        self._consumes(profile_handlers.reprompt_step(ADDRESS_LOCATION, to_support=True)),
+                    ),
                 ],
                 # Address title input
                 ADDRESS_TITLE: [
@@ -1117,6 +1153,12 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.cancel_address),
                         pattern="^cancel_address_creation$",
                     ),
+                    # Region, district and geocode confirmation take only taps. Text typed
+                    # there is most likely a mistaken answer, so the step is shown again
+                    # and the form stays (spec 2026-12-08 §5); claimed here, it is not
+                    # "other activity" to the flow exit, and `_consumes` keeps it out of
+                    # the Support Inbox.
+                    MessageHandler(FREE_TEXT_FILTER, self._consumes(profile_handlers.reprompt_step(ADDRESS_REGION))),
                 ],
                 # Manual entry flow - District selection
                 ADDRESS_DISTRICT: [
@@ -1132,6 +1174,7 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.back_to_region),
                         pattern="^back_to_region$",
                     ),
+                    MessageHandler(FREE_TEXT_FILTER, self._consumes(profile_handlers.reprompt_step(ADDRESS_DISTRICT))),
                 ],
                 # Manual entry flow - Street input
                 ADDRESS_STREET: [
@@ -1202,11 +1245,14 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.cancel_address),
                         pattern="^cancel_address_creation$",
                     ),
+                    MessageHandler(
+                        FREE_TEXT_FILTER, self._consumes(profile_handlers.reprompt_step(ADDRESS_GEOCODE_CONFIRM)),
+                    ),
                 ],
                 # The backend saw a saved address right where this one lands
                 # (409 ADDRESS_POSSIBLE_DUPLICATE): Use it, Move it to this pin,
                 # Save as new, or Cancel. `adup_\w+` is also in
-                # ADDRESS_FLOW_BUTTONS, so these stay wrapped in `_consumes`.
+                # flow_exit.ADDRESS_FORM_BUTTONS, so these stay wrapped in `_consumes`.
                 ADDRESS_DUPLICATE: [
                     CallbackQueryHandler(
                         self._consumes(profile_handlers.duplicate_use),
@@ -1224,25 +1270,13 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.cancel_address),
                         pattern="^cancel_address_creation$",
                     ),
-                    # Text typed at the prompt answers nothing it asks. Without a
-                    # handler here it falls to group 0, which sees the durable
-                    # `address_draft`, says "timed out" and clears the draft while
-                    # this conversation is alive.
+                    # Text typed at the prompt answers nothing it asks. Claimed
+                    # here, it keeps the form (and the prompt) open rather than
+                    # counting as other activity, which would end the form.
                     MessageHandler(
                         filters.TEXT & ~filters.COMMAND,
                         self._consumes(profile_handlers.duplicate_prompt_text_received),
                     ),
-                ],
-                # `conversation_timeout` below is not self-announcing: PTB looks
-                # for handlers under this key when the timer fires and, finding
-                # none, ends the flow in total silence — leaving the customer on
-                # a prompt whose buttons are dead and `address_flow_origin` /
-                # `temp_address_data` stranded in user_data for the next flow to
-                # trip over. `filters.ALL` because the synthetic timeout update
-                # carries whatever the last real one was.
-                ConversationHandler.TIMEOUT: [
-                    MessageHandler(filters.ALL, profile_handlers.address_flow_timeout),
-                    CallbackQueryHandler(profile_handlers.address_flow_timeout),
                 ],
             },
             fallbacks=[
@@ -1254,43 +1288,66 @@ class WaterBusinessBot:
             ],
             per_chat=True,
             per_user=True,
-            name="address_conversation",
-            # 24h, not the 10 minutes this carried until 2026-08-26. Manual
-            # entry is seven prompts long and customers routinely put the phone
-            # down mid-way; expiring the same afternoon meant they came back to
-            # dead buttons. Two consequences of the long window, both real:
+            name=ADDRESS_CONVERSATION,
+            persistent=flows_persistent,
+            # NO idle timeout (spec 2026-12-08 §5, owner decision D11): left
+            # alone, the form stays open — manual entry is seven prompts long
+            # and customers put the phone down mid-way. Three things keep that
+            # safe:
             #
-            # * While this flow is open every text the customer types is eaten
-            #   by the step that asked for it (`_consumes` stops dispatch before
-            #   the group-0 support catch-all), so it never reaches the Support
-            #   Inbox. `/cancel`, the inline Cancel and every exit gesture
-            #   (flow_exit.py) are the escapes.
-            # * The Application has no `persistence`, so the state AND the
-            #   APScheduler timeout job are in memory: a restart ends the flow
-            #   silently, without this timeout's message. In practice the
-            #   window is "24h or the next deploy, whichever comes first".
+            # * ANY other customer activity ends the form before it reaches its
+            #   destination (D12, D15): `FlowExitHandler`, given this handler
+            #   below, runs `flow_exit.leave_address_form` for an update the
+            #   form does not take. So a customer who walks off to an order
+            #   screen, a command or Support is never answered by a stale step,
+            #   and a "Where is my order?" never becomes delivery instructions.
+            # * While the form IS the newest thing, every text is eaten by the
+            #   step that asked for it (`_consumes` stops dispatch before the
+            #   group-0 support catch-all); button-only steps show themselves
+            #   again (`profile_handlers.reprompt_step`). `/cancel`, the inline
+            #   Cancel and every exit gesture (flow_exit.py) are the escapes.
+            # * The state and the answers so far are kept across a deploy
+            #   (flow_persistence.py); its timer record carries no deadline, so
+            #   `settle_restored_flows` leaves it open.
             #
-            # NOT the same clock as `utils.AWAITING_LOCATION_STALE_MINUTES`.
-            # That one governs a pin arriving with NO conversation open (the
-            # zero-address checkout keyboard in handlers/orders.py, which arms
-            # a pin prompt without entering this flow), so it is deliberately
-            # shorter — it is what distinguishes a pin the bot asked for from a
-            # spontaneous one bound for support. Inside THIS flow it is
-            # bypassed: `temp_address_data` makes `mid_flow` true in
-            # `_route_address_location_entry`.
-            conversation_timeout=86400,  # 24 hours
+            # Left alone, it is reminded instead (3 h, 24 h, 48 h, by day only) and
+            # then closed quietly: every update it handles stamps its activity
+            # record (`on_handled` below), which the sweep `initialize()`
+            # schedules reads (address_reminders.py, spec 2026-12-08 §5, D13).
+            #
+            # `utils.AWAITING_LOCATION_STALE_MINUTES` is a different clock: it
+            # governs a pin arriving with NO conversation open (the zero-address
+            # checkout keyboard in handlers/orders.py, which arms a pin prompt
+            # without entering this flow) — it is what distinguishes a pin the
+            # bot asked for from a spontaneous one bound for support. Inside
+            # THIS flow it is bypassed: `temp_address_data` makes `mid_flow`
+            # true in `_route_address_location_entry`.
+            on_handled=address_reminders.stamp_activity,
             allow_reentry=True
         )
         # Add conversation handler in higher priority group
         self.application.add_handler(address_handler, group=-2)
         logger.info(f"Address conversation handler registered with states: {list(address_handler.states.keys())}")
 
+        # Flow exit (spec 2026-10-21 §2): a bottom-keyboard label (as it reads now, or
+        # as the customer still has it installed), /start, /menu, /help, /language or a
+        # legacy menu callback ends every open flow but
+        # signup and disarms the saved prompts. After the quantity-screen
+        # middleware and BEFORE every conversation (group -2), so no step can
+        # take a label as its answer. Never stops dispatch: group 0 then draws
+        # the destination once. Given the address conversation, it also ends the
+        # address form for any other customer activity the form does not take
+        # (spec 2026-12-08 §5, D15). Registered here, once that conversation
+        # exists; PTB orders groups by number, not by registration. See flow_exit.py.
+        self.application.add_handler(FlowExitHandler(address_handler), group=FLOW_EXIT_GROUP)
+        logger.info("Flow exit installed!")
+
         # Subscription creation conversation
         subscription_creation_timeout = self._flow_timeout(
             'telegram.subscription.flow_timed_out',
             *SUBSCRIPTION_CREATION_KEYS,
         )
-        subscription_creation_handler = ConversationHandler(
+        subscription_creation_handler = FlowConversationHandler(
             entry_points=[CallbackQueryHandler(subscription_handlers.create_subscription_start, pattern="^create_subscription$")],
             states={
                 subscription_handlers.SELECT_QUANTITY: [
@@ -1349,7 +1406,8 @@ class WaterBusinessBot:
             per_chat=True,
             per_user=True,
             name="subscription_creation",
-            conversation_timeout=600,  # 10 minutes timeout
+            persistent=flows_persistent,
+            conversation_timeout=SUBSCRIPTION_CREATION_TIMEOUT_S,
             allow_reentry=True
         )
         self.application.add_handler(subscription_creation_handler, group=-2)
@@ -1360,7 +1418,7 @@ class WaterBusinessBot:
             'telegram.subscription.flow_timed_out',
             *ITEM_MANAGEMENT_KEYS,
         )
-        item_management_handler = ConversationHandler(
+        item_management_handler = FlowConversationHandler(
             entry_points=[CallbackQueryHandler(subscription_handlers.add_item_start, pattern="^add_item_")],
             states={
                 subscription_handlers.ITEM_SELECT_PRODUCT: [
@@ -1387,7 +1445,8 @@ class WaterBusinessBot:
             per_chat=True,
             per_user=True,
             name="item_management",
-            conversation_timeout=300,
+            persistent=flows_persistent,
+            conversation_timeout=ITEM_MANAGEMENT_TIMEOUT_S,
             allow_reentry=True
         )
         self.application.add_handler(item_management_handler, group=-2)
@@ -1450,7 +1509,7 @@ class WaterBusinessBot:
             'telegram.subscription.flow_timed_out',
             *UPDATE_ITEM_KEYS,
         )
-        update_item_handler = ConversationHandler(
+        update_item_handler = FlowConversationHandler(
             entry_points=[CallbackQueryHandler(subscription_handlers.update_item_quantity, pattern="^update_item_")],
             states={
                 subscription_handlers.ITEM_SELECT_QUANTITY: [
@@ -1465,7 +1524,8 @@ class WaterBusinessBot:
             per_chat=True,
             per_user=True,
             name="update_item",
-            conversation_timeout=300,
+            persistent=flows_persistent,
+            conversation_timeout=UPDATE_ITEM_TIMEOUT_S,
             allow_reentry=True
         )
         self.application.add_handler(update_item_handler, group=-2)
@@ -1529,10 +1589,11 @@ class WaterBusinessBot:
             MessageHandler(filters.CONTACT, self._handle_contact)
         )
 
-        # See ADDRESS_FLOW_BUTTONS above.
+        # Every address-form button, claimed at top level so it still lands once the form that owned it is gone
+        # (or, while it is open, when its current step does not take it). See flow_exit.ADDRESS_FORM_BUTTONS.
         self.application.add_handler(
             CallbackQueryHandler(
-                self._address_form_expired, pattern=self.ADDRESS_FLOW_BUTTONS
+                self._address_form_expired, pattern=ADDRESS_FORM_BUTTONS
             )
         )
 
@@ -1543,9 +1604,9 @@ class WaterBusinessBot:
             )
         )
 
-        # The web-link confirm card's buttons, for the same reason: after a
-        # restart, the timeout or a plain /start the token is gone, and the tap
-        # says the link expired (spec 2026-10-19 D15c).
+        # The web-link confirm card's buttons, for the same reason: after the
+        # timeout or a plain /start the token is gone, and the tap says the link
+        # expired (spec 2026-10-19 D15c).
         self.application.add_handler(
             CallbackQueryHandler(
                 profile_handlers.web_link_step_expired, pattern=r"^weblink_(yes|no)$"
@@ -1562,20 +1623,10 @@ class WaterBusinessBot:
         # only, no payload) so a customer's sticker is recorded rather than
         # silently dropped, matching Goal 4. See
         # tests/telegram_bot/test_support_attachment_dispatch.py.
+        # The filter is `flow_exit.SUPPORT_ATTACHMENT_FILTER`, which the flow exit also reads: an attachment
+        # this catch-all takes answers an armed report rather than closing it.
         self.application.add_handler(
-            MessageHandler(
-                filters.PHOTO
-                | filters.Document.ALL
-                | filters.VIDEO
-                | filters.VIDEO_NOTE
-                | filters.AUDIO
-                | filters.VOICE
-                | filters.Sticker.ALL
-                | filters.ANIMATION
-                | filters.POLL
-                | filters.Dice.ALL,
-                self._handle_attachment_message,
-            )
+            MessageHandler(SUPPORT_ATTACHMENT_FILTER, self._handle_attachment_message)
         )
 
     async def _setup_bot_commands(self):
@@ -1636,8 +1687,8 @@ class WaterBusinessBot:
             language = await i18n.get_user_language(user_id)
 
             # A bottom-keyboard label is navigation, whatever else is armed:
-            # it must never reach typed quantity, OTP, awaiting_input, the
-            # address draft or the Support Inbox capture below. The flow exit
+            # it must never reach typed quantity, OTP, awaiting_input or the
+            # Support Inbox capture below. The flow exit
             # (group -3) already resolved it and left the open flows.
             menu_key = pending_menu_tap(update, context)
             if menu_key is not None:
@@ -1669,7 +1720,7 @@ class WaterBusinessBot:
             # tests/telegram_bot/test_armed_prompts_survive_a_restart.py
             #
             # Spec 2026-10-21 §2, "Phone-code steps": a code typed within
-            # PHONE_OTP_EXPIRY of its SMS verifies, even after the customer
+            # OTP_EXPIRY_SECONDS of its SMS verifies, even after the customer
             # tapped elsewhere or typed something else first (an exit never
             # disarms `phone_otp`, and neither does other text). Text that is
             # not a code is routed below like any other message; once the
@@ -1686,7 +1737,7 @@ class WaterBusinessBot:
                     # Armed before this release, or the durable arm write failed:
                     # stamp it now, so a live code still verifies and never lands
                     # in the Support Inbox. Such a prompt lives at most one more
-                    # PHONE_OTP_EXPIRY. A NEWER prompt holding `awaiting_input` is
+                    # OTP_EXPIRY_SECONDS. A NEWER prompt holding `awaiting_input` is
                     # never overwritten: its text is its own.
                     await profile_handlers.arm_phone_otp(
                         context, user_id,
@@ -1721,33 +1772,6 @@ class WaterBusinessBot:
             if user_state.get('awaiting_input') not in (None, 'phone_otp'):
                 # Handle contextual input
                 await self._handle_contextual_input(update, context, user_state, language)
-            elif user_state.get('address_draft'):
-                # They are ANSWERING the address form, not writing to support.
-                #
-                # Manual entry is seven typed prompts and the conversation that
-                # asks them dies with the process, so after a deploy the customer
-                # is left on "Enter the street" with nothing listening. Their
-                # street name, building number and delivery instructions were
-                # then filed one by one into the admin Support Inbox as
-                # unsolicited messages — silently, so nothing on screen changed
-                # and they kept typing.
-                #
-                # `address_draft` is the durable evidence they were mid-form
-                # (every step dual-writes it to `users.bot_state`, SDD
-                # 2026-08-26-address-flow-bot-state). Cleared as we answer, so
-                # the next thing they send is an ordinary support message rather
-                # than this reply again.
-                # tests/telegram_bot/test_address_text_after_restart.py
-                await update.message.reply_text(
-                    i18n.get('telegram.address.flow_timed_out', language)
-                )
-                try:
-                    await self.user_repository.clear_address_draft(user_id)
-                except Exception as clear_error:
-                    logger.warning(
-                        "Could not clear the stranded address draft for %s: %s",
-                        user_id, clear_error,
-                    )
             else:
                 # General free text with no active flow (not OTP, not a conversation
                 # state): silently capture it as a support message so an admin can
@@ -1936,43 +1960,18 @@ class WaterBusinessBot:
             logger.info(f"General text input from user {update.effective_user.id}: {len(text)} characters")
             await main_menu_handler(update, context)
 
-    # Every button the seven address-entry screens can render, claimed at TOP
-    # LEVEL so it still lands once the conversation that owned it is gone.
-    #
-    # `conversation_timeout` is 86400s and manual entry is seven prompts, so a
-    # customer parked mid-form across a deploy is the ordinary case. The state
-    # map dies with the process; the inline keyboard does not. Every one of
-    # these used to match nothing in any group afterwards — no handler ran,
-    # nothing answered the callback query, and Telegram spun the button to its
-    # own client timeout and gave up in silence. Cancel was the cruellest: the
-    # one button whose entire job is "get me out of here" was the one button
-    # that could not.
-    #
-    # Plain `(a|b|c)` alternation and `\w+` rather than non-capturing groups,
-    # so `test_callback_contract_customer`'s collision sampler can still read
-    # it — an unreadable pattern makes that whole check go blind one handler at
-    # a time.
-    #
-    # Safe to sit in group 0 beside the live conversation in group -2 because
-    # those state handlers are wrapped in `_consumes`: when the flow really IS
-    # open it claims the tap and stops dispatch before this ever sees it.
-    # tests/telegram_bot/test_address_buttons_after_restart.py
-    ADDRESS_FLOW_BUTTONS = (
-        r"^(cancel_address_creation|back_to_region|confirm_geocode|retry_geocode"
-        r"|skip_street|skip_building|skip_apartment|skip_floor"
-        r"|skip_delivery_instructions|region_\w+|district_\w+|addr_title_\w+|adup_\w+)$"
-    )
-
     async def _signup_step_expired(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Answer a registration button whose conversation is gone.
 
         `link_yes` / `link_no` are the two answers to the account-link prompt,
         which appears at the most delicate moment in signup: the phone the
-        customer just shared already belongs to a web account. Both were
+        customer just shared already belongs to a web account. Both are
         registered ONLY inside the registration conversation's
-        LINK_ACCOUNT_CONFIRM state, so after a deploy neither answer landed
-        anywhere — the customer is left mid-signup, in front of a question about
-        their own account, and both buttons do nothing at all.
+        LINK_ACCOUNT_CONFIRM state, so once that conversation has really ended
+        (it timed out, was cancelled or left) neither answer would land
+        anywhere — the customer is left in front of a question about their own
+        account, and both buttons do nothing at all. A deploy no longer ends it
+        (flow_persistence.py); a Redis outage across one still can.
 
         Reuses the seeded `telegram.registration.flow_timed_out`, and points
         them at /start, which is the only thing that can restart signup.
@@ -1996,24 +1995,36 @@ class WaterBusinessBot:
     async def _address_form_expired(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Answer a button from an address form whose conversation is gone.
 
-        Reuses the already-seeded `telegram.address.flow_timed_out` — "the
-        address form timed out and was closed. Nothing was saved — you can start
-        again any time" — which is exactly what happened, and means this fix
-        ships without a translation seed.
+        `telegram.address.form_closed`: "this address form is closed; open My
+        Addresses any time to add or check your address". The form has no
+        timeout (spec 2026-12-08 §5): Cancel, an exit, other activity or the
+        quiet close after its reminders (address_reminders.py) ended it. So the
+        copy says neither "timed out" nor "nothing was saved": a pin-branch form
+        keeps the address its title step created, which My Addresses shows.
 
-        Except on the duplicate prompt the customer already answered with Use or
-        Move: a tap on it queued behind that answer only has its spinner
-        stopped. Its answer is on screen, the alert would be false after a Move,
-        and in checkout that message is now the payment picker, whose buttons
-        must stay.
+        Two taps only have their spinner stopped, with no alert and the buttons
+        left in place:
+
+        * one on the duplicate prompt the customer already answered with Use or
+          Move: its answer is on screen, the alert would be false after a Move,
+          and in checkout that message is now the payment picker, whose buttons
+          must stay;
+        * any while the form is still open (`flow_exit.address_form_state`): a
+          late tap of the form's own button, queued behind a slow first one (a
+          second Skip while the geocoder answered), that the current step does
+          not take. The form is not closed, so the alert would be false (owner,
+          2026-12-09); the flow exit leaves the form open for it.
         """
         query = update.callback_query
         try:
-            if profile_handlers.is_answered_duplicate_prompt_tap(update, context):
+            if (
+                profile_handlers.is_answered_duplicate_prompt_tap(update, context)
+                or address_form_state(update, context) is not None
+            ):
                 await ack_tap(query)
                 return
             language = await i18n.get_user_language(update.effective_user.id)
-            text = i18n.get('telegram.address.flow_timed_out', language)
+            text = i18n.get('telegram.address.form_closed', language)
             # As in `_signup_step_expired`: the buttons go only with the alert that says why.
             if await ack_tap(query, text, show_alert=True) and query.message is not None:
                 await query.edit_message_reply_markup(reply_markup=None)

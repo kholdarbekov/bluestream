@@ -184,3 +184,75 @@ class TestUpdatesWithoutAChat:
 
         asyncio.run(scenario())
         assert order == ["A-start", "B-start", "B-end", "A-end"], order
+
+
+@pytest.mark.unit
+class TestHoldingSharesTheChatsLock:
+    """`holding(chat_id, user_id)` is for work outside the update stream (the customer bot's address-reminder
+    sweep): it must wait for that chat's update in flight, make the chat's next update wait for it, and leave no
+    bookkeeping behind."""
+
+    def test_holding_waits_for_an_update_in_flight_and_the_next_update_waits_for_it(self):
+        processor = PerChatSerialUpdateProcessor(max_concurrent_updates=8)
+        order = []
+
+        async def update_work(name, pause):
+            order.append(f"{name}-start")
+            await asyncio.sleep(pause)
+            order.append(f"{name}-end")
+
+        async def job():
+            await asyncio.sleep(0.01)  # starts while the first update is mid-handler
+            async with processor.holding(7, 7):
+                order.append("job-start")
+                await asyncio.sleep(0.05)
+                order.append("job-end")
+
+        async def later_update():
+            await asyncio.sleep(0.02)  # arrives while the job waits
+            await processor.do_process_update(_update(chat_id=7), update_work("2", 0.01))
+
+        async def scenario():
+            await asyncio.gather(
+                processor.do_process_update(_update(chat_id=7), update_work("1", 0.10)),
+                job(),
+                later_update(),
+            )
+
+        asyncio.run(scenario())
+
+        assert order == ["1-start", "1-end", "job-start", "job-end", "2-start", "2-end"], order
+        assert processor._locks == {} and processor._waiters == {}
+
+    def test_holding_another_chat_does_not_wait(self):
+        processor = PerChatSerialUpdateProcessor(max_concurrent_updates=8)
+        order = []
+
+        async def slow():
+            order.append("A-start")
+            await asyncio.sleep(0.10)
+            order.append("A-end")
+
+        async def job():
+            await asyncio.sleep(0.01)
+            async with processor.holding(8, 8):
+                order.append("job")
+
+        async def scenario():
+            await asyncio.gather(processor.do_process_update(_update(chat_id=7), slow()), job())
+
+        asyncio.run(scenario())
+        assert order == ["A-start", "job", "A-end"], order
+
+    def test_holding_is_released_when_its_body_raises(self):
+        processor = PerChatSerialUpdateProcessor(max_concurrent_updates=4)
+
+        async def scenario():
+            with pytest.raises(RuntimeError):
+                async with processor.holding(5, 5):
+                    raise RuntimeError("job exploded")
+            async with processor.holding(5, 5):
+                pass
+
+        asyncio.run(scenario())
+        assert processor._locks == {} and processor._waiters == {}

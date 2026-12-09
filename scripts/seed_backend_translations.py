@@ -3863,15 +3863,20 @@ BACKEND_TRANSLATIONS = {
         'uz': '❌ Manzilni saqlashda xatolik. Iltimos, qaytadan urinib ko\'ring.',
         'ru': '❌ Не удалось сохранить адрес. Пожалуйста, попробуйте снова.'
     },
-    'telegram.address.flow_timed_out': {
-        'en': '⌛ The address form timed out and was closed. Nothing was saved — you can start again any time.',
-        'uz': '⌛ Manzil kiritish vaqti tugadi va yopildi. Hech narsa saqlanmadi — istalgan vaqtda qaytadan boshlashingiz mumkin.',
-        'ru': '⌛ Время заполнения адреса истекло, форма закрыта. Ничего не сохранено — вы можете начать заново в любой момент.'
+    # The alert on a button of an address form that is no longer open (`bot.py::_address_form_expired`). The form
+    # has no timeout (spec 2026-12-08 §5): Cancel, another screen or the quiet close after the reminders ended it,
+    # and a closed pin-branch form keeps its address, so the copy says neither "timed out" nor "nothing was saved".
+    'telegram.address.form_closed': {
+        'en': '📍 This address form is closed. Open My Addresses any time to add or check your address.',
+        'uz': '📍 Bu manzil formasi yopildi. Manzilingizni qo\'shish yoki tekshirish uchun istalgan vaqtda "Manzillarim" bo\'limini oching.',
+        'ru': '📍 Эта форма адреса закрыта. Чтобы добавить или проверить адрес, откройте раздел «Мои адреса» в любое время.'
     },
-    'telegram.address.flow_timed_out_saved': {
-        'en': '⌛ The address form timed out. Your address is saved — you can add the apartment, floor or entry notes later from My Addresses.',
-        'uz': '⌛ Manzil kiritish vaqti tugadi. Manzilingiz saqlandi — kvartira, qavat yoki kirish izohlarini keyinroq "Manzillarim" bo\'limidan qo\'shishingiz mumkin.',
-        'ru': '⌛ Время заполнения адреса истекло. Ваш адрес сохранён — квартиру, этаж и заметки для курьера можно добавить позже в разделе «Мои адреса».'
+    # The first line of a reminder for an idle address form (`address_reminders.send_address_reminder`), sent with
+    # a Cancel button; the step's own prompt follows it.
+    'telegram.address.reminder_unfinished': {
+        'en': '📍 Your new address isn\'t saved yet. Continue from where you stopped:',
+        'uz': '📍 Yangi manzilingiz hali saqlanmadi. To\'xtagan joyingizdan davom eting:',
+        'ru': '📍 Ваш новый адрес ещё не сохранён. Продолжите с того места, где остановились:'
     },
 
     # ------------------------------------------------------------------

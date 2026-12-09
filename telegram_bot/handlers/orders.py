@@ -139,7 +139,8 @@ def _checkout_is_live(user_data) -> bool:
     """The one answer to "is this checkout still live".
 
     True when both the chosen address and payment method are still in ``user_data``.
-    ``confirm_order`` clears them, and a restart empties them (no persistence).
+    ``confirm_order`` clears them. A restart keeps them (flow_persistence.py), except
+    when Redis is down across it, which empties them.
     """
     return bool(user_data.get('selected_address_id') and user_data.get('selected_payment_method'))
 

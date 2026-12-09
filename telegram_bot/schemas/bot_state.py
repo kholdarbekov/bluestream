@@ -40,7 +40,7 @@ class BotState(BaseModel):
         'phone_otp',              # Awaiting the 6-digit phone-verification code
     ]] = None
 
-    # When the code's SMS was sent; the prompt dies after PHONE_OTP_EXPIRY.
+    # When the code's SMS was sent; the prompt dies after OTP_EXPIRY_SECONDS.
     phone_otp_armed_at: Optional[str] = None
 
     # Address-related state

@@ -111,14 +111,12 @@ class BotUserRepository:
         """Update user's bot state.
 
         `touch_activity=False` skips stamping `last_bot_interaction` — for a
-        write that is NOT something the customer did. M1 (final whole-branch
-        review, SDD 2026-08-26-address-flow-bot-state): the only caller today
-        is `clear_address_draft`'s timeout teardown
-        (`ProfileHandlers.address_flow_timeout` calls it on a SYNTHETIC PTB
-        update, not a customer action — see that method's docstring for the
-        incident this prevents). Every other caller keeps the default, so
-        this changes nothing about the ~30 existing call sites that rely on
-        this write meaning "the customer just did something".
+        write that is NOT something the customer did (a pin prompt forgotten,
+        a quantity window closed, a menu keyboard recorded). That timestamp
+        feeds `session_cleanup_service`'s 180-day inactivity sweep and the
+        admin UI's "Last Bot Interaction" column, so the bot's own bookkeeping
+        must not make a silent customer look active. Every other caller keeps
+        the default: the write means "the customer just did something".
         """
         activity_clause = "last_bot_interaction = CURRENT_TIMESTAMP, " if touch_activity else ""
         query = f"""
@@ -134,11 +132,31 @@ class BotUserRepository:
         state_json = await self.db.fetchval(query, str(telegram_id))
         return json.loads(state_json) if state_json else {}
 
+    # Where `get_user_state_as_found` keeps its read on the update's CallbackContext.
+    _STATE_AS_FOUND = '_bot_state_as_found'
+
+    async def get_user_state_as_found(self, context, telegram_id: int) -> Dict[str, Any]:
+        """`get_user_state`, read at most once per update: the bot_state as this update found it.
+
+        PTB builds ONE CallbackContext per update and hands it to every group, so the middlewares that each need
+        the row before any handler runs (the quantity-screen window, `flow_exit`'s armed-report check) share one
+        read instead of one each. A SNAPSHOT: a write after it is not seen, so it serves only decisions that no
+        earlier middleware's write can change. Returns a copy.
+        """
+        cached = getattr(context, self._STATE_AS_FOUND, None)
+        if cached is None or cached[0] != telegram_id:
+            cached = (telegram_id, await self.get_user_state(telegram_id))
+            setattr(context, self._STATE_AS_FOUND, cached)
+        return dict(cached[1])
+
     # Keys that survive both `arm_awaiting_input` and `disarm`, no matter which
     # flow is being armed or torn down. Defined once so a future preserved key
-    # (the address flow is the first, and the plan for it names only one) is
-    # added in exactly one place rather than copy-pasted into both methods.
-    # `awaiting_location_at` joins `address_draft` here because it is NOT a
+    # is added in exactly one place rather than copy-pasted into both methods.
+    # (The address form's draft mirror was the first; it is gone — the persisted address
+    # conversation is the one record of an open form, spec 2026-12-08 §5. A
+    # leftover one in an old row is dropped by the next arm or disarm, which
+    # rebuild the document from these keys.)
+    # `awaiting_location_at` is here because it is NOT a
     # prompt that owns the customer's next TEXT — it is a routing hint for the
     # next LOCATION update, a different update type entirely. Putting it in the
     # single `awaiting_input` slot would silently disarm whatever prompt was
@@ -152,13 +170,13 @@ class BotUserRepository:
     # `menu_keyboard` records which bottom keyboard is on the customer's screen
     # (`menu_keyboard.send_menu_keyboard`). It describes the screen, not a
     # prompt, so no flow arms or disarms it.
-    _PRESERVED_KEYS = ('address_draft', 'awaiting_location_at', 'quantity_screen', 'menu_keyboard')
+    _PRESERVED_KEYS = ('awaiting_location_at', 'quantity_screen', 'menu_keyboard')
 
     async def clear_awaiting_input(self, telegram_id: int, *awaiting_inputs: str) -> bool:
         """Disarm ONLY the named prompts. Thin alias for `disarm` (see its
         docstring for the full "why" — the one-armed-flow rule, the
-        `_PRESERVED_KEYS` carve-out for `address_draft`, and the no-write
-        guarantee on a not-mine call).
+        `_PRESERVED_KEYS` carve-out, and the no-write guarantee on a not-mine
+        call).
 
         Kept as a SEPARATE NAME rather than folding its ~11 existing callers
         (`handlers/profile.py`, `handlers/support.py`) over to call `disarm`
@@ -179,9 +197,9 @@ class BotUserRepository:
         `update_user_state` is a whole-document replace, and every flow arms by
         writing a fresh document — e.g. `handlers/support.py`'s "Report an
         issue" prompt writes `{'awaiting_input': 'support_message', ...}` with
-        no merge. That destroys an open `address_draft` at ARM time, before any
-        disarm/parking logic ever runs. This is the fix: read-modify-write,
-        carrying `_PRESERVED_KEYS` across the replace.
+        no merge. That would destroy every preserved key (a pin prompt, the
+        quantity screen, the menu-keyboard marker) at ARM time. This is the
+        fix: read-modify-write, carrying `_PRESERVED_KEYS` across the replace.
 
         The one-armed-flow invariant for `awaiting_input` itself is unchanged —
         this still overwrites whatever prompt was previously armed, and every
@@ -192,11 +210,9 @@ class BotUserRepository:
 
         PRECEDENCE: `companions` is splatted last —
         `{**preserved, 'awaiting_input': ..., **companions}` — so an explicit
-        caller wins over an auto-preserved key. `arm_awaiting_input(uid, 'x',
-        address_draft=new_draft)` REPLACES the stored draft rather than being
-        shadowed by the one carried forward from `preserved`. That is
-        deliberate, not an oversight: an arm-and-save call site is exactly what
-        a caller passing `address_draft` explicitly wants.
+        caller wins over an auto-preserved key: a caller naming one of them
+        replaces the stored value rather than being shadowed by the one carried
+        forward from `preserved`.
         """
         state = await self.get_user_state(telegram_id)
         preserved = {k: state[k] for k in self._PRESERVED_KEYS if k in state}
@@ -205,8 +221,11 @@ class BotUserRepository:
         )
         return state.get('awaiting_input')
 
-    async def remember_pin_prompt(self, telegram_id: int, armed_at: str) -> None:
+    async def remember_pin_prompt(self, telegram_id: int, armed_at: str, *, touch_activity: bool = True) -> None:
         """Record durably that the bot asked THIS customer for a pin.
+
+        `touch_activity=False` when the bot asks on its own (an idle address form's reminder,
+        `address_reminders.py`): the customer did nothing, so `last_bot_interaction` stays.
 
         A MERGE, not a replace: the reply keyboard that answers this prompt is
         client-side and outlives a restart, but it coexists with whatever else
@@ -218,7 +237,7 @@ class BotUserRepository:
         """
         state = await self.get_user_state(telegram_id)
         state['awaiting_location_at'] = armed_at
-        await self.update_user_state(telegram_id, state)
+        await self.update_user_state(telegram_id, state, touch_activity=touch_activity)
 
     async def forget_pin_prompt(self, telegram_id: int) -> None:
         """Drop the durable pin hint, leaving every other key untouched."""
@@ -288,16 +307,14 @@ class BotUserRepository:
         ``awaiting_input`` itself, the one-armed-flow rule still holds.
         ``bot_state`` holds at most ONE armed flow at a time, so every
         companion key in the document that is NOT in ``_PRESERVED_KEYS``
-        (``support_order_id``, ``support_order_number``, ``support_armed_at``,
+        (``support_order_id``, ``support_order_number``,
         ``edit_address_id``) belongs to the flow being disarmed, and this stays
         the only place that has to know which keys exist.
 
-        ``address_draft`` is the one exception, and it is not a flow: it is
-        unfinished customer work — an address the customer started and has not
-        finished — that outlives whoever currently holds ``awaiting_input``.
-        Wiping it here on every disarm would throw away that work the moment
-        any unrelated prompt closes. `clear_awaiting_input` is a thin alias for
-        this method, so both names get the same preservation.
+        The `_PRESERVED_KEYS` are the exception: none of them is a prompt that
+        owns the customer's next text, so they outlive whoever currently holds
+        ``awaiting_input``. `clear_awaiting_input` is a thin alias for this
+        method, so both names get the same preservation.
 
         Returns True when a flow was disarmed, False when the customer was
         standing in somebody else's flow (or in none) and the row was
@@ -320,121 +337,6 @@ class BotUserRepository:
         rule keeps living in one place. Returns whether anything changed.
         """
         return await self.disarm(telegram_id, *prompts)
-
-    # --- Address-creation draft (SDD 2026-08-26-address-flow-bot-state, P2) --
-    #
-    # The address-creation conversation currently lives entirely in
-    # `context.user_data['temp_address_data']`, which PTB's PicklePersistence
-    # loses on a redeploy or a crash mid-flow — a customer seven steps into
-    # naming their address restarts from nothing. These three methods make
-    # the SAME data durable in `bot_state.address_draft`, read-modify-write so
-    # neither touches `awaiting_input` or any other flow's companion keys.
-    #
-    # Task 6 (P2) is a DUAL-WRITE ONLY: `handlers/profile.py` calls
-    # `save_address_draft` at every step the flow advances to and
-    # `clear_address_draft` at every teardown, but nothing reads
-    # `address_draft` back yet, and NOTHING here (or in profile.py) sets
-    # `awaiting_input` to `'address_flow'`. Arming is P3a's job — a
-    # ConversationHandler still owns the flow today, so if a text update ever
-    # escaped it while `address_flow` were armed, it would reach
-    # `bot.py::_handle_contextual_input`'s unknown-state branch, which
-    # disarms and tells the customer their input was invalid.
-
-    async def get_address_draft(self, telegram_id: int) -> Optional[Dict[str, Any]]:
-        """The customer's unfinished address, or None when there isn't one.
-
-        Read-only mirror of whatever `save_address_draft` last wrote — see
-        that method's docstring for the stored shape.
-        """
-        state = await self.get_user_state(telegram_id)
-        return state.get('address_draft')
-
-    async def save_address_draft(
-        self,
-        telegram_id: int,
-        *,
-        step: str,
-        data: Dict[str, Any],
-        address_id: Any = None,
-        origin: Optional[str] = None,
-        parked: bool = False,
-    ) -> None:
-        """Persist the in-flight address-creation draft, touching ONLY this key.
-
-        `update_user_state` is a whole-document replace, so writing just
-        `{'address_draft': ...}` would silently erase an armed
-        `awaiting_input` and its companions — e.g. a concern report the
-        customer armed via "Report an issue" before wandering into address
-        creation (the mirror-image hazard `arm_awaiting_input` already
-        guards against for the opposite direction). Reading the full document
-        first and spreading it into the write preserves every key that is not
-        `address_draft`, unconditionally — unlike `arm_awaiting_input` /
-        `disarm`, this has no need to special-case `_PRESERVED_KEYS`, because
-        it never narrows the document down in the first place.
-
-        `step` names where a later phase should resume the customer — the
-        field the flow is moving TO, not the one just answered. `data` is the
-        flow's own `temp_address_data` snapshot, EXCEPT `address_id` — that
-        one has its own parameter below, so a resume reads it from exactly
-        one place (`ProfileHandlers._persist_address_draft` strips it out of
-        `data` before calling this; M3, final whole-branch review). This
-        method itself does not enforce that split — it stores whatever `data`
-        it is given verbatim — so a caller that legitimately wants
-        `address_id` inside `data` too may still pass it that way; the one
-        production caller today just does not. `address_id` is set once the
-        pin branch's early-create has written a real row
-        (`ProfileHandlers._create_address_now`); `origin` carries
-        `'checkout'` so a resume can still return the customer to checkout;
-        `parked` is always False from this task — P4 is what sets it True.
-        """
-        state = await self.get_user_state(telegram_id)
-        await self.update_user_state(telegram_id, {
-            **state,
-            'address_draft': {
-                'step': step,
-                'data': data,
-                'address_id': address_id,
-                'origin': origin,
-                'parked': parked,
-            },
-        })
-
-    async def clear_address_draft(
-        self, telegram_id: int, *, touch_activity: bool = True
-    ) -> None:
-        """Remove `address_draft` and nothing else — a no-op write when there
-        is nothing to remove.
-
-        Called from `ProfileHandlers.clear_address_flow_keys` at every
-        teardown of the creation flow (cancel, timeout, a completed save, or
-        a flow exit) so a finished or abandoned flow never leaves a stale
-        draft for a later phase to wrongly resume into.
-
-        Returns before writing when no draft is present at all, matching
-        `disarm`'s own promise two methods above this one. That guard alone
-        USED TO be enough to protect `last_bot_interaction`, back when a draft
-        was something only SOME flows left behind. It no longer is: Task 6's
-        dual-write means a draft exists from the moment `add_address` runs, so
-        by the time any teardown fires there is almost always one to remove,
-        and the guard falls through to the unconditional write below.
-
-        M1 (final whole-branch review): `ProfileHandlers.address_flow_timeout`
-        calls this on a SYNTHETIC update PTB itself generates when
-        `conversation_timeout` fires — not something the customer did. Left
-        unconditional, that write would stamp `last_bot_interaction = now()`
-        on every timeout, including one where the customer sent nothing after
-        arming the flow 24h earlier. That timestamp feeds
-        `session_cleanup_service`'s 180-day inactivity sweep and the admin
-        UI's "Last Bot Interaction" column, so a customer who went silent a
-        day ago would look active today. `touch_activity=False` is that
-        caller's way of saying so; every other teardown (cancel, cancel-text,
-        a completed save) is a real customer action and keeps the default.
-        """
-        state = await self.get_user_state(telegram_id)
-        if 'address_draft' not in state:
-            return
-        state.pop('address_draft', None)
-        await self.update_user_state(telegram_id, state, touch_activity=touch_activity)
 
     async def update_user_language(self, telegram_id: int, language_code: str):
         """Update user's language preference"""

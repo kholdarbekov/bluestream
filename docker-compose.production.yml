@@ -129,6 +129,9 @@ services:
         hard: 32768
 
   telegram_bot:
+    # SIGTERM -> PTB stops, then `Application.shutdown()` saves every open flow to Redis
+    # (telegram_bot/flow_persistence.py). Docker's default 10 s can cut that write short.
+    stop_grace_period: 30s
     deploy:
       resources:
         limits:

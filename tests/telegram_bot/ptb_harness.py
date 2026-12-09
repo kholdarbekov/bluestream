@@ -473,9 +473,19 @@ class BotHarness:
 
 
 async def build_bot_harness(
-    monkeypatch, *, translations=None, database=None, strict_entities=False
+    monkeypatch, *, translations=None, database=None, strict_entities=False, persistence=None, update_processor=None,
 ) -> BotHarness:
-    """Assemble the real customer bot against the three fake seams."""
+    """Assemble the real customer bot against the three fake seams.
+
+    `persistence` is what production gives the Application (`flow_persistence.RedisFlowPersistence`): with it the
+    conversations are persistent and `application.initialize()` restores what an earlier harness saved, so a
+    restart is "shut the old harness down, build a new one on the same store" (tests/telegram_bot/
+    test_flows_survive_restart.py). Without it (the default) a harness models a process whose state was lost.
+
+    `update_processor` is the one production gives it (`PerChatSerialUpdateProcessor`), for a test that drives updates
+    through it the way the poller does (`application.update_processor.process_update(update, coroutine)`);
+    `send` itself calls `process_update` straight.
+    """
     import api_client as api_client_module
     import database as database_module
     from telegram.ext import ApplicationBuilder
@@ -515,11 +525,14 @@ async def build_bot_harness(
     restore_log_propagation()
 
     # The same bot class the production Application uses, so the dispatcher tests exercise its fallbacks.
-    application = (
-        ApplicationBuilder()
-        .bot(LoginSafeBot("424242:TEST-TOKEN", request=telegram, get_updates_request=telegram))
-        .build()
+    builder = ApplicationBuilder().bot(
+        LoginSafeBot("424242:TEST-TOKEN", request=telegram, get_updates_request=telegram)
     )
+    if persistence is not None:
+        builder = builder.persistence(persistence)
+    if update_processor is not None:
+        builder = builder.concurrent_updates(update_processor)
+    application = builder.build()
 
     water_bot = WaterBusinessBot()
     water_bot.application = application

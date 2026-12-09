@@ -48,7 +48,7 @@ from utils import is_stamp_stale
 
 logger = logging.getLogger('handlers')
 
-# Same window as "Report an issue" and the pin prompt: long enough to think
+# 30 minutes (owner decision D9, 2026-12-08: unchanged): long enough to think
 # about how much water to order, short enough that a number typed after lunch
 # is a message to a person, not a cart edit.
 QUANTITY_SCREEN_WINDOW_MINUTES = 30
@@ -134,7 +134,8 @@ async def leave_quantity_screen_middleware(update: Update, context: ContextTypes
     if keeps is None:
         return
     try:
-        state = await _user_repository.get_user_state(user.id)
+        # Read through the per-update snapshot: `flow_exit`'s armed-report check, one group later, reuses it.
+        state = await _user_repository.get_user_state_as_found(context, user.id)
         screen = state.get('quantity_screen')
         if screen is not None and not (isinstance(screen, dict) and keeps(screen)):
             await _user_repository.forget_quantity_screen(user.id)

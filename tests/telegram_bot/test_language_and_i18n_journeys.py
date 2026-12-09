@@ -768,11 +768,16 @@ async def test_an_ordinary_sentence_about_cancelling_is_not_the_cancel_button(mo
     user = bot.updates()
     assert await open_address_flow(bot, user) == ADDRESS_LOCATION
 
-    await bot.send(user.text("Я не хочу ❌ Отмена заказа, просто вопрос"))
+    sentence = "Я не хочу ❌ Отмена заказа, просто вопрос"
+    await bot.send(user.text(sentence))
 
-    assert bot.conversation_state("address_conversation") == ADDRESS_LOCATION, (
+    assert copy_in("telegram.action_cancelled", RU) not in bot.telegram.texts(), (
         "a sentence merely containing the Cancel copy must not cancel the flow"
     )
+    # Not the Cancel button, so it is ordinary words at the share-location step: they reach Support and the step is
+    # shown again, the form kept (owner, 2026-12-09), rather than being read as an answer.
+    assert bot.conversation_state("address_conversation") == ADDRESS_LOCATION
+    assert [c.data["content"] for c in bot.backend.calls if c.endpoint == "/api/v1/support/messages"] == [sentence]
 
 
 async def test_the_label_matcher_reads_the_table_the_harness_installed(monkeypatch):
@@ -835,12 +840,17 @@ async def test_copy_reseeded_after_startup_matches_the_moment_it_renders(monkeyp
         "the rendered keyboard picks the new copy up immediately"
     )
 
-    # The pre-reseed copy is no longer on anyone's screen, and no longer routes.
+    # The pre-reseed copy is no longer on anyone's screen, and no longer routes: it is ordinary text, which the
+    # location step does not take, so it ends the form as other activity (spec 2026-12-08 §5).
     await bot.send(user.text(retired))
-    assert bot.conversation_state("address_conversation") == ADDRESS_LOCATION, (
+    assert bot.conversation_state("address_conversation") != ADDRESS_REGION, (
         "the retired label still steers the flow — it is a hotword no button "
         "renders, so ordinary typed text can trip it"
     )
+    assert [c.data["content"] for c in bot.backend.calls if c.endpoint == "/api/v1/support/messages"] == [retired]
+
+    age_dedup_locks()
+    assert await open_address_flow(bot, user) == ADDRESS_LOCATION
 
     await bot.send(user.text(reseeded))
     assert bot.conversation_state("address_conversation") == ADDRESS_REGION, (

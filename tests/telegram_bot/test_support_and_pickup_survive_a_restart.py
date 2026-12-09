@@ -15,9 +15,9 @@ edit away from becoming true.
   ``true`` and is set in no ``.env`` or compose file, so the backlog is
   DISCARDED — the tap never arrives at all. And both callbacks are registered
   TOP LEVEL, not inside a conversation, so a tap made after the restart lands
-  normally. What is worth pinning is that they stay top-level, and that the
-  arming they leave in ``users.bot_state`` stays time-bounded — an unbounded one
-  would file the customer's next unrelated message as their issue report.
+  normally. What is worth pinning is that they stay top-level. (The arming has
+  no clock by design: the order number stored at the tap stays true, and only
+  Cancel or an exit gesture disarms it.)
 
 * ``show_pickup_overview`` was filed as showing try-out A's products under
   try-out B's card. It reads its task id from the CALLBACK
@@ -30,7 +30,6 @@ edit away from becoming true.
 import pytest
 from telegram.ext import CallbackQueryHandler, ConversationHandler
 
-from handlers.support import _SUPPORT_STALE_MINUTES, SupportHandlers
 
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, build_bot_harness
 
@@ -97,14 +96,4 @@ async def test_the_support_buttons_are_not_inside_a_conversation(bot, callback):
     assert not inside_conversations, (
         f"{callback!r} is now claimed inside {inside_conversations}, so it dies "
         "with the process the way the address-flow buttons did"
-    )
-
-
-def test_the_issue_report_arming_is_time_bounded():
-    """Without a window, an arming that outlives a dropped Cancel would file the
-    customer's next unrelated message as their issue report — for good."""
-    assert _SUPPORT_STALE_MINUTES > 0, "the concern arming has no expiry at all"
-    assert SupportHandlers._is_stale(None), (
-        "an arming with no timestamp must count as stale, or a malformed row "
-        "arms the flow permanently"
     )

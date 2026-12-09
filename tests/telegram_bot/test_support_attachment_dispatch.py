@@ -22,6 +22,7 @@ from telegram import Update
 from handlers.profile import ADDRESS_TITLE
 from menu_keyboard import MENU_KEYBOARD_STATE_KEY
 
+from utils import AWAITING_LOCATION_STALE_MINUTES
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, build_bot_harness
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -141,7 +142,7 @@ async def test_a_stale_armed_checkout_pin_prompt_is_captured_as_support(bot, use
     address flow's own teardown sites, ever popped it. A customer who saw the
     prompt, walked away, and dropped an unrelated pin hours later must not
     have that pin silently reopen address creation. Mirrors
-    `handlers/support.py::_is_stale`'s 30-minute rule."""
+    the pin prompt's own window (`utils.AWAITING_LOCATION_STALE_MINUTES`)."""
     await bot.send(user.tap("checkout"))
     prompt = bot.telegram.last_shown()
     assert "Share location button" in prompt.button_labels(), (
@@ -150,8 +151,10 @@ async def test_a_stale_armed_checkout_pin_prompt_is_captured_as_support(bot, use
     )
 
     # Back-date the stamp `arm_location_request` just wrote, simulating a
-    # customer who went quiet for well over 30 minutes.
-    stale_at = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
+    # customer who went quiet for longer than the pin prompt's window.
+    stale_at = (
+        datetime.now(timezone.utc) - timedelta(minutes=AWAITING_LOCATION_STALE_MINUTES + 60)
+    ).isoformat()
     bot.application.user_data[DEFAULT_USER_ID]["awaiting_location_at"] = stale_at
 
     bot.telegram.reset()

@@ -57,6 +57,7 @@ from handlers.profile import (
     ADDRESS_LOCATION,
     ADDRESS_TITLE,
 )
+from keyboards import orders_page_callback
 from menu_keyboard import MENU_KEYBOARD_STATE_KEY
 from support_capture import MAX_SUPPORT_CONTENT
 
@@ -296,65 +297,29 @@ async def test_the_apartment_number_a_customer_types_stays_out_of_the_inbox(bot,
     )
 
 
-async def test_starting_the_address_flow_leaves_a_pending_concern_report_armed(
-    bot, user
-):
-    """Was a RATCHET; the second half of that defect is now fixed too.
+async def test_starting_the_address_flow_closes_an_armed_concern_report(bot, user):
+    """A new flow closes an armed "Report an issue" (owner, 2026-12-09, amending D10).
 
-    Arming the concern flow is DB-backed, so it survives until the customer
-    sends something or cancels. But `ProfileHandlers.add_address` opened with
-    `update_user_state(user_id, {})` — "clear any pending database state before
-    starting address flow" — which wiped the arming with no notice at all,
-    while the prompt and its Cancel button stayed on the customer's screen
-    still saying a report was open. A customer who tapped "Report an issue",
-    wandered off to add an address, and came back to type their complaint filed
-    nothing and was told nothing.
+    History: `ProfileHandlers.add_address` used to wipe `bot_state` with no
+    notice, which silently dropped an armed report; the fix kept the report
+    armed across the address flow. The owner has since ruled that the report is
+    not open endlessly: any new flow or action closes it. So "Add address"
+    disarms it, through the single disarm path, and nothing else in the row.
 
-    The half fixed earlier: a sentence typed INSIDE the address flow is no
-    longer ALSO filed in the Support Inbox as an unprefixed, unroutable note —
-    `_consumes` stops it in group -2.
-
-    WHAT THIS FIX GUARANTEES: `add_address` no longer clears `bot_state` at
-    all. That clear was a guard against an armed `awaiting_input` eating the
-    address flow's typed answers, and `_consumes` now makes that structurally
-    impossible — so the guard is obsolete while its damage was not. The concern
-    survives the detour, and the complaint the customer types once the address
-    is saved is filed against the right order and acknowledged.
-
-    UPDATED (SDD 2026-08-26-address-flow-bot-state, Task 6): the address flow
-    now ALSO dual-writes its own progress onto `bot_state` as `address_draft`
-    (P2 — nothing reads it back yet). The equality assertion below is popped
-    apart rather than widened in place so the exact same 4-key document is
-    still checked byte-for-byte where it always was — the concern's arming
-    surviving the detour is pinned exactly as strongly as before — with a
-    SEPARATE, positive assertion that the draft key sits beside it, proving
-    the two flows' writes coexist rather than one clobbering the other.
+    What still holds from the double-dispatch fix: a sentence typed INSIDE the
+    address flow is the address flow's alone (`_consumes` stops it in group
+    -2), never also filed in the Support Inbox. And the message typed after the
+    address is saved is a plain silent capture: no `[Order #N]` prefix, no ack.
     """
     await arm_the_concern_flow(bot, user)
 
     await walk_to_delivery_instructions(bot, user)
     state = json.loads(bot.database.user["bot_state"])
-    address_draft = state.pop("address_draft", None)
-    # Popped for the same reason as `address_draft`: both are PRESERVED
-    # companion keys the address flow legitimately writes alongside another
-    # flow's arming. `awaiting_location_at` is the durable twin of the pin
-    # prompt (tests/telegram_bot/test_armed_prompts_survive_a_restart.py); this
-    # test is about the CONCERN keys surviving, not about the set being empty.
+    # Popped because they are PRESERVED keys the address flow legitimately writes: the pin prompt's durable twin
+    # and the bottom keyboard's install marker (spec 2026-10-21 §1).
     state.pop("awaiting_location_at", None)
-    # The bottom keyboard's install marker: the pin step put the menu back
-    # in place of the location keyboard (spec 2026-10-21 §1).
     state.pop(MENU_KEYBOARD_STATE_KEY, None)
-    assert state == {
-        "awaiting_input": "support_message",
-        "support_order_id": ORDER_ID,
-        "support_order_number": ORDER_NUMBER,
-        "support_armed_at": state["support_armed_at"],
-    }, "entering the address flow must not wipe another flow's armed state"
-    assert address_draft is not None and address_draft["step"] == "delivery_instructions", (
-        "the address flow's own draft must be written too — proof P2's "
-        "dual-write actually reaches bot_state alongside the untouched "
-        "concern arming, not just that the concern's keys happen to survive"
-    )
+    assert state == {}, "the report's keys must go with it, and nothing else may be armed"
 
     bot.telegram.reset()
     instructions = "Eshik oldiga qo'ying"
@@ -365,34 +330,15 @@ async def test_starting_the_address_flow_leaves_a_pending_concern_report_armed(
         "the conversation still saves what the customer typed"
     )
     assert support_posts(bot) == [], (
-        "a delivery note must not be filed in the Support Inbox with no order "
-        "reference and no way to tell it apart from a genuine message"
-    )
-    # I1 (coordinator review, Task 6): the save above completed the flow via
-    # `save_address_final`, which tears it down through `clear_address_flow_keys`
-    # -> `clear_address_draft`. That teardown call was previously exercised in
-    # tests only through `SimpleNamespace(clear_address_draft=AsyncMock())`
-    # fakes nothing asserted on, and is wrapped in `except Exception` for
-    # `test_customer_bot_address_detail_flow.py`'s sake (see report) — so a
-    # wiring mistake there (wrong id, renamed method) would log one warning
-    # and leave the whole suite green while a later phase resumed the
-    # customer straight back into an address they already finished.
-    assert "address_draft" not in json.loads(bot.database.user["bot_state"]), (
-        "a completed flow must not leave a draft for a later phase to resume into"
+        "a delivery note must not be filed in the Support Inbox"
     )
 
-    # The address flow is over. The report the customer armed before it is
-    # still armed, so the complaint they type now goes where they meant it to.
-    complaint = "Suv idishi ochilgan holda keldi"
-    await bot.send(user.text(complaint))
+    message = "Suv idishi ochilgan holda keldi"
+    bot.telegram.reset()
+    await bot.send(user.text(message))
 
-    assert filed_contents(bot) == [f"[Order #{ORDER_NUMBER}] {complaint}"], (
-        "the concern the customer armed before the detour must still be filed "
-        "against its order"
-    )
-    assert TRANSLATIONS[("uz", "telegram.support.ack")] in [
-        call.text for call in bot.telegram.shown
-    ], "and the customer must be told it went somewhere"
+    assert filed_contents(bot) == [message], "no stale order prefix after the report was closed"
+    assert TRANSLATIONS[("uz", "telegram.support.ack")] not in [call.text for call in bot.telegram.shown]
 
 
 async def test_a_conversation_answer_is_processed_by_the_conversation_alone(bot, user):
@@ -779,50 +725,139 @@ async def test_the_next_message_after_a_concern_is_filed_silently_again(bot, use
     assert bot.telegram.shown == [], "and no second acknowledgement"
 
 
-async def test_a_concern_typed_half_an_hour_late_loses_its_order_and_its_acknowledgement(
-    bot, user
-):
-    """The customer taps Report, gets distracted, and writes back much later.
+async def test_report_text_days_later_with_nothing_in_between_is_tied_to_the_order(bot, user):
+    """The customer taps Report, puts the phone down, and writes back days later having done nothing else.
 
-    `SupportHandlers._is_stale` treats arming older than 30 minutes as a
-    reference it can no longer trust, so the message is filed UNPREFIXED and
-    the customer gets no acknowledgement — it degrades into the plain silent
-    capture. That is deliberate (a wrong order number on a complaint routes an
-    operator to the wrong delivery), but it means the one customer who took
-    their time composing a careful complaint is the one who is never thanked
-    for it.
+    No clock closes the report (D10): the order reference was stored at the
+    tap, so the message is filed WITH its order prefix and the customer is
+    thanked. What closes it is the customer doing something else (owner,
+    2026-12-09; the tests below), its Cancel, or sending it.
 
-    The age is set by editing the stored `bot_state` — the same column
-    `update_user_state` wrote — rather than by re-implementing the staleness
-    rule, which stays entirely in production code.
+    Why the row carries `support_armed_at`: it is the stamp the pre-release
+    code wrote and read (its 30-minute clock). Rows armed before this release
+    still hold it; the new code must ignore it, so this test plants one three
+    days old. No staleness rule is re-implemented here.
     """
     await arm_the_concern_flow(bot, user)
 
     armed_state = json.loads(bot.database.user["bot_state"])
     assert armed_state["awaiting_input"] == "support_message", "the flow is armed"
     armed_state["support_armed_at"] = (
-        datetime.now(timezone.utc) - timedelta(minutes=31)
+        datetime.now(timezone.utc) - timedelta(days=3)
     ).isoformat()
     bot.database.user["bot_state"] = json.dumps(armed_state)
 
     bot.telegram.reset()
-    await bot.send(user.text("Kecha kelgan idish yorilgan edi"))
+    await bot.send(user.text("suv kelmadi"))
 
-    assert filed_contents(bot) == ["Kecha kelgan idish yorilgan edi"], (
-        "a half-hour-old arming must not stamp an order number it can no "
-        "longer vouch for onto the message"
+    assert filed_contents(bot) == [f"[Order #{ORDER_NUMBER}] suv kelmadi"], (
+        "a message typed days later, with nothing in between, still belongs to the order the customer tapped"
     )
-    assert bot.telegram.shown == [], (
-        "and the acknowledgement goes with it — the customer is not told their "
-        "complaint reached anyone"
+    assert bot.telegram.last_shown().text == TRANSLATIONS[("uz", "telegram.support.ack")], (
+        "and the customer is told it reached someone"
     )
     left = json.loads(bot.database.user["bot_state"])
-    # The bottom keyboard's install marker, written by the Report tap: the screen, not a prompt.
     left.pop(MENU_KEYBOARD_STATE_KEY, None)
-    assert left == {}, (
-        "the stale arming must be cleared, or every later message would take "
-        "this same silent path"
+    assert left == {}, "the flow is disarmed afterwards"
+
+
+# ===========================================================================
+# Any other action closes an armed report (owner, 2026-12-09, amending D10):
+# "Any new flow or action (menu button, order history, ordering water, etc)
+# should close the previous report issue."
+# ===========================================================================
+
+
+def armed_prompt(bot):
+    return json.loads(bot.database.user["bot_state"] or "{}").get("awaiting_input")
+
+
+async def assert_next_text_is_a_plain_capture(bot, user, text):
+    """The next words are filed as an ordinary Support Inbox message: no order prefix, no acknowledgement."""
+    bot.telegram.reset()
+    bot.backend.calls.clear()
+    await bot.send(user.text(text))
+    assert filed_contents(bot) == [text], "filed under the closed report's order"
+    assert bot.telegram.shown == [], "acknowledged as a report"
+
+
+async def test_an_order_history_tap_closes_the_armed_report(bot, user):
+    await arm_the_concern_flow(bot, user)
+    assert armed_prompt(bot) == "support_message"
+
+    await bot.send(user.tap(orders_page_callback(1)))
+
+    assert armed_prompt(bot) is None
+    assert [c for c in bot.backend.calls if c.method == "GET" and c.endpoint == "/api/v1/orders/"], (
+        "the order history the customer tapped never opened"
     )
+    await assert_next_text_is_a_plain_capture(bot, user, "Rahmat, hammasi joyida")
+
+
+async def test_a_product_tap_closes_the_armed_report(bot, user):
+    """Ordering water is another action: the product's quantity screen opens and the report is closed."""
+    from tests.telegram_bot.test_cart_and_quantity_journeys import WATER_ID, WATER_NAME, build_catalogue
+
+    water = build_catalogue()[WATER_ID]
+    bot.backend.route("GET", f"/api/v1/products/{WATER_ID}", lambda _call: {"data": {"product": water}})
+    await arm_the_concern_flow(bot, user)
+    bot.telegram.reset()
+
+    await bot.send(user.tap(f"product_{WATER_ID}", message_id=3))
+
+    assert armed_prompt(bot) is None
+    assert WATER_NAME in bot.telegram.last_shown().text, "the quantity screen the customer tapped never opened"
+    await assert_next_text_is_a_plain_capture(bot, user, "Ertaga ham kerak")
+
+
+async def test_the_reports_own_answer_cancel_and_button_do_not_close_it_early(bot, user):
+    """Its own updates are not "another action": Report tapped again re-arms (for its order), and the text after
+    it is the report."""
+    from handlers import callback_dedup
+
+    await arm_the_concern_flow(bot, user, order_id=ORDER_ID)
+    callback_dedup._in_memory_locks.clear()  # a tap well after the first, past the 2 s double-tap guard
+    await bot.send(user.tap(f"report_issue_{ORDER_ID}", message_id=7))
+
+    assert armed_prompt(bot) == "support_message"
+    bot.telegram.reset()
+    await bot.send(user.text("Idish yorilgan"))
+    assert filed_contents(bot) == [f"[Order #{ORDER_NUMBER}] Idish yorilgan"]
+
+
+async def test_an_edited_message_does_not_close_the_armed_report(bot, user):
+    """An edit is not new activity (the same exclusion as the address form's, spec §5)."""
+    await arm_the_concern_flow(bot, user)
+
+    await bot.send(user.edited_text("eski xabar"))
+
+    assert armed_prompt(bot) == "support_message"
+
+
+async def test_an_inline_tap_with_nothing_armed_reads_bot_state_no_more_often(monkeypatch, user):
+    """The check costs no extra `bot_state` read per update: the flow exit reuses the read the quantity-screen
+    middleware already made for this update (`BotUserRepository.get_user_state_as_found`). An order-history tap
+    reads the column three times, exactly as often as it did before the check (measured on the code before it)."""
+
+    class CountingDatabase(StatefulDatabase):
+        reads = 0
+
+        async def fetchval(self, query, *args):
+            if "SELECT bot_state" in query:
+                type(self).reads += 1
+            return await super().fetchval(query, *args)
+
+    _reconnect_the_rate_limiter_in_this_event_loop(monkeypatch)
+    harness = await build_bot_harness(monkeypatch, translations=TRANSLATIONS, database=CountingDatabase())
+    try:
+        customer = harness.updates(user_id=user.user_id, chat_id=user.chat_id)
+        CountingDatabase.reads = 0
+
+        await harness.send(customer.tap(orders_page_callback(1)))
+
+        assert CountingDatabase.reads == 3
+    finally:
+        await harness.application.shutdown()
 
 
 async def test_cancelling_the_report_disarms_it_so_the_next_message_is_not_a_complaint(

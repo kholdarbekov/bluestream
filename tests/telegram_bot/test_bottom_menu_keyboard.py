@@ -16,7 +16,7 @@ from handlers.base import BaseHandler
 from handlers.profile import (
     ADDRESS_LOCATION, ADDRESS_REGION, PHONE, PHONE_VERIFY_NAME, PHONE_VERIFY_OTP, PHONE_VERIFY_PHONE, REGISTER_OTP,
 )
-from keyboards import MAIN_MENU_KEYS, MenuKeyboards
+from keyboards import MAIN_MENU_KEYS, MenuKeyboards, orders_page_callback
 from menu_keyboard import MENU_KEYBOARD_STATE_KEY, installed_menu_labels, send_menu_keyboard, wanted_menu_labels
 from tests.integration.address_row_builders import address_row
 from tests.telegram_bot.helpers import DummyCallbackQuery
@@ -362,13 +362,25 @@ PIN = (41.32354, 69.241036)
     ("subscription_creation", "telegram.subscription.flow_timed_out"),
     ("item_management", "telegram.subscription.flow_timed_out"),
     ("update_item", "telegram.subscription.flow_timed_out"),
-    ("address_conversation", "telegram.address.flow_timed_out"),
 ])
 async def test_every_timeout_puts_the_keyboard_back(bot, user, conversation, copy_key):
     await fire_conversation_timeout(bot, conversation, user.tap("a_button_from_the_expired_step"))
 
     [carrier] = menu_sends(bot)
     assert (carrier.text, carrier.reply_markup["keyboard"]) == (seeded(copy_key), UZ_ROWS)
+
+
+async def test_other_activity_at_the_location_step_puts_the_keyboard_back(bot, user):
+    """The address form has no timeout (spec 2026-12-08 §5): any other activity ends it instead, and the
+    share-location keyboard it put up gives way to the menu, silently."""
+    await bot.send(user.tap("add_new_address"))
+    bot.telegram.reset()
+
+    await bot.send(user.tap(orders_page_callback(1)))
+
+    assert bot.conversation_state("address_conversation") is None
+    [carrier] = menu_sends(bot)
+    assert (carrier.text, carrier.reply_markup["keyboard"]) == (seeded("telegram.main_menu"), UZ_ROWS)
 
 
 async def test_cancelling_the_address_form_from_its_keyboard_puts_the_menu_back_in_one_message(bot, user):
@@ -549,8 +561,8 @@ async def test_the_location_keyboards_cancel_cancels_the_address_form_not_the_ph
     assert bot.conversation_state("address_conversation") is None
     [carrier] = menu_sends(bot)
     assert (carrier.text, carrier.reply_markup["keyboard"]) == (seeded("telegram.action_cancelled"), UZ_ROWS)
-    assert seeded("telegram.address.flow_timed_out") not in bot.telegram.texts(), (
-        "the address form was reported as timed out while it was still open"
+    assert seeded("telegram.address.form_closed") not in bot.telegram.texts(), (
+        "the address form was reported as closed while it was still open"
     )
     assert phone_form_calls(bot) == []
     assert bot.conversation_state("phone_verification") == PHONE_FORM_STEPS[phone_step]
@@ -673,7 +685,7 @@ async def test_a_retitled_button_still_leaves_the_address_form_from_the_street_s
     assert bot.conversation_state("address_conversation") is None
     assert seeded("telegram.support.menu_intro") in bot.telegram.last_shown().text
     assert not [c for c in bot.backend.calls if old_label in json.dumps(c.data or {}, ensure_ascii=False)]
-    assert "address_draft" not in json.loads(bot.database.user["bot_state"])
+    assert "temp_address_data" not in bot.application.user_data[user.user_id]
 
 
 # --- Task 18: Back goes to the real parent; one Help screen ---------------------------------

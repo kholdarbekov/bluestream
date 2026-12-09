@@ -7,10 +7,10 @@ others import from it, wiring in a dependency the constants have nothing to
 do with. Kept here instead, with nothing importing it.
 """
 # Conversation states.
-# NOTE: renumbering these is safe. No `persistence` is configured on the
-# Application (see telegram_bot/bot.py), so conversation state lives only in
-# memory and already resets on every restart — no stored state can survive a
-# deploy carrying a different numbering.
+# NOTE: these numbers are STORED. Open conversations are kept in Redis across
+# a deploy (telegram_bot/flow_persistence.py), so renumbering, reordering or
+# inserting a state sends every customer mid-flow to a different step after
+# the deploy. Append new states at the end; never reuse a removed number.
 (SELECT_LANGUAGE, PHONE, ADDRESS_LOCATION, ADDRESS_TITLE,
  ADDRESS_REGION, ADDRESS_DISTRICT, ADDRESS_STREET, ADDRESS_BUILDING,
  ADDRESS_APARTMENT, ADDRESS_FLOOR,

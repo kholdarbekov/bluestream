@@ -26,7 +26,7 @@ from telegram.ext import CallbackContext, ConversationHandler
 
 import utils as utils_module
 from handlers.profile import PHONE_VERIFY_NAME, PHONE_VERIFY_OTP, PHONE_VERIFY_PHONE
-from shared.business_config import PHONE_OTP_EXPIRY
+from shared.business_config import OTP_EXPIRY_SECONDS
 
 from tests.telegram_bot.ptb_harness import (
     DEFAULT_USER_ID,
@@ -88,9 +88,9 @@ def _always(value):
     return _answer
 
 
-@pytest.fixture
-async def bot(monkeypatch):
-    harness = await build_bot_harness(monkeypatch, translations=TRANSLATIONS)
+async def build_change_phone_bot(monkeypatch, **harness_kwargs):
+    """`harness_kwargs` go to `build_bot_harness` (a restart test passes the same `persistence` and `database`)."""
+    harness = await build_bot_harness(monkeypatch, translations=TRANSLATIONS, **harness_kwargs)
     # Answered from memory, not the shared test Redis: "allowed" is the
     # production-normal answer, and one test's traffic must not decide another's.
     monkeypatch.setattr(utils_module.rate_limiter, "allow_request", _always(True))
@@ -98,6 +98,11 @@ async def bot(monkeypatch):
         "POST", SEND_OTP, lambda _c: {"data": {"phone_masked": MASKED}}
     )
     return harness
+
+
+@pytest.fixture
+async def bot(monkeypatch):
+    return await build_change_phone_bot(monkeypatch)
 
 
 @pytest.fixture
@@ -371,7 +376,7 @@ async def test_text_that_is_not_a_code_ends_the_code_step_and_the_code_stays_liv
 async def test_text_at_the_code_step_after_the_code_lifetime_lets_nothing_verify_later(bot, user):
     await reach_code_step(bot, user)
     flow_data(bot)["phone_otp_sent_at"] = (
-        datetime.now(timezone.utc) - timedelta(seconds=PHONE_OTP_EXPIRY + 1)
+        datetime.now(timezone.utc) - timedelta(seconds=OTP_EXPIRY_SECONDS + 1)
     ).isoformat()
 
     await bot.send(user.text("12345"))
@@ -415,10 +420,10 @@ async def test_a_code_typed_after_leaving_the_code_step_still_verifies_the_numbe
 
 
 async def test_leaving_the_code_step_late_does_not_stretch_the_code_lifetime(bot, user):
-    """The SMS went out PHONE_OTP_EXPIRY + 1 s before the customer tapped away. The
+    """The SMS went out OTP_EXPIRY_SECONDS + 1 s before the customer tapped away. The
     exit must not give that code a fresh lifetime."""
     await reach_code_step(bot, user)
-    sent_at = (datetime.now(timezone.utc) - timedelta(seconds=PHONE_OTP_EXPIRY + 1)).isoformat()
+    sent_at = (datetime.now(timezone.utc) - timedelta(seconds=OTP_EXPIRY_SECONDS + 1)).isoformat()
     flow_data(bot)["phone_otp_sent_at"] = sent_at
 
     await bot.send(user.text("🆘 Yordam"))

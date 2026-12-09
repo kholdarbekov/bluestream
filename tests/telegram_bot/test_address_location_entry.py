@@ -19,7 +19,6 @@ the address entry point (`bot.py::_route_address_location_entry`) decides
 per-update whether an arming marker is present, not whether a conversation
 happens to be "active"."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
@@ -77,10 +76,14 @@ def test_a_pin_can_start_the_address_conversation():
         Path(__file__).resolve().parents[2] / "telegram_bot" / "bot.py"
     ).read_text(encoding="utf-8")
 
-    after_address_handler = source.split("address_handler = ConversationHandler(", 1)[1]
+    after_address_handler = source.split("address_handler = FlowConversationHandler(", 1)[1]
     entry_block = after_address_handler.split("entry_points=[", 1)[1].split("]", 1)[0]
 
-    assert "filters.LOCATION" in entry_block, (
+    from flow_exit import PIN_FILTER
+
+    # The entry point's filter is `flow_exit.PIN_FILTER` (the one expression of "a shared pin", which the flow exit
+    # reads too); it must take a location.
+    assert "PIN_FILTER" in entry_block and "filters.LOCATION" in str(PIN_FILTER), (
         "the address conversation must accept a pin as an entry point — "
         "zero-address checkout arms the keyboard before the flow starts"
     )
@@ -90,10 +93,6 @@ async def test_pin_at_checkout_stores_coordinates_and_keeps_the_origin(echo_i18n
     """The pin must reach location_received, populate temp_address_data, and
     leave address_flow_origin alone so the save routes back into checkout."""
     handler = ProfileHandlers()
-    # `location_received` now dual-writes the draft (SDD
-    # 2026-08-26-address-flow-bot-state, Task 6); the real BotUserRepository
-    # needs a connected pool this unit test never sets up.
-    handler.user_repo = SimpleNamespace(save_address_draft=AsyncMock())
 
     # In-zone Tashkent coordinates; the zone check is the real SSOT function.
     update = DummyUpdate()

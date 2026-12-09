@@ -1787,15 +1787,19 @@ class ProfileKeyboards:
         DB-backed key that would render as raw text until seeded.
 
         C1 (final whole-branch review, SDD 2026-08-26-address-flow-bot-state):
-        `conversation_timeout` on this conversation grew from 10 minutes to
-        24 hours, but six states (title/street/building/apartment/floor/
-        delivery_instructions) matched `filters.TEXT & ~filters.COMMAND` and
-        swallowed ANY typed text as an answer to whatever they asked, with no
-        button on screen to back out of it — location_received had already
-        sent `ReplyKeyboardRemove()`, so there was no menu either. A customer
+        the address form stays open for a long time — it has no idle timeout at
+        all now (spec 2026-12-08 §5, which adds reminders for an idle form) — and six
+        states (title/street/building/apartment/floor/delivery_instructions)
+        match `filters.TEXT & ~filters.COMMAND`, swallowing ANY typed text as an
+        answer to whatever they asked. When this row was added there was no
+        button on screen to back out of it — location_received had already sent
+        `ReplyKeyboardRemove()`, so there was no menu either — and a customer
         who abandoned at, say, delivery-instructions and came back nine hours
         later to ask "Where is my order?" had that sentence written down as
         their delivery instructions instead of reaching the Support Inbox.
+        Leaving through the menu or any other screen now ends the form first
+        (`flow_exit.leave_address_form`); text typed straight into the open
+        step is still its answer, so this Cancel stays.
         """
         return [{'text': i18n.get('telegram.cancel', language),
                  'callback_data': 'cancel_address_creation'}]
@@ -1820,6 +1824,9 @@ class ProfileKeyboards:
         `optional_field_keyboard` without resurrecting that removed Skip
         affordance. It still needs the escape `_cancel_address_row` documents
         — see C1 there for the incident this prevents.
+
+        Also the keyboard of an idle-form reminder's first line
+        (`address_reminders.send_address_reminder`): Cancel, on a message of its own.
         """
         return KeyboardBuilder.build_inline_keyboard([ProfileKeyboards._cancel_address_row(language)])
 

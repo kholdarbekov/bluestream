@@ -40,6 +40,7 @@ from handlers.profile import (
     WEB_LINK_CONFIRM,
 )
 
+from flow_timeouts import REGISTRATION_TIMEOUT_S
 from tests.telegram_bot.ptb_harness import (
     DEFAULT_USER_ID,
     FakeDatabase,
@@ -234,10 +235,10 @@ async def make_bot(monkeypatch):
     one test's traffic decide another test's outcome.
     """
 
-    async def _make(*, row=None, allow_otp_requests=True):
+    async def _make(*, row=None, allow_otp_requests=True, persistence=None):
         db = RegistrationDatabase(row)
         harness = await build_bot_harness(
-            monkeypatch, translations=TRANSLATIONS, database=db
+            monkeypatch, translations=TRANSLATIONS, database=db, persistence=persistence
         )
 
         monkeypatch.setattr(utils_module.rate_limiter, "allow_request", _always(True))
@@ -1293,9 +1294,9 @@ async def test_the_language_tap_is_processed_by_the_conversation_alone(bot, user
 async def test_a_registration_that_times_out_tells_the_customer_and_clears_the_flow(bot, user):
     """Was a RATCHET: the registration conversation used to expire in silence.
 
-    It declares `conversation_timeout=300`. PTB does not announce that: when
+    It declares `conversation_timeout` (REGISTRATION_TIMEOUT_S). PTB does not announce that: when
     the timer fires it looks for handlers under the `ConversationHandler.TIMEOUT`
-    key and, finding none, ends the flow without a word. Five minutes is well
+    key and, finding none, ends the flow without a word. A short timeout is well
     inside the time an Uzbek SMS can take to arrive, so the customer pasted
     their code into a conversation that no longer existed — and, because of the
     group-0 catch-all pinned above, the code was filed as a support ticket
@@ -1314,7 +1315,7 @@ async def test_a_registration_that_times_out_tells_the_customer_and_clears_the_f
     """
     handler = bot.conversation("registration")
 
-    assert handler.conversation_timeout == 300, (
+    assert handler.conversation_timeout == REGISTRATION_TIMEOUT_S, (
         "if the timeout is gone this test has nothing to guard"
     )
     timeout_handlers = handler.states.get(ConversationHandler.TIMEOUT)

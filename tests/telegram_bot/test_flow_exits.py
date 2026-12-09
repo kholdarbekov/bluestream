@@ -49,8 +49,8 @@ TRANSLATIONS = {
     "telegram.profile_title": "PROFIL",
     "telegram.support.menu_intro": "YORDAM-EKRANI",
     "telegram.help.command_hint": "PASTDAGI-TUGMALAR",
-    "telegram.address.flow_timed_out": "MANZIL-VAQTI-TUGADI",
-    "telegram.address.flow_timed_out_saved": "MANZIL-SAQLANDI-VAQTI-TUGADI",
+    "telegram.address.form_closed": "MANZIL-FORMASI-YOPILDI",
+    "telegram.phone.verification_flow_timed_out": "TELEFON-VAQTI-TUGADI",
 }
 
 GESTURES = [
@@ -80,7 +80,6 @@ ARMED_AS_THE_BOT_ARMS_IT = {
     "support_message": {
         "support_order_id": 555,
         "support_order_number": "ORD-2026-0555",
-        "support_armed_at": datetime.now(timezone.utc).isoformat(),
     },
     "edit_profile_name": {},
     "edit_profile_birthday": {},
@@ -202,18 +201,18 @@ async def test_an_exit_leaves_exactly_the_registration_states_open(bot, user):
 
 
 async def test_one_tap_ends_two_open_flows_and_the_next_text_reaches_support(bot, user):
-    await bot.send(user.tap("add_new_address"))       # the real entry writes the address draft
+    await bot.send(user.tap("add_new_address"))
     park(bot, "address_conversation", ADDRESS_STREET)
-    await bot.send(user.tap("add_phone_number"))      # address claims nothing for this tap
-    assert bot.conversation_state("phone_verification") == PHONE_VERIFY_PHONE
-    assert "address_draft" in bot_state(bot)
+    # Parked rather than tapped open: a tap the address form does not take would itself end the form (D15).
+    park(bot, "phone_verification", PHONE_VERIFY_PHONE)
+    assert flow_data(bot)["temp_address_data"] == {}
 
     await send_fresh(bot, user.text(HELP_LABEL))
 
     assert bot.conversation_state("address_conversation") is None
     assert bot.conversation_state("phone_verification") is None
     assert bot.telegram.last_shown().text == "YORDAM-EKRANI\n\nPASTDAGI-TUGMALAR"
-    assert "address_draft" not in bot_state(bot)
+    assert "temp_address_data" not in flow_data(bot)
 
     await send_fresh(bot, user.text("Suvni ertaga olib keling"))
 
@@ -257,7 +256,7 @@ async def test_start_inside_the_address_form_ends_it_and_shows_the_menu(bot, use
 
     assert bot.conversation_state("address_conversation") is None
     assert bot.telegram.last_shown().text == "ASOSIY-MENYU"
-    assert not {"address_draft", "awaiting_location_at"} & set(bot_state(bot))
+    assert "awaiting_location_at" not in bot_state(bot)
 
 
 async def test_a_legacy_back_to_main_inside_a_flow_ends_it_and_only_takes_that_bubbles_buttons(bot, user):
@@ -268,7 +267,7 @@ async def test_a_legacy_back_to_main_inside_a_flow_ends_it_and_only_takes_that_b
 
     assert bot.conversation_state("address_conversation") is None
     assert [c.method for c in bot.telegram.calls if c.method != "answerCallbackQuery"] == ["editMessageReplyMarkup"]
-    assert "MANZIL-VAQTI-TUGADI" not in bot.telegram.texts()
+    assert "MANZIL-FORMASI-YOPILDI" not in bot.telegram.texts()
 
 
 async def test_leaving_the_form_after_the_pin_saved_the_address_keeps_that_address(bot, user):
@@ -309,23 +308,24 @@ async def test_the_ptb_internals_the_exit_reads_are_pinned(bot, user):
 
 
 async def test_an_exit_cancels_the_flow_timeout_so_it_never_announces_later(bot, user):
+    """Profile -> Phone: the address form has no timeout to cancel (spec 2026-12-08 §5)."""
     await bot.application.job_queue.start()
     try:
-        await bot.send(user.tap("add_new_address"))
-        address = bot.conversation("address_conversation")
-        timeout_job = address.timeout_jobs[KEY]
+        await bot.send(user.tap("add_phone_number"))
+        phone = bot.conversation("phone_verification")
+        timeout_job = phone.timeout_jobs[KEY]
 
         await send_fresh(bot, user.text(HELP_LABEL))
 
-        assert bot.conversation_state("address_conversation") is None
-        assert KEY not in address.timeout_jobs
+        assert bot.conversation_state("phone_verification") is None
+        assert KEY not in phone.timeout_jobs
         assert timeout_job.removed
         shown_after_exit = bot.telegram.texts()
 
-        await timeout_job.run(bot.application)  # the 24-hour timer firing anyway
+        await timeout_job.run(bot.application)  # the flow's timer firing anyway
 
         assert bot.telegram.texts() == shown_after_exit
-        assert "MANZIL-VAQTI-TUGADI" not in shown_after_exit
+        assert "TELEFON-VAQTI-TUGADI" not in shown_after_exit
     finally:
         await bot.application.job_queue.stop()
 

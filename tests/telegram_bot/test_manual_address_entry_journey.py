@@ -191,11 +191,12 @@ class AddressBookDatabase(FakeDatabase):
         return await super().fetchval(query, *args)
 
 
-@pytest.fixture
-async def bot(monkeypatch):
-    harness = await build_bot_harness(
-        monkeypatch, translations=UZ, database=AddressBookDatabase()
-    )
+async def build_address_bot(monkeypatch, **harness_kwargs):
+    """`harness_kwargs` go to `build_bot_harness` (a restart test passes the same `persistence` and `database`,
+    and may add translations)."""
+    harness_kwargs.setdefault("translations", UZ)
+    harness_kwargs.setdefault("database", AddressBookDatabase())
+    harness = await build_bot_harness(monkeypatch, **harness_kwargs)
 
     # The group-0 text catch-all (`_handle_text_message`) consults the real
     # Redis-backed rate limiter, which FAILS CLOSED when Redis is unreachable.
@@ -218,6 +219,11 @@ async def bot(monkeypatch):
         },
     )
     return harness
+
+
+@pytest.fixture
+async def bot(monkeypatch):
+    return await build_address_bot(monkeypatch)
 
 
 @pytest.fixture
@@ -523,8 +529,8 @@ async def test_an_over_long_apartment_or_floor_is_refused_without_costing_the_cu
         "shorten their answer is trapped"
     )
     assert "cancel_address_creation" in rejection.callback_data(), (
-        "the re-prompt must still offer a way out of the 24h-long flow (C1, "
-        "final whole-branch review)"
+        "the re-prompt must still offer a way out of a flow with no idle "
+        "timeout (C1, final whole-branch review)"
     )
 
     await bot.send(user.text("45"))
@@ -844,8 +850,9 @@ async def test_every_button_the_manual_flow_renders_is_claimed_by_a_working_hand
 
 
 async def test_every_text_swallowing_step_still_renders_a_cancel_button(bot, user):
-    """C1 (final whole-branch review): `conversation_timeout` on this
-    conversation grew from 10 minutes to 24 hours (bot.py), but six states —
+    """C1 (final whole-branch review): this conversation stays open for a
+    long time (24 hours then; no idle timeout at all since spec 2026-12-08 §5),
+    and six states —
     title/street/building/apartment/floor/delivery_instructions — match
     `filters.TEXT & ~filters.COMMAND` and, via `_consumes`, swallow ANY typed
     text as the answer to whatever they asked, before it can reach the
@@ -887,8 +894,8 @@ async def test_every_text_swallowing_step_still_renders_a_cancel_button(bot, use
 
         rendered = bot.telegram.last_shown()
         assert "cancel_address_creation" in rendered.callback_data(), (
-            f"the {vulnerable_step} prompt swallows any typed text for up "
-            "to 24h and rendered no way to back out of the flow"
+            f"the {vulnerable_step} prompt swallows any typed text for as long "
+            "as the form is open and rendered no way to back out of the flow"
         )
 
 

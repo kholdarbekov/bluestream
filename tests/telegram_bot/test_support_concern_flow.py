@@ -1,4 +1,3 @@
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,15 +50,14 @@ async def test_start_arms_state_and_prompts(monkeypatch):
     update.callback_query = DummyCallbackQuery(data="report_issue_42")
     context = make_context()
 
-    before = datetime.now(timezone.utc)
     await handler.start_order_issue_report(update, context)
-    after = datetime.now(timezone.utc)
 
     update.callback_query.answer.assert_awaited_once()
     client.get_order.assert_awaited_once_with("tok-1", 42)
 
     # Was: update_user_state.await_args.args == (uid, {"awaiting_input": "support_message",
     # "support_order_id": 42, "support_order_number": "ORD-1234", "support_armed_at": ...}).
+    # (support_armed_at is gone: the flow has no clock.)
     # Same facts, now split across arm_awaiting_input's positional flow-name arg and
     # its companion kwargs.
     handler.user_repo.arm_awaiting_input.assert_awaited_once()
@@ -69,8 +67,7 @@ async def test_start_arms_state_and_prompts(monkeypatch):
     assert flow == "support_message"
     assert call.kwargs["support_order_id"] == 42
     assert call.kwargs["support_order_number"] == "ORD-1234"
-    armed = datetime.fromisoformat(call.kwargs["support_armed_at"])
-    assert before <= armed <= after
+    assert "support_armed_at" not in call.kwargs, "the arming carries no clock"
 
     # Prompt is a NEW message (delivered summary + its button stay tappable),
     # carrying a Cancel button.
@@ -108,14 +105,11 @@ async def test_start_falls_back_to_raw_id_when_lookup_fails(monkeypatch):
     update.callback_query.message.reply_text.assert_awaited_once()
 
 
-def _armed_repo(order_number="ORD-1234", armed_at=None):
-    if armed_at is None:
-        armed_at = datetime.now(timezone.utc).isoformat()
+def _armed_repo(order_number="ORD-1234"):
     state = {
         "awaiting_input": "support_message",
         "support_order_id": 42,
         "support_order_number": order_number,
-        "support_armed_at": armed_at,
     }
     return SimpleNamespace(
         get_user_state=AsyncMock(return_value=state),
@@ -228,40 +222,12 @@ async def test_capture_api_error_sends_failed_no_ack(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.anyio
-async def test_capture_stale_falls_back_to_silent_no_prefix(monkeypatch):
-    handler = support_module.SupportHandlers()
-    stale_at = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
-    handler.user_repo = _armed_repo(armed_at=stale_at)
-
-    client = _FakeClient(record_support_message=AsyncMock(return_value=SimpleNamespace(success=True)))
-    monkeypatch.setattr(support_capture_module, "api_client", client)
-    monkeypatch.setattr(support_capture_module, "get_auth_token", AsyncMock(return_value="tok-1"))
-    _patch_i18n(monkeypatch)
-
-    update = DummyUpdate()
-    update.message.text = "much later message"
-    context = make_context()
-
-    await handler.handle_support_message(update, context, "much later message")
-
-    # Silent capture: raw text, NO order prefix, NO ack.
-    client.record_support_message.assert_awaited_once_with(
-        "tok-1", content="much later message", message_type="text"
-    )
-    update.message.reply_text.assert_not_awaited()
-    # Was: update_user_state.assert_awaited_once_with(update.effective_user.id, {}).
-    handler.user_repo.disarm.assert_awaited_once_with(update.effective_user.id, 'support_message')
-
-
-@pytest.mark.unit
-@pytest.mark.anyio
 async def test_capture_missing_order_number_falls_back_to_silent(monkeypatch):
     handler = support_module.SupportHandlers()
     handler.user_repo = SimpleNamespace(
         get_user_state=AsyncMock(return_value={
             "awaiting_input": "support_message",
             "support_order_id": 42,
-            "support_armed_at": datetime.now(timezone.utc).isoformat(),
         }),
         disarm=AsyncMock(),
     )
@@ -302,7 +268,7 @@ async def test_cancel_clears_state_and_confirms(monkeypatch):
     # Was: update_user_state.assert_awaited_once_with(update.effective_user.id, {}) — an
     # unconditional blanket wipe. Converted (2026-08-26 Task 5, ruling 1): a stale Cancel
     # tap now only cancels the support report it names, via disarm(uid, 'support_message'),
-    # and leaves any other armed flow (or an open address_draft) untouched.
+    # and leaves any other armed flow (and the preserved keys) untouched.
     handler.user_repo.disarm.assert_awaited_once_with(update.effective_user.id, 'support_message')
     update.callback_query.edit_message_text.assert_awaited_once()
     assert update.callback_query.edit_message_text.await_args.kwargs["text"] == "telegram.support.cancelled:en"

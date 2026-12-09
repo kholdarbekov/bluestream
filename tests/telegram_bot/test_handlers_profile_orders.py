@@ -568,7 +568,7 @@ class TestProfileAddressHandlerFlows:
     async def test_add_address_continues_when_delete_message_fails(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
         handler.user_repo = SimpleNamespace(
-            arm_awaiting_input=AsyncMock(), disarm=AsyncMock(), save_address_draft=AsyncMock(),
+            arm_awaiting_input=AsyncMock(), disarm=AsyncMock(),
         )
         update = DummyUpdate(user_id=202)
         update.callback_query = DummyCallbackQuery(data="add_new_address")
@@ -604,7 +604,7 @@ class TestProfileAddressHandlerFlows:
     async def test_add_address_uses_bot_send_when_callback_message_missing(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
         handler.user_repo = SimpleNamespace(
-            update_user_state=AsyncMock(), save_address_draft=AsyncMock(),
+            update_user_state=AsyncMock(),
         )
         update = DummyUpdate(user_id=203)
         update.callback_query = DummyCallbackQuery(data="add_new_address")
@@ -631,7 +631,7 @@ class TestProfileAddressHandlerFlows:
     async def test_add_address_skips_delete_for_stale_callback_message(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
         handler.user_repo = SimpleNamespace(
-            update_user_state=AsyncMock(), save_address_draft=AsyncMock(),
+            update_user_state=AsyncMock(),
         )
         update = DummyUpdate(user_id=204)
         update.callback_query = DummyCallbackQuery(data="add_new_address")
@@ -658,7 +658,7 @@ class TestProfileAddressHandlerFlows:
     async def test_add_address_from_checkout_marks_checkout_origin(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
         handler.user_repo = SimpleNamespace(
-            update_user_state=AsyncMock(), save_address_draft=AsyncMock(),
+            update_user_state=AsyncMock(),
         )
         update = DummyUpdate(user_id=205)
         update.callback_query = DummyCallbackQuery(data="add_new_address_checkout")
@@ -678,9 +678,9 @@ class TestProfileAddressHandlerFlows:
     async def test_save_address_final_from_checkout_resumes_checkout(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
         # A successful save tears the flow down via `clear_address_flow_keys`,
-        # which now also clears the durable `address_draft` twin — the real
-        # BotUserRepository would need a connected pool for that.
-        handler.user_repo = SimpleNamespace(clear_address_draft=AsyncMock())
+        # which forgets the durable pin prompt and disarms Edit location — the
+        # real BotUserRepository would need a connected pool for that.
+        handler.user_repo = SimpleNamespace(forget_pin_prompt=AsyncMock(), disarm=AsyncMock())
         update = DummyUpdate(user_id=206)
         update.callback_query = DummyCallbackQuery(data="addr_title_home")
         context = make_context()

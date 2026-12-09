@@ -119,6 +119,19 @@ class RedisKeyspace:
     def bot_callback_dedup(user_id: int, data_digest: str) -> str:
         return f"bot:callback_dedup:{user_id}:{data_digest}"
 
+    # Tier: CACHE. The customer bot's persisted `user_data` (telegram_bot/flow_persistence.py), so an open
+    # flow's answers survive a deploy. JSON; TTL refreshed on every write. Lost on a Redis outage: the bot
+    # starts empty and only restart survival is lost.
+    @staticmethod
+    def bot_flow_user_data(user_id: int) -> str:
+        return f"bot:flow:user_data:{user_id}"
+
+    # Tier: CACHE. One persisted conversation state of the customer bot: the conversation `name`, keyed
+    # `(chat_id, user_id)` as PTB keys it. Same store and failure semantics as `bot_flow_user_data`.
+    @staticmethod
+    def bot_flow_conversation(name: str, chat_id: int, user_id: int) -> str:
+        return f"bot:flow:conv:{name}:{chat_id}:{user_id}"
+
     # ---- Staff bot -------------------------------------------------------
 
     # Tier: CACHE.
@@ -347,6 +360,14 @@ class RedisKeyspace:
     def all_reservation_details_pattern() -> str:
         return "reservation_details:*"
 
+    @staticmethod
+    def bot_flow_user_data_pattern() -> str:
+        return "bot:flow:user_data:*"
+
+    @staticmethod
+    def bot_flow_conversation_pattern(name: str) -> str:
+        return f"bot:flow:conv:{name}:*"
+
 
 # Mapping used by ops tooling / dashboards to group keys by failure-mode tier.
 # Kept adjacent to the methods above so a new keyspace without a tier entry is
@@ -359,6 +380,8 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'bot_payment_message':               RedisUsageTier.TIER_RELIABILITY,
     'bot_webhook_dedup':                 RedisUsageTier.TIER_RELIABILITY,
     'bot_callback_dedup':                RedisUsageTier.TIER_RELIABILITY,
+    'bot_flow_user_data':                RedisUsageTier.TIER_CACHE,
+    'bot_flow_conversation':             RedisUsageTier.TIER_CACHE,
     'staff_bot_token_cache':             RedisUsageTier.TIER_CACHE,
     'staff_bot_refresh_lock':            RedisUsageTier.TIER_RELIABILITY,
     'staff_bot_webhook_event':           RedisUsageTier.TIER_RELIABILITY,

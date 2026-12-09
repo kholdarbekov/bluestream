@@ -434,26 +434,26 @@ async def test_the_pickers_survive_a_hostile_title_because_buttons_are_never_par
 # ===========================================================================
 
 
-async def test_browsing_the_profile_leaves_an_armed_concern_report_alone(
+async def test_browsing_the_profile_closes_an_armed_concern_report(
     bot, user, address_book
 ):
-    """The defect `add_address` was fixed for, on the six screens that kept it.
+    """Any other action closes an armed "Report an issue" (owner, 2026-12-09, amending D10).
 
-    A customer taps "Report an issue" under a delivered order, then — before
-    typing — goes to check the address that delivery went to. Addresses, then
-    the address itself, then its edit menu, then the profile edit sub-menu.
-    Every one of those handlers opened with `update_user_state(user_id, {})`,
-    so by the time they came back to type, the report had been disarmed in
-    silence and their complaint was filed as an anonymous note against no
-    order — or, if the concern prompt had already scrolled away, not filed at
-    all.
+    A customer taps "Report an issue" under a delivered order, then goes to
+    check the address that delivery went to instead of typing. The owner's
+    rule: the report is not open endlessly, any new action closes it. So the
+    first screen closes it (`flow_exit.leave_report_prompt`, through the single
+    disarm path), and what they type afterwards is an ordinary Support Inbox
+    message: no order prefix, no acknowledgement.
 
-    Arming is DB-backed precisely so it survives a detour. My Profile itself
-    is an exit gesture (spec §2), and an exit cancels the report; that rule is
-    pinned in test_flow_exits.py.
+    What the older defect fix still guarantees: the screens themselves never
+    wipe `bot_state` whole (they each opened with `update_user_state(user_id,
+    {})`). Closing the report takes only its keys; the bottom keyboard's
+    install marker stays.
     """
     await arm_the_concern_flow(bot, user)
-    armed_before = armed_state(bot)
+    marker = json.loads(bot.database.user["bot_state"]).get(MENU_KEYBOARD_STATE_KEY)
+    assert marker, "no install marker to watch, so the no-wipe half proves nothing"
 
     for screen in (
         "manage_addresses",
@@ -462,19 +462,18 @@ async def test_browsing_the_profile_leaves_an_armed_concern_report_alone(
         "edit_profile",
     ):
         await bot.send(user.tap(screen))
-        assert armed_state(bot) == armed_before, (
-            f"tapping {screen} disarmed a flow it does not own"
+        assert armed_state(bot) == {}, f"tapping {screen} left the report armed"
+        assert json.loads(bot.database.user["bot_state"]).get(MENU_KEYBOARD_STATE_KEY) == marker, (
+            f"tapping {screen} wiped bot_state whole"
         )
 
     complaint = "Suv idishi ochilgan holda keldi"
     await bot.send(user.text(complaint))
 
-    assert [post["content"] for post in support_posts(bot)] == [
-        f"[Order #{ORDER_NUMBER}] {complaint}"
-    ], "the concern armed before the detour must still be filed against its order"
-    assert UZ["telegram.support.ack"] in bot.telegram.texts(), (
-        "and the customer must be told it went somewhere"
+    assert [post["content"] for post in support_posts(bot)] == [complaint], (
+        "a message typed after the customer moved on is not a report on that order"
     )
+    assert UZ["telegram.support.ack"] not in bot.telegram.texts()
 
 
 @pytest.mark.parametrize(
@@ -533,10 +532,10 @@ async def test_the_profile_edit_menu_disarms_its_own_prompt_and_nothing_else(
 
 
 async def test_a_stale_cancel_tap_does_not_disarm_a_foreign_flow(bot, user, address_book):
-    """The other direction from `test_browsing_the_profile_leaves_an_armed_concern_report_alone`.
+    """The other direction from `test_browsing_the_profile_closes_an_armed_concern_report`.
 
-    That test proves browsing OUT of the concern flow into unrelated screens
-    must not disarm it. This one proves the reverse: the concern flow's own
+    That test proves browsing OUT of the concern flow closes only the report's own keys. This one proves the
+    reverse: the concern flow's own
     Cancel button (`support_cancel`) must not disarm somebody ELSE's flow.
 
     `cancel_issue_report`'s callback carries no `awaiting_input` gate — the
@@ -581,8 +580,9 @@ def test_no_module_arms_or_disarms_bot_state_with_a_raw_whole_document_write():
     """The SSOT guard, not a style rule — and wider than it used to be.
 
     `update_user_state(uid, {...})` REPLACES THE WHOLE DOCUMENT, so a raw arm
-    OR disarm destroys an open `address_draft` (R3) the instant it fires, no
-    matter which flow's book-keeping it was written for — not just the "{}"
+    OR disarm destroys every preserved key (a pin prompt, the quantity screen,
+    the menu-keyboard marker) the instant it fires, no matter which flow's
+    book-keeping it was written for — not just the "{}"
     blanket wipes this test used to look for. Arming goes through
     `arm_awaiting_input`, disarming through `disarm` (`clear_awaiting_input`
     is a thin alias for `disarm`) — both read-modify-write and carry
@@ -592,9 +592,8 @@ def test_no_module_arms_or_disarms_bot_state_with_a_raw_whole_document_write():
     hands every handler module the same `self.user_repo =
     BotUserRepository(db_manager)` — about 17 files, not just `support`,
     `profile`, `products` and `bot`. A hardcoded module list only guards the
-    ones it happens to name; `handlers/address_flow.py` (where `address_draft`
-    itself will live) is exactly the kind of file such a list quietly leaves
-    open to a fresh raw write. So this walks every `.py` file under
+    ones it happens to name; a new handler module is exactly the kind of file
+    such a list quietly leaves open to a fresh raw write. So this walks every `.py` file under
     `telegram_bot/` by PATH instead of importing a fixed set of modules, and
     asserts per file so a failure names the offending file directly.
     `telegram_bot/database.py` is excluded by path: `update_user_state` is
@@ -608,8 +607,7 @@ def test_no_module_arms_or_disarms_bot_state_with_a_raw_whole_document_write():
     not a mechanical rename: a stale Cancel tap now only cancels the
     currently armed `support_message` flow — if the customer is no longer in
     that flow, there is nothing for Cancel to cancel, so it correctly does
-    nothing instead of blanket-wiping unrelated state (and any open
-    `address_draft`).
+    nothing instead of blanket-wiping unrelated state.
     """
     import pathlib
 
@@ -624,6 +622,6 @@ def test_no_module_arms_or_disarms_bot_state_with_a_raw_whole_document_write():
         assert "update_user_state(" not in source, (
             f"{path.relative_to(repo_root)} writes bot_state directly with "
             f"`update_user_state(...)`; use `arm_awaiting_input()` to arm and "
-            f"`disarm()` to disarm instead, so an open `address_draft` "
-            f"survives the whole-document replace"
+            f"`disarm()` to disarm instead, so the preserved keys "
+            f"survive the whole-document replace"
         )

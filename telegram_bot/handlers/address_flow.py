@@ -97,7 +97,7 @@ class RenderTarget(Protocol):
 
 
 class FlowStep(NamedTuple):
-    """One step of the FULL address flow — the ten steps a draft can park on,
+    """One step of the FULL address flow — the ten steps the form can stand on,
     not just the four Skip-able ones `AddressStep` covers.
 
     `prompt_key` / `keyboard` serve the six regular steps. `render` overrides
@@ -187,15 +187,15 @@ async def _render_street(
     `_`, `*`, `[` or a backtick making Telegram refuse the whole message,
     ending the flow one step before the customer could recover).
 
-    `data['district_name']` is REQUIRED. A partial draft with no district
-    name on it cannot render this prompt at all — a `.get(...)` default would
+    `data['district_name']` is REQUIRED. Answers with no district name in
+    them cannot render this prompt at all — a `.get(...)` default would
     silently draw "Enter the street in None" instead of surfacing that the
-    draft it was asked to resume is broken.
+    answers it was asked to show the step for are broken.
     """
     if data.get('district_name') is None:
         raise ValueError(
             "render_prompt('street', ...) requires data['district_name']; "
-            "a partial draft cannot resume on this step without it"
+            "the street step cannot be shown again without it"
         )
     text = escape_markdown(
         i18n.get(prompt_key, language, district_name=data['district_name']),
@@ -209,12 +209,12 @@ async def _render_geocode_confirm(
 ) -> None:
     """Confirm a geocoded point: send the pin, THEN the words.
 
-    A resume that shows only text asks the customer to confirm a map they
-    cannot see, so the pin goes out via `RenderTarget.send_location` before
-    the confirmation text.
+    A re-shown step (a re-prompt or a reminder) that shows only text asks the
+    customer to confirm a map they cannot see, so the pin goes out via
+    `RenderTarget.send_location` before the confirmation text.
 
     `data['latitude']` / `data['longitude']` are REQUIRED for the same reason
-    `street` requires `district_name`: a partial draft missing them cannot
+    `street` requires `district_name`: answers missing them cannot
     render a pin, and a `.get(...)` default would either draw nothing or
     raise deep inside python-telegram-bot with a confusing error, instead of
     a clear one raised here.
@@ -233,7 +233,7 @@ async def _render_geocode_confirm(
     would let them confirm a point the copy never told them was a guess, so
     it is carried here and appended on the same condition.
     `geocode_and_confirm` itself now persists the same flag onto
-    `temp_address_data['approximate']` so a later resume of this step can
+    `temp_address_data['approximate']` so a later re-show of this step can
     reproduce it.
     """
     latitude = data.get('latitude')
@@ -241,8 +241,8 @@ async def _render_geocode_confirm(
     if latitude is None or longitude is None:
         raise ValueError(
             "render_prompt('geocode_confirm', ...) requires data['latitude'] "
-            "and data['longitude']; a partial draft cannot resume on this "
-            "step without a point to pin"
+            "and data['longitude']; the step cannot be shown again "
+            "without a point to pin"
         )
     await target.send_location(latitude, longitude)
 
@@ -285,7 +285,7 @@ _ADDRESS_STEPS = {
     ),
 }
 
-# SSOT for every step either address flow can be resumed on: the four
+# SSOT for every step either address flow can stand on (and be shown again on): the four
 # Skip-able optional-detail steps above, DERIVED from `_ADDRESS_STEPS` rather
 # than restated (so the two tables cannot silently drift), plus the six
 # regular-flow steps that route through `render` (a runtime list, an
@@ -411,6 +411,18 @@ _NEXT_FIELD = {
 }
 
 
+def field_for_state(state: int) -> str | None:
+    """The `_FLOW_STEPS` field whose PTB `state` is `state`, or None for a state no step renders.
+
+    The address conversation's state is the one record of where the form stands; this maps it back
+    to the step table, so the prompt shown again for it is the one `render_prompt` draws.
+    """
+    for field, step in _FLOW_STEPS.items():
+        if step.state == state:
+            return field
+    return None
+
+
 def handle_input(field: str, value: str, data: dict) -> str | None:
     """Record one typed answer and name the step that follows it.
 
@@ -430,9 +442,9 @@ def handle_input(field: str, value: str, data: dict) -> str | None:
     handler wraps its body in `except Exception: return
     ConversationHandler.END`, so a bare `KeyError` would silence-kill the
     customer's conversation with no message and no error the moment a
-    future caller (a Task 4 driver reading `draft['step']`, say) reaches
-    this function for a step it does not cover. A clear, named exception at
-    least surfaces in logs instead of vanishing into that catch-all.
+    future caller reaches this function for a step it does not cover. A
+    clear, named exception at least surfaces in logs instead of vanishing
+    into that catch-all.
 
     Stays pure on purpose: no I/O, no collaborators (`api_client`,
     `get_auth_token`, `send_menu_keyboard`, ...). `profile.py`'s text handlers
@@ -458,12 +470,13 @@ async def render_prompt(
 ) -> int:
     """Render one step's prompt through `target` and return its PTB state.
 
-    Reads `_FLOW_STEPS`, the SSOT covering all ten steps a draft can park on
+    Reads `_FLOW_STEPS`, the SSOT covering all ten steps the form can stand on
     — not `_ADDRESS_STEPS`, which only covers the four Skip-able ones.
 
     The target is a parameter rather than being derived from an Update: the
-    forward path edits a callback message, the resume path sends a fresh one,
-    and both must render identical copy or resume drifts silently.
+    forward path edits a callback message, a re-prompt or reminder sends a
+    fresh one, and both must render identical copy or the re-shown step drifts
+    silently.
 
     `data` carries whatever a step's `render` needs beyond text and a
     keyboard — an interpolated district name, a geocoded address, or the

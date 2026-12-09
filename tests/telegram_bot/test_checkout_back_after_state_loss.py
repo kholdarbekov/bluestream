@@ -16,9 +16,12 @@ inline keyboard Telegram has ever delivered, stayed on the customer's phone with
 live buttons. They tapped "⬅️ Back" and the handler read
 ``context.user_data['selected_address_id']`` as a bare subscript.
 
-Not a queued update replayed on startup: ``drop_pending_updates`` defaults to
-``true`` and is set in no ``.env`` or compose file, so the backlog is discarded.
-A fresh tap on an old card is the whole mechanism.
+Not a queued update replayed on startup: ``drop_pending_updates`` defaulted to
+``true`` then, so the backlog was discarded. A fresh tap on an old card was the
+whole mechanism. Since 2026-12-08 a deploy keeps ``user_data`` and the backlog
+(telegram_bot/flow_persistence.py), so this harness, built without a
+persistence, models the ways memory is still lost: the ``confirm_order`` path
+below, and a Redis outage across a deploy.
 
 The restart is not the only way in, which is why the fix carries the address on
 the callback rather than merely guarding the read. ``confirm_order`` calls

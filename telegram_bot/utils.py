@@ -701,7 +701,7 @@ async def send_typing_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def arm_location_request(context: ContextTypes.DEFAULT_TYPE,
-                               user_id: int = None) -> None:
+                               user_id: int = None, *, touch_activity: bool = True) -> None:
     """Record that the BOT asked for a pin, so the next location update is
     routed to the address flow rather than filed as a spontaneous support
     message.
@@ -726,16 +726,19 @@ async def arm_location_request(context: ContextTypes.DEFAULT_TYPE,
     without a timestamp the flag would survive for the life of the process
     and a much later, unrelated pin would wrongly reopen address creation.
     `_route_address_location_entry` treats an arming older than
-    `AWAITING_LOCATION_STALE_MINUTES` as not armed at all, mirroring the
-    pattern `handlers/support.py`'s `_is_stale` already uses for the concern
-    flow.
+    `AWAITING_LOCATION_STALE_MINUTES` as not armed at all.
+
+    `touch_activity=False` for a prompt the bot sends on its own (an idle
+    address form's reminder): the durable twin is written without stamping
+    `last_bot_interaction`, since the customer did nothing.
     """
     context.user_data['awaiting_location'] = True
     context.user_data['awaiting_location_at'] = datetime.now(timezone.utc).isoformat()
 
     # DURABLE TWIN. The keyboard that answers this prompt is a
     # `request_location` REPLY keyboard — client-side state that outlives any
-    # restart — while `user_data` dies with the process. Without this, a deploy
+    # restart — while `user_data` is lost when Redis is down across a deploy
+    # (flow_persistence.py keeps it otherwise). Without this, such a restart
     # between the prompt and the pin left `armed` False, and
     # `_route_address_location_entry` filed the customer's HOME COORDINATES into
     # the admin Support Inbox (silent by design) instead of creating their
@@ -756,7 +759,7 @@ async def arm_location_request(context: ContextTypes.DEFAULT_TYPE,
             repository = BotUserRepository(db_manager)
             await repository.disarm(user_id, 'relocate_address')
             await repository.remember_pin_prompt(
-                user_id, context.user_data['awaiting_location_at'],
+                user_id, context.user_data['awaiting_location_at'], touch_activity=touch_activity,
             )
         except Exception as arm_error:
             logger.warning("Could not record the pin prompt for %s: %s", user_id, arm_error)
@@ -828,11 +831,11 @@ class OtpShapedFilter(filters.MessageFilter):
         return otp_code_in(message.text) is not None
 
 
-# Mirrors `handlers/support.py::_SUPPORT_STALE_MINUTES` — same 30-minute
-# window, same rationale: a marker with no time-based expiry outlives the
-# flow that armed it once event-based teardown is skipped (no conversation
-# ever started, so no cancel/timeout ever fires).
-AWAITING_LOCATION_STALE_MINUTES = 30
+# Owner decision 2026-12-08: a pin prompt stays valid for a day. A marker with
+# no time-based expiry would outlive the flow that armed it once event-based
+# teardown is skipped (no conversation ever started, so no cancel/timeout ever
+# fires), so it still expires — just on a customer-friendly clock.
+AWAITING_LOCATION_STALE_MINUTES = 24 * 60
 
 
 def is_awaiting_location_stale(armed_at_raw) -> bool:

@@ -77,9 +77,10 @@ class LanguageHandler(BaseHandler):
             # CHANGE. `^set_language_` is registered twice: here in group 0 for
             # Profile -> Language, and inside the registration conversation's
             # SELECT_LANGUAGE state, where `language_selection` is what actually
-            # calls `register_telegram_user`. The conversation state map dies
-            # with the process, so after any deploy a brand-new customer's very
-            # first tap fell through to THIS handler — which went on to
+            # calls `register_telegram_user`. The conversation state map is kept
+            # across a deploy (flow_persistence.py) but lost when Redis is down
+            # across one, and before that persistence every deploy lost it: a
+            # brand-new customer's very first tap then fell through to THIS handler — which went on to
             # `update_user_language`, an UPDATE matching zero rows, and then
             # showed a full main menu for an account that does not exist.
             # Signup dead-ended at step one with nothing said.

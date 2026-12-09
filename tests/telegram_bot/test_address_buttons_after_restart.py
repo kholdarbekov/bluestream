@@ -2,10 +2,10 @@
 
 WHY THIS FILE EXISTS
 --------------------
-Manual address entry is seven prompts long and ``conversation_timeout`` is
-86400s — deliberately, because customers put the phone down mid-way. So a
-customer sitting on one of these screens across a deploy is the normal case, not
-an edge one.
+Manual address entry is seven prompts long and the form has no idle timeout —
+deliberately, because customers put the phone down mid-way (spec 2026-12-08 §5).
+So a customer sitting on one of these screens across a deploy is the normal case,
+not an edge one.
 
 Every button on every one of those screens is registered ONLY inside the address
 conversation's ``states``:
@@ -32,13 +32,14 @@ happened.
 import pytest
 
 from tests.bot_dispatcher_harness import reject
+from tests.telegram_bot.menu_keyboard_helpers import SEEDED, seeded
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, build_bot_harness
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 
 TRANSLATIONS = {
-    "telegram.address.flow_timed_out": "THIS-ADDRESS-FORM-EXPIRED",
+    "telegram.address.form_closed": "THIS-ADDRESS-FORM-CLOSED",
     "telegram.back": "Back",
 }
 
@@ -129,9 +130,23 @@ async def test_the_expired_form_says_so_rather_than_spinning(bot, user):
     said = [a for a in answers(bot) if a] + [
         c.text for c in bot.telegram.shown if c.text
     ]
-    assert any("THIS-ADDRESS-FORM-EXPIRED" in s for s in said), (
+    assert any("THIS-ADDRESS-FORM-CLOSED" in s for s in said), (
         f"the customer was told nothing useful; the bot said {said}"
     )
+
+
+async def test_a_dead_address_button_says_the_form_is_closed_in_the_seeded_copy(monkeypatch):
+    """The real seeded alert: "closed, open My Addresses any time", never "timed out, nothing was saved" (the form
+    has no timeout, and a closed pin-branch form keeps its address)."""
+    bot = await build_bot_harness(monkeypatch, translations=SEEDED)
+    user = bot.updates()
+    restart(bot)
+
+    await bot.send(user.tap("skip_apartment"))
+
+    (alert,) = bot.telegram.of("answerCallbackQuery")
+    assert (alert.params.get("text"), alert.params.get("show_alert")) == (seeded("telegram.address.form_closed"), True)
+    await bot.application.shutdown()
 
 
 async def test_a_live_address_flow_still_owns_its_own_buttons(bot, user):
@@ -148,7 +163,7 @@ async def test_a_live_address_flow_still_owns_its_own_buttons(bot, user):
     said = [a for a in answers(bot) if a] + [
         c.text for c in bot.telegram.shown if c.text
     ]
-    assert not any("THIS-ADDRESS-FORM-EXPIRED" in s for s in said), (
+    assert not any("THIS-ADDRESS-FORM-CLOSED" in s for s in said), (
         "the expiry fallback stole a tap from the live conversation"
     )
     assert bot.conversation_state("address_conversation") is None, (
@@ -170,6 +185,6 @@ async def test_an_expired_address_button_loses_its_buttons_only_once_the_custome
     await bot.send(user.tap("cancel_address_creation"))
 
     (alert,) = bot.telegram.of("answerCallbackQuery")
-    assert (alert.params.get("text"), alert.params.get("show_alert")) == ("THIS-ADDRESS-FORM-EXPIRED", True)
+    assert (alert.params.get("text"), alert.params.get("show_alert")) == ("THIS-ADDRESS-FORM-CLOSED", True)
     strips = bot.telegram.of("editMessageReplyMarkup")
     assert len(strips) == (0 if refused else 1)

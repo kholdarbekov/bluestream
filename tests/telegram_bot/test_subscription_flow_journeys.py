@@ -118,9 +118,13 @@ TRANSLATIONS = {
 }
 
 
-@pytest.fixture
-async def bot(monkeypatch):
-    harness = await build_bot_harness(monkeypatch, translations=TRANSLATIONS)
+async def build_subscription_bot(monkeypatch, **harness_kwargs):
+    """The customer bot with this file's catalog, subscription, slots, addresses and payment methods.
+
+    `harness_kwargs` go to `build_bot_harness` (a restart test passes the same `persistence` store and `database`
+    to a second one: tests/telegram_bot/test_flows_survive_restart.py)."""
+    harness_kwargs.setdefault("translations", TRANSLATIONS)
+    harness = await build_bot_harness(monkeypatch, **harness_kwargs)
 
     # The picker reads the subscription catalog (`GET /subscriptions/products`, re-review G6).
     harness.backend.route(
@@ -194,6 +198,11 @@ async def bot(monkeypatch):
 
 
 @pytest.fixture
+async def bot(monkeypatch):
+    return await build_subscription_bot(monkeypatch)
+
+
+@pytest.fixture
 def user(bot):
     return bot.updates()
 
@@ -232,8 +241,8 @@ async def reach_quantity_screen(bot, user):
     assert last_text(bot) == "HOW-MANY"
 
 
-async def reach_payment_screen(bot, user):
-    """Creation flow, parked on the payment-method keyboard."""
+async def reach_address_screen(bot, user):
+    """Creation flow, parked on the saved-address list (2 of product 7, weekly, Thursday, slot 5 chosen)."""
     await reach_quantity_screen(bot, user)
     await bot.send(user.tap("sub_qty_2"))
     await bot.send(user.tap("sub_items_done"))
@@ -244,6 +253,11 @@ async def reach_payment_screen(bot, user):
     assert bot.conversation_state("subscription_creation") == SELECT_SLOT
     await bot.send(user.tap("subscription_slot_5"))
     assert bot.conversation_state("subscription_creation") == SELECT_PAYMENT
+
+
+async def reach_payment_screen(bot, user):
+    """Creation flow, parked on the payment-method keyboard."""
+    await reach_address_screen(bot, user)
     await bot.send(user.tap(f"addr_{ADDRESS_ID}"))
     assert bot.conversation_state("subscription_creation") == CONFIRM_SUBSCRIPTION
     assert last_text(bot) == "HOW-TO-PAY"

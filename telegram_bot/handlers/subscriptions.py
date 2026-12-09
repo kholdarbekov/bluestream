@@ -31,6 +31,7 @@ from handlers.products import ProductHandlers
 # Conversation states for subscription creation. SELECT_ADDRESS is the state that waits for the
 # FREQUENCY tap (its handler, `choose_frequency`, used to show the address list straight away); SELECT_DAY
 # and SELECT_SLOT are the delivery day and time-slot steps between the frequency and the address.
+# These numbers are STORED across a deploy (telegram_bot/flow_persistence.py): append new states, never renumber.
 (SELECT_PRODUCTS, SELECT_QUANTITY, SELECT_FREQUENCY, SELECT_ADDRESS,
  SELECT_START_DATE, SELECT_PAYMENT, CONFIRM_SUBSCRIPTION) = range(7)
 

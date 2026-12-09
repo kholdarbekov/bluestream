@@ -5,8 +5,8 @@ Spec 2026-10-09 §7.2 (a, b), D8, D19. Two reporters, one call
 
 * `bot_membership_changed` handles Telegram's own `my_chat_member` update for a private chat:
   `kicked` -> blocked, `member` -> reachable, dated by the update itself.
-* `report_recovery_middleware` covers the `my_chat_member` updates a restart drops
-  (`drop_pending_updates`) and the `/start` of a registered customer, which never reaches the
+* `report_recovery_middleware` covers the `my_chat_member` updates a restart drops (when
+  `TELEGRAM_DROP_PENDING_UPDATES` is on) and the `/start` of a registered customer, which never reaches the
   backend: any other update from a customer the backend still holds as blocked reports them
   reachable. It never stops dispatch and never raises.
 

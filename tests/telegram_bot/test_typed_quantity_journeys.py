@@ -776,12 +776,11 @@ async def test_a_tap_on_a_photo_screen_keeps_the_window_on_that_bubble(bot, user
 # ---------------------------------------------------------------------------
 
 
-async def test_the_newest_screen_takes_the_number_and_an_older_issue_report_the_words(
-    bot, user, cart
-):
-    """"Report an issue" armed first, THEN the quantity screen: the number is
-    for the screen the customer is looking at, and the report is still armed
-    for the words that follow (opening the screen must not disarm it)."""
+async def test_opening_the_screen_closes_an_older_issue_report(bot, user, cart):
+    """"Report an issue" armed first, THEN the quantity screen: ordering water
+    is another action, which closes the report (owner, 2026-12-09, amending
+    D10). The number is for the screen the customer is looking at, and the
+    words that follow are an ordinary message, not a report on that order."""
     await bot.send(user.tap(f"report_issue_{ORDER_ID}"))
     await open_quantity_screen(bot, user)
 
@@ -789,9 +788,7 @@ async def test_the_newest_screen_takes_the_number_and_an_older_issue_report_the_
     await bot.send(user.text("Suv loyqa keldi"))
 
     assert checkout_buttons(bot) == [f"buy_{WATER_ID}_7"]
-    assert support_posts(bot) == [
-        {"content": f"[Order #{ORDER_NUMBER}] Suv loyqa keldi", "message_type": "text"}
-    ]
+    assert support_posts(bot) == [{"content": "Suv loyqa keldi", "message_type": "text"}]
 
 
 async def test_an_issue_report_opened_after_the_screen_takes_the_number(bot, user, cart):

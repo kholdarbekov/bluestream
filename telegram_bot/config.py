@@ -85,7 +85,9 @@ class TelegramConfig:
     polling_timeout: int = 30
     poll_interval: float = 0.0
     bootstrap_retries: int = -1
-    drop_pending_updates: bool = True
+    # Messages sent while the bot was down (a deploy) are answered when it is back; open flows are restored
+    # before the backlog is fetched (flow_persistence.py, spec 2026-12-08 §2).
+    drop_pending_updates: bool = False
 
     request_connection_pool_size: int = 8
     request_connect_timeout: float = 10.0
@@ -274,7 +276,7 @@ class BotConfig:
             polling_timeout=int(os.getenv('TELEGRAM_POLLING_TIMEOUT', '30')),
             poll_interval=float(os.getenv('TELEGRAM_POLL_INTERVAL', '0.0')),
             bootstrap_retries=int(os.getenv('TELEGRAM_BOOTSTRAP_RETRIES', '-1')),
-            drop_pending_updates=os.getenv('TELEGRAM_DROP_PENDING_UPDATES', 'true').lower() == 'true',
+            drop_pending_updates=os.getenv('TELEGRAM_DROP_PENDING_UPDATES', 'false').lower() == 'true',
             request_connection_pool_size=int(os.getenv('TELEGRAM_REQUEST_CONNECTION_POOL_SIZE', '8')),
             request_connect_timeout=float(os.getenv('TELEGRAM_REQUEST_CONNECT_TIMEOUT', '10')),
             request_read_timeout=float(os.getenv('TELEGRAM_REQUEST_READ_TIMEOUT', '30')),

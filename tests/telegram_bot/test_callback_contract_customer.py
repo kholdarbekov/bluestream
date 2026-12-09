@@ -422,7 +422,8 @@ async def test_the_collision_check_samples_the_branches_it_claims_to(bot):
 # keys survive in user_data for the next flow to trip over.
 #
 # `address_conversation` was the first one fixed — it lost 20 of 33 pinned
-# addresses in production. `item_management`, `phone_verification`,
+# addresses in production (it has since lost its timeout altogether, spec
+# 2026-12-08 §5: tests/telegram_bot/test_address_form_lifetime.py). `item_management`, `phone_verification`,
 # `registration`, `subscription_creation` and `update_item` followed; the
 # registration one mattered most, because 300s is well inside normal Uzbek SMS
 # latency, so a customer waiting for their code was dropped mid-signup.
@@ -449,8 +450,8 @@ async def test_no_new_customer_conversation_expires_in_silence(bot):
     assert not new, (
         f"new customer conversations that time out with no TIMEOUT handler: {sorted(new)}. "
         "They end without telling the customer anything and leave their flow "
-        "keys in user_data. Register a TIMEOUT state (address_conversation in "
-        "telegram_bot/bot.py is the worked example) rather than adding them here."
+        "keys in user_data. Register a TIMEOUT state (`WaterBusinessBot._flow_timeout` "
+        "in telegram_bot/bot.py builds one) rather than adding them here."
     )
 
     fixed = _CONVERSATIONS_THAT_EXPIRE_IN_SILENCE - silent
@@ -458,62 +459,6 @@ async def test_no_new_customer_conversation_expires_in_silence(bot):
         f"these conversations now handle their timeout: {sorted(fixed)}. "
         "Remove them from _CONVERSATIONS_THAT_EXPIRE_IN_SILENCE so the ratchet "
         "keeps the new ground."
-    )
-
-
-async def test_the_address_conversation_answers_its_own_timeout(bot):
-    """The flow that lost 20 of 33 addresses must keep its TIMEOUT state.
-
-    `conversation_timeout` is not self-announcing: without handlers under the
-    TIMEOUT key PTB ends the flow silently. Both an idle MESSAGE and an idle
-    CALLBACK must be covered, because the synthetic timeout update carries
-    whatever the last real one was — a customer who abandoned the flow on the
-    Skip screen produces a callback-shaped timeout, and a MessageHandler-only
-    registration would miss exactly that customer.
-    """
-    address = bot.conversation("address_conversation")
-
-    assert address.conversation_timeout, "the flow is supposed to expire at all"
-    timeout_handlers = address.states.get(ConversationHandler.TIMEOUT)
-    assert timeout_handlers, (
-        "address_conversation has no ConversationHandler.TIMEOUT state: it would "
-        "expire in silence and strand address_flow_origin / temp_address_data "
-        "in user_data"
-    )
-
-    kinds = {type(handler) for handler in timeout_handlers}
-    assert MessageHandler in kinds, "an idle TEXT step would time out unhandled"
-    assert CallbackQueryHandler in kinds, (
-        "an idle SKIP-button step produces a callback-shaped timeout update and "
-        "would time out unhandled"
-    )
-
-
-async def test_the_address_flow_gives_the_customer_a_full_day(bot):
-    """The window is a product decision, so it is pinned rather than inferred.
-
-    It was 600s until 2026-08-26. Manual entry is seven prompts long and
-    customers put the phone down mid-way, so the same-afternoon expiry returned
-    them to dead buttons.
-
-    Pinned because the cost of the long window is invisible from bot.py: while
-    this flow is open, `_consumes` stops every typed message at the step that
-    asked for it, so nothing the customer types reaches the group-0 support
-    catch-all. Shortening or lengthening it again should be a decision someone
-    makes on purpose, not a number someone tunes in passing.
-
-    Note this is NOT `utils.AWAITING_LOCATION_STALE_MINUTES`, which bounds a
-    pin arriving with no conversation open (the zero-address checkout prompt)
-    and is deliberately shorter — see test_address_location_entry.py.
-    """
-    address = bot.conversation("address_conversation")
-
-    assert address.conversation_timeout == 86400, (
-        f"address_conversation expires after {address.conversation_timeout}s, "
-        "not the 24h the flow is meant to give a customer who walks away "
-        "mid-form. Change the number in telegram_bot/bot.py and here together, "
-        "and re-read what a longer window costs: the support-inbox catch-all "
-        "sees nothing this customer types until the flow ends."
     )
 
 

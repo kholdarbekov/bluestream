@@ -40,7 +40,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Dict, Optional, Tuple
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Awaitable, Dict, Optional, Tuple
 
 from telegram.ext import BaseUpdateProcessor
 
@@ -79,6 +80,18 @@ class PerChatSerialUpdateProcessor(BaseUpdateProcessor):
             await coroutine
             return
 
+        async with self.holding(*key):
+            await coroutine
+
+    @asynccontextmanager
+    async def holding(self, chat_id: Optional[int], user_id: Optional[int]) -> AsyncIterator[None]:
+        """Hold the lock this chat's updates are processed under, for work that is not an update.
+
+        The same lock, refcount and cleanup `do_process_update` uses for the key `(chat_id, user_id)`, so code
+        running outside the update stream (a JobQueue job touching one customer's conversation) waits for that
+        customer's update in flight, and their next update waits for it.
+        """
+        key = (chat_id, user_id)
         lock = self._locks.get(key)
         if lock is None:
             lock = self._locks[key] = asyncio.Lock()
@@ -86,7 +99,7 @@ class PerChatSerialUpdateProcessor(BaseUpdateProcessor):
 
         try:
             async with lock:
-                await coroutine
+                yield
         finally:
             remaining = self._waiters.get(key, 1) - 1
             if remaining <= 0:

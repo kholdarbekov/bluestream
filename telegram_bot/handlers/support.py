@@ -6,7 +6,6 @@ awaiting_input state; the next free-text message is posted to the admin Support
 Inbox prefixed with the order number, and the customer is acknowledged.
 """
 import logging
-from datetime import datetime, timezone
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -16,13 +15,9 @@ from handlers.base import BaseHandler
 from i18n import i18n
 from keyboards import KeyboardBuilder
 from support_capture import capture_support_message
-from utils import get_auth_token, is_stamp_stale
+from utils import get_auth_token
 
 logger = logging.getLogger('handlers')
-
-# A Report tap arms the state; typing much later means the order reference is no
-# longer trustworthy, so we fall back to an unprefixed silent capture.
-_SUPPORT_STALE_MINUTES = 30
 
 
 class SupportHandlers(BaseHandler):
@@ -60,7 +55,6 @@ class SupportHandlers(BaseHandler):
                 'support_message',
                 support_order_id=order_id,
                 support_order_number=order_number,
-                support_armed_at=datetime.now(timezone.utc).isoformat(),
             )
 
             cancel_keyboard = KeyboardBuilder.build_inline_keyboard([
@@ -82,8 +76,9 @@ class SupportHandlers(BaseHandler):
         """Consume free text armed by start_order_issue_report: prefix with the
         order number, post to the admin inbox, acknowledge the customer.
 
-        Stale/missing-reference arming falls back to the unprefixed silent
-        capture. Missing token / API failure surfaces a failure notice with NO
+        A missing order reference falls back to the unprefixed silent capture;
+        there is no clock; the order number stored at the Report tap stays true
+        however long the customer takes. Missing token / API failure surfaces a failure notice with NO
         false acknowledgement (the delivered message's button stays tappable)."""
         user_id = update.effective_user.id
         language = await i18n.get_user_language(user_id)
@@ -91,11 +86,11 @@ class SupportHandlers(BaseHandler):
         state = await self.user_repo.get_user_state(user_id)
         order_number = state.get('support_order_number')
 
-        # Stale or malformed arming: clear state and record the raw text without a
-        # misleading order prefix (mirrors the bot's general silent capture).
+        # Malformed arming (no order number): clear state and record the raw text
+        # without a misleading order prefix (mirrors the bot's general silent capture).
         # Reached only via `_handle_contextual_input`'s `input_type ==
         # 'support_message'` branch, so `awaiting_input` is guaranteed ours.
-        if self._is_stale(state.get('support_armed_at')) or not order_number:
+        if not order_number:
             await self.user_repo.disarm(user_id, 'support_message')
             await self._silent_capture(update, context, text)
             return
@@ -120,7 +115,7 @@ class SupportHandlers(BaseHandler):
 
         # Reached only via `_capture_support_with_guards`'s `awaiting_input ==
         # 'support_message'` check, so `awaiting_input` is guaranteed ours.
-        if self._is_stale(state.get('support_armed_at')) or not order_number:
+        if not order_number:
             await self.user_repo.disarm(user_id, 'support_message')
             await capture_support_message(update, context)
             return
@@ -130,11 +125,6 @@ class SupportHandlers(BaseHandler):
         await update.message.reply_text(
             i18n.get('telegram.support.ack' if ok else 'telegram.support.send_failed', language)
         )
-
-    @staticmethod
-    def _is_stale(armed_at_raw) -> bool:
-        """True when the arming timestamp is missing/invalid or older than 30 min."""
-        return is_stamp_stale(armed_at_raw, _SUPPORT_STALE_MINUTES)
 
     async def _silent_capture(self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str = None):
         """Persist unprefixed input for admin reply; no ack."""
@@ -151,7 +141,7 @@ class SupportHandlers(BaseHandler):
         in bot.py) — the Cancel button lives on its own message and stays
         tappable after the customer has moved on and armed something else.
         The old unconditional wipe silently destroyed whichever OTHER flow
-        (and any open `address_draft`) happened to be armed at tap time. With
+        (and every preserved key) happened to be armed at tap time. With
         `disarm`, a stale Cancel tap only cancels the currently armed
         `support_message` flow — if the customer is no longer in that flow,
         there is nothing for Cancel to cancel, so it correctly does nothing

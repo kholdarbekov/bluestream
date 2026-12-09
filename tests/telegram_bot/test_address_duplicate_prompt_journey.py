@@ -17,7 +17,6 @@ on what the customer saw, in the real seeded copy.
 
 import contextlib
 import inspect
-import json
 import logging
 import types
 
@@ -126,7 +125,7 @@ DUPLICATE_COPY_KEYS = (
     "telegram.address.pin_outlet",
     "telegram.address.move_too_far",
     "telegram.error_occurred",
-    "telegram.address.flow_timed_out",
+    "telegram.address.form_closed",
     "telegram.common.address",
 )
 
@@ -286,9 +285,7 @@ async def test_save_as_new_repeats_the_create_with_the_flag_once_and_continues_t
     assert bot.telegram.last_shown().text == APARTMENT_PROMPT
     temp = user_data(bot)["temp_address_data"]
     assert temp["address_id"] == 900
-    draft = json.loads(bot.database.user["bot_state"]).get("address_draft", {})
     assert "confirm_duplicate" not in temp
-    assert "confirm_duplicate" not in draft and "confirm_duplicate" not in draft.get("data", {})
     assert "address_duplicate_prompt" not in user_data(bot)
 
 
@@ -357,9 +354,9 @@ def acks_seen_by(bot, method, *endpoints):
     return seen
 
 
-def timed_out_alerts(bot):
-    timed_out = seeded("telegram.address.flow_timed_out")
-    return [call for call in bot.telegram.of("answerCallbackQuery") if timed_out in call.params.get("text", "")]
+def form_closed_alerts(bot):
+    closed = seeded("telegram.address.form_closed")
+    return [call for call in bot.telegram.of("answerCallbackQuery") if closed in call.params.get("text", "")]
 
 
 @pytest.mark.parametrize(
@@ -401,7 +398,7 @@ async def test_after_a_move_the_prompt_loses_its_buttons_and_a_queued_tap_is_ans
 
     await bot.send(user.tap("adup_use_63"))
 
-    assert timed_out_alerts(bot) == []
+    assert form_closed_alerts(bot) == []
     assert len(bot.telegram.visible_answers) == 1, "the queued tap's spinner is stopped"
     assert bot.telegram.of("editMessageReplyMarkup", "editMessageText", "sendMessage") == []
     assert writes(calls_after(bot, mark)) == []
@@ -420,7 +417,7 @@ async def test_a_use_tap_queued_behind_use_in_checkout_leaves_the_payment_picker
 
     await bot.send(user.tap("adup_use_63"))
 
-    assert timed_out_alerts(bot) == []
+    assert form_closed_alerts(bot) == []
     assert len(bot.telegram.visible_answers) == 1
     assert bot.telegram.of("editMessageReplyMarkup", "editMessageText", "sendMessage") == []
     assert user_data(bot)["selected_address_id"] == 63
@@ -437,7 +434,7 @@ async def test_a_tap_on_an_older_prompt_still_says_the_form_closed(bot, user):
 
     await bot.send(user.tap("adup_use_63", message_id=4242))
 
-    assert len(timed_out_alerts(bot)) == 1
+    assert len(form_closed_alerts(bot)) == 1
     assert len(bot.telegram.of("editMessageReplyMarkup")) == 1
 
 
@@ -477,8 +474,7 @@ async def test_the_move_button_names_the_address_it_moves(bot, user, candidates,
     ids=["move", "save-as-new"],
 )
 async def test_an_unexpected_failure_at_the_prompt_tears_the_flow_down(bot, user, tap, method, endpoint):
-    """Like every other exit: the flow keys and the durable draft go, or the next unsolicited pin would open a new
-    address form and typed text would be told the form timed out."""
+    """Like every other exit: the flow keys go, or the next unsolicited pin would open a new address form."""
     await reach_the_prompt_from_a_pin(bot, user)
 
     def broken(_call):
@@ -491,7 +487,6 @@ async def test_an_unexpected_failure_at_the_prompt_tears_the_flow_down(bot, user
     assert state(bot) is None
     assert bot.telegram.last_shown().text == seeded("telegram.error_occurred")
     assert not {"temp_address_data", "address_flow_origin", "address_duplicate_prompt"} & set(user_data(bot))
-    assert not json.loads(bot.database.user["bot_state"]).get("address_draft")
 
 
 @pytest.mark.parametrize(
@@ -659,10 +654,9 @@ async def test_save_as_new_after_a_re_pin_repeats_the_put_with_the_flag(bot, use
 
 
 async def test_typed_text_at_the_prompt_redraws_it_and_files_nothing(bot, user):
-    """Review Focus 1: the durable `address_draft` exists, so without a handler in this state the text falls to
-    group 0, which says "flow timed out" and clears the draft while the conversation is alive."""
+    """Review Focus 1: without a handler in this state the text is other activity, which ends the form
+    (spec 2026-12-08 §5) and files it to Support; the prompt claims it and draws itself again instead."""
     await reach_the_prompt_from_a_pin(bot, user)
-    assert json.loads(bot.database.user["bot_state"]).get("address_draft"), "the pin flow keeps a durable draft"
     mark = len(bot.backend.calls)
     prompt_before = bot.telegram.last_shown()
 
@@ -670,9 +664,8 @@ async def test_typed_text_at_the_prompt_redraws_it_and_files_nothing(bot, user):
 
     assert [c for c in calls_after(bot, mark) if c.endpoint == SUPPORT] == []
     assert writes(calls_after(bot, mark)) == []
-    timed_out = seeded("telegram.address.flow_timed_out")
-    assert not any(timed_out in t for t in bot.telegram.texts()), bot.telegram.texts()
-    assert json.loads(bot.database.user["bot_state"]).get("address_draft")
+    closed = seeded("telegram.address.form_closed")
+    assert not any(closed in t for t in bot.telegram.texts()), bot.telegram.texts()
     redrawn = bot.telegram.last_shown()
     assert redrawn is not prompt_before
     assert redrawn.text == prompt_before.text and redrawn.callback_data() == prompt_before.callback_data()
@@ -718,7 +711,7 @@ async def test_a_redrawn_prompt_takes_the_buttons_off_the_copy_it_replaces(bot, 
     await bot.send(user.tap("adup_use_63", message_id=third))
 
     assert bot.telegram.last_shown().text == seeded_text("telegram.address.duplicate_kept", label="Uy")
-    assert timed_out_alerts(bot) == []
+    assert form_closed_alerts(bot) == []
 
 
 async def test_a_prompt_redrawn_after_a_refused_move_strips_nothing_more(bot, user):

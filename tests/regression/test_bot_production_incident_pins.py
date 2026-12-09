@@ -22,7 +22,9 @@ The incidents
    PTB ended it without telling anyone and left `temp_address_data` /
    `address_flow_origin` stranded in `user_data`. A stale
    `address_flow_origin == 'checkout'` then hijacks the NEXT, unrelated address
-   save and bounces that customer into checkout.
+   save and bounces that customer into checkout. Since spec 2026-12-08 §5 the
+   form has no timeout at all; any other activity ends it instead
+   (`flow_exit.leave_address_form`), with the same teardown.
 4. **A street name that killed the flow** — `location_received` interpolated the
    reverse-geocoded address RAW into a `parse_mode='Markdown'` message. A street
    carrying `_`, `*`, `[` or a backtick made Telegram refuse the message, the
@@ -89,7 +91,6 @@ import ast
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -122,12 +123,8 @@ import tests.telegram_bot.conftest as _customer_bootstrap  # noqa: E402
 _customer_bootstrap._prioritise_bot_path()
 
 from telegram.ext import (  # noqa: E402
-    CallbackContext,
     ConversationHandler,
     TypeHandler,
-)
-from telegram.ext._handlers.conversationhandler import (  # noqa: E402
-    _ConversationTimeoutContext,
 )
 
 # Bare-name imports, resolved as the CUSTOMER bot's modules by the bootstrap above.
@@ -144,6 +141,7 @@ from handlers.profile import (  # noqa: E402
     ADDRESS_STREET,
     ADDRESS_TITLE,
 )
+from keyboards import orders_page_callback  # noqa: E402  (the customer bot's: handlers.profile imported it)
 
 from tests.bot_dispatcher_harness import telegram_entity_error  # noqa: E402
 from tests.staff_bot.ptb_harness import (  # noqa: E402
@@ -266,8 +264,7 @@ TRANSLATIONS = {
     "telegram.address.saved_successfully": "✅ Manzil saqlandi!",
     "telegram.address.save_failed": "❌ Manzil saqlanmadi.",
     "telegram.address.outside_delivery_area": "Bu hudud yetkazib berish zonasidan tashqarida.",
-    "telegram.address.flow_timed_out": "⏳ Manzil qo'shish vaqti tugadi.",
-    "telegram.address.flow_timed_out_saved": "⏳ Vaqt tugadi — manzil saqlab qolindi.",
+    "telegram.address.form_closed": "📍 Bu manzil formasi yopildi.",
     "telegram.action_cancelled": "Bekor qilindi.",
     "telegram.action_cancelled_short": "Bekor qilindi.",
     "telegram.orders.no_address_prompt": "Buyurtma uchun manzil kerak.",
@@ -351,39 +348,14 @@ async def drop_pin_and_name_it(bot, user, *, lat=PIN_LAT, lng=PIN_LNG, title="ad
     return bot.conversation_state("address_conversation")
 
 
-async def expire_the_conversation(bot, last_update):
-    """Fire PTB's OWN timeout path, with only the wall clock simulated.
+async def walk_away(bot, user):
+    """The customer leaves the form for another screen: an order-list tap the form does not take.
 
-    `ConversationHandler._trigger_timeout` IS the production code that runs
-    when `conversation_timeout` expires: it looks up the handlers registered
-    under the `TIMEOUT` state key, offers each the LAST REAL update, dispatches
-    the ones that claim it, and forces the conversation to END. It is invoked
-    here with the same `_ConversationTimeoutContext` PTB's JobQueue would carry,
-    so none of that dispatch is re-implemented in this file — a local copy of it
-    would keep passing while PTB's real one stopped calling anything.
-
-    What is faked is the timer, and only the timer: the harness never calls
-    `Application.start()`, so no JobQueue is running to fire it after ten real
-    minutes.
+    That is "other activity" (spec 2026-12-08 §5, D15), which ends the form through
+    `flow_exit.leave_address_form` before the tap reaches the orders screen.
     """
-    conversation = bot.conversation("address_conversation")
-    assert conversation.states.get(ConversationHandler.TIMEOUT), (
-        "no handler is registered under ConversationHandler.TIMEOUT, so PTB "
-        "would end this conversation in total silence — incident 3"
-    )
-
-    key = conversation._get_key(last_update)
-    timeout_context = _ConversationTimeoutContext(
-        key,
-        last_update,
-        bot.application,
-        CallbackContext.from_update(last_update, bot.application),
-    )
-    job = SimpleNamespace(data=timeout_context)
-    async with conversation._timeout_jobs_lock:
-        conversation.timeout_jobs[key] = job
-
-    await conversation._trigger_timeout(SimpleNamespace(job=job))
+    await deliberate_retap(bot, user.tap(orders_page_callback(1)))
+    assert bot.conversation_state("address_conversation") is None, "other activity did not end the form"
 
 
 # ===========================================================================
@@ -705,76 +677,39 @@ async def test_incident_20260821_cancelling_after_a_correction_removes_exactly_o
 # ===========================================================================
 
 
-async def test_incident_20260821_the_address_conversation_answers_its_own_timeout(bot):
-    """`conversation_timeout` is not self-announcing.
-
-    PTB looks for handlers under the `TIMEOUT` state key when the timer fires
-    and, finding none, ends the conversation without running anything at all.
-    `address_conversation` carried a 600-second timeout and no such handler, so
-    a customer who stepped away was left on a prompt whose buttons had silently
-    stopped working.
-
-    Both handler shapes are required: the synthetic timeout update carries
-    whatever the LAST REAL update was, which for this flow is a tap on a Skip
-    button as often as it is a typed line.
-    """
-    conversation = bot.conversation("address_conversation")
-    assert conversation.conversation_timeout, "the timeout itself is still configured"
-
-    timeout_handlers = conversation.states.get(ConversationHandler.TIMEOUT)
-    assert timeout_handlers, (
-        "address_conversation times out with no TIMEOUT handler — it will end "
-        "in silence and strand its keys in user_data (incident 3)"
-    )
-
-    factory = bot.updates()
-    for update, shape in (
-        (factory.text("45"), "a typed answer"),
-        (factory.tap("skip_floor"), "a tapped Skip"),
-    ):
-        assert any(
-            handler.check_update(update) not in (None, False) for handler in timeout_handlers
-        ), f"the timeout would fire into nothing when the last update was {shape}"
-
-
-async def test_incident_20260821_a_timed_out_flow_keeps_the_address_and_drops_the_flow_keys(
+async def test_incident_20260821_a_form_left_for_another_screen_keeps_the_address_and_drops_the_flow_keys(
     bot, user
 ):
-    """A timeout is not a cancel.
+    """Leaving is not a cancel.
 
     The customer dropped a pin and named it; that address is theirs to keep. But
     the in-flight flow state must go, because `address_flow_origin` and
     `temp_address_data` outlive the conversation in `user_data` and there is
     nothing left to consume them.
 
-    Depends on `ProfileHandlers.address_flow_timeout`.
+    Depends on `flow_exit.leave_address_form` running
+    `ProfileHandlers.clear_address_flow_keys`.
     """
     await open_address_flow(bot, user, from_checkout=True)
     await drop_pin_and_name_it(bot, user)
     assert len(bot.backend.addresses) == 1
     assert user_data(bot)["address_flow_origin"] == "checkout"
 
-    last = user.tap("skip_apartment")
-    await bot.send(last)
-    bot.telegram.reset()
+    await bot.send(user.tap("skip_apartment"))
+    calls_before = len(bot.backend.calls)
 
-    await expire_the_conversation(bot, last)
+    await walk_away(bot, user)
 
     assert len(bot.backend.addresses) == 1, (
-        "timing out must not delete the address the customer already earned"
+        "leaving must not delete the address the customer already earned"
     )
     assert "address_flow_origin" not in user_data(bot), (
         "a stale checkout origin hijacks the NEXT, unrelated address save"
     )
     assert "temp_address_data" not in user_data(bot)
-    assert bot.conversation_state("address_conversation") is None
-
-    shown = bot.telegram.shown
-    assert shown, "the customer was told nothing at all — the silent expiry"
-    assert shown[-1].text == TRANSLATIONS["telegram.address.flow_timed_out_saved"], (
-        "the copy has to say the address survived; 'cancelled' would send them "
-        f"round the flow again, got {shown[-1].text!r}"
-    )
+    assert any(
+        c.method == "GET" and c.endpoint == "/api/v1/orders/" for c in bot.backend.calls[calls_before:]
+    ), "the screen the customer went to was never drawn"
 
 
 async def test_incident_20260821_a_checkout_address_flow_really_does_resume_checkout(bot, user):
@@ -815,12 +750,13 @@ async def test_incident_20260821_a_checkout_address_flow_really_does_resume_chec
     )
 
 
-async def test_incident_20260821_a_timed_out_checkout_origin_cannot_hijack_the_next_save(
+async def test_incident_20260821_a_left_checkout_origin_cannot_hijack_the_next_save(
     bot, user
 ):
     """The bite of incident 3, end to end.
 
-    Add an address from CHECKOUT, walk away, let it expire. Come back an hour
+    Add an address from CHECKOUT, walk away to another screen (the form has no
+    timeout since spec 2026-12-08 §5; leaving ends it). Come back an hour
     later and add a completely unrelated address from the profile screen. With
     the stale `address_flow_origin == 'checkout'` still sitting in `user_data`,
     that second, innocent save used to fling the customer into a checkout they
@@ -830,8 +766,8 @@ async def test_incident_20260821_a_timed_out_checkout_origin_cannot_hijack_the_n
     is no longer merely "the second flow happens not to see the stale key" —
     `ProfileHandlers.clear_address_flow_keys` (added to close a SEPARATE
     hole: `awaiting_location` outliving a cancelled/timed-out flow) now pops
-    `address_flow_origin` on every teardown, timeout included. A stale origin
-    can no longer survive a timed-out checkout flow AT ALL, so this test now
+    `address_flow_origin` on every teardown, leaving included. A stale origin
+    can no longer survive a left checkout flow AT ALL, so this test now
     asserts that directly — the strongest available statement, independent of
     how the second flow is entered.
 
@@ -846,12 +782,11 @@ async def test_incident_20260821_a_timed_out_checkout_origin_cannot_hijack_the_n
     """
     await open_address_flow(bot, user, from_checkout=True)
     await drop_pin_and_name_it(bot, user)
-    last = user.tap("skip_apartment")
-    await bot.send(last)
-    await expire_the_conversation(bot, last)
+    await bot.send(user.tap("skip_apartment"))
+    await walk_away(bot, user)
 
     assert "address_flow_origin" not in user_data(bot), (
-        "a timed-out checkout flow must not leave a stale address_flow_origin "
+        "a left checkout flow must not leave a stale address_flow_origin "
         "behind — this incident is now structurally impossible, not merely "
         "defended against"
     )

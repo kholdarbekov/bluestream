@@ -74,7 +74,7 @@
        "pay": {
         "allowed": true,
         "amount_label": "30 000 so'm",
-        "deadline_label": "Pay by 12:00 tomorrow.",
+        "deadline_label": "The payment link is valid until 12:00 tomorrow.",
         "expected_amount": "30000.00",
         "label": "Pay 30 000 so'm",
         "refusal": null
@@ -249,7 +249,7 @@
         "pay": {
          "allowed": true,
          "amount_label": "30 000 so'm",
-         "deadline_label": "Pay by 12:00 tomorrow.",
+         "deadline_label": "The payment link is valid until 12:00 tomorrow.",
          "expected_amount": "30000.00",
          "label": "Pay 30 000 so'm",
          "refusal": null
@@ -403,7 +403,7 @@
         "pay": {
          "allowed": true,
          "amount_label": "30 000 so'm",
-         "deadline_label": "Pay by 12:00 tomorrow.",
+         "deadline_label": "The payment link is valid until 12:00 tomorrow.",
          "expected_amount": "30000.00",
          "label": "Pay 30 000 so'm",
          "refusal": null
@@ -551,7 +551,7 @@
     "pay": {
      "allowed": true,
      "amount_label": "30 000 so'm",
-     "deadline_label": "Pay by 12:00 tomorrow.",
+     "deadline_label": "The payment link is valid until 12:00 tomorrow.",
      "expected_amount": "30000.00",
      "label": "Pay 30 000 so'm",
      "refusal": null

@@ -105,8 +105,8 @@ def pay_action(order, *, language: Optional[str] = None, now: Optional[datetime]
     """`customer_actions.pay`: `{allowed, refusal, label, expected_amount, amount_label, deadline_label}`.
 
     `label` ("Pay 30 000 so'm"), `expected_amount` (what the write sends back) and `amount_label` (the total the
-    Click link will charge) are None unless Pay is allowed. `deadline_label` ("Pay by 13:00 tomorrow.") is set only
-    when Pay is allowed and has a deadline, counted in local days."""
+    Click link will charge) are None unless Pay is allowed. `deadline_label` ("The payment link is valid until 13:00
+    tomorrow.") is set only when Pay is allowed and has a deadline, counted in local days."""
     now = now or get_utc_now()
     refusal, closes_at = pay_answer(order, now=now)
     if refusal is not None:

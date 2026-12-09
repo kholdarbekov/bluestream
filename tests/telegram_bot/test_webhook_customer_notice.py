@@ -850,7 +850,7 @@ async def test_the_english_order_notice_reads_as_written(ws, monkeypatch):
         "• Pure Water 19L × 2\n"
         "• Cooler cups × 1\n\n"
         "💰 Total: 30,000 so'm\n"
-        "💳 Please pay by 01/07/2027, 12:00 PM. An order not paid by then is cancelled."
+        "💳 The payment link is valid until 01/07/2027, 12:00 PM; an order not paid by then is cancelled."
     )
     assert [text for text, _data in _buttons(kwargs)] == ["💳 Pay Now", "View Order"]
 

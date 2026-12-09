@@ -141,7 +141,7 @@ def test_pay_disappears_exactly_at_the_deadline(monkeypatch, db, sample_user, cu
     order = seed(db, sample_user, ROW["click_pending"], now=local(MONDAY, 10))
 
     _at(monkeypatch, local(MONDAY, 10))
-    assert customer.order_pay(order.id)["deadline_label"] == "Pay by 09:00 tomorrow."
+    assert customer.order_pay(order.id)["deadline_label"] == "The payment link is valid until 09:00 tomorrow."
 
     _at(monkeypatch, local(TUESDAY, 8, 59, 59))
     assert customer.order_pay(order.id)["allowed"] is True
@@ -158,7 +158,7 @@ def test_the_pay_by_label_counts_local_days_after_local_midnight(monkeypatch, db
     order = seed(db, sample_user, ROW["click_pending"], now=local(MONDAY, 3))
 
     _at(monkeypatch, local(MONDAY, 2, 30))
-    assert customer.order_pay(order.id)["deadline_label"] == "Pay by 02:00 tomorrow."
+    assert customer.order_pay(order.id)["deadline_label"] == "The payment link is valid until 02:00 tomorrow."
 
     _at(monkeypatch, local(TUESDAY, 2))
     assert customer.order_pay(order.id)["refusal"] == "deadline_passed"

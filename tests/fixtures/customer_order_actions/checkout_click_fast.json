@@ -42,7 +42,7 @@
       "pay": {
        "allowed": true,
        "amount_label": "30 000 so'm",
-       "deadline_label": "Pay by <deadline>.",
+       "deadline_label": "The payment link is valid until <deadline>.",
        "expected_amount": "30000.00",
        "label": "Pay 30 000 so'm",
        "refusal": null

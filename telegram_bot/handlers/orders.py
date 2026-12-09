@@ -676,7 +676,8 @@ class OrderHandlers(BaseHandler):
             pay = published_pay(order)
             cancel = published_cancel(order)
             if pay and pay.get('deadline_label'):
-                # The backend's finished sentence ("Pay by 09:00 tomorrow."); the bot adds no words.
+                # The backend's finished sentence ("The payment link is valid until 09:00
+                # tomorrow."); the bot adds no words.
                 details_text += f"\n⏳ {pay['deadline_label']}"
 
             details_text = escape_markdown(details_text, version=2)

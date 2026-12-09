@@ -466,7 +466,7 @@ class TestTheOrderNotice:
         assert f'href="{site}/order-tracking?order_id={order.id}"' in html  # View order
         assert "my.click.uz" not in html
         assert "01/07/2027" in html and "10:00–12:00" in html  # the date and the window
-        assert "Please pay by 01/07/2027 12:00" in html
+        assert "The payment link is valid until 01/07/2027 12:00" in html
         assert "Pure Water 19L" in html and "30,000" in html
 
     def test_a_click_order_notice_carries_the_published_pay_answer(
@@ -542,7 +542,7 @@ class TestTheOrderNotice:
             assert send_subscription_notice_task(published[0]) == "email"
 
         html = post.call_args_list[0].kwargs["json"]["htmlContent"]
-        assert "Please pay by" not in html
+        assert "The payment link is valid until" not in html
         assert "Pay now" not in html
         assert f'/order-tracking?order_id={order.id}"' in html  # View order is still there
 

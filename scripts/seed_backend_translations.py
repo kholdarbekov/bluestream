@@ -7107,10 +7107,11 @@ BACKEND_TRANSLATIONS = {
     },
     # Shown only while the published Pay is allowed (customer_notices.payment_facts); {deadline} is when it closes. It
     # names no button: the Pay button's label is the published one ("Pay 30 000 so'm"). The email says the same.
+    # Like `api.orders.actions.pay.deadline`: {deadline} is the payment link's expiry, not a time to pay by.
     'telegram.customer_notice.pay_online': {
-        'en': '💳 Please pay by {deadline}. An order not paid by then is cancelled.',
-        'uz': '💳 Iltimos, {deadline} gacha to\'lang. Shu vaqtgacha to\'lanmagan buyurtma bekor qilinadi.',  # NATIVE-READ
-        'ru': '💳 Пожалуйста, оплатите до {deadline}. Заказ, не оплаченный к этому времени, будет отменён.',  # NATIVE-READ
+        'en': '💳 The payment link is valid until {deadline}; an order not paid by then is cancelled.',
+        'uz': '💳 To\'lov havolasining amal qilish muddati: {deadline}. Shu vaqtgacha to\'lanmagan buyurtma bekor qilinadi.',  # NATIVE-READ
+        'ru': '💳 Срок действия ссылки на оплату: {deadline}. Заказ, не оплаченный к этому времени, будет отменён.',  # NATIVE-READ
     },
     'telegram.customer_notice.pay_online_paid': {
         'en': '✅ Paid.',
@@ -11424,10 +11425,12 @@ BACKEND_TRANSLATIONS.update(MY_SUBSCRIPTIONS_WRITE_TRANSLATIONS)
 # ============================================================================
 CUSTOMER_PAY_ACTION_TRANSLATIONS = {
     'api.orders.actions.pay.label': {'en': 'Pay {amount}', 'uz': "{amount} to'lash", 'ru': 'Оплатить {amount}'},
+    # {deadline} is when the Click link closes and the unpaid order is cancelled, never a grace period to pay after
+    # the water arrives: the line names it as the payment link's expiry, not as a time to pay by.
     'api.orders.actions.pay.deadline': {
-        'en': 'Pay by {deadline}.',
-        'uz': "To'lov muddati: {deadline}.",  # NATIVE-READ
-        'ru': 'Срок оплаты — {deadline}.',  # NATIVE-READ
+        'en': 'The payment link is valid until {deadline}.',
+        'uz': "To'lov havolasining amal qilish muddati: {deadline}.",  # NATIVE-READ
+        'ru': 'Срок действия ссылки на оплату: {deadline}.',  # NATIVE-READ
     },
     'api.orders.actions.pay.refusal.not_online': {
         'en': 'This order is paid at the door or by bank transfer, so there is nothing to pay online.',

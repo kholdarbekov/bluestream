@@ -40,7 +40,7 @@
        "pay": {
         "allowed": true,
         "amount_label": "30 000 сум",
-        "deadline_label": "Срок оплаты — завтра, 09:00.",
+        "deadline_label": "Срок действия ссылки на оплату: завтра, 09:00.",
         "expected_amount": "30000.00",
         "label": "Оплатить 30 000 сум",
         "refusal": null
@@ -185,7 +185,7 @@
         "pay": {
          "allowed": true,
          "amount_label": "30 000 сум",
-         "deadline_label": "Срок оплаты — завтра, 09:00.",
+         "deadline_label": "Срок действия ссылки на оплату: завтра, 09:00.",
          "expected_amount": "30000.00",
          "label": "Оплатить 30 000 сум",
          "refusal": null
@@ -309,7 +309,7 @@
         "pay": {
          "allowed": true,
          "amount_label": "30 000 сум",
-         "deadline_label": "Срок оплаты — завтра, 09:00.",
+         "deadline_label": "Срок действия ссылки на оплату: завтра, 09:00.",
          "expected_amount": "30000.00",
          "label": "Оплатить 30 000 сум",
          "refusal": null
@@ -427,7 +427,7 @@
     "pay": {
      "allowed": true,
      "amount_label": "30 000 сум",
-     "deadline_label": "Срок оплаты — завтра, 09:00.",
+     "deadline_label": "Срок действия ссылки на оплату: завтра, 09:00.",
      "expected_amount": "30000.00",
      "label": "Оплатить 30 000 сум",
      "refusal": null

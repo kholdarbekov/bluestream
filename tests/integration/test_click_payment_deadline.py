@@ -668,7 +668,7 @@ class TestAStaffMoveOpensAFreshWindow:
         assert ensure_utc(moved.online_payable_since) == noon.astimezone(timezone.utc)
         assert OrderService.payment_deadline(moved) == (noon + timedelta(hours=24)).astimezone(timezone.utc)
         pay = _published_pay(app, sample_user, order.id, at=noon)
-        assert (pay["allowed"], pay["refusal"], pay["deadline_label"]) == (True, None, "Pay by 12:00 tomorrow.")
+        assert (pay["allowed"], pay["refusal"], pay["deadline_label"]) == (True, None, "The payment link is valid until 12:00 tomorrow.")
 
         sweep(noon + timedelta(hours=1))
         assert _status(db, order.id) is OrderStatus.CONFIRMED

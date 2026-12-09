@@ -159,7 +159,7 @@
       "pay": {
        "allowed": true,
        "amount_label": "30 000 so'm",
-       "deadline_label": "Pay by 09:00 tomorrow.",
+       "deadline_label": "The payment link is valid until 09:00 tomorrow.",
        "expected_amount": "30000.00",
        "label": "Pay 30 000 so'm",
        "refusal": null
@@ -348,7 +348,7 @@
       "pay": {
        "allowed": true,
        "amount_label": "30 000 сум",
-       "deadline_label": "Срок оплаты — завтра, 09:00.",
+       "deadline_label": "Срок действия ссылки на оплату: завтра, 09:00.",
        "expected_amount": "30000.00",
        "label": "Оплатить 30 000 сум",
        "refusal": null
@@ -537,7 +537,7 @@
       "pay": {
        "allowed": true,
        "amount_label": "30 000 so'm",
-       "deadline_label": "To'lov muddati: ertaga, soat 09:00.",
+       "deadline_label": "To'lov havolasining amal qilish muddati: ertaga, soat 09:00.",
        "expected_amount": "30000.00",
        "label": "30 000 so'm to'lash",
        "refusal": null

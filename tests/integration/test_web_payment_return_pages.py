@@ -429,10 +429,10 @@ def test_a_cash_checkout_publishes_no_wait(world):
 
 
 def _stable(world, body: dict) -> dict:
-    """A recorded answer without the wall clock: the stamps, the "Pay by" line of an order created now and the
+    """A recorded answer without the wall clock: the stamps, the payment-link deadline line of an order created now and the
     seconds still left of the wait (it is 45 less the few milliseconds the request took)."""
     text = json.dumps(_tidy(world, {"body": body})["body"], ensure_ascii=False)
-    text = re.sub(r"Pay by \d\d:\d\d [^\"]*?\.", "Pay by <deadline>.", text)
+    text = re.sub(r"valid until \d\d:\d\d [^\"]*?\.", "valid until <deadline>.", text)
     stable = json.loads(text)
     data = stable.get("data") or {}
     if "payment_ready_in_seconds" in data:

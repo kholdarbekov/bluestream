@@ -94,7 +94,7 @@
         "pay": {
          "allowed": true,
          "amount_label": "30 000 so'm",
-         "deadline_label": "To'lov muddati: ertaga, soat 12:00.",
+         "deadline_label": "To'lov havolasining amal qilish muddati: ertaga, soat 12:00.",
          "expected_amount": "30000.00",
          "label": "30 000 so'm to'lash",
          "refusal": null

@@ -46,7 +46,7 @@
 {% elif payment == "company_account" %}
 <p>Charged to your company account.</p>
 {% elif payment == "online_unpaid" %}
-<p>Please pay by {{ deadline }}. An order not paid by then is cancelled.</p>
+<p>The payment link is valid until {{ deadline }}; an order not paid by then is cancelled.</p>
 {% elif payment == "online_paid" %}
 <p>Paid.</p>
 {% endif %}

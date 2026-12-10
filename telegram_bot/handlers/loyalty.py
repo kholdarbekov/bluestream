@@ -12,7 +12,7 @@ from keyboards import MenuKeyboards
 from api_client import api_client
 from utils import user_middleware, format_price, get_auth_token
 from handlers.base import BaseHandler
-from website_links import public_website_base
+from shared.website_links import LOYALTY_GUIDE_BUTTON_KEY, loyalty_guide_button
 
 # Tier medal shown beside the level name. Tier names come from the database
 # (admin-editable) and are not guaranteed to be one of these four, so an
@@ -26,27 +26,6 @@ class LoyaltyHandlers(BaseHandler):
     # AquaCoins history page size. Kept modest so a page fits comfortably in one
     # Telegram message; users page through the rest with the nav buttons.
     _HISTORY_PAGE_SIZE = 10
-
-    @classmethod
-    def _loyalty_guide_url(cls, language: str) -> Optional[str]:
-        """Public loyalty-handbook URL for the given bot language.
-
-        Built from COMPANY_WEBSITE (shared .env). The site keeps default-language
-        (uz) URLs clean and marks other languages with ?lang=, matching the
-        frontend's own URL convention.
-
-        Returns None when COMPANY_WEBSITE is not a public http(s) URL (e.g. the
-        dev default ``http://localhost:5000``). Telegram rejects inline-keyboard
-        URL buttons that point at localhost/private hosts, and a single invalid
-        button fails the whole menu render — so callers omit the button instead.
-        """
-        base = public_website_base()
-        if base is None:
-            return None
-        path = "/loyalty-guide"
-        if language and language != "uz":
-            path = f"{path}?lang={language}"
-        return f"{base}{path}"
 
     @staticmethod
     def _referral_deep_link(context: ContextTypes.DEFAULT_TYPE, code: str) -> Optional[str]:
@@ -237,17 +216,11 @@ class LoyaltyHandlers(BaseHandler):
                 ],
             ]
 
-            # Telegram rejects URL buttons pointing at localhost/private hosts, and
-            # one invalid button fails the entire menu — so only add it when the
-            # guide URL is publicly reachable (omitted on the dev localhost default).
-            guide_url = self._loyalty_guide_url(language)
-            if guide_url:
-                keyboard_buttons.append([
-                    {
-                        'text': f"📖 {i18n.get('telegram.loyalty.guide_button', language)}",
-                        'url': guide_url,
-                    },
-                ])
+            # None unless the guide URL is publicly reachable: Telegram rejects a
+            # localhost URL button and one invalid button fails the entire menu.
+            guide_button = loyalty_guide_button(i18n.get(LOYALTY_GUIDE_BUTTON_KEY, language), language)
+            if guide_button:
+                keyboard_buttons.append([guide_button])
 
             from keyboards import KeyboardBuilder
             keyboard = KeyboardBuilder.build_inline_keyboard(keyboard_buttons)

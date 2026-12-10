@@ -59,6 +59,7 @@ from business_app.utils.helpers import scrub_bot_token
 from business_app.utils.timezone_utils import get_utc_now
 from shared import eta_copy
 from shared.secret_scrub import hide_named
+from shared.website_links import LOYALTY_GUIDE_BUTTON_KEY, loyalty_guide_button
 from shared.validators import is_deliverable_email, mask_phone_number
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.customer_links import tracking_url
@@ -4385,6 +4386,9 @@ class NotificationService:
         # Send via Telegram Bot API
         url = f"https://api.telegram.org/bot{effective_bot_token}/sendMessage"
         payload = {"chat_id": telegram_chat_id, "text": content, "parse_mode": "HTML"}
+        reply_markup = self._telegram_reply_markup(notification_type, language)
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
 
         try:
             response = requests.post(url, json=payload, timeout=15)
@@ -4421,6 +4425,21 @@ class NotificationService:
                 e,
             )
             return {"success": False, "error": str(e)}
+
+    def _telegram_reply_markup(self, notification_type: NotificationType, language: str) -> Optional[Dict[str, Any]]:
+        """The inline keyboard a Telegram notification carries, or None for a plain message.
+
+        An AquaCoins award carries the Aqua Club menu's "📖 How it works" button (the public loyalty guide), so a
+        customer who has never opened Aqua Club can learn what the coins are from the message itself. Left out when
+        the site is not public (Telegram would refuse the whole message) or the label has no translation (the raw
+        key would show)."""
+        if self._status_value(notification_type) != NotificationType.LOYALTY_REWARD.value:
+            return None
+        label = get_translation(LOYALTY_GUIDE_BUTTON_KEY, language)
+        if label == LOYALTY_GUIDE_BUTTON_KEY:
+            return None
+        button = loyalty_guide_button(label, language)
+        return {"inline_keyboard": [[button]]} if button else None
 
     @staticmethod
     def _names_the_driver(line: str) -> bool:

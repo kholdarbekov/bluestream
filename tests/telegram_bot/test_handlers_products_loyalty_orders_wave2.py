@@ -9,6 +9,7 @@ import eligibility
 from handlers import loyalty as loyalty_module
 from handlers import orders as orders_module
 from handlers import products as products_module
+from shared.website_links import loyalty_guide_url
 from tests.telegram_bot.helpers import DummyCallbackQuery, DummyUpdate, FakeAPIClientContext, make_context
 
 
@@ -911,14 +912,14 @@ class TestLoyaltyHandlerWave2:
     def test_loyalty_guide_url_none_for_localhost(self, monkeypatch):
         # Telegram rejects localhost URL buttons ("wrong http url") — guard returns None.
         monkeypatch.setenv("COMPANY_WEBSITE", "http://localhost:5000")
-        assert loyalty_module.LoyaltyHandlers._loyalty_guide_url("ru") is None
+        assert loyalty_guide_url("ru") is None
 
     def test_loyalty_guide_url_built_for_public_host(self, monkeypatch):
         monkeypatch.setenv("COMPANY_WEBSITE", "https://aqua-element.uz")
         # uz (default language) keeps the path clean; other languages get ?lang=.
-        assert loyalty_module.LoyaltyHandlers._loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
+        assert loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
         assert (
-            loyalty_module.LoyaltyHandlers._loyalty_guide_url("ru")
+            loyalty_guide_url("ru")
             == "https://aqua-element.uz/loyalty-guide?lang=ru"
         )
 

@@ -9,6 +9,7 @@ import eligibility
 from handlers import loyalty as loyalty_module
 from handlers import orders as orders_module
 from handlers import products as products_module
+from shared.website_links import loyalty_guide_url
 from tests.telegram_bot.helpers import DummyCallbackQuery, DummyUpdate, FakeAPIClientContext, make_context
 # `served_cart`/`served_estimate` are the SINGLE fabrication point for a
 # `GET /cart` + `POST cart/estimate` pair shaped like the real
@@ -653,14 +654,13 @@ class TestLoyaltyHandlerDeepFlows:
 
     def test_loyalty_guide_url_is_localized(self, monkeypatch):
         monkeypatch.setenv("COMPANY_WEBSITE", "https://aqua-element.uz")
-        handler = loyalty_module.LoyaltyHandlers()
         # Default language (uz) gets a clean URL; others carry an explicit ?lang=.
-        assert handler._loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
-        assert handler._loyalty_guide_url("ru") == "https://aqua-element.uz/loyalty-guide?lang=ru"
-        assert handler._loyalty_guide_url("en") == "https://aqua-element.uz/loyalty-guide?lang=en"
+        assert loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
+        assert loyalty_guide_url("ru") == "https://aqua-element.uz/loyalty-guide?lang=ru"
+        assert loyalty_guide_url("en") == "https://aqua-element.uz/loyalty-guide?lang=en"
         # Trailing slash on the base is normalized.
         monkeypatch.setenv("COMPANY_WEBSITE", "https://aqua-element.uz/")
-        assert handler._loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
+        assert loyalty_guide_url("uz") == "https://aqua-element.uz/loyalty-guide"
 
     async def test_loyalty_menu_includes_guide_url_button(self, monkeypatch):
         monkeypatch.setenv("COMPANY_WEBSITE", "https://aqua-element.uz")

@@ -3377,7 +3377,11 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # window. Unrelated to place-merge; only the estate-wide count moved.
     # 715 -> 716: the try-out first-order build (2026-12-08) added GET /api/v1/admin/bottles/adjustment-drivers
     # (the Adjust Balance window's open-trip driver picker). Unrelated to place-merge; only the estate-wide count moved.
-    assert len(routes) == 716
+    # 716 -> 717: the unfinished-reminders build (2026-12-10) added GET /api/v1/onboarding/next-step
+    # 717 -> 718: ... and POST /api/v1/bot/reminder-ladder
+    # 718 -> 719: ... and POST /api/v1/onboarding/nudge-taps
+    # 719 -> 720: ... and GET /api/v1/admin/onboarding-reminders/summary
+    assert len(routes) == 720
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

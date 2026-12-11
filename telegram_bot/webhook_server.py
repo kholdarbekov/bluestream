@@ -67,6 +67,15 @@ _PRICE_CHANGE_KEYS = {
     _NOTICE_PRICE_CHANGE_ANNOUNCEMENT: 'telegram.customer_notice.price_change_announcement',
     _NOTICE_PRICE_CHANGE_REMINDER: 'telegram.customer_notice.price_change_reminder',
 }
+# The sign-up / address / cart reminders the backend sends (spec 2026-12-10 §8): text from `nudge_copy`, buttons
+# from `CustomerNoticeKeyboards.nudge`.
+_NOTICE_NUDGE_REGISTRATION_CLOSED = 'nudge_registration_closed'
+_NOTICE_NUDGE_ADDRESS = 'nudge_address'
+_NOTICE_NUDGE_CART = 'nudge_cart'
+_NUDGE_NOTICE_KINDS = frozenset(
+    {_NOTICE_NUDGE_REGISTRATION_CLOSED, _NOTICE_NUDGE_ADDRESS, _NOTICE_NUDGE_CART}
+)
+_NUDGE_STEPS = frozenset({'phone', 'address', 'checkout'})
 _CUSTOMER_NOTICE_KINDS = frozenset(
     {
         _NOTICE_ORDER_CREATED,
@@ -77,7 +86,7 @@ _CUSTOMER_NOTICE_KINDS = frozenset(
         _NOTICE_PREPAYMENT_RETURNED,
         _NOTICE_PRICE_CHANGE_ANNOUNCEMENT,
         _NOTICE_PRICE_CHANGE_REMINDER,
-    }
+    } | _NUDGE_NOTICE_KINDS
 )
 # A paid order that stays: one copy per action that kept it (spec 2026-10-23 §2.7).
 _PAID_ORDER_KEPT_KEYS = {
@@ -212,6 +221,8 @@ def _customer_notice_problem(data: dict) -> Optional[str]:
                 return f"{field} must be a number, not {data.get(field)!r}"
     if data['kind'] in _PRICE_CHANGE_KEYS:
         return _price_change_problem(data)
+    if data['kind'] in _NUDGE_NOTICE_KINDS:
+        return _nudge_notice_problem(data)
     if data['kind'] == _NOTICE_PAID_ORDER_KEPT and data.get('trigger') not in _PAID_ORDER_KEPT_KEYS:
         return f"Unknown trigger: {data.get('trigger')!r}"
     if data['kind'] == _NOTICE_SCHEDULE_CHANGED:
@@ -228,6 +239,63 @@ def _customer_notice_problem(data: dict) -> Optional[str]:
         if not isinstance(removed, list) or not all(_is_weekday(day) for day in removed):
             return f"removed_weekdays must be a list of weekdays 0-6, not {removed!r}"
     return None
+
+
+def _nudge_notice_problem(data: dict) -> Optional[str]:
+    """Why a nudge payload cannot be rendered, or None: a real nudge id, touch 1 or 2, a real boolean
+    `last_touch`, a known step, the remaining steps as strings, for the sign-up reminder an integer or absent
+    `welcome_coins`, and for the cart, well-formed items and an estimate that is a number or absent."""
+    if _order_id_or_none(data.get('nudge_id')) is None:
+        return f"nudge_id must be a positive integer, not {data.get('nudge_id')!r}"
+    touch = data.get('touch')
+    if isinstance(touch, bool) or touch not in (1, 2):
+        return f"touch must be 1 or 2, not {touch!r}"
+    if not isinstance(data.get('last_touch'), bool):
+        return f"last_touch must be true or false, not {data.get('last_touch')!r}"
+    if data.get('step') not in _NUDGE_STEPS:
+        return f"Unknown step: {data.get('step')!r}"
+    remaining = data.get('remaining')
+    if not isinstance(remaining, list) or not all(isinstance(step, str) for step in remaining):
+        return f"remaining must be a list of strings, not {remaining!r}"
+    if data['kind'] == _NOTICE_NUDGE_REGISTRATION_CLOSED:
+        coins = data.get('welcome_coins')
+        if coins is not None and (isinstance(coins, bool) or not isinstance(coins, int)):
+            return f"welcome_coins must be an integer or null, not {coins!r}"
+    if data['kind'] == _NOTICE_NUDGE_CART:
+        items = data.get('items')
+        if not isinstance(items, list) or not all(
+            isinstance(item, dict)
+            and isinstance(item.get('name'), str)
+            and isinstance(item.get('quantity'), int)
+            and not isinstance(item.get('quantity'), bool)
+            for item in items
+        ):
+            return f"items must be a list of {{name, quantity}}, not {items!r}"
+        estimate = data.get('estimate_total')
+        if estimate is not None and not _is_number(estimate):
+            return f"estimate_total must be a number or null, not {estimate!r}"
+    return None
+
+
+def _nudge_notice_text(language: str, data: dict) -> str:
+    """A nudge's message from the shared `nudge_copy` builders; item names are HTML-escaped (sent as HTML)."""
+    import nudge_copy
+
+    kind = data['kind']
+    last_touch = data['last_touch']
+    if kind == _NOTICE_NUDGE_REGISTRATION_CLOSED:
+        text = nudge_copy.phone_step_text(language, welcome_coins=data.get('welcome_coins'), last_touch=last_touch)
+    elif kind == _NOTICE_NUDGE_ADDRESS:
+        text = nudge_copy.address_step_text(language, last_touch=last_touch)
+    else:
+        text = nudge_copy.cart_step_text(
+            language,
+            items=[{'name': _html_escaped(item['name']), 'quantity': item['quantity']} for item in data['items']],
+            estimate_total=data.get('estimate_total'),
+            remaining=data['remaining'],
+            last_touch=last_touch,
+        )
+    return nudge_copy.with_why_prompt(text, language, why=data['touch'] == 2)
 
 
 def _price_change_problem(data: dict) -> Optional[str]:
@@ -411,6 +479,8 @@ def _customer_notice_text(language: str, data: dict) -> str:
             amount=format_price(float(data['amount'])),
             balance=format_price(float(data['balance'])),
         )
+    if kind in _NUDGE_NOTICE_KINDS:
+        return _nudge_notice_text(language, data)
     if kind in _PRICE_CHANGE_KEYS:
         when = format_date(data['effective_date'])
         items = '\n'.join(
@@ -1492,6 +1562,9 @@ class WebhookServer:
                                                   # | order_payment_expired | subscription_schedule_changed
                                                   # | prepayment_returned | price_change_announcement
                                                   # | price_change_reminder (no buttons)
+                                                  # | nudge_registration_closed | nudge_address | nudge_cart
+                                                  # (sign-up / address / cart reminders: Continue, Need help,
+                                                  # Stop, and on touch 2 the "What stopped you?" reasons)
             "telegram_id": "810000001",
             "language": "ru",                     # resolved by the backend; never read from the customer here
             ... the kind's facts (business_app/services/customer_notices.py documents each set) ...
@@ -1535,12 +1608,17 @@ class WebhookServer:
                 from keyboards import CustomerNoticeKeyboards
 
                 language = data['language']
-                keyboard = CustomerNoticeKeyboards.notice(
-                    language,
-                    order_id=_order_id_or_none(data.get('order_id')),
-                    subscription_id=_order_id_or_none(data.get('subscription_id')),
-                    pay=_notice_pay(language, data),
-                )
+                if data['kind'] in _NUDGE_NOTICE_KINDS:
+                    keyboard = CustomerNoticeKeyboards.nudge(
+                        language, nudge_id=int(data['nudge_id']), kind=data['kind'], touch=int(data['touch'])
+                    )
+                else:
+                    keyboard = CustomerNoticeKeyboards.notice(
+                        language,
+                        order_id=_order_id_or_none(data.get('order_id')),
+                        subscription_id=_order_id_or_none(data.get('subscription_id')),
+                        pay=_notice_pay(language, data),
+                    )
                 await self.bot_app.bot.send_message(
                     chat_id=data['telegram_id'],
                     text=_customer_notice_text(language, data),

@@ -5,12 +5,12 @@ default `celery` queue every prod worker consumes.
 """
 
 import logging
-import uuid
 from dataclasses import asdict
 
 from celery import shared_task
 
 from business_app import redis_client
+from business_app.utils.run_lock import run_lock
 from business_app.utils.timezone_utils import get_utc_now
 from shared.redis_keyspace import RedisKeyspace
 
@@ -40,17 +40,15 @@ def run_daily_reminders() -> dict:
     from business_app.services.reorder_reminders.config import current_config
     from business_app.services.reorder_reminders.engine import ReorderReminderEngine
 
-    key = RedisKeyspace.reorder_reminders_run_lock()
-    token = uuid.uuid4().hex
-    try:
-        acquired = bool(redis_client.set(key, token, nx=True, ex=RUN_LOCK_SECONDS))
-    except Exception:  # noqa: BLE001 - a lock we cannot take is a run we do not start
-        logger.exception("reorder_reminders: the run lock is unavailable; run skipped")
-        return {"skipped": "lock_unavailable"}
-    if not acquired:
-        logger.warning("reorder_reminders: another run holds the lock; run skipped")
-        return {"skipped": "locked"}
-    try:
+    with run_lock(
+        redis_client,
+        RedisKeyspace.reorder_reminders_run_lock(),
+        ttl=RUN_LOCK_SECONDS,
+        logger=logger,
+        log_prefix="reorder_reminders",
+    ) as skipped:
+        if skipped:
+            return skipped
         cfg = current_config()
         now = get_utc_now()
         summary = ReorderReminderEngine(cfg, now=now).run()
@@ -69,18 +67,6 @@ def run_daily_reminders() -> dict:
             result["digest_emails"], result["digest_failed"] = 0, 0
             result["digest_error"] = True
         return result
-    finally:
-        _release_lock(key, token)
-
-
-def _release_lock(key: str, token: str) -> None:
-    """Delete the lock only while it is still ours: a run that outlived its TTL must not drop the
-    next run's lock."""
-    try:
-        if redis_client.get(key) == token.encode():
-            redis_client.delete(key)
-    except Exception:  # noqa: BLE001 - the TTL frees it anyway
-        logger.warning("reorder_reminders: could not release the run lock", exc_info=True)
 
 
 @shared_task(name="reminders.send_reminder", bind=True, max_retries=3, default_retry_delay=SEND_RETRY_BASE_SECONDS)

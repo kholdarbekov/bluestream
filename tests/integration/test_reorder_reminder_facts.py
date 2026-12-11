@@ -35,9 +35,11 @@ from tests.integration.reorder_reminder_builders import (
     make_pump,
     outlet,
     place,
+    seed_translations,
     set_status,
     subscription,
 )
+from scripts.seed_backend_translations import BACKEND_TRANSLATIONS as T
 
 
 def _by_key(today):
@@ -251,6 +253,7 @@ def test_member_facts_carry_the_can_order_predicate_and_the_greeting(db):
 
 
 def test_create_order_refuses_with_the_same_predicate_the_reminder_rule_reads(db):
+    seed_translations(db, ["api.orders.phone_required"])
     phoneless = make_customer(db, phone=None)
     shop = make_customer(db, first_name="Rustam", user_type=UserType.ENTITY, company_name="Oqtepa Market")
     regular = make_customer(db, first_name="Vali")
@@ -262,7 +265,7 @@ def test_create_order_refuses_with_the_same_predicate_the_reminder_rule_reads(db
     assert [OrderService.customer_can_order(user) for user in (phoneless, shop, regular)] == [False, False, True]
     with pytest.raises(ValidationError) as phone_refusal:
         OrderService().create_order(phoneless.id, payload)
-    assert phone_refusal.value.message == "Phone number is required to place an order. Please update your profile."
+    assert phone_refusal.value.message == T["api.orders.phone_required"][phoneless.preferred_language]
     with pytest.raises(ValidationError) as subtype_refusal:
         OrderService().create_order(shop.id, payload)
     assert subtype_refusal.value.message == "Entity subtype must be assigned by admin before placing orders"

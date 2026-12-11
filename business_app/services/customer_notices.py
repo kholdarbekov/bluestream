@@ -26,6 +26,10 @@ customer_notice_builders.py::CONTRACT_KEYS and tests/telegram_bot/test_webhook_c
     prepayment_returned           payout_id, amount, balance (money floats; the balance is read when sent)
     price_change_announcement     price_change_id, effective_date, prices [{name, new_price}], is_subscriber
     price_change_reminder         (the same facts as the announcement)
+    nudge_registration_closed     nudge_id, touch, last_touch, step, remaining, welcome_coins (Telegram only)
+    nudge_address                 nudge_id, touch, last_touch, step, remaining
+    nudge_cart                    nudge_id, touch, last_touch, step, remaining, items [{name, quantity}],
+                                  estimate_total
 `subscription_id` is None for an ordinary order. `actions` is `customer_actions(order)`, the backend's published
 answers (pay, cancel, confirm): the bot draws Pay from `actions["pay"]` and the email links the website page, and
 neither re-derives the rule.
@@ -40,7 +44,7 @@ message per id.
 
 import logging
 from datetime import date, datetime
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from business_app import db
@@ -49,9 +53,11 @@ from business_app.models.product import Product
 from business_app.models.user import User
 from business_app.services.notification_service import NotificationService
 from business_app.services import subscription_display
-from business_app.services.customer_links import order_page_url_for, subscription_page_url, tracking_url
+from business_app.services.customer_links import order_page_url_for, subscription_page_url, tracking_url, website_url
 from business_app.services.customer_order_actions import customer_actions, pay_answer
 from business_app.services.order_service import OrderService
+from business_app.services.reorder_reminders.events import DETAIL_ALREADY_CLAIMED
+from business_app.services.reorder_reminders.tokens import unsubscribe_headers, unsubscribe_url
 from business_app.services.telegram_reachability_service import TelegramReachabilityService
 from business_app.utils.bot_webhook import trigger_bot_webhook
 from business_app.utils import display_labels
@@ -79,6 +85,18 @@ PREPAYMENT_RETURNED = NotificationType.PREPAYMENT_RETURNED.value
 PRICE_CHANGE_ANNOUNCEMENT = NotificationType.PRICE_CHANGE_ANNOUNCEMENT.value
 PRICE_CHANGE_REMINDER = NotificationType.PRICE_CHANGE_REMINDER.value
 PRICE_CHANGE_KINDS = frozenset({PRICE_CHANGE_ANNOUNCEMENT, PRICE_CHANGE_REMINDER})
+# The unfinished sign-up / address / checkout reminders (spec 2026-12-10 §8). The registration-closed one is
+# Telegram only, so it has no NotificationType (no email half).
+NUDGE_REGISTRATION_CLOSED = "nudge_registration_closed"
+NUDGE_ADDRESS = NotificationType.NUDGE_ADDRESS.value
+NUDGE_CART = NotificationType.NUDGE_CART.value
+NUDGE_NOTICE_KINDS = frozenset({NUDGE_REGISTRATION_CLOSED, NUDGE_ADDRESS, NUDGE_CART})
+# A nudge row's kind -> the notice kind its touches are sent as.
+NUDGE_KIND_BY_NUDGE = {"registration_closed": NUDGE_REGISTRATION_CLOSED, "address": NUDGE_ADDRESS, "cart": NUDGE_CART}
+# The reminder notices that never fall through to email (`nudge_channel`, `send_nudge`).
+_TELEGRAM_ONLY_NUDGES = frozenset({NUDGE_REGISTRATION_CLOSED})
+# The website page each emailed reminder opens (never a bare bot link, D20).
+NUDGE_EMAIL_PATHS = {NUDGE_ADDRESS: "/addresses", NUDGE_CART: "/checkout"}
 # The facts a schedule change carries, as `SubscriptionService.reconcile_with_slots` records them. The next delivery
 # and its kept-order note are read when the notice is sent (`send_schedule_changed`).
 _SCHEDULE_CHANGED_FACTS = (
@@ -104,6 +122,7 @@ NOTICE_KINDS = frozenset(
         PRICE_CHANGE_ANNOUNCEMENT,
         PRICE_CHANGE_REMINDER,
     }
+    | NUDGE_NOTICE_KINDS
 )
 
 PAY_CASH = "cash"
@@ -256,6 +275,65 @@ def send_price_change(price_change, user: User, kind: str, *, is_subscriber: boo
     )
 
 
+def send_nudge(
+    nudge,
+    recipient: User,
+    touch: int,
+    facts: Dict[str, Any],
+    *,
+    notice_id: str,
+    claim_email: Optional[Callable[[], bool]] = None,
+) -> str:
+    """One touch of a backend reminder kind (spec 2026-12-10 §8), to `recipient`, the account `send_touch`
+    addressed. The registration-closed reminder is Telegram only: a customer with no bot, or who blocked it, gets
+    nothing (`no_channel`). The address and checkout reminders fall through to a real email, which carries the
+    signed unsubscribe link in its body and in the List-Unsubscribe header (one deterministic URL for both).
+    `touch` is the touch number the facts and `notice_id` already carry (the contract's signature names it).
+    `claim_email` is asked once the email's copy is built, just before it is sent; False sends nothing and answers
+    `already_claimed` (another copy of this touch mailed it, or is mailing it now)."""
+    kind = _nudge_notice_kind(nudge.kind)
+    if kind in _TELEGRAM_ONLY_NUDGES:
+        return _send(recipient, kind, facts, notice_id=notice_id, telegram_only=True)
+    unsubscribe = _nudge_email_links(recipient, kind, _language(recipient))["unsubscribe_url"]
+    return _send(
+        recipient,
+        kind,
+        facts,
+        notice_id=notice_id,
+        email_headers=unsubscribe_headers(unsubscribe),
+        claim_email=claim_email,
+    )
+
+
+def nudge_channel(recipient: User, nudge_kind: str) -> Optional[str]:
+    """The channel a touch of the backend reminder kind `nudge_kind` would reach `recipient` by, as `send_nudge`
+    sends it: "telegram" when the bot is connected, else "email" to a real address unless the kind is Telegram only,
+    else None. The ONE answer to "can this touch reach anyone": `eligibility.evaluate` closes a touch it answers None
+    for (`excluded`), so a dry run never simulates a send the live path would refuse; `send_nudge` still answers
+    `no_channel` when the send itself finds the bot blocked."""
+    channels = NotificationService._resolve_telegram_else_email(recipient)
+    if not channels:
+        return None
+    if _nudge_notice_kind(nudge_kind) in _TELEGRAM_ONLY_NUDGES and channels[0] != NotificationChannel.TELEGRAM:
+        return None
+    return channels[0].value
+
+
+def _nudge_notice_kind(nudge_kind: str) -> str:
+    try:
+        return NUDGE_KIND_BY_NUDGE[nudge_kind]
+    except KeyError:
+        raise ValueError(f"{nudge_kind!r} is not a backend reminder kind") from None
+
+
+def _nudge_email_links(user: User, kind: str, language: str) -> Dict[str, str]:
+    """The two links of a reminder email: the website page that finishes the step, and the signed unsubscribe."""
+    return {
+        "continue_url": website_url(NUDGE_EMAIL_PATHS[kind]),
+        "unsubscribe_url": unsubscribe_url(user.id, language),
+    }
+
+
 # --------------------------------------------------------------------------- facts
 
 
@@ -365,6 +443,8 @@ def email_template_data(kind: str, facts: Dict[str, Any], language: str) -> Dict
     for key in ("amount", "balance"):
         if key in facts:
             data[key] = NotificationService._format_money(facts[key])
+    if facts.get("estimate_total") is not None:
+        data["estimate_total"] = NotificationService._format_money(facts["estimate_total"])
     order_id, subscription_id = facts.get("order_id"), facts.get("subscription_id")
     pay_allowed = (facts.get("actions") or {}).get("pay", {}).get("allowed")
     data["order_url"] = tracking_url(order_id) if order_id else None
@@ -406,9 +486,20 @@ def _email_date(value: Optional[str], language: str) -> Optional[str]:
 # --------------------------------------------------------------------------- one channel
 
 
-def _send(user: User, kind: str, facts: Dict[str, Any], *, notice_id: str) -> str:
+def _send(
+    user: User,
+    kind: str,
+    facts: Dict[str, Any],
+    *,
+    notice_id: str,
+    telegram_only: bool = False,
+    email_headers: Optional[Dict[str, str]] = None,
+    claim_email: Optional[Callable[[], bool]] = None,
+) -> str:
     """Telegram when the bot is connected, else email, else nothing. A bot the customer blocked marks the
-    account blocked and falls through to email in the same attempt."""
+    account blocked and falls through to email in the same attempt. `telegram_only` never reaches email: no
+    bot, or a blocked one, is `no_channel`. `email_headers` and `claim_email` go to the email only
+    (`_send_email`)."""
     language = _language(user)
     channels = NotificationService._resolve_telegram_else_email(user)
     if NotificationChannel.TELEGRAM in channels:
@@ -416,8 +507,8 @@ def _send(user: User, kind: str, facts: Dict[str, Any], *, notice_id: str) -> st
         if outcome is not None:
             return outcome
         channels = NotificationService._resolve_telegram_else_email(user)
-    if NotificationChannel.EMAIL in channels:
-        return _send_email(user, kind, facts, language)
+    if NotificationChannel.EMAIL in channels and not telegram_only:
+        return _send_email(user, kind, facts, language, email_headers, claim_email)
     logger.info("Customer notice %s not sent: user %s has no deliverable channel", notice_id, user.id)
     return "no_channel"
 
@@ -447,13 +538,30 @@ def _send_telegram(user: User, kind: str, facts: Dict[str, Any], language: str, 
     raise RetryableNoticeError(f"customer notice {notice_id}: bot answered {status or result.get('message')}")
 
 
-def _send_email(user: User, kind: str, facts: Dict[str, Any], language: str) -> str:
-    """One attempt through the shared Brevo path, never retried (a retry could mail the customer twice)."""
+def _send_email(
+    user: User,
+    kind: str,
+    facts: Dict[str, Any],
+    language: str,
+    email_headers: Optional[Dict[str, str]] = None,
+    claim_email: Optional[Callable[[], bool]] = None,
+) -> str:
+    """One attempt through the shared Brevo path, never retried (a retry could mail the customer twice). A
+    reminder email also gets its continue and unsubscribe links (`_nudge_email_links`). `claim_email`, when given,
+    is asked after the copy is built, as the reorder engine takes its claim, so a fault building the copy leaves the
+    email free for the next send; False sends nothing and answers `already_claimed`."""
+    template_data = email_template_data(kind, facts, language)
+    if kind in NUDGE_NOTICE_KINDS:
+        template_data = template_data | _nudge_email_links(user, kind, language)
+    if claim_email is not None and not claim_email():
+        logger.info("Customer notice email (%s) to user %s is already claimed by another copy; not sent", kind, user.id)
+        return DETAIL_ALREADY_CLAIMED
     results = NotificationService().send_notification(
         user.id,
         NotificationType(kind),
         channels=[NotificationChannel.EMAIL],
-        template_data=email_template_data(kind, facts, language),
+        template_data=template_data,
+        email_headers=email_headers,
         language=language,
     )
     outcome = (results or {}).get(NotificationChannel.EMAIL.value) or {}

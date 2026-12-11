@@ -14,8 +14,9 @@ tests/integration/test_reorder_reminder_pg_constraints.py.
 - Every `user_id` FK is ON DELETE RESTRICT: users are hard-deleted only by merges, which re-point
   these rows first (`ReorderReminderActions.on_users_merged`), so a missed re-point fails loudly
   instead of erasing lapse history.
-- Events are append-only (`created_at` only) and are the metrics source. An event with no episode
-  records a real customer action (a setting change, a block) and is never dry-run.
+- Events are append-only (`created_at` only) and are the metrics source. An event hangs on an
+  episode OR a customer nudge (never both). An event with no episode and no nudge records a real
+  customer action (a setting change, a block) and is never dry-run.
 """
 
 from sqlalchemy import (
@@ -95,6 +96,9 @@ EVENT_KINDS = (
     "setting_changed",
     "blocked",
     "unblocked",
+    "continued",
+    "help_requested",
+    "reason_given",
 )
 SETTING_ACTOR_KINDS = ("customer", "admin")
 # §8 writer table: the routes a customer switches reminders through (Stop, the bot and web toggles,
@@ -230,8 +234,13 @@ class ReorderReminderEvent(db.Model):
     __table_args__ = (
         CheckConstraint(f"kind IN ({_quoted(EVENT_KINDS)})", name="ck_reorder_reminder_events_kind"),
         CheckConstraint(_optional_in("channel", CHANNELS), name="ck_reorder_reminder_events_channel"),
-        CheckConstraint("episode_id IS NOT NULL OR NOT is_dry_run", name="ck_reorder_reminder_events_unlinked_is_real"),
+        CheckConstraint(
+            "episode_id IS NOT NULL OR nudge_id IS NOT NULL OR NOT is_dry_run",
+            name="ck_reorder_reminder_events_unlinked_is_real",
+        ),
+        CheckConstraint("episode_id IS NULL OR nudge_id IS NULL", name="ck_reorder_reminder_events_one_parent"),
         Index("ix_reorder_reminder_events_episode_created", "episode_id", "created_at"),
+        Index("ix_reorder_reminder_events_nudge_created", "nudge_id", "created_at"),
         Index("ix_reorder_reminder_events_kind_mode_created", "kind", "is_dry_run", "created_at"),
         Index("ix_reorder_reminder_events_user_created", "user_id", "created_at"),
     )
@@ -241,6 +250,11 @@ class ReorderReminderEvent(db.Model):
     episode_id = Column(
         Integer,
         ForeignKey(f"{_EPISODES}.id", name="fk_reorder_reminder_events_episode_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    nudge_id = Column(
+        Integer,
+        ForeignKey("customer_nudges.id", name="fk_reorder_reminder_events_nudge_id", ondelete="RESTRICT"),
         nullable=True,
     )
     is_dry_run = Column(Boolean, nullable=False, default=False, server_default=false())
@@ -255,9 +269,13 @@ class ReorderReminderEvent(db.Model):
 
     # Lookup only: no backref, no cascade beyond the FK's own.
     episode = db.relationship("ReorderReminderEpisode")
+    nudge = db.relationship("CustomerNudge")
 
     def __repr__(self):
-        return f"<ReorderReminderEvent {self.id} {self.kind} user={self.user_id} episode={self.episode_id}>"
+        return (
+            f"<ReorderReminderEvent {self.id} {self.kind} user={self.user_id} "
+            f"episode={self.episode_id} nudge={self.nudge_id}>"
+        )
 
 
 class ReorderReminderSetting(db.Model):

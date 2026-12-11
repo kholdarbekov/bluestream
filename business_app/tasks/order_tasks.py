@@ -14,7 +14,6 @@ from business_app.models.user import User
 from business_app.services.order_service import PAYMENT_DEADLINE_STATUSES, OrderService
 from business_app.services.notification_service import NotificationService
 from business_app.tasks.secret_arguments import personal, secret_arguments
-from business_app.utils.constants import NotificationChannel
 from business_app.utils.payment_projection import is_online_rail
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, UserRole, UserStatus
 from business_app.utils.timezone_utils import get_utc_now
@@ -118,20 +117,6 @@ def auto_confirm_pending_orders():
                         )
                     confirmed_count += 1
                     logger.info(f"Auto-confirmed order {order.id}")
-
-                elif not order.payment:
-                    # Orders without payment method - send reminder
-                    notification_service = NotificationService()
-                    notification_service.send_notification(
-                        order.user_id,
-                        "payment_reminder",
-                        channels=[NotificationChannel.TELEGRAM],
-                        template_data={
-                            "order_number": order.order_number,
-                            "order_total": float(order.total_amount) if order.total_amount is not None else None,
-                            "order_url": f"{current_app.config['COMPANY_WEBSITE']}/orders/{order.id}",
-                        },
-                    )
 
             except Exception as e:
                 # Roll back so a poisoned session doesn't cascade into the next iteration.

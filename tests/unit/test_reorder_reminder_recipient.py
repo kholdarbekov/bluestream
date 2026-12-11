@@ -69,3 +69,10 @@ def test_notification_recipient(label, members, expected):
     chosen = CustomerLinkService.notification_recipient(members)
 
     assert (chosen.user_id if chosen else None) == expected
+
+
+def test_notification_recipient_asks_is_active_for_the_one_active_rule(monkeypatch):
+    # is_active is the single ACTIVE rule: when it says no, no member is a candidate, whatever the status string.
+    monkeypatch.setattr(CustomerLinkService, "is_active", staticmethod(lambda facts: False))
+
+    assert CustomerLinkService.notification_recipient([member(1, telegram=True), member(2)]) is None

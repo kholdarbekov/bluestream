@@ -45,7 +45,6 @@ from business_app.models.user import User
 from business_app.services.corporate_contract_service import CorporateContractService
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.customer_notices import PRICE_CHANGE_ANNOUNCEMENT, PRICE_CHANGE_REMINDER, send_price_change
-from business_app.services.reorder_reminders.config import in_send_window, send_window_end
 from business_app.services.reorder_reminders.facts import (
     ReminderCustomer,
     cluster_member_ids,
@@ -56,6 +55,7 @@ from business_app.services.reorder_reminders.settings import EffectiveSetting, R
 from business_app.utils.local_windows import local_date
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from shared.enums import LIVE_SUBSCRIPTION_STATUSES, OrderStatus
+from shared.send_windows import OUTBOUND, in_window, window_end
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,7 @@ def send_notice(price_change_id: int, user_id: int, kind: str, *, now: Optional[
     price_change = db.session.get(PriceChange, price_change_id)
     if price_change.status != PriceChangeStatus.ANNOUNCED or at >= price_change.effective_at:
         return "skipped:not_announcing"
-    if not in_send_window(at):
+    if not in_window(OUTBOUND, at):
         return "skipped:outside_send_window"
     user = db.session.get(User, user_id)
     if user is None:
@@ -279,7 +279,7 @@ def start_due_announcements(now: Optional[datetime] = None) -> int:
     """Start the announcement of each SCHEDULED change whose day has come and whose change day has not, as of `now`
     (default: the current instant), inside 09:00-18:00 Tashkent. Returns the number of notices queued."""
     at = _instant(now)
-    if not in_send_window(at):
+    if not in_window(OUTBOUND, at):
         return 0
     today = local_date(at)
     due = PriceChange.query.filter(
@@ -315,7 +315,7 @@ def start_due_reminders(now: Optional[datetime] = None) -> int:
     never on the local day its announcement started, as of `now`, inside 09:00-18:00 Tashkent. The status stays
     ANNOUNCED. Returns the number of notices queued."""
     at = _instant(now)
-    if not in_send_window(at):
+    if not in_window(OUTBOUND, at):
         return 0
     today = local_date(at)
     candidates = PriceChange.query.filter(
@@ -352,7 +352,7 @@ def republish_unsent_notices(now: Optional[datetime] = None) -> int:
     """Publish again every queued notice of an ANNOUNCED change, before its instant, that was queued (or last
     published) `REPUBLISH_AFTER` ago or more, inside 09:00-18:00 Tashkent. Returns the number published."""
     at = _instant(now)
-    if not in_send_window(at):
+    if not in_window(OUTBOUND, at):
         return 0
     rows = (
         db.session.query(
@@ -416,4 +416,4 @@ def _publish(price_change_id: int, user_id: int, kind: str, at: datetime) -> Non
     """Publish one send, expiring when the day's send hours end."""
     from business_app.tasks.price_change_tasks import send_price_change_notice
 
-    send_price_change_notice.apply_async(args=[price_change_id, user_id, kind], expires=send_window_end(at))
+    send_price_change_notice.apply_async(args=[price_change_id, user_id, kind], expires=window_end(OUTBOUND, at))

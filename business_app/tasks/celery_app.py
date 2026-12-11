@@ -88,6 +88,7 @@ def make_celery(app=None):
             "business_app.tasks.sales_agent_tasks",
             "business_app.tasks.heartbeat_tasks",
             "business_app.tasks.reorder_reminder_tasks",
+            "business_app.tasks.onboarding_reminder_tasks",
             "business_app.tasks.seo_tasks",
             "business_app.tasks.price_change_tasks",
             "business_app.tasks.van_stock_tasks",
@@ -301,6 +302,21 @@ def make_celery(app=None):
             "task": "reminders.run_daily",
             "schedule": _reorder_reminder_crontab(app.config),
             "options": {"time_limit": 1800},
+        },
+        # Unfinished sign-up/address/checkout reminders (spec 2026-12-10 §10): every hour at :35, LOCAL
+        # (celery.conf.timezone is DISPLAY_TIMEZONE). The run may open rows at any hour but sends only inside
+        # 09:00-18:00, so the :35 runs from 09:35 to 17:35 carry the sends; a Redis lock keeps two runs apart.
+        "nudges-hourly": {
+            "task": "onboarding.run_hourly",
+            "schedule": crontab(minute=35),
+            "options": {"time_limit": 1800},
+        },
+        # D21: "What stopped you?" reasons older than REASON_RETENTION_DAYS (12 months) are deleted, once a day
+        # at 03:40 local, far from the hourly sweep. One bulk DELETE; the other nudge events are kept.
+        "nudge-reasons-purge-daily": {
+            "task": "onboarding.purge_reasons",
+            "schedule": crontab(hour=3, minute=40),
+            "options": {"time_limit": 600},
         },
         # Cancel unpaid online orders past their payment deadline: 24h from when they became
         # payable on Click, while pending, confirmed or preparing (spec 2026-10-27 §4.4); never
@@ -622,6 +638,8 @@ celery.conf.task_annotations = {
     "reminders.send_reminder": {"rate_limit": "10/s"},
     # Price-change announcements and reminders: the same pace.
     "price_change.send_notice": {"rate_limit": "10/s"},
+    # Unfinished sign-up/address/checkout reminders: the same pace.
+    "onboarding.send_touch": {"rate_limit": "10/s"},
 }
 
 

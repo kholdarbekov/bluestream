@@ -632,6 +632,60 @@ ADDRESS_REMINDER_WINDOW_END = _lenient("ADDRESS_REMINDER_WINDOW_END", "21:00", h
 ADDRESS_REMINDER_NIGHT_SEND = _lenient("ADDRESS_REMINDER_NIGHT_SEND", "10:00", hhmm_clock)
 
 
+# ─── Unfinished sign-up / address / checkout reminders (spec 2026-12-10 §6, §10.4, §11) ──────
+# NUDGE_*: read by the backend sweep through `NudgeConfig` (business_app/services/onboarding_reminders/
+# config.py), which validates them. REGISTRATION_REMINDER_MODE, REMINDER_LATER_FLOOR_HOURS and
+# `ladder_open_bound_hours()` are read by the customer bot directly. `_lenient`, like the knobs above: a
+# typo costs a logged error and the default, never a bot that will not start.
+NUDGE_DEFAULTS = {
+    # off | dry_run | on, one switch per reminder kind.
+    "NUDGE_REGISTRATION_CLOSED_MODE": "off",
+    "NUDGE_ADDRESS_MODE": "off",
+    "NUDGE_CART_MODE": "off",
+    # A cart older than this (hours since its last change) is no longer nudged.
+    "NUDGE_CART_MAX_AGE_HOURS": 96,
+    # Share of customers (0-100) held back from nudges to measure their effect.
+    "NUDGE_HOLDOUT_PERCENT": 20,
+    # ISO date the holdout lasts until; "" = no end date.
+    "NUDGE_HOLDOUT_UNTIL": "",
+}
+
+
+def _nudge_knob(name: str, convert=str):
+    return _lenient(name, NUDGE_DEFAULTS[name], convert)
+
+
+NUDGE_REGISTRATION_CLOSED_MODE = _nudge_knob("NUDGE_REGISTRATION_CLOSED_MODE")
+NUDGE_ADDRESS_MODE = _nudge_knob("NUDGE_ADDRESS_MODE")
+NUDGE_CART_MODE = _nudge_knob("NUDGE_CART_MODE")
+NUDGE_CART_MAX_AGE_HOURS = _nudge_knob("NUDGE_CART_MAX_AGE_HOURS", int)
+NUDGE_HOLDOUT_PERCENT = _nudge_knob("NUDGE_HOLDOUT_PERCENT", int)
+NUDGE_HOLDOUT_UNTIL = _nudge_knob("NUDGE_HOLDOUT_UNTIL")
+
+
+def _on_off(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in ("on", "off"):
+        raise ValueError(f"not on/off: {raw!r}")
+    return value
+
+
+# Bot-only switch for the in-bot sign-up reminder: "on" | "off". A typo reads "on" (logged).
+REGISTRATION_REMINDER_MODE = _lenient("REGISTRATION_REMINDER_MODE", "on", _on_off)
+# "Remind me later" never fires sooner than this many hours.
+REMINDER_LATER_FLOOR_HOURS = 24
+
+_ONE_NIGHT_HOURS = 24
+
+
+def ladder_open_bound_hours() -> int:
+    """How long an address form can stay open under the reminder ladder: the later of (last reminder offset +
+    close-after-last wait) and the plain form-close timeout, plus one night. It never closes an open form
+    early. Read at call time so a changed knob is honoured."""
+    ladder_end = max(ADDRESS_REMINDER_OFFSETS_HOURS, default=0) + ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS
+    return max(ladder_end, ADDRESS_FORM_CLOSE_HOURS) + _ONE_NIGHT_HOURS
+
+
 # --- Driver cash expenses (spec 2026-11-17) ---------------------------------------------------
 # The daily digest lists claims that have waited longer than this.
 DRIVER_EXPENSE_DIGEST_AFTER_HOURS = 24

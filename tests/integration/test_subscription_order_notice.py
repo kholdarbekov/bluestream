@@ -1349,7 +1349,9 @@ _PRICE_CHANGE_FACTS = {
 
 
 @pytest.mark.parametrize("language", ["en", "uz", "ru"])
-@pytest.mark.parametrize("kind", sorted(customer_notices.NOTICE_KINDS))
+# The reminder kinds have their own render test (tests/integration/test_onboarding_nudge_messaging.py), and the
+# registration-closed one has no email.
+@pytest.mark.parametrize("kind", sorted(customer_notices.NOTICE_KINDS - customer_notices.NUDGE_NOTICE_KINDS))
 def test_every_notice_has_an_email_template_and_subject_in_every_language(app, kind, language):
     """A notice that reaches the email branch renders its own file template and subject, never the DB
     fallback (which has no row for these types)."""

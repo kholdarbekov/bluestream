@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.reorder_reminders.config import ReminderConfig
 from business_app.services.reorder_reminders.eligibility import (
     ChannelDecision,
@@ -192,6 +193,15 @@ def test_scope(label, facts, path, in_scope, reason):
     evaluation = evaluate(facts, today=day(11), cfg=CFG)
 
     assert (evaluation.path, evaluation.in_scope, evaluation.out_of_scope_reason) == (path, in_scope, reason)
+
+
+def test_scope_inactive_reason_asks_is_active_for_the_one_active_rule(monkeypatch):
+    # The "inactive" reason must come from CustomerLinkService.is_active, not an inline status compare.
+    monkeypatch.setattr(CustomerLinkService, "is_active", staticmethod(lambda facts: False))
+
+    evaluation = evaluate(customer(members=[member(1)]), today=day(11), cfg=CFG)
+
+    assert (evaluation.in_scope, evaluation.out_of_scope_reason) == (False, "inactive")
 
 
 CHANNELS = [

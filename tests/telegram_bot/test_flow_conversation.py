@@ -11,19 +11,25 @@ key in `_conversations` and the customer's `user_data`. Only the three harness s
 """
 
 import copy
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from telegram.ext import ConversationHandler
 
 import flow_conversation
-from flow_conversation import FLOW_TIMERS_KEY, settle_restored_flows
-from flow_timeouts import REGISTRATION_TIMEOUT_S, SUBSCRIPTION_CREATION_TIMEOUT_S, WEB_LINK_CARD_TIMEOUT_S
+from flow_conversation import FLOW_TIMERS_KEY, set_flow_state, settle_restored_flows
+from flow_timeouts import REGISTRATION_BACKSTOP_S, SUBSCRIPTION_CREATION_TIMEOUT_S, WEB_LINK_CARD_TIMEOUT_S
 from handlers.conversation_states import WEB_LINK_CONFIRM
-from handlers.profile import SELECT_LANGUAGE
+from handlers.profile import LINK_ACCOUNT_CONFIRM, PHONE, SELECT_LANGUAGE
 from handlers.subscriptions import SELECT_FREQUENCY, SELECT_QUANTITY
+from reminder_ladder import fresh_activity
 
+from tests.telegram_bot import test_registration_journey_dispatcher as registration
+from tests.telegram_bot.ladder_helpers import NOON, frozen_ladder_clock
 from tests.telegram_bot.ptb_harness import DEFAULT_CHAT_ID, DEFAULT_USER_ID, build_bot_harness
+from tests.telegram_bot.test_flows_survive_restart import namespace, restart, store  # noqa: F401  (fixtures)
 from tests.telegram_bot.test_registration_journey_dispatcher import make_bot  # noqa: F401  (fixture)
 from tests.telegram_bot.test_subscription_flow_journeys import (  # noqa: F401  (bot is a fixture)
     PRODUCT_ID,
@@ -36,6 +42,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 KEY = (DEFAULT_CHAT_ID, DEFAULT_USER_ID)
 EXPIRED_COPY = TRANSLATIONS["telegram.subscription.flow_timed_out"]
+# A user_data key of this test's own: what `set_flow_state` must leave alone when given no `activity_key`.
+REG_KEY = "registration_activity"
 # The clock tolerance for a job APScheduler schedules a few milliseconds after we read the time.
 SLACK = timedelta(seconds=5)
 
@@ -71,6 +79,15 @@ def frozen_clock(monkeypatch, now=None) -> FrozenClock:
     return clock
 
 
+def snapshot_of_flow(harness, name):
+    """What `set_flow_state` moves: the state, the timer record and the armed timers."""
+    handler = harness.conversation(name)
+    return (
+        harness.conversation_state(name), copy.deepcopy(harness.application.user_data[DEFAULT_USER_ID].get(FLOW_TIMERS_KEY)),
+        sorted(job.next_t for job in harness.application.job_queue.jobs()), dict(handler.timeout_jobs),
+    )
+
+
 def timer_record(harness, name):
     return harness.application.user_data[DEFAULT_USER_ID].get(FLOW_TIMERS_KEY, {}).get(name)
 
@@ -102,11 +119,11 @@ def record_for(update, deadline):
 # ---------------------------------------------------------------------------
 
 
-async def test_web_link_card_times_out_after_ten_minutes_rest_of_registration_three_hours(link_bot, monkeypatch):
+async def test_web_link_card_times_out_after_ten_minutes_rest_of_registration_backstop(link_bot, monkeypatch):
     harness = await link_bot()
     registration = harness.conversation("registration")
     assert registration.timeout_for(WEB_LINK_CONFIRM) == WEB_LINK_CARD_TIMEOUT_S
-    assert registration.timeout_for(SELECT_LANGUAGE) == REGISTRATION_TIMEOUT_S
+    assert registration.timeout_for(SELECT_LANGUAGE) == REGISTRATION_BACKSTOP_S
 
     # The card's own timer is the one PTB really arms, and the record says the same.
     clock = frozen_clock(monkeypatch, datetime.now(timezone.utc))
@@ -255,3 +272,86 @@ async def test_settling_logs_one_summary_line(bot, user, caplog):
         "Settled 4 restored flows: 1 re-armed, 1 announced as timed out, 1 open with no timer, "
         "1 closed with no timer record"
     ]
+
+
+# ---------------------------------------------------------------------------
+# Moving a flow from outside its own updates (`set_flow_state`)
+# ---------------------------------------------------------------------------
+
+
+async def test_set_flow_state_from_a_job_moves_the_state_and_rearms_the_timer(make_bot, monkeypatch):
+    bot = await make_bot()
+    user = bot.updates()
+    # Now, not a fixed date: PTB's JobQueue runs on the real clock, and the armed job is checked against it.
+    clock = frozen_clock(monkeypatch, datetime.now(timezone.utc))
+    async with running_job_queue(bot):
+        await registration.reach_register_otp_step(bot, user)
+        conv = bot.conversation("registration")
+        before = timer_record(bot, "registration")
+        bot.application.user_data[DEFAULT_USER_ID][REG_KEY] = {"marker": 1}
+
+        set_flow_state(bot.application, conv, KEY, PHONE)  # no update, no activity_key: a job
+
+        assert bot.conversation_state("registration") == PHONE
+        after = timer_record(bot, "registration")
+        assert after["update"] == before["update"]
+        assert after["deadline"] == (clock.now + timedelta(seconds=conv.timeout_for(PHONE))).isoformat()
+        assert abs(conv.timeout_jobs[KEY].next_t - (clock.now + timedelta(seconds=conv.timeout_for(PHONE)))) < SLACK
+        assert bot.application.user_data[DEFAULT_USER_ID][REG_KEY] == {"marker": 1}  # no activity_key: untouched
+
+
+async def test_set_flow_state_opens_a_closed_flow_with_the_given_update_and_a_fresh_ladder_record(
+    make_bot, monkeypatch,
+):
+    bot = await make_bot()
+    user = bot.updates()
+    ladder_clock = frozen_ladder_clock(monkeypatch, NOON)
+    carrier = user.contact(registration.MY_PHONE_AS_TELEGRAM_SENDS_IT)
+
+    set_flow_state(
+        bot.application, bot.conversation("registration"), KEY, LINK_ACCOUNT_CONFIRM,
+        activity_key="registration_activity", update=carrier,
+    )
+
+    assert bot.conversation_state("registration") == LINK_ACCOUNT_CONFIRM
+    assert timer_record(bot, "registration")["update"] == json.loads(carrier.to_json())
+    assert bot.application.user_data[DEFAULT_USER_ID]["registration_activity"] == fresh_activity(ladder_clock.now)
+
+
+async def test_set_flow_state_refuses_a_timed_flow_with_no_update_to_time_it_by(make_bot):
+    bot = await make_bot()
+    before = snapshot_of_flow(bot, "registration")
+
+    with pytest.raises(ValueError):
+        set_flow_state(bot.application, bot.conversation("registration"), KEY, PHONE)
+
+    assert snapshot_of_flow(bot, "registration") == before
+
+
+@pytest.mark.parametrize("ending", [ConversationHandler.END, None])
+async def test_set_flow_state_refuses_to_end_a_flow_and_moves_nothing(make_bot, ending):
+    bot = await make_bot()
+    user = bot.updates()
+    await registration.reach_register_otp_step(bot, user)
+    before = snapshot_of_flow(bot, "registration")
+    assert before[0] is not None and before[1] is not None  # open and recorded
+
+    with pytest.raises(ValueError):
+        set_flow_state(bot.application, bot.conversation("registration"), KEY, ending, update=user.contact("+998901234567"))
+
+    assert snapshot_of_flow(bot, "registration") == before
+
+
+async def test_a_state_set_from_a_job_survives_a_restart(make_bot, store):
+    old = await make_bot(persistence=store())
+    user = old.updates()
+    await registration.reach_register_otp_step(old, user)
+
+    set_flow_state(old.application, old.conversation("registration"), KEY, PHONE)
+
+    new = await restart(old, lambda: make_bot(persistence=store()), user)
+    try:
+        assert new.conversation_state("registration") == PHONE, "closed silently: no timer record survived"
+        assert timer_record(new, "registration")["deadline"] is not None
+    finally:
+        await new.application.shutdown()

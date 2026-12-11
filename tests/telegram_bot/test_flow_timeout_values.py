@@ -10,7 +10,7 @@ import utils
 from flow_timeouts import (
     ITEM_MANAGEMENT_TIMEOUT_S,
     PHONE_VERIFICATION_TIMEOUT_S,
-    REGISTRATION_TIMEOUT_S,
+    REGISTRATION_BACKSTOP_S,
     SUBSCRIPTION_CREATION_TIMEOUT_S,
     UPDATE_ITEM_TIMEOUT_S,
     WEB_LINK_CARD_TIMEOUT_S,
@@ -22,7 +22,7 @@ from tests.telegram_bot.ptb_harness import build_bot_harness
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 EXPECTED = {
-    "registration": REGISTRATION_TIMEOUT_S,
+    "registration": REGISTRATION_BACKSTOP_S,
     "phone_verification": PHONE_VERIFICATION_TIMEOUT_S,
     "subscription_creation": SUBSCRIPTION_CREATION_TIMEOUT_S,
     "item_management": ITEM_MANAGEMENT_TIMEOUT_S,
@@ -36,7 +36,7 @@ async def test_conversation_timeouts_match_owner_decisions(monkeypatch):
         assert bot.conversation(name).conversation_timeout == seconds, name
 
     # The owner's literal values, stated once.
-    assert REGISTRATION_TIMEOUT_S == 10800
+    assert REGISTRATION_BACKSTOP_S == 604800
     assert PHONE_VERIFICATION_TIMEOUT_S == 900
     assert SUBSCRIPTION_CREATION_TIMEOUT_S == 3600
     assert ITEM_MANAGEMENT_TIMEOUT_S == UPDATE_ITEM_TIMEOUT_S == 1800

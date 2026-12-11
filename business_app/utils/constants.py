@@ -56,6 +56,10 @@ class NotificationType(Enum):
     # A slot write changed the subscription's delivery time or day (spec 2026-10-27 §6.5). A VARCHAR(50) column:
     # no migration.
     SUBSCRIPTION_SCHEDULE_CHANGED = "subscription_schedule_changed"
+    # The unfinished address / checkout reminders' email half (spec 2026-12-10 §8; customer_notices.send_nudge).
+    # The registration-closed reminder is Telegram only and has no type here. A VARCHAR(50) column: no migration.
+    NUDGE_ADDRESS = "nudge_address"
+    NUDGE_CART = "nudge_cart"
 
     # Promotional notification types
     PROMOTIONAL = "promotional"

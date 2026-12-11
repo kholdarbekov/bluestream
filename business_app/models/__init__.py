@@ -35,6 +35,7 @@ from business_app.models import sales  # noqa: F401, E402
 from business_app.models import sales_visits  # noqa: F401, E402
 from business_app.models import sales_pay  # noqa: F401, E402
 from business_app.models import reorder_reminder  # noqa: F401, E402
+from business_app.models.customer_nudge import CustomerNudge  # noqa: F401, E402
 from business_app.models import shared_place_case  # noqa: F401, E402
 from business_app.models import price_change  # noqa: F401, E402
 from business_app.models import driver_expense  # noqa: F401, E402

@@ -25,7 +25,7 @@ task finds it before sending, and a copy racing the original (a re-published sen
 the episode row lock both writers take (`_lock_unsent_step`), so it records nothing. Neither guard
 sees a send that is still in flight, or one whose worker died after the provider accepted it and
 before the commit. Telegram covers both with the bot route's request-id dedup; email with a Redis
-claim per (episode, step) taken before Brevo is called (`_claim_email`): a copy that finds the
+claim per (episode, step) taken before Brevo is called (`claim_email_once`): a copy that finds the
 claim sends nothing and reports `already_claimed`. One email still goes out, but if that copy runs
 while the original is still mid-call, its `reminder_failed('already_claimed')` is recorded first
 and the original's `reminder_sent` then stands beside it.
@@ -43,10 +43,10 @@ from business_app.models.reorder_reminder import ReorderReminderEpisode, Reorder
 from business_app.models.user import User
 from business_app.services.customer_links import website_url
 from business_app.services.notification_service import NotificationService
-from business_app.services.reorder_reminders.config import MODE_ON, ReminderConfig, current_config, in_send_window
+from business_app.services.reorder_reminders.config import MODE_ON, ReminderConfig, current_config
 from business_app.services.reorder_reminders.eligibility import PATH_CUSTOMER, Evaluation, days_since, evaluate
 from business_app.services.reorder_reminders.engine import close_decision
-from business_app.services.reorder_reminders.events import record_event_at
+from business_app.services.reorder_reminders.events import DETAIL_ALREADY_CLAIMED, record_event_at
 from business_app.services.reorder_reminders.facts import ReminderCustomer, load_customer_for_user
 from business_app.services.reorder_reminders.tokens import unsubscribe_headers, unsubscribe_url
 from business_app.services.telegram_reachability_service import TelegramReachabilityService
@@ -58,6 +58,7 @@ from business_app.utils.translations import renderer
 from shared import reorder_reminder_copy
 from shared.i18n_rendering import neutralise_braces, reminder_language
 from shared.redis_keyspace import REORDER_REMINDER_CLAIM_TTL_SECONDS, RedisKeyspace
+from shared.send_windows import OUTBOUND, in_window
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +66,10 @@ Episode = ReorderReminderEpisode
 SENT = "sent"
 ALREADY_SENT = "failed:already_sent"
 _DETAIL_MAX = 32  # reorder_reminder_events.detail is varchar(32)
-# Two `reminder_failed` details the staff surfaces read by name (worklist history, 30-day metrics):
-# the bot route's 410 (the recipient blocked the bot: the state the send-time channel rule records
-# as `blocked`), and a copy that found another copy's email claim (the step was handled, not failed).
+# A `reminder_failed` detail the staff surfaces read by name (worklist history, 30-day metrics): the bot
+# route's 410 (the recipient blocked the bot: the state the send-time channel rule records as `blocked`).
+# The sibling detail `DETAIL_ALREADY_CLAIMED` lives in events.py so customer_notices can name it.
 DETAIL_BOT_BLOCKED = "bot_blocked"
-DETAIL_ALREADY_CLAIMED = "already_claimed"
 
 
 @dataclass(frozen=True)
@@ -140,7 +140,7 @@ def _recheck(episode: Episode, step: int, at: datetime) -> Recheck:
     cfg = current_config()
     if cfg.mode != MODE_ON:
         return "mode_off", None, None, cfg
-    if not in_send_window(at):
+    if not in_window(OUTBOUND, at):
         return "outside_window", None, None, cfg
     if episode.is_dry_run or episode.status != "open" or episode.step != step:
         return "not_active", None, None, cfg
@@ -413,24 +413,20 @@ def email_template_data(
     }
 
 
-def _claim_email(episode_id: int, step: int) -> bool:
-    """Claim the ONE email of (episode, step), just before Brevo is called. False when the claim is
-    already held: another copy of this send mailed it, or is mailing it now.
+def claim_email_once(key: str, what: str) -> bool:
+    """Claim the ONE email behind `key` (a `RedisKeyspace` email-claim key), after its copy is built and just
+    before Brevo is called. False when the claim is already held: another copy of this send mailed it, or is
+    mailing it now. `what` names the send in the log ("reorder reminder episode 7 step 1"). The one rule for
+    every reminder engine's email claim (the reorder engine's, the onboarding nudges').
 
     Never released, since an email is never retried. Fails OPEN: when Redis cannot answer, the
     email goes out without a claim (logged), as the customer bot's reminder route falls back to its
     in-memory check; the event log's once-per-step guard still holds.
     """
-    key = RedisKeyspace.reorder_reminders_email_claim(episode_id, step)
     try:
         return bool(redis_client.set(key, "1", nx=True, ex=REORDER_REMINDER_CLAIM_TTL_SECONDS))
     except Exception:  # noqa: BLE001 - fail open, see the docstring
-        logger.warning(
-            "reorder_reminders: no email claim for episode %s step %s (Redis unavailable); sending without one",
-            episode_id,
-            step,
-            exc_info=True,
-        )
+        logger.warning("no email claim for %s (Redis unavailable); sending without one", what, exc_info=True)
         return True
 
 
@@ -455,7 +451,8 @@ def _send_email(
     sent (`already_claimed`).
     """
     data = email_template_data(episode, customer, evaluation, step, cfg, today=local_date(now))
-    if not _claim_email(episode.id, step):
+    claim = RedisKeyspace.reorder_reminders_email_claim(episode.id, step)
+    if not claim_email_once(claim, f"reorder reminder episode {episode.id} step {step}"):
         logger.info("reorder_reminders: the email of episode %s step %s is already claimed; not sent", episode.id, step)
         return ChannelResult(ok=False, detail=DETAIL_ALREADY_CLAIMED)
     results = NotificationService().send_notification(

@@ -8,7 +8,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
 from i18n import i18n
 from config import config
 from utils import format_date, format_money
-from shared.constants import ACCESSORIES_ICON, ORDER_STATUS_ICONS, SUBSCRIPTION_STATUS_ICONS, DEFAULT_STATUS_ICON
+from shared.constants import NUDGE_REASON_CODES, ACCESSORIES_ICON, ORDER_STATUS_ICONS, SUBSCRIPTION_STATUS_ICONS, DEFAULT_STATUS_ICON
 from shared import reorder_reminder_copy
 from shared.telegram_login import subscription_target
 from website_links import open_on_website_url
@@ -310,6 +310,14 @@ def orders_page_callback(page: int) -> str:
 # the number on screen ride on the button. `bot.py` registers the pattern and
 # `ProductHandlers.checkout_product` reads it back.
 BUY_PATTERN = r"^buy_(\d+)_(\d+)$"
+
+# Reminder buttons (spec 2026-12-10 §8, §10.6). The ONLY copy of these patterns: handlers, `bot.py`,
+# `reminder_ladder.is_ladder_tap` and the tests import them from here. The target is a nudge id, or
+# `reg` / `addr` for the two ladders that have no nudge row.
+NUDGE_GO_PATTERN = r"^nudge_go_\d+$"
+NUDGE_HELP_PATTERN = r"^nudge_help_(\d+|reg|addr)$"
+NUDGE_WHY_PATTERN = rf"^nudge_why_(\d+|reg|addr)_({'|'.join(NUDGE_REASON_CODES)})$"
+REM_STOP_PATTERN = r"^rem_stop(_\d+|_reg|_addr)?$"
 
 
 def buy_callback(product_id: int, quantity: int) -> str:
@@ -1608,8 +1616,13 @@ class ProfileKeyboards:
         return KeyboardBuilder.build_inline_keyboard(buttons)
 
     @staticmethod
-    def phone_request(language: str = 'en', *, with_cancel: bool = False) -> ReplyKeyboardMarkup:
+    def phone_request(
+        language: str = 'en', *, with_cancel: bool = False, persistent: bool = False
+    ) -> ReplyKeyboardMarkup:
         """Phone number request keyboard.
+
+        `persistent` (sign-up only) keeps the share-contact button on screen with a placeholder in the input field
+        instead of letting Telegram hide it after one tap; Profile -> Phone keeps the one-time keyboard.
 
         `with_cancel` adds a Cancel row, for a customer who already has the bottom menu
         (Profile → Phone): it is their way back to it. Signup has no menu to go back to.
@@ -1620,6 +1633,15 @@ class ProfileKeyboards:
         )]]
         if with_cancel:
             rows.append([KeyboardButton(i18n.get('telegram.cancel', language))])
+
+        if persistent:
+            return ReplyKeyboardMarkup(
+                rows,
+                one_time_keyboard=False,
+                resize_keyboard=True,
+                is_persistent=True,
+                input_field_placeholder=i18n.get('telegram.registration.phone_placeholder', language),
+            )
 
         return ReplyKeyboardMarkup(
             rows,
@@ -2086,6 +2108,22 @@ class CustomerNoticeKeyboards:
     (tests/telegram_bot/test_callback_contract_customer.py) harvests every callback it can emit.
     """
 
+    _NUDGE_PRIMARY_KEYS = {
+        'nudge_registration_closed': 'telegram.nudge.btn.continue_signup',
+        'nudge_address': 'telegram.nudge.btn.add_address',
+        'nudge_cart': 'telegram.nudge.btn.continue_order',
+    }
+
+    @staticmethod
+    def nudge(language: str, *, nudge_id: int, kind: str, touch: int) -> InlineKeyboardMarkup:
+        """A backend-sent reminder: the kind's primary button (`nudge_go_<id>`), then Need help and Stop, and
+        on the second reminder the "What stopped you?" reasons. `kind` is the customer-notice kind."""
+        primary = InlineKeyboardButton(
+            text=i18n.get(CustomerNoticeKeyboards._NUDGE_PRIMARY_KEYS[kind], language),
+            callback_data=f'nudge_go_{nudge_id}',
+        )
+        return InlineKeyboardMarkup([[primary]] + NudgeKeyboards.assist_rows(language, str(nudge_id), why=touch == 2))
+
     @staticmethod
     def notice(
         language: str, *, order_id: Optional[int], subscription_id: Optional[int], pay: Optional[dict]
@@ -2114,6 +2152,42 @@ class CustomerNoticeKeyboards:
                 'callback_data': f'subscription_{subscription_id}',
             }])
         return KeyboardBuilder.build_inline_keyboard(rows) if rows else None
+
+
+class NudgeKeyboards:
+    """The buttons under a sign-up / address / cart reminder (spec 2026-12-10 §8, §10.6)."""
+
+    @staticmethod
+    def _help_button(language: str, target: str) -> Dict[str, str]:
+        return {'text': i18n.get('telegram.nudge.btn.need_help', language), 'callback_data': f'nudge_help_{target}'}
+
+    @staticmethod
+    def assist_rows(language: str, target: str, *, why: bool, help: bool = True) -> List[List[InlineKeyboardButton]]:
+        """[Need help] [Stop] and, on the second reminder, the six "What stopped you?" reasons two per row.
+        `target` is a nudge id, `reg` or `addr`."""
+        first = [NudgeKeyboards._help_button(language, target)] if help else []
+        first.append({'text': i18n.get('telegram.nudge.btn.stop', language), 'callback_data': f'rem_stop_{target}'})
+        rows = [first]
+        if why:
+            buttons = [
+                {'text': i18n.get(f'telegram.nudge.why.btn.{code}', language),
+                 'callback_data': f'nudge_why_{target}_{code}'}
+                for code in NUDGE_REASON_CODES
+            ]
+            rows.extend(buttons[i:i + 2] for i in range(0, len(buttons), 2))
+        return [list(row) for row in KeyboardBuilder.build_inline_keyboard(rows).inline_keyboard]
+
+    @staticmethod
+    def need_help(language: str, target: str) -> InlineKeyboardMarkup:
+        return KeyboardBuilder.build_inline_keyboard([[NudgeKeyboards._help_button(language, target)]])
+
+    @staticmethod
+    def language_with_stop() -> InlineKeyboardMarkup:
+        """The language picker with a bare Stop row; the label names Stop in every supported language."""
+        label = ' / '.join(i18n.get('telegram.nudge.btn.stop', lang) for lang in config.localization.supported_languages)
+        rows = [list(row) for row in LanguageKeyboards.select_language().inline_keyboard]
+        rows.append([InlineKeyboardButton(text=label, callback_data='rem_stop')])
+        return InlineKeyboardMarkup(rows)
 
 
 class DeliverySummaryKeyboards:

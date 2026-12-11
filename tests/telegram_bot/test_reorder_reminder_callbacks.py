@@ -37,7 +37,7 @@ LATER_OK_UZ = "⏰ Yaxshi — 14 kundan keyin eslatamiz."
 # 14 is the Russian "many" plural row (14 дней), not the "few" row a hard-coded 2-4 form would use.
 LATER_OK_RU = "⏰ Хорошо — напомним через 14 дней."
 STOP_OK_UZ = (
-    "🔕 Tayyor — qayta buyurtma eslatmalari endi yuborilmaydi. Buyurtma va yetkazib berish xabarlari "
+    "🔕 Tayyor — endi sizga eslatmalar yuborilmaydi. Buyurtma va yetkazib berish xabarlari "
     "kelishda davom etadi. Eslatmalarni «👤 Profilim» → «🔔 Bildirishnomalar» boʻlimida qayta yoqishingiz mumkin."
 )
 EXPIRED_UZ = "Bu eslatma endi amal qilmaydi."

@@ -126,6 +126,14 @@ class BotUserRepository:
         """
         await self.db.execute(query, json.dumps(state), str(telegram_id))
 
+    async def touch_activity(self, telegram_id: int) -> None:
+        """Stamp `last_bot_interaction` for a customer action that writes no state (a tap on a
+        reminder). Activity is not a row edit, so `updated_at` and `bot_state` stay untouched."""
+        await self.db.execute(
+            "UPDATE users SET last_bot_interaction = CURRENT_TIMESTAMP WHERE telegram_id = $1",
+            str(telegram_id),
+        )
+
     async def get_user_state(self, telegram_id: int) -> Dict[str, Any]:
         """Get user's bot state"""
         query = "SELECT bot_state FROM users WHERE telegram_id = $1"

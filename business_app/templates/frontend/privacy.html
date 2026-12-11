@@ -15,12 +15,16 @@
 {#- Reorder-reminder purpose (reorder-reminders spec §16, §17 item 6; ZRU-547 Art. 19).
     COUNSEL REVIEW PENDING before REORDER_REMINDERS_MODE=on; the copy is the seeded key
     `landing.privacy.reorder_reminders_purpose`. `current_language` makes the lookup run per
-    request: a constant-only `|t` is folded into the compiled, language-shared template. -#}
+    request: a constant-only `|t` is folded into the compiled, language-shared template.
+    Service-reminder purpose (D12, the sign-up/address/order reminders): the seeded key
+    `landing.privacy.service_reminders_purpose`, the second sentence of the same section.
+    COUNSEL REVIEW PENDING before any NUDGE_*_MODE=on. -#}
 {% set sections = [
     {'id': 'information-we-collect', 'h': 'web.content.privacy.s1_h'|t, 'p': ['web.content.privacy.s1_p'|t]},
     {'id': 'how-we-use-information', 'h': 'web.content.privacy.s2_h'|t, 'p': [
         'web.content.privacy.s2_p'|t,
         ('landing.privacy.reorder_reminders_purpose'|t(current_language), 'privacy-reorder-reminders'),
+        ('landing.privacy.service_reminders_purpose'|t(current_language), 'privacy-service-reminders'),
     ]},
     {'id': 'payment-data', 'h': 'web.content.privacy.s3_h'|t, 'p': ['web.content.privacy.s3_p'|t]},
     {'id': 'sharing', 'h': 'web.content.privacy.s4_h'|t, 'p': ['web.content.privacy.s4_p'|t]},

@@ -122,6 +122,19 @@ class SupportConversationService:
         except Exception:  # noqa: BLE001
             logger.exception("Reorder-reminder reply hook failed for user %s", user_id)
 
+    @staticmethod
+    def _notify_nudges(user_id: int, nudge_id: int) -> None:
+        """The question filed through reminder `nudge_id`'s Need help closes that series (`support`); a Support
+        message that names no reminder closes nothing (owner decision 2026-12-11).
+
+        Called only after the message is committed, and wrapped, like `_notify_reorder_reminders`."""
+        try:
+            from business_app.services.onboarding_reminders.taps import NudgeTapService
+
+            NudgeTapService.on_help_question(user_id, nudge_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Nudge reply hook failed for user %s", user_id)
+
     def record_inbound_message(
         self,
         user_id: int,
@@ -138,7 +151,10 @@ class SupportConversationService:
         forwarded_from: Optional[str] = None,
         forwarded_origin_type: Optional[str] = None,
         forwarded_date=None,
+        nudge_id: Optional[int] = None,
     ) -> SupportMessage:
+        """Record one inbound customer message. `nudge_id` names the sign-up / address / checkout reminder whose
+        Need help the message answers (the bot's help capture): that series closes `support`."""
         content = (content or "").strip() or None
 
         # The write guard that matches the widened read: a message is valid
@@ -191,6 +207,8 @@ class SupportConversationService:
             user_id,
         )
         self._notify_reorder_reminders(user_id, preview)
+        if nudge_id is not None:
+            self._notify_nudges(user_id, nudge_id)
         return msg
 
     def send_message_to_user(self, target_user_id: int, admin_user_id: int, content: str) -> dict:

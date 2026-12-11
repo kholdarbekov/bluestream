@@ -93,20 +93,25 @@ def make_customer(
     company_name: Optional[str] = None,
     registration_source: str = "telegram",
     created_at: Optional[datetime] = None,
+    phone_verified: bool = True,
 ) -> User:
     """One account. `telegram=True` connects the customer bot. `blocked_at` is the state
     `TelegramReachabilityService.mark_blocked` leaves (Task 4): bot inactive, block stamped.
     The last name defaults to "Test", except beside the generated first name, where it is the
     empty string both Telegram sign-up paths write with it (`AuthService`). `role` / `user_type` /
     `staff_roles` build a staff account too: `staff_roles` is the JSON list a multi-role account
-    carries beside its one `role` (an operator who is also a manager)."""
+    carries beside its one `role` (an operator who is also a manager). A phone is verified at sign-up, as both
+    Telegram sign-up and the website's phone sign-up stamp it; `phone_verified=False` builds a typed or
+    admin-saved number nobody verified (`OrderService.self_service_phone_missing`)."""
     n = next(_SEQ)
+    phone = f"+99897{n:07d}" if phone is _AUTO else phone
     if last_name is _AUTO:
         last_name = "" if first_name == GENERATED_TELEGRAM_NAME else "Test"
     user = User(
         first_name=first_name,
         last_name=last_name,
-        phone=f"+99897{n:07d}" if phone is _AUTO else phone,
+        phone=phone,
+        phone_verified_at=_utc(created_at or at(-400)) if phone and phone_verified else None,
         email=email,
         password_hash="not-a-real-hash",
         role=role,

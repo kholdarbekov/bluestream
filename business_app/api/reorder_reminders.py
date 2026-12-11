@@ -55,6 +55,12 @@ def stop_reorder_reminders():
     except PydanticValidationError as exc:
         return validation_error_response(exc.errors())
 
-    effective = ReorderReminderActions.stop(int(get_jwt_identity()), via=STOP_VIA, episode_id=payload.episode_id)
+    effective = ReorderReminderActions.stop(
+        int(get_jwt_identity()),
+        via=STOP_VIA,
+        episode_id=payload.episode_id,
+        nudge_id=payload.nudge_id,
+        ladder=payload.ladder,
+    )
     # The one published shape (master amendment 15). No `reason`: the admin's note is staff-only.
     return success_response(data={"reorder_reminders": effective.to_dict(include_reason=False)})

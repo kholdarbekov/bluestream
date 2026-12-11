@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from business_app import db
+from business_app.models.customer_nudge import CustomerNudge
 from business_app.models.reorder_reminder import (
     CHANNELS,
     EVENT_KINDS,
@@ -15,12 +16,18 @@ from business_app.models.reorder_reminder import (
     ReorderReminderEvent,
 )
 
+# A `reminder_failed` detail the staff surfaces read by name (worklist history, 30-day metrics): a copy that found
+# another copy's email claim. The step was handled, not failed. Lives here, in the leaf log writer, so the generic
+# customer-notice module can name it without importing the engine's messaging module.
+DETAIL_ALREADY_CLAIMED = "already_claimed"
+
 
 def record_event(
     *,
     user_id: int,
     kind: str,
     episode: Optional[ReorderReminderEpisode] = None,
+    nudge: Optional[CustomerNudge] = None,
     is_dry_run: Optional[bool] = None,
     step: Optional[int] = None,
     channel: Optional[str] = None,
@@ -30,25 +37,29 @@ def record_event(
 ) -> ReorderReminderEvent:
     """Add one event to the session; never commits.
 
-    `is_dry_run` defaults to the episode's flag, else False. An event takes its episode's mode, so
-    passing the opposite one is refused. An event with no episode records a real customer action (a
-    setting change, a block, a Stop with no episode) and is never dry-run (§10), so asking for one
-    is a programming error. Unknown vocabulary is refused here, at the call site, rather than at a
-    later flush.
+    An event hangs on an episode or a nudge, never both. `is_dry_run` defaults to the parent's flag,
+    else False. An event takes its parent's mode, so passing the opposite one is refused. An event
+    with no parent records a real customer action (a setting change, a block, a Stop with no
+    episode) and is never dry-run (§10), so asking for one is a programming error. Unknown vocabulary is refused here,
+    at the call site, rather than at a later flush.
     """
     if kind not in EVENT_KINDS:
         raise ValueError(f"Unknown reorder-reminder event kind: {kind!r}")
     if channel is not None and channel not in CHANNELS:
         raise ValueError(f"Unknown reorder-reminder channel: {channel!r}")
-    if episode is not None and is_dry_run is not None and bool(is_dry_run) != bool(episode.is_dry_run):
-        raise ValueError("An event takes its episode's mode: is_dry_run contradicts the episode")
+    if episode is not None and nudge is not None:
+        raise ValueError("An event hangs on an episode or a nudge, not both")
+    parent = episode if episode is not None else nudge
+    if parent is not None and is_dry_run is not None and bool(is_dry_run) != bool(parent.is_dry_run):
+        raise ValueError("An event takes its episode's or nudge's mode: is_dry_run contradicts it")
     if is_dry_run is None:
-        is_dry_run = bool(episode.is_dry_run) if episode is not None else False
-    if episode is None and is_dry_run:
-        raise ValueError("An event with no episode records a real customer action and is never dry-run")
+        is_dry_run = bool(parent.is_dry_run) if parent is not None else False
+    if parent is None and is_dry_run:
+        raise ValueError("An event with no episode or nudge records a real customer action and is never dry-run")
     event = ReorderReminderEvent(
         user_id=user_id,
         episode=episode,
+        nudge=nudge,
         is_dry_run=is_dry_run,
         kind=kind,
         step=step,

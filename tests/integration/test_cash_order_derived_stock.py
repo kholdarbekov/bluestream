@@ -406,7 +406,7 @@ def test_cash_order_at_empty_pool_succeeds_over_http(
 ):
     """The customer's real path: POST /api/v1/orders/ with the body the UI sends.
 
-    sample_user.is_verified=True, but @require_verification("phone") reads the
+    sample_user.is_verified=True, but OrderService.self_service_phone_missing reads the
     phone_verified PROPERTY (business_app/models/user.py:157-160), derived
     from phone_verified_at, not is_verified. Set it here rather than on the
     shared fixture, per the task brief.

@@ -277,14 +277,14 @@ def test_stop_names_the_real_settings_path():
 
 
 def test_the_settings_line_reads_the_effective_value():
-    assert copy.settings_status(_seeded("en"), True) == "Reorder reminders: On"
-    assert copy.settings_status(_seeded("en"), False) == "Reorder reminders: Off"
+    assert copy.settings_status(_seeded("en"), True) == "Reminders: On"
+    assert copy.settings_status(_seeded("en"), False) == "Reminders: Off"
 
 
 def test_the_settings_button_names_the_action_it_takes():
     """Reminders on -> the button turns them off, and the reverse."""
-    assert copy.settings_button(_seeded("en"), True) == "🔕 Turn reorder reminders off"
-    assert copy.settings_button(_seeded("en"), False) == "🔔 Turn reorder reminders on"
+    assert copy.settings_button(_seeded("en"), True) == "🔕 Turn reminders off"
+    assert copy.settings_button(_seeded("en"), False) == "🔔 Turn reminders on"
 
 
 def test_each_reminder_button_gets_its_own_label():

@@ -72,6 +72,15 @@ class SupportHandlers(BaseHandler):
         except Exception as exc:
             await self._handle_error(update, exc=exc, operation="start_order_issue_report")
 
+    # The companions an armed capture files with: `support_prefix` and `support_nudge_id` from a reminder's Need help
+    # (`handlers/nudges.py`; the id closes that reminder's series), `support_order_*` from "Report an issue".
+    @staticmethod
+    def _armed_prefix(state: dict):
+        """What the armed capture files the message under: the arming's own `support_prefix` (a reminder's Need
+        help), else the order the Report tap named. None when it carried neither."""
+        order_number = state.get('support_order_number')
+        return state.get('support_prefix') or (f"[Order #{order_number}] " if order_number else None)
+
     async def handle_support_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
         """Consume free text armed by start_order_issue_report: prefix with the
         order number, post to the admin inbox, acknowledge the customer.
@@ -84,19 +93,18 @@ class SupportHandlers(BaseHandler):
         language = await i18n.get_user_language(user_id)
 
         state = await self.user_repo.get_user_state(user_id)
-        order_number = state.get('support_order_number')
 
-        # Malformed arming (no order number): clear state and record the raw text
-        # without a misleading order prefix (mirrors the bot's general silent capture).
+        # Malformed arming (no prefix): clear state and record the raw text
+        # without a misleading one (mirrors the bot's general silent capture).
         # Reached only via `_handle_contextual_input`'s `input_type ==
         # 'support_message'` branch, so `awaiting_input` is guaranteed ours.
-        if not order_number:
+        prefix = self._armed_prefix(state)
+        if not prefix:
             await self.user_repo.disarm(user_id, 'support_message')
             await self._silent_capture(update, context, text)
             return
 
-        prefix = f"[Order #{order_number}] "
-        ok = await capture_support_message(update, context, prefix=prefix)
+        ok = await capture_support_message(update, context, prefix=prefix, nudge_id=state.get('support_nudge_id'))
         await self.user_repo.disarm(user_id, 'support_message')
         if ok:
             await update.message.reply_text(i18n.get('telegram.support.ack', language))
@@ -111,16 +119,16 @@ class SupportHandlers(BaseHandler):
         language = await i18n.get_user_language(user_id)
 
         state = await self.user_repo.get_user_state(user_id)
-        order_number = state.get('support_order_number')
+        prefix = self._armed_prefix(state)
 
         # Reached only via `_capture_support_with_guards`'s `awaiting_input ==
         # 'support_message'` check, so `awaiting_input` is guaranteed ours.
-        if not order_number:
+        if not prefix:
             await self.user_repo.disarm(user_id, 'support_message')
             await capture_support_message(update, context)
             return
 
-        ok = await capture_support_message(update, context, prefix=f"[Order #{order_number}] ")
+        ok = await capture_support_message(update, context, prefix=prefix, nudge_id=state.get('support_nudge_id'))
         await self.user_repo.disarm(user_id, 'support_message')
         await update.message.reply_text(
             i18n.get('telegram.support.ack' if ok else 'telegram.support.send_failed', language)

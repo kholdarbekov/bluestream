@@ -3,7 +3,7 @@
 `FlowConversationHandler` is a `ConversationHandler` that
 
 * times each STATE out on its own clock (`state_timeouts`, else `conversation_timeout`), so the
-  web-link card can live 10 minutes inside a 3-hour signup;
+  web-link card can live 10 minutes inside sign-up's seven-day backstop;
 * keeps a TIMER RECORD per open flow in `user_data[FLOW_TIMERS_KEY][name]` — when its idle timer
   fires and the last update it handled — refreshed after every update the flow handles (a handler
   returning `None` restarts PTB's timer too) and dropped when the flow ends;
@@ -17,7 +17,8 @@ answer forever.
 
 Every touch of a PTB private member (`_conversations`, `_update_state`, `_schedule_job`,
 `timeout_jobs`, `_timeout_jobs_lock`, `_trigger_timeout`, `_ConversationTimeoutContext`) lives
-here (plus `flow_exit.py`'s older uses), pinned by tests/telegram_bot/test_ptb_internals_contract.py.
+here, `set_flow_state` included (plus `flow_exit.py`'s older uses), pinned by
+tests/telegram_bot/test_ptb_internals_contract.py.
 """
 import json
 import logging
@@ -88,8 +89,11 @@ class FlowConversationHandler(ConversationHandler):
     def _schedule_job(self, new_state, application, update, context, conversation_key) -> None:
         """PTB's `_schedule_job`, timed by the state the flow is parked in rather than one clock.
 
-        Runs before PTB stores `new_state`, so `None` (stay) reads the current state.
+        Runs before PTB stores `new_state`, so `None` (stay) reads the current state. PTB dropped the flow's timer
+        before the handler ran, so a timer held here was armed by the handler itself (`set_flow_state` from one of
+        the flow's own handled updates): it is replaced, never left running beside the new one (one timer per flow).
         """
+        _cancel_timer(self, conversation_key)
         if new_state == self.END:
             return
         state = self._conversations.get(conversation_key) if new_state is None else new_state
@@ -152,7 +156,7 @@ class FlowConversationHandler(ConversationHandler):
 
     async def _settle(self, application: Application, key: tuple[int, int], now: datetime) -> str:
         """Give one restored flow its timer back, announce it if overdue, or close it; returns which it did."""
-        record = (application.user_data.get(key[1]) or {}).get(FLOW_TIMERS_KEY, {}).get(self.name)
+        record = _read_record(application, self, key)
         if record is None:
             close_conversation(self, key)
             logger.info("Restored %s for %s had no timer record; closed", self.name, key)
@@ -182,6 +186,11 @@ class FlowConversationHandler(ConversationHandler):
             close_flow(application, self, key)
         logger.info("Restored %s for %s was overdue; announced and closed", self.name, key)
         return ANNOUNCED
+
+
+def _read_record(application: Application, handler: ConversationHandler, key: tuple[int, int]) -> Optional[dict]:
+    """The timer record of `handler`'s flow for `key`, or None."""
+    return (application.user_data.get(key[1]) or {}).get(FLOW_TIMERS_KEY, {}).get(handler.name)
 
 
 def _drop_record(application: Application, handler: ConversationHandler, key: tuple[int, int]) -> None:
@@ -231,10 +240,15 @@ async def settle_restored_flows(application: Application) -> None:
 
 def close_conversation(handler: ConversationHandler, key: tuple[int, int]) -> None:
     """End `handler`'s conversation for `key` with no update to hand it: cancel its timer, forget its state."""
+    _cancel_timer(handler, key)
+    handler._update_state(ConversationHandler.END, key)
+
+
+def _cancel_timer(handler: ConversationHandler, key: tuple[int, int]) -> None:
+    """Drop PTB's timeout job for `key`, if one is armed."""
     job = handler.timeout_jobs.pop(key, None)
     if job is not None:
         job.schedule_removal()
-    handler._update_state(ConversationHandler.END, key)
 
 
 def close_flow(application: Application, handler: ConversationHandler, key: tuple[int, int]) -> None:
@@ -245,3 +259,47 @@ def close_flow(application: Application, handler: ConversationHandler, key: tupl
     """
     close_conversation(handler, key)
     _drop_record(application, handler, key)
+
+
+def set_flow_state(
+    application: Application, handler: FlowConversationHandler, key: tuple[int, int], state: object, *,
+    activity_key: Optional[str] = None, update: Optional[Update] = None,
+) -> None:
+    """Move `handler`'s flow for `key` to `state`, typically from outside one of its own handled updates (inside one,
+    PTB's own timer, armed after the handler, replaces the one armed here: `FlowConversationHandler._schedule_job`).
+
+    The only caller-facing way to do it (a reminder ladder moving a flow, a contact that reopens sign-up, the
+    Continue router). It does what handling an update would have: the state, the flow's timer record and PTB's timer
+    for `timeout_for(state)`. The timer's carrier — the update its TIMEOUT handlers read — is `update` when given,
+    else the one in the flow's existing timer record; a timed state with neither (a closed flow has no record) is a
+    ValueError, raised before anything moves, as is END or None (use `close_flow`).
+    A state with no timeout gets a record with no deadline and no timer.
+
+    `activity_key` given: a fresh reminder-ladder record is written there, restarting the flow's ladder; pass it only
+    where the flow (re)starts, never for an assist tap. Marks the user's data for saving: a job has no update for
+    persistence to follow.
+    """
+    import reminder_ladder  # lazy: reminder_ladder imports this module
+
+    if state is None or state == ConversationHandler.END:
+        raise ValueError(f"set_flow_state: {state!r} ends a flow; use close_flow")
+    user_id = key[1]
+    user_data = application.user_data[user_id]
+    timeout = handler.timeout_for(state)
+    carrier = update
+    if timeout is not None and carrier is None:
+        record = _read_record(application, handler, key) or {}
+        if record.get("update") is None:
+            raise ValueError(f"set_flow_state: no update to time {handler.name} by")
+        carrier = Update.de_json(record["update"], application.bot)
+
+    _cancel_timer(handler, key)
+    handler._update_state(state, key)
+    handler._write_record(application, carrier, key, state)
+    if timeout is not None:
+        context = application.context_types.context.from_update(carrier, application)
+        handler.timeout_jobs[key] = handler._run_timeout_job(application, key, carrier, context, timeout)
+
+    if activity_key is not None:
+        user_data[activity_key] = reminder_ladder.fresh_activity(reminder_ladder._now())
+    application.mark_data_for_update_persistence(user_ids=[user_id])

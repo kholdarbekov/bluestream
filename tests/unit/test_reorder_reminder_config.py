@@ -8,10 +8,9 @@ bot. Then the range rules of `ReminderConfig.from_mapping`, which every reader g
 
 import importlib
 import logging
-from datetime import datetime, time, timezone
+from datetime import time
 from decimal import Decimal
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -21,16 +20,13 @@ from business_app.services.reorder_reminders.config import (
     MODE_ON,
     ReminderConfig,
     current_config,
-    in_send_window,
     parse_local_time,
-    send_window_end,
 )
 from shared import business_config
 
 pytestmark = pytest.mark.unit
 
 CONFIG_LOGGER = "business_app.services.reorder_reminders.config"
-TASHKENT = ZoneInfo("Asia/Tashkent")
 
 # name -> (spec default, exact python type). DATA transcribed from spec §11.
 REMINDER_CONSTANTS = {
@@ -246,20 +242,3 @@ def test_current_config_reads_the_running_app(app, monkeypatch):
     cfg = current_config()
 
     assert (cfg.mode, cfg.gap_days) == (MODE_DRY_RUN, 5)
-
-
-@pytest.mark.parametrize(
-    "local, inside",
-    [((8, 59), False), ((9, 0), True), ((15, 30), True), ((17, 59), True), ((18, 0), False), ((22, 0), False)],
-)
-def test_the_send_window_is_09_00_to_18_00_local(local, inside):
-    now = datetime(2026, 3, 13, *local, tzinfo=TASHKENT).astimezone(timezone.utc)
-
-    assert in_send_window(now) is inside
-
-
-def test_a_send_expires_at_18_00_local_on_the_day_it_was_published():
-    published = datetime(2026, 3, 13, 10, 0, tzinfo=TASHKENT)
-
-    assert send_window_end(published) == datetime(2026, 3, 13, 18, 0, tzinfo=TASHKENT)
-    assert send_window_end(published).tzinfo == timezone.utc

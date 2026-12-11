@@ -618,6 +618,16 @@ class LoyaltyService:
         )
         return [t for t in bonuses if (t.extra_data or {}).get("action_type") == LoyaltyActionType.WELCOME_BONUS.value]
 
+    @staticmethod
+    def welcome_bonus_remaining(user_id: int) -> Optional[int]:
+        """The welcome coins the user still holds: the sum of each welcome lot's remaining points (its full
+        points while undrawn). None when nothing is left, so callers can omit the figure."""
+        total = sum(
+            (lot.remaining_points if lot.remaining_points is not None else lot.points) or 0
+            for lot in LoyaltyService.get_welcome_bonus_lots(user_id)
+        )
+        return total or None
+
     def get_points_summary_for_user(self, user_id: int) -> Dict[str, Any]:
         """Get points summary payload for API.
 

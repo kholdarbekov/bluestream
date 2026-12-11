@@ -12,11 +12,13 @@ faked; the restart test runs on real Redis.
 
 import logging
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from telegram.ext import CallbackContext
 
 import address_reminders
+import reminder_ladder
 from address_reminders import ACTIVITY_KEY
 from flow_conversation import FLOW_TIMERS_KEY
 from handlers.conversation_states import (
@@ -26,18 +28,23 @@ from handlers.conversation_states import (
     ADDRESS_LOCATION,
     ADDRESS_TITLE,
 )
+from reminder_ladder import fresh_activity
 from shared.business_config import (
     ADDRESS_FORM_CLOSE_HOURS,
     ADDRESS_REMINDER_NIGHT_SEND,
     ADDRESS_REMINDER_OFFSETS_HOURS,
     ADDRESS_REMINDER_WINDOW_START,
 )
+from shared.constants import DISPLAY_TIMEZONE
+
+from keyboards import orders_page_callback
 
 from tests.telegram_bot import test_manual_address_entry_journey as address_form
+from tests.telegram_bot.ladder_helpers import LadderBackend, settle_background
+from tests.telegram_bot.ptb_harness import backend_failure
 from tests.telegram_bot.ptb_harness import DEFAULT_CHAT_ID, DEFAULT_USER_ID
 from tests.telegram_bot.test_address_form_lifetime import PIN_LAT, PIN_LNG, name_a_pin
 from tests.telegram_bot.test_flows_survive_restart import (  # noqa: F401  (fixtures)
-    initialize_production_bot,
     namespace,
     restart,
     store,
@@ -55,7 +62,7 @@ TRANSLATIONS = {
     "telegram.main_menu": MAIN_MENU,
 }
 # A weekday noon in Tashkent: every reminder of the period falls inside the day window as it is due.
-NOON = datetime(2026, 12, 9, 12, 0, tzinfo=address_reminders.TASHKENT)
+NOON = datetime(2026, 12, 9, 12, 0, tzinfo=ZoneInfo(DISPLAY_TIMEZONE))
 HOUR = timedelta(hours=1)
 REMINDER_HOURS = ADDRESS_REMINDER_OFFSETS_HOURS
 
@@ -68,7 +75,7 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock(NOON)
-    monkeypatch.setattr(address_reminders, "_now", lambda: clock.now)
+    monkeypatch.setattr(reminder_ladder, "_now", lambda: clock.now)
     return clock
 
 
@@ -117,9 +124,9 @@ async def walk_to_the_apartment_prompt(bot, user):
 
 
 def assert_reminder(sent, prompt_text, prompt_callback):
-    """The reminder line with its Cancel, then the step's own prompt with its keyboard."""
+    """The reminder line with its Cancel and Stop, then the step's own prompt with its keyboard."""
     line, prompt = sent
-    assert (line.method, line.text, line.callback_data()) == ("sendMessage", REMINDER, ["cancel_address_creation"])
+    assert (line.method, line.text, line.callback_data()) == ("sendMessage", REMINDER, ["cancel_address_creation", "rem_stop_addr"])
     assert prompt.method == "sendMessage" and prompt.text == prompt_text
     assert prompt_callback in prompt.callback_data()
     assert int(line.params["chat_id"]) == int(prompt.params["chat_id"]) == DEFAULT_CHAT_ID
@@ -168,9 +175,7 @@ async def test_answer_after_reminder_continues_and_resets_count(bot, user, clock
     assert state(bot) == ADDRESS_FLOOR
     assert bot.telegram.last_shown().text == TRANSLATIONS["telegram.address.enter_floor"]
     assert user_data(bot)["temp_address_data"]["apartment_number"] == "45"
-    assert user_data(bot)[ACTIVITY_KEY] == {
-        "last_answer_at": clock.now.isoformat(), "reminders_sent": 0, "last_reminder_at": None,
-    }
+    assert user_data(bot)[ACTIVITY_KEY] == fresh_activity(clock.now)
     # The clock starts again from that answer.
     assert await sweep_at(bot, clock, clock.now + (REMINDER_HOURS[0] - 1) * HOUR) == []
 
@@ -248,8 +253,8 @@ async def test_a_reminder_line_that_keeps_failing_closes_the_form_quietly(bot, u
     await walk_to_the_apartment_prompt(bot, user)
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
     due = NOON + REMINDER_HOURS[0] * HOUR
-    sweeps = [due + index * address_reminders.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
-              for index in range(address_reminders.REMINDER_LINE_FAILURES_TO_CLOSE)]
+    sweeps = [due + index * reminder_ladder.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
+              for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE)]
 
     for when in sweeps[:-1]:
         await sweep_at(bot, clock, when)
@@ -266,19 +271,19 @@ async def test_a_reminder_line_that_keeps_failing_closes_the_form_quietly(bot, u
 async def test_a_delivered_reminder_resets_the_failure_count(bot, user, clock):
     await walk_to_the_apartment_prompt(bot, user)
     first = NOON + REMINDER_HOURS[0] * HOUR
-    step = address_reminders.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
+    step = reminder_ladder.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
-    for index in range(address_reminders.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
+    for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
         await sweep_at(bot, clock, first + index * step)
     bot.telegram.clear_failures()
-    delivered = first + (address_reminders.REMINDER_LINE_FAILURES_TO_CLOSE - 1) * step
+    delivered = first + (reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1) * step
     assert_reminder(
         await sweep_at(bot, clock, delivered), TRANSLATIONS["telegram.address.enter_apartment"], "skip_apartment",
     )
 
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
     second = NOON + REMINDER_HOURS[1] * HOUR
-    for index in range(address_reminders.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
+    for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
         await sweep_at(bot, clock, second + index * step)
 
     assert state(bot) == ADDRESS_APARTMENT, "failures before the delivered reminder were still counted"
@@ -404,7 +409,7 @@ async def test_a_reminder_at_the_duplicate_step_draws_the_duplicate_prompt_again
     sent = await sweep_at(bot, clock, NOON + REMINDER_HOURS[0] * HOUR)
 
     line, prompt = [call for call in sent if call.method == "sendMessage"]
-    assert (line.text, line.callback_data()) == (REMINDER, ["cancel_address_creation"])
+    assert (line.text, line.callback_data()) == (REMINDER, ["cancel_address_creation", "rem_stop_addr"])
     assert prompt.text == old_prompt.text
     assert prompt.callback_data() == ["adup_use_63", "adup_move_63", "adup_new", "cancel_address_creation"]
     # One live prompt: the older copy loses its buttons.
@@ -467,9 +472,7 @@ async def test_a_sweep_waits_for_the_customers_update_in_flight(monkeypatch, clo
     assert REMINDER not in bot.telegram.texts(), "reminded about the step the customer had just answered"
     assert state(bot) == ADDRESS_FLOOR
     assert user_data(bot)["temp_address_data"]["apartment_number"] == "45"
-    assert user_data(bot)[ACTIVITY_KEY] == {
-        "last_answer_at": clock.now.isoformat(), "reminders_sent": 0, "last_reminder_at": None,
-    }
+    assert user_data(bot)[ACTIVITY_KEY] == fresh_activity(clock.now)
     assert processor._locks == {}
 
 
@@ -486,7 +489,7 @@ async def test_location_step_reminder_rearms_the_pin(bot, user, clock):
 
     line, prompt = await sweep_at(bot, clock, NOON + REMINDER_HOURS[0] * HOUR)
 
-    assert (line.text, line.callback_data()) == (REMINDER, ["cancel_address_creation"])
+    assert (line.text, line.callback_data()) == (REMINDER, ["cancel_address_creation", "rem_stop_addr"])
     assert prompt.text == TRANSLATIONS["telegram.address.location_prompt_enhanced"]
     assert prompt.params.get("parse_mode") == "Markdown"
     request_location = [b for row in prompt.reply_markup["keyboard"] for b in row if b.get("request_location")]
@@ -615,22 +618,8 @@ async def test_a_close_is_saved_across_a_restart(monkeypatch, clock, store, harn
 
 
 # ---------------------------------------------------------------------------
-# The production bot runs the sweep
+# Wiring
 # ---------------------------------------------------------------------------
-
-
-async def test_production_bot_schedules_the_sweep(monkeypatch, caplog):
-    caplog.set_level(logging.INFO, logger="bot")
-    application = await initialize_production_bot(monkeypatch)
-
-    (job,) = application.job_queue.get_jobs_by_name(address_reminders.SWEEP_JOB_NAME)
-    assert job.callback is address_reminders.sweep_address_forms
-    assert job.job.trigger.interval == timedelta(seconds=address_reminders.SWEEP_INTERVAL_SECONDS)
-    # The line the deploy runbook (§5) tells the operator to look for.
-    assert (
-        f"Address-form sweep {address_reminders.SWEEP_JOB_NAME} scheduled: every "
-        f"{address_reminders.SWEEP_INTERVAL_SECONDS} s, first run in {address_reminders.SWEEP_FIRST_SECONDS} s"
-    ) in [record.getMessage() for record in caplog.records]
 
 
 async def test_the_address_conversation_stamps_activity(bot):
@@ -644,9 +633,83 @@ def test_the_activity_record_is_an_address_flow_key():
 
 
 def test_the_reminder_clock_is_the_display_timezone_and_aware():
-    from zoneinfo import ZoneInfo
+    assert reminder_ladder.next_action(fresh_activity(NOON), NOON)[1].tzinfo == ZoneInfo(DISPLAY_TIMEZONE)
+    assert reminder_ladder._now().tzinfo is not None
 
-    from shared.constants import DISPLAY_TIMEZONE
 
-    assert address_reminders.TASHKENT == ZoneInfo(DISPLAY_TIMEZONE)
-    assert address_reminders._now().tzinfo is not None
+# ---------------------------------------------------------------------------
+# What the backend is told when the form ends (spec 2026-12-10 section 5: one `opened`, one `closed` per form)
+# ---------------------------------------------------------------------------
+
+STOP = "/api/v1/reorder-reminders/stop"
+
+
+def ladder_reports(ladder):
+    return [(b["action"], b["reason"], b["last_answer_at"]) for b in ladder.bodies if b["action"] != "may_send"]
+
+
+async def test_leaving_the_form_by_another_menu_action_reports_one_close_and_a_new_form_reports_its_own_open(
+    bot, user, clock, monkeypatch,
+):
+    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    ladder = LadderBackend(bot)
+    await address_form.walk_to_the_street_prompt(bot, user)
+    first_answer = NOON.isoformat()
+    clock.now = NOON + HOUR
+
+    address_form.let_the_dedup_window_lapse()
+    await bot.send(user.tap(orders_page_callback(1)))
+    await settle_background()
+
+    assert state(bot) is None
+    assert ACTIVITY_KEY not in user_data(bot)
+    assert ladder_reports(ladder) == [("opened", None, first_answer), ("closed", "cancelled", first_answer)]
+
+    clock.now = NOON + 2 * HOUR
+    address_form.let_the_dedup_window_lapse()
+    await address_form.walk_to_the_street_prompt(bot, user)
+    await settle_background()
+
+    assert user_data(bot)[ACTIVITY_KEY]["last_answer_at"] == clock.now.isoformat()
+    assert ladder_reports(ladder) == [
+        ("opened", None, first_answer),
+        ("closed", "cancelled", first_answer),
+        ("opened", None, clock.now.isoformat()),
+    ]
+
+
+async def _stop_tap_after_a_reminder(bot, user, clock, stop_answer):
+    ladder = LadderBackend(bot)
+    bot.backend.route("POST", STOP, stop_answer)
+    await address_form.walk_to_the_street_prompt(bot, user)
+    await sweep_at(bot, clock, NOON + REMINDER_HOURS[0] * HOUR)
+    await settle_background()
+    ladder.bodies.clear()
+    await bot.send(user.tap("rem_stop_addr"))
+    await settle_background()
+    return ladder
+
+
+async def test_stop_on_the_reminder_reports_stopped_once_the_backend_recorded_it(bot, user, clock, monkeypatch):
+    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    ladder = await _stop_tap_after_a_reminder(bot, user, clock, lambda call: {"data": {}})
+
+    assert state(bot) is None and ACTIVITY_KEY not in user_data(bot)
+    assert ladder_reports(ladder) == [("closed", "stopped", NOON.isoformat())]
+    assert [c.data for c in bot.backend.calls if c.endpoint == STOP] == [{"ladder": reminder_ladder.LADDER_ADDRESS_FORM}]
+
+
+async def test_a_failed_stop_is_not_reported_as_stopped(bot, user, clock, monkeypatch):
+    """The backend recorded no Stop and the customer is told so: the form still closes, but as `cancelled`."""
+    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    ladder = await _stop_tap_after_a_reminder(bot, user, clock, lambda call: backend_failure("unavailable", 503))
+
+    assert state(bot) is None and ACTIVITY_KEY not in user_data(bot)
+    assert ladder_reports(ladder) == [("closed", "cancelled", NOON.isoformat())]
+
+
+async def test_reporting_for_an_unknown_customer_creates_no_user_data_entry(bot):
+    reminder_ladder.report(bot.application, address_reminders.ADDRESS_SPEC, 987654321, "closed", reason="cancelled")
+    await settle_background()
+
+    assert 987654321 not in bot.application.user_data

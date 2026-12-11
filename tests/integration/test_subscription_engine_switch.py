@@ -33,6 +33,8 @@ from business_app.services.inventory_service import get_inventory_service
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.tasks.subscription_tasks import create_subscription_delivery_task, process_daily_subscription_billing
 from business_app.utils.local_windows import local_day_bounds
+from scripts.seed_backend_translations import BACKEND_TRANSLATIONS as T
+from tests.integration.reorder_reminder_builders import seed_translations
 from shared.constants import DISPLAY_TIMEZONE
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, SubscriptionFrequency, SubscriptionStatus
 from tests.integration.sales_pay_builders import freeze_local_now
@@ -518,6 +520,7 @@ class TestNeverBackDated:
             day_of_week=THURSDAY,
             next_delivery_date=date(2027, 1, 7),
         )
+        seed_translations(db, ["api.orders.phone_required"])
         sample_user.phone = None  # `OrderService.customer_order_refusal`: no phone, no order
         db.session.commit()
         clock.at(date(2027, 1, 6))
@@ -534,7 +537,7 @@ class TestNeverBackDated:
             "reason_code": subscription_notices.SKIP_CUSTOMER_BARRED,
             "skipped_dates": ["2027-01-07"],
             "next_delivery_date": "2027-01-14",
-            "detail": "Phone number is required to place an order. Please update your profile.",
+            "detail": T["api.orders.phone_required"][sample_user.preferred_language],
         }
         assert [n["action"] for n in notices] == [subscription_notices.DELIVERY_SKIPPED]
 
@@ -1211,12 +1214,12 @@ class TestAdminCreateNextOrderNowBeforeItIsDue:
             (
                 lambda mp, app, user: setattr(user, "phone", None),
                 subscription_notices.SKIP_CUSTOMER_BARRED,
-                "No order created: Phone number is required to place an order.",
+                lambda user: "No order created: " + T["api.orders.phone_required"][user.preferred_language],
             ),
             (
                 lambda mp, app, user: mp.setitem(app.config, "MIN_ORDER_AMOUNT", 1_000_000),
                 subscription_notices.SKIP_BELOW_MINIMUM,
-                "No order created: Minimum order amount is 1000000",
+                lambda user: "No order created: Minimum order amount is 1000000",
             ),
         ],
         ids=["customer-barred", "below-min-amount"],
@@ -1241,6 +1244,7 @@ class TestAdminCreateNextOrderNowBeforeItIsDue:
     ):
         sub_id = _weekly_thursday(client, auth_headers, user_address, sample_product, morning_slot)
         thursday = monday + timedelta(days=3)  # pressed on Monday: due only on Wednesday
+        seed_translations(db, ["api.orders.phone_required"])
         refuse(monkeypatch, app, sample_user)
         db.session.commit()
 
@@ -1248,7 +1252,7 @@ class TestAdminCreateNextOrderNowBeforeItIsDue:
 
         assert resp.status_code == 200, resp.get_json()
         body = resp.get_json()
-        assert body["message"].startswith(message), body["message"]
+        assert body["message"].startswith(message(sample_user)), body["message"]
         assert body["message"].endswith("Nothing was changed.")
         data = body["data"]
         assert (data["success"], data["advanced"], data["reason"], data["created_order_ids"]) == (

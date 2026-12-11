@@ -47,7 +47,7 @@ CASH = "cash"
 
 @pytest.fixture
 def orderer(db, sample_user):
-    """sample_user, phone-verified so POST /orders passes @require_verification."""
+    """sample_user, phone-verified so POST /orders passes `OrderService.ensure_self_service_phone`."""
     sample_user.phone_verified_at = datetime.now(UTC)
     db.session.commit()
     return sample_user

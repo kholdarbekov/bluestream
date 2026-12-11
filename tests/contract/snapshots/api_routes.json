@@ -1134,6 +1134,13 @@
     "rule": "/api/v1/admin/notification-templates/types"
   },
   {
+    "endpoint": "admin_onboarding_reminders.get_onboarding_reminders_summary",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/onboarding-reminders/summary"
+  },
+  {
     "endpoint": "admin.create_order_for_user",
     "methods": [
       "POST"
@@ -3291,6 +3298,13 @@
     "rule": "/api/v1/bot/reload-translations"
   },
   {
+    "endpoint": "bot.report_reminder_ladder",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/bot/reminder-ladder"
+  },
+  {
     "endpoint": "bot.get_bot_stats",
     "methods": [
       "GET"
@@ -3695,6 +3709,20 @@
       "POST"
     ],
     "rule": "/api/v1/notifications/test"
+  },
+  {
+    "endpoint": "onboarding.get_next_step",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/onboarding/next-step"
+  },
+  {
+    "endpoint": "onboarding.record_nudge_tap",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/onboarding/nudge-taps"
   },
   {
     "endpoint": "orders.create_order",

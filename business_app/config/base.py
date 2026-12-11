@@ -636,6 +636,13 @@ class BaseConfig:
     REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS = business_config.REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS
     REORDER_REMINDER_LOCAL_TIME = business_config.REORDER_REMINDER_LOCAL_TIME
     ADMIN_UI_BASE_URL = business_config.ADMIN_UI_BASE_URL
+    # Unfinished sign-up/address/checkout reminders: read through current_nudge_config(), which validates.
+    NUDGE_REGISTRATION_CLOSED_MODE = business_config.NUDGE_REGISTRATION_CLOSED_MODE
+    NUDGE_ADDRESS_MODE = business_config.NUDGE_ADDRESS_MODE
+    NUDGE_CART_MODE = business_config.NUDGE_CART_MODE
+    NUDGE_CART_MAX_AGE_HOURS = business_config.NUDGE_CART_MAX_AGE_HOURS
+    NUDGE_HOLDOUT_PERCENT = business_config.NUDGE_HOLDOUT_PERCENT
+    NUDGE_HOLDOUT_UNTIL = business_config.NUDGE_HOLDOUT_UNTIL
 
     # Loyalty Program Configuration
     # Earning is DB-driven (LoyaltyProgram.uzs_per_point); this is the legacy

@@ -3878,23 +3878,236 @@ BACKEND_TRANSLATIONS = {
         'uz': '📍 Yangi manzilingiz hali saqlanmadi. To\'xtagan joyingizdan davom eting:',
         'ru': '📍 Ваш новый адрес ещё не сохранён. Продолжите с того места, где остановились:'
     },
+    # ------------------------------------------------------------------
+    # Sign-up / address / cart reminders (spec 2026-12-10 §8; contract C-14), built by telegram_bot/nudge_copy.py
+    # and NudgeKeyboards. Perk tone, never "call us". Pinned by tests/telegram_bot/test_nudge_copy_is_seeded.py.
+    # ------------------------------------------------------------------
+    'telegram.nudge.language_line': {
+        'en': "Choose your language to start ordering water.",
+        'uz': "Suv buyurtma qilishni boshlash uchun tilni tanlang.",
+        'ru': "Выберите язык, чтобы начать заказывать воду."
+    },
+    'telegram.nudge.phone.progress': {
+        'en': "✅ Language · ⬜ Phone · then you can order.",
+        'uz': "✅ Til · ⬜ Telefon · keyin buyurtma berishingiz mumkin.",
+        'ru': "✅ Язык · ⬜ Телефон · и можно заказывать."
+    },
+    'telegram.nudge.phone.body': {
+        'en': "Only your phone number is left: tap 📱 Share my number below.",
+        'uz': "Faqat telefon raqamingiz qoldi: pastdagi 📱 tugmasini bosib raqamingizni ulashing.",
+        'ru': "Остался только номер телефона: нажмите 📱 «Поделиться номером» ниже."
+    },
+    'telegram.nudge.phone.resend_code': {
+        'en': "Send your number again and we'll text a fresh code.",
+        'uz': "Raqamingizni qayta yuboring, biz yangi kodni SMS orqali yuboramiz.",
+        'ru': "Отправьте номер ещё раз, и мы пришлём новый код по SMS."
+    },
+    'telegram.registration.phone_why': {
+        'en': "The driver uses it to reach you about deliveries; we never send ad SMS.",
+        'uz': "Haydovchi yetkazib berish haqida siz bilan bog'lanishi uchun kerak; reklama SMS yubormaymiz.",
+        'ru': "Он нужен водителю, чтобы связаться с вами по доставке; рекламные SMS мы не отправляем."
+    },
+    'telegram.nudge.welcome_coins': {
+        'en': "Your welcome AquaCoins are already waiting: {coins}.",
+        'uz': "Xush kelibsiz AquaCoin'laringiz sizni kutmoqda: {coins}.",
+        'ru': "Ваши приветственные AquaCoin уже ждут: {coins}."
+    },
+    'telegram.registration.phone_invalid_help': {
+        'en': "Please send the number as +998 90 123 45 67, or just tap 📱 Share my number below. The driver uses it to reach you about deliveries. Don't see the button? Tap the ⌨️ icon next to the message box. Stuck? Tap Need help.",
+        'uz': "Raqamni +998 90 123 45 67 ko'rinishida yuboring yoki pastdagi 📱 «Raqamni ulashish» tugmasini bosing. Haydovchi yetkazib berish haqida siz bilan bog'lanishi uchun kerak. Tugma ko'rinmayaptimi? Xabar yozish maydoni yonidagi ⌨️ belgisini bosing. Qiynalyapsizmi? «Yordam kerak» tugmasini bosing.",
+        'ru': "Отправьте номер в формате +998 90 123 45 67 или просто нажмите 📱 «Поделиться номером» ниже. Он нужен водителю, чтобы связаться с вами по доставке. Не видите кнопку? Нажмите значок ⌨️ рядом с полем ввода. Не получается? Нажмите «Нужна помощь»."
+    },
+    'telegram.registration.phone_placeholder': {
+        'en': "Tap 📱 below or type +998…",
+        'uz': "Pastdagi 📱 ni bosing yoki +998… yozing",
+        'ru': "Нажмите 📱 ниже или введите +998…"
+    },
+    'telegram.nudge.address.body': {
+        'en': "✅ Phone · ⬜ Delivery address · ⬜ Order. Send a location pin, or type the address and a landmark (mo'ljal) — it takes a minute.",
+        'uz': "✅ Telefon · ⬜ Yetkazib berish manzili · ⬜ Buyurtma. Lokatsiya yuboring yoki manzil va mo'ljalni yozing — bir daqiqa vaqt oladi.",
+        'ru': "✅ Телефон · ⬜ Адрес доставки · ⬜ Заказ. Отправьте геопозицию или напишите адрес и ориентир (mo'ljal) — это займёт минуту."
+    },
+    'telegram.nudge.cart.body': {
+        'en': "Your order is almost ready:",
+        'uz': "Buyurtmangiz deyarli tayyor:",
+        'ru': "Ваш заказ почти готов:"
+    },
+    'telegram.nudge.cart.item': {
+        'en': "{name} × {quantity}",
+        'uz': "{name} × {quantity}",
+        'ru': "{name} × {quantity}"
+    },
+    'telegram.nudge.cart.estimate': {
+        'en': "about {amount}",
+        'uz': "taxminan {amount}",
+        'ru': "около {amount}"
+    },
+    'telegram.nudge.cart.left': {
+        'en': "Left: {steps}",
+        'uz': "Qoldi: {steps}",
+        'ru': "Осталось: {steps}"
+    },
+    'telegram.nudge.remaining.address': {
+        'en': "⬜ address",
+        'uz': "⬜ manzil",
+        'ru': "⬜ адрес"
+    },
+    'telegram.nudge.remaining.payment': {
+        'en': "⬜ payment",
+        'uz': "⬜ to'lov",
+        'ru': "⬜ оплата"
+    },
+    'telegram.nudge.remaining.confirm': {
+        'en': "⬜ confirm",
+        'uz': "⬜ tasdiqlash",
+        'ru': "⬜ подтверждение"
+    },
+    'telegram.nudge.last.signup': {
+        'en': "We'll stop reminding you now — your account stays ready whenever you are.",
+        'uz': "Endi eslatmaymiz — hisobingiz o'zingiz xohlagan paytda tayyor turadi.",
+        'ru': "Больше напоминать не будем — ваш аккаунт будет готов, когда вам удобно."
+    },
+    'telegram.nudge.last.address': {
+        'en': "We'll stop reminding you about this now.",
+        'uz': "Bu haqda endi eslatmaymiz.",
+        'ru': "Больше не будем напоминать об этом."
+    },
+    'telegram.nudge.last.cart': {
+        'en': "We won't remind you about this cart again; it stays saved.",
+        'uz': "Bu savat haqida boshqa eslatmaymiz; u saqlanib turadi.",
+        'ru': "Об этой корзине больше напоминать не будем; она остаётся сохранённой."
+    },
+    'telegram.nudge.btn.continue_signup': {
+        'en': "Continue sign-up",
+        'uz': "Ro'yxatdan o'tishni davom ettirish",
+        'ru': "Продолжить регистрацию"
+    },
+    'telegram.nudge.btn.add_address': {
+        'en': "Add my address",
+        'uz': "Manzilimni qo'shish",
+        'ru': "Добавить мой адрес"
+    },
+    'telegram.nudge.btn.continue_order': {
+        'en': "Continue order",
+        'uz': "Buyurtmani davom ettirish",
+        'ru': "Продолжить заказ"
+    },
+    'telegram.nudge.btn.need_help': {
+        'en': "Need help",
+        'uz': "Yordam kerak",
+        'ru': "Нужна помощь"
+    },
+    'telegram.nudge.btn.stop': {
+        'en': "Stop reminders",
+        'uz': "Eslatmalarni to'xtatish",
+        'ru': "Не напоминать"
+    },
+    'telegram.nudge.why.prompt': {
+        'en': "What stopped you?",
+        'uz': "Sizni nima to'xtatdi?",
+        'ru': "Что вас остановило?"
+    },
+    'telegram.nudge.why.btn.price': {
+        'en': "💰 Price",
+        'uz': "💰 Narx",
+        'ru': "💰 Цена"
+    },
+    'telegram.nudge.why.btn.delivery_time': {
+        'en': "🕒 Delivery time",
+        'uz': "🕒 Yetkazib berish vaqti",
+        'ru': "🕒 Время доставки"
+    },
+    'telegram.nudge.why.btn.payment': {
+        'en': "💳 Payment",
+        'uz': "💳 To'lov",
+        'ru': "💳 Оплата"
+    },
+    'telegram.nudge.why.btn.phone_or_location': {
+        'en': "📱 Phone or location",
+        'uz': "📱 Telefon yoki joylashuv",
+        'ru': "📱 Телефон или геопозиция"
+    },
+    'telegram.nudge.why.btn.just_looking': {
+        'en': "👀 Just looking",
+        'uz': "👀 Shunchaki ko'ryapman",
+        'ru': "👀 Просто смотрю"
+    },
+    'telegram.nudge.why.btn.later': {
+        'en': "⏰ Later",
+        'uz': "⏰ Keyinroq",
+        'ru': "⏰ Позже"
+    },
+    'telegram.nudge.why.reply.price': {
+        'en': "Here are today's prices:",
+        'uz': "Bugungi narxlar:",
+        'ru': "Вот сегодняшние цены:"
+    },
+    'telegram.nudge.why.reply.delivery_time': {
+        'en': "We deliver on {day}, {windows}.",
+        'uz': "Yetkazib berish kunlari: {day}, {windows}.",
+        'ru': "Доставляем: {day}, {windows}."
+    },
+    'telegram.nudge.why.reply.payment': {
+        'en': "You can pay with: {methods}.",
+        'uz': "To'lov usullari: {methods}.",
+        'ru': "Оплатить можно так: {methods}."
+    },
+    'telegram.nudge.why.reply.phone_or_location': {
+        'en': "No problem — type the address and a landmark instead, or write to us here and we'll help.",
+        'uz': "Muammo yo'q — buning o'rniga manzil va mo'ljalni yozing yoki shu yerga yozing, yordam beramiz.",
+        'ru': "Не проблема — напишите адрес и ориентир текстом или напишите нам прямо здесь, мы поможем."
+    },
+    'telegram.nudge.why.reply.just_looking': {
+        'en': "Sure — your cart stays saved whenever you're ready.",
+        'uz': "Albatta — tayyor bo'lganingizda savatingiz saqlanib turadi.",
+        'ru': "Конечно — корзина сохранится, пока вы не будете готовы."
+    },
+    'telegram.nudge.why.reply.later': {
+        'en': "Got it — we'll remind you later.",
+        'uz': "Tushundim — keyinroq eslatamiz.",
+        'ru': "Понятно — напомним позже."
+    },
+    'telegram.nudge.help.prompt': {
+        'en': "Write your question here — we'll answer in this chat.",
+        'uz': "Savolingizni shu yerga yozing — shu chatda javob beramiz.",
+        'ru': "Напишите вопрос здесь — мы ответим в этом чате."
+    },
+    # Filled by nudge_copy.stopped_text from the menu labels (as telegram.reorder_reminder.stop_ok): the real path
+    # back. A customer without the menu yet (sign-up) gets telegram.nudge.stopped_signup, which names no path.
+    'telegram.nudge.stopped': {
+        'en': "🔕 Done — no more reminders from us. You can turn them back on any time in {profile_label} → {notifications_label}.",
+        'uz': "🔕 Tayyor — endi sizga eslatmalar yuborilmaydi. Ularni istalgan vaqtda «{profile_label}» → «{notifications_label}» boʻlimida qayta yoqishingiz mumkin.",
+        'ru': "🔕 Готово — напоминания больше не придут. Включить их снова можно в любое время в разделе «{profile_label}» → «{notifications_label}»."
+    },
+    'telegram.nudge.stopped_signup': {
+        'en': "🔕 Done — no more reminders from us.",
+        'uz': "🔕 Tayyor — endi sizga eslatmalar yuborilmaydi.",
+        'ru': "🔕 Готово — напоминания больше не придут."
+    },
+    'telegram.nudge.all_set': {
+        'en': "You're all set.",
+        'uz': "Hammasi tayyor.",
+        'ru': "Всё готово."
+    },
 
     # ------------------------------------------------------------------
-    # Conversation-timeout copy for the five flows wired to
-    # `BotApplication._flow_timeout` (telegram_bot/bot.py). Rendered with
+    # Conversation-timeout copy for the four flows wired to
+    # `BotApplication._flow_timeout` (telegram_bot/bot.py), and the alert on a
+    # sign-up button whose conversation is gone. Rendered with
     # `i18n.get(key, language)` and NO values, so none of these may carry a
     # {placeholder}: the shared rendering rule treats an unfilled template as
     # broken copy and would replace the whole message with "Flow timed out".
     # Pinned by tests/telegram_bot/test_flow_timeout_copy_is_seeded.py.
     # ------------------------------------------------------------------
-    # The sensitive one. 300s is well inside normal Uzbek SMS latency, so the
-    # customer reading this was waiting for a code that arrived late — the copy
-    # invites them back rather than reporting a failure, and names /start
-    # because a half-registered customer has no menu left on screen.
+    # The alert on a sign-up button whose conversation is gone
+    # (`_signup_step_expired`). Sign-up itself never times out in the
+    # customer's face (its ladder closes it quietly), so this says only that
+    # the question closed, and names /start, which picks sign-up up again: a
+    # half-registered customer has no menu left on screen.
     'telegram.registration.flow_timed_out': {
-        'en': '⌛ Sign-up timed out and was closed. Nothing was saved — your code may simply have arrived late. Send /start whenever you\'re ready and we\'ll begin again.',
-        'uz': '⌛ Ro\'yxatdan o\'tish vaqti tugadi va yopildi. Hech narsa saqlanmadi — kodingiz kechikib kelgan bo\'lishi mumkin. Tayyor bo\'lganingizda /start yuboring, qaytadan boshlaymiz.',
-        'ru': '⌛ Время регистрации истекло, форма закрыта. Ничего не сохранено — возможно, код просто пришёл с опозданием. Отправьте /start, когда будете готовы, и мы начнём заново.'
+        'en': 'This question has closed. Send /start and we\'ll pick up your sign-up where you stopped.',
+        'uz': 'Bu savol yopildi. /start yuboring — ro\'yxatdan o\'tishni to\'xtagan joyingizdan davom ettiramiz.',
+        'ru': 'Этот вопрос закрыт. Отправьте /start — и мы продолжим регистрацию с того места, где вы остановились.'
     },
     'telegram.phone.verification_flow_timed_out': {
         'en': '⌛ Phone confirmation timed out and was closed. Your number was not added — you can start again from My Profile any time.',
@@ -5053,11 +5266,6 @@ BACKEND_TRANSLATIONS = {
         'en': 'Please share your phone number to continue.',
         'uz': 'Davom etish uchun telefon raqamingizni ulashing.',
         'ru': 'Поделитесь номером телефона, чтобы продолжить.'
-    },
-    'telegram.registration.enter_name': {
-        'en': 'Please enter your full name.',
-        'uz': 'Iltimos, to\'liq ismingizni kiriting.',
-        'ru': 'Пожалуйста, введите ваше полное имя.'
     },
     'telegram.registration.invalid_language_selection': {
         'en': '❌ Invalid language selection',
@@ -6625,11 +6833,6 @@ BACKEND_TRANSLATIONS = {
         'en': 'Quantity',
         'uz': 'Soni',
         'ru': 'Количество'
-    },
-    'telegram.registration.phone_shared': {
-        'en': 'Phone number saved. Thank you!',
-        'uz': 'Telefon raqamingiz saqlandi. Rahmat!',
-        'ru': 'Номер телефона сохранён. Спасибо!'
     },
     'telegram.subscription.active': {
         'en': 'Active',
@@ -9760,14 +9963,9 @@ REORDER_REMINDER_TRANSLATIONS = {
         'ru': '⏰ Хорошо — напомним через {snooze_phrase}.',
     },
     'telegram.reorder_reminder.stop_ok': {
-        'en': '🔕 Done — no more reorder reminders. Order and delivery updates will still arrive. '
-              'You can turn reorder reminders back on in {profile_label} → {notifications_label}.',
-        'uz': '🔕 Tayyor — qayta buyurtma eslatmalari endi yuborilmaydi. Buyurtma va yetkazib berish '
-              'xabarlari kelishda davom etadi. Eslatmalarni «{profile_label}» → «{notifications_label}» '
-              'boʻlimida qayta yoqishingiz mumkin.',
-        'ru': '🔕 Готово — напоминания о повторном заказе больше не придут. Уведомления о заказах и '
-              'доставке останутся. Включить напоминания снова можно в разделе «{profile_label}» → '
-              '«{notifications_label}».',
+        'en': '🔕 Done — no more reminders from us. Order and delivery updates will still arrive. You can turn reminders back on in {profile_label} → {notifications_label}.',
+        'uz': '🔕 Tayyor — endi sizga eslatmalar yuborilmaydi. Buyurtma va yetkazib berish xabarlari kelishda davom etadi. Eslatmalarni «{profile_label}» → «{notifications_label}» boʻlimida qayta yoqishingiz mumkin.',
+        'ru': '🔕 Готово — напоминания больше не придут. Уведомления о заказах и доставке останутся. Включить напоминания снова можно в разделе «{profile_label}» → «{notifications_label}».',
     },
     'telegram.reorder_reminder.expired': {
         'en': 'This reminder is no longer active.',
@@ -9790,24 +9988,24 @@ REORDER_REMINDER_TRANSLATIONS = {
         'ru': 'Не хотите получать такие напоминания? Отписаться',
     },
     'telegram.reorder_reminder.settings_on': {
-        'en': 'Reorder reminders: On',
-        'uz': 'Buyurtma eslatmalari: yoqilgan',
-        'ru': 'Напоминания о заказе: вкл.',
+        'en': 'Reminders: On',
+        'uz': 'Eslatmalar: yoqilgan',
+        'ru': 'Напоминания: вкл.',
     },
     'telegram.reorder_reminder.settings_off': {
-        'en': 'Reorder reminders: Off',
-        'uz': 'Buyurtma eslatmalari: oʻchirilgan',
-        'ru': 'Напоминания о заказе: выкл.',
+        'en': 'Reminders: Off',
+        'uz': 'Eslatmalar: oʻchirilgan',
+        'ru': 'Напоминания: выкл.',
     },
     'telegram.reorder_reminder.settings_button_on': {
-        'en': '🔔 Turn reorder reminders on',
-        'uz': '🔔 Buyurtma eslatmalarini yoqish',
-        'ru': '🔔 Включить напоминания о заказе',
+        'en': '🔔 Turn reminders on',
+        'uz': '🔔 Eslatmalarni yoqish',
+        'ru': '🔔 Включить напоминания',
     },
     'telegram.reorder_reminder.settings_button_off': {
-        'en': '🔕 Turn reorder reminders off',
-        'uz': '🔕 Buyurtma eslatmalarini oʻchirish',
-        'ru': '🔕 Выключить напоминания о заказе',
+        'en': '🔕 Turn reminders off',
+        'uz': '🔕 Eslatmalarni oʻchirish',
+        'ru': '🔕 Выключить напоминания',
     },
 }
 BACKEND_TRANSLATIONS.update(REORDER_REMINDER_TRANSLATIONS)
@@ -9818,14 +10016,14 @@ BACKEND_TRANSLATIONS.update(REORDER_REMINDER_TRANSLATIONS)
 # customer has, Task 19c) and to the bot only as an extra (final review E3; native review pending).
 REORDER_UNSUBSCRIBE_PAGE_TRANSLATIONS = {
     'reorder_unsubscribe.title': {
-        'en': 'Reorder reminders',
-        'uz': 'Buyurtma eslatmalari',
-        'ru': 'Напоминания о заказе',
+        'en': 'Reminders',
+        'uz': 'Eslatmalar',
+        'ru': 'Напоминания',
     },
     'reorder_unsubscribe.confirm_text': {
-        'en': 'Stop reminders to reorder water? Order and delivery updates will still arrive.',
-        'uz': "Suvni qayta buyurtma qilish eslatmalari o‘chirilsinmi? Buyurtma va yetkazib berish xabarlari kelishda davom etadi.",
-        'ru': 'Отключить напоминания о повторном заказе воды? Уведомления о заказах и доставке останутся.',
+        'en': 'Stop all reminders from us? Order and delivery updates will still arrive.',
+        'uz': 'Bizdan keladigan barcha eslatmalar oʻchirilsinmi? Buyurtma va yetkazib berish xabarlari kelishda davom etadi.',
+        'ru': 'Отключить все напоминания от нас? Уведомления о заказах и доставке останутся.',
     },
     'reorder_unsubscribe.confirm_button': {
         'en': 'Unsubscribe',
@@ -9833,9 +10031,9 @@ REORDER_UNSUBSCRIBE_PAGE_TRANSLATIONS = {
         'ru': 'Отписаться',
     },
     'reorder_unsubscribe.done_text': {
-        'en': 'Done — you will no longer receive reorder reminders.',
-        'uz': 'Tayyor — qayta buyurtma eslatmalari endi yuborilmaydi.',
-        'ru': 'Готово — напоминания о повторном заказе больше не придут.',
+        'en': 'Done — you will no longer receive reminders.',
+        'uz': 'Tayyor — eslatmalar endi yuborilmaydi.',
+        'ru': 'Готово — напоминания больше не придут.',
     },
     'reorder_unsubscribe.undo_button': {
         'en': 'Undo',
@@ -9843,9 +10041,9 @@ REORDER_UNSUBSCRIBE_PAGE_TRANSLATIONS = {
         'ru': 'Отменить',
     },
     'reorder_unsubscribe.undone_text': {
-        'en': 'Reorder reminders are back on.',
-        'uz': 'Qayta buyurtma eslatmalari yana yoqildi.',
-        'ru': 'Напоминания о повторном заказе снова включены.',
+        'en': 'Reminders are back on.',
+        'uz': 'Eslatmalar yana yoqildi.',
+        'ru': 'Напоминания снова включены.',
     },
     'reorder_unsubscribe.expired_text': {
         'en': 'This link is no longer active. You can manage reminders in your profile settings on our website '
@@ -9875,19 +10073,19 @@ REORDER_REMINDER_WEB_TRANSLATIONS = {
         'uz': 'Buyurtma eslatmalari',
         'ru': 'Напоминания о заказе',
     },
-    'Remind me when it is usually time to reorder water': {
-        'en': 'Remind me when it is usually time to reorder water',
-        'uz': 'Odatda suv buyurtma qiladigan vaqtimda eslatib turing',
-        'ru': 'Напоминать, когда обычно пора заказать воду',
+    'Reminders: when it is usually time to reorder water, and about an order or sign-up you started': {
+        'en': 'Reminders: when it is usually time to reorder water, and about an order or sign-up you started',
+        'uz': 'Eslatmalar: odatda suv buyurtma qiladigan vaqtimda hamda boshlagan buyurtmam yoki roʻyxatdan oʻtishim haqida',
+        'ru': 'Напоминания: когда обычно пора заказать воду, а также о начатом заказе или регистрации',
     },
-    'Reorder reminder setting saved': {
-        'en': 'Reorder reminder setting saved',
-        'uz': 'Buyurtma eslatmasi sozlamasi saqlandi',
+    'Reminder setting saved': {
+        'en': 'Reminder setting saved',
+        'uz': 'Eslatma sozlamasi saqlandi',
         'ru': 'Настройка напоминаний сохранена',
     },
-    'Failed to save the reorder reminder setting': {
-        'en': 'Failed to save the reorder reminder setting',
-        'uz': 'Buyurtma eslatmasi sozlamasini saqlab boʻlmadi',
+    'Failed to save the reminder setting': {
+        'en': 'Failed to save the reminder setting',
+        'uz': 'Eslatma sozlamasini saqlab boʻlmadi',
         'ru': 'Не удалось сохранить настройку напоминаний',
     },
 }
@@ -9907,23 +10105,28 @@ BACKEND_TRANSLATIONS.update(REORDER_REMINDER_WEB_TRANSLATIONS)
 # ===========================================================================
 
 ADMIN_UI_REORDER_REMINDER_SETTING_TRANSLATIONS = {
+    'ui.reminders.label': _ui_tr(
+        'Reminders',
+        'Eslatmalar',
+        'Напоминания',
+    ),
     'ui.users.reorder_reminders_setting': _ui_tr(
         'Reorder reminders', 'Qayta buyurtma eslatmalari', 'Напоминания о повторном заказе'
     ),
     'ui.users.reorder_reminders_setting_help': _ui_tr(
-        'Up to two reminders when the customer is late against their usual ordering rhythm.',
-        "Mijoz odatdagi buyurtma ritmidan kechiksa, ko'pi bilan ikkita eslatma.",
-        'Не более двух напоминаний, когда клиент опаздывает относительно своего обычного ритма заказов.',
+        'One switch for every reminder: up to two reorder reminders when the customer is late against their usual rhythm, and reminders about a sign-up, address or order they started.',
+        "Barcha eslatmalar uchun bitta tugma: mijoz odatdagi ritmidan kechiksa ko'pi bilan ikkita qayta buyurtma eslatmasi hamda u boshlagan roʻyxatdan oʻtish, manzil yoki buyurtma haqidagi eslatmalar.",
+        'Один переключатель для всех напоминаний: не более двух напоминаний о повторном заказе, когда клиент опаздывает относительно своего ритма, и напоминания о начатой регистрации, адресе или заказе.',
     ),
     'ui.users.reorder_reminders_reason_prompt_enable': _ui_tr(
-        'Please provide a reason for turning reorder reminders on.',
-        'Qayta buyurtma eslatmalarini yoqish sababini kiriting.',
-        'Укажите причину включения напоминаний о повторном заказе.',
+        'Please provide a reason for turning reminders on.',
+        'Eslatmalarni yoqish sababini kiriting.',
+        'Укажите причину включения напоминаний.',
     ),
     'ui.users.reorder_reminders_reason_prompt_disable': _ui_tr(
-        'Please provide a reason for turning reorder reminders off.',
-        "Qayta buyurtma eslatmalarini o'chirish sababini kiriting.",
-        'Укажите причину отключения напоминаний о повторном заказе.',
+        'Please provide a reason for turning reminders off.',
+        "Eslatmalarni o'chirish sababini kiriting.",
+        'Укажите причину отключения напоминаний.',
     ),
     # Spec §8: an admin off upgrades a customer's own off to a staff off (Users page action).
     'ui.users.reorder_reminders_exclude': _ui_tr(
@@ -9940,9 +10143,9 @@ ADMIN_UI_REORDER_REMINDER_SETTING_TRANSLATIONS = {
         'причиной; последующий «Стоп» клиента его не изменит.',
     ),
     'ui.users.reorder_reminders_reason_prompt_exclude': _ui_tr(
-        'Please provide a reason for excluding this customer from reorder reminders (staff off).',
-        "Mijozni qayta buyurtma eslatmalaridan chiqarib tashlash (xodim o'chirishi) sababini kiriting.",
-        'Укажите причину исключения клиента из напоминаний о повторном заказе (отключение сотрудником).',
+        'Please provide a reason for excluding this customer from reminders (staff off).',
+        "Mijozni eslatmalardan chiqarib tashlash (xodim o'chirishi) sababini kiriting.",
+        'Укажите причину исключения клиента из напоминаний (отключение сотрудником).',
     ),
     'ui.users.reorder_reminders_reason': _ui_tr('Reason: {{reason}}', 'Sabab: {{reason}}', 'Причина: {{reason}}'),
     'ui.reorder_reminders.setting_on': _ui_tr('Reminders on', 'Eslatmalar yoqilgan', 'Напоминания включены'),
@@ -10129,6 +10332,9 @@ ADMIN_UI_LAPSED_CUSTOMERS_TRANSLATIONS = {
     'ui.lapsed.event.setting_changed': _ui_tr("Setting changed", "Sozlama o'zgartirildi", 'Настройка изменена'),
     'ui.lapsed.event.blocked': _ui_tr('Blocked the bot', 'Botni blokladi', 'Заблокировал бота'),
     'ui.lapsed.event.unblocked': _ui_tr('Unblocked the bot', 'Botni blokdan chiqardi', 'Разблокировал бота'),
+    'ui.lapsed.event.continued': _ui_tr('Tapped Continue', 'Davom etishni bosdi', 'Нажал «Продолжить»'),
+    'ui.lapsed.event.help_requested': _ui_tr('Asked for help', 'Yordam so\'radi', 'Попросил помощи'),
+    'ui.lapsed.event.reason_given': _ui_tr('Gave a reason', 'Sabab aytdi', 'Назвал причину'),
     'ui.lapsed.search_placeholder': _ui_tr(
         'Search by name or phone', "Ism yoki telefon bo'yicha qidirish", 'Поиск по имени или телефону'
     ),
@@ -10188,9 +10394,9 @@ ADMIN_UI_LAPSED_CUSTOMERS_TRANSLATIONS = {
     ),
     'ui.lapsed.outlet_no_agent': _ui_tr('none', "yo'q", 'нет'),
     'ui.lapsed.restriction_stopped': _ui_tr(
-        'Customer switched reorder reminders off on {{date}} via {{via}} — service follow-up only.',
-        "Mijoz {{date}} kuni {{via}} orqali qayta buyurtma eslatmalarini o'chirgan — faqat xizmat bo'yicha bog'laning.",
-        'Клиент отключил напоминания о повторном заказе {{date}} через {{via}} — только сервисный контакт.',
+        'Customer switched reminders off on {{date}} via {{via}} — service follow-up only.',
+        "Mijoz {{date}} kuni {{via}} orqali eslatmalarni o'chirgan — faqat xizmat bo'yicha bog'laning.",
+        'Клиент отключил напоминания {{date}} через {{via}} — только сервисный контакт.',
     ),
     'ui.lapsed.restriction_blocked': _ui_tr(
         'Customer blocked the bot on {{date}}.', 'Mijoz {{date}} kuni botni bloklagan.', 'Клиент заблокировал бота {{date}}.'
@@ -10207,12 +10413,14 @@ ADMIN_UI_LAPSED_CUSTOMERS_TRANSLATIONS = {
     'ui.lapsed.resolve_note': _ui_tr('Note (optional)', 'Izoh (ixtiyoriy)', 'Комментарий (необязательно)'),
     'ui.lapsed.resolve_ok': _ui_tr('Outcome saved', 'Natija saqlandi', 'Итог сохранён'),
     'ui.lapsed.turn_off_title': _ui_tr(
-        'Turn off reorder reminders', "Qayta buyurtma eslatmalarini o'chirish", 'Отключить напоминания о повторном заказе'
+        'Turn off reminders',
+        "Eslatmalarni o'chirish",
+        'Отключить напоминания',
     ),
     'ui.lapsed.turn_off_hint': _ui_tr(
-        'The customer gets no more reorder reminders. Order and delivery updates continue.',
-        'Mijozga boshqa qayta buyurtma eslatmalari yuborilmaydi. Buyurtma va yetkazib berish xabarlari davom etadi.',
-        'Клиент больше не получит напоминаний о повторном заказе. Уведомления о заказах и доставке продолжатся.',
+        'The customer gets no more reminders of any kind. Order and delivery updates continue.',
+        'Mijozga hech qanday eslatma yuborilmaydi. Buyurtma va yetkazib berish xabarlari davom etadi.',
+        'Клиент больше не получит никаких напоминаний. Уведомления о заказах и доставке продолжатся.',
     ),
     'ui.lapsed.turn_off_reason': _ui_tr('Reason', 'Sabab', 'Причина'),
     'ui.lapsed.turn_off_ok': _ui_tr('Reminders turned off', "Eslatmalar o'chirildi", 'Напоминания отключены'),
@@ -10264,6 +10472,151 @@ ADMIN_UI_LAPSED_CUSTOMERS_TRANSLATIONS = {
 
 BACKEND_TRANSLATIONS.update(ADMIN_UI_LAPSED_CUSTOMERS_TRANSLATIONS)
 
+# ---------------------------------------------------------------------------
+# Admin UI: the Unfinished sign-ups page (unfinished-reminders plan Task 18).
+# NATIVE-READ: uz/ru copy to be read by a native speaker.
+# ---------------------------------------------------------------------------
+ADMIN_UI_ONBOARDING_REMINDERS_TRANSLATIONS = {
+    'ui.nav.onboarding_reminders': _ui_tr(
+        'Unfinished sign-ups',
+        "Tugallanmagan ro'yxatdan o'tishlar",
+        'Незавершённые регистрации',
+    ),
+    'ui.onboarding_reminders.title': _ui_tr(
+        'Unfinished sign-ups and checkouts',
+        "Tugallanmagan ro'yxatdan o'tish va buyurtmalar",
+        'Незавершённые регистрации и оформления заказов',
+    ),
+    'ui.onboarding_reminders.live': _ui_tr(
+        'Live',
+        'Haqiqiy yuborilganlar',
+        'Реальные отправки',
+    ),
+    'ui.onboarding_reminders.dry_run': _ui_tr(
+        'Dry run (nothing sent)',
+        'Sinov rejimi (hech narsa yuborilmagan)',
+        'Пробный режим (ничего не отправлено)',
+    ),
+    'ui.onboarding_reminders.open': _ui_tr(
+        'Open',
+        'Ochiq',
+        'Открытые',
+    ),
+    'ui.onboarding_reminders.sent': _ui_tr(
+        'Sent',
+        'Yuborilgan',
+        'Отправлено',
+    ),
+    # The summary counts an order DELIVERED within 7 days of the episode (onboarding_reminders/summary.py).
+    'ui.onboarding_reminders.recovered': _ui_tr(
+        'Delivered within 7 days',
+        '7 kun ichida buyurtmasini olganlar',
+        'Получили заказ в течение 7 дней',
+    ),
+    'ui.onboarding_reminders.treated': _ui_tr(
+        'Reminded',
+        'Eslatma olganlar',
+        'Получили напоминание',
+    ),
+    'ui.onboarding_reminders.holdout': _ui_tr(
+        'Holdout',
+        'Nazorat guruhi',
+        'Контрольная группа',
+    ),
+    'ui.onboarding_reminders.blocks_72h': _ui_tr(
+        'Blocked the bot within 72 h',
+        '72 soat ichida botni bloklaganlar',
+        'Заблокировали бота в течение 72 ч',
+    ),
+    'ui.onboarding_reminders.stop_taps': _ui_tr(
+        'Stop taps',
+        "«To'xtatish» bosilganlar",
+        'Нажатия «Остановить»',
+    ),
+    'ui.onboarding_reminders.help_requests': _ui_tr(
+        'Help requests',
+        "Yordam so'rovlari",
+        'Запросы помощи',
+    ),
+    'ui.onboarding_reminders.reasons': _ui_tr(
+        'What stopped them',
+        "Nima to'xtatdi",
+        'Что их остановило',
+    ),
+    'ui.onboarding_reminders.kind.registration': _ui_tr(
+        'Sign-up (bot)',
+        "Ro'yxatdan o'tish (bot)",
+        'Регистрация (бот)',
+    ),
+    'ui.onboarding_reminders.kind.address_form': _ui_tr(
+        'Address form (bot)',
+        'Manzil shakli (bot)',
+        'Форма адреса (бот)',
+    ),
+    'ui.onboarding_reminders.kind.registration_closed': _ui_tr(
+        'Sign-up, last nudge',
+        "Ro'yxatdan o'tish, oxirgi eslatma",
+        'Регистрация, последнее напоминание',
+    ),
+    'ui.onboarding_reminders.kind.address': _ui_tr(
+        'Address',
+        'Manzil',
+        'Адрес',
+    ),
+    'ui.onboarding_reminders.kind.cart': _ui_tr(
+        'Checkout',
+        'Buyurtma rasmiylashtirish',
+        'Оформление заказа',
+    ),
+    'ui.onboarding_reminders.step.phone': _ui_tr(
+        'Phone',
+        'Telefon',
+        'Телефон',
+    ),
+    'ui.onboarding_reminders.step.address': _ui_tr(
+        'Address',
+        'Manzil',
+        'Адрес',
+    ),
+    'ui.onboarding_reminders.step.checkout': _ui_tr(
+        'Checkout',
+        'Buyurtma rasmiylashtirish',
+        'Оформление заказа',
+    ),
+    'ui.onboarding_reminders.reason.price': _ui_tr(
+        'Price',
+        'Narx',
+        'Цена',
+    ),
+    'ui.onboarding_reminders.reason.delivery_time': _ui_tr(
+        'Delivery time',
+        'Yetkazib berish vaqti',
+        'Время доставки',
+    ),
+    'ui.onboarding_reminders.reason.payment': _ui_tr(
+        'Payment',
+        "To'lov",
+        'Оплата',
+    ),
+    'ui.onboarding_reminders.reason.phone_or_location': _ui_tr(
+        'Phone or location',
+        'Telefon yoki joylashuv',
+        'Телефон или геолокация',
+    ),
+    'ui.onboarding_reminders.reason.just_looking': _ui_tr(
+        'Just looking',
+        'Faqat qarab turibman',
+        'Просто смотрю',
+    ),
+    'ui.onboarding_reminders.reason.later': _ui_tr(
+        'Later',
+        'Keyinroq',
+        'Позже',
+    ),
+}
+
+BACKEND_TRANSLATIONS.update(ADMIN_UI_ONBOARDING_REMINDERS_TRANSLATIONS)
+
 
 # ===========================================================================
 # Privacy notice: the reorder-reminder purpose (reorder-reminders spec §16,
@@ -10290,6 +10643,15 @@ PRIVACY_REORDER_REMINDER_TRANSLATIONS = {
 }
 
 BACKEND_TRANSLATIONS.update(PRIVACY_REORDER_REMINDER_TRANSLATIONS)
+
+PRIVACY_SERVICE_REMINDER_TRANSLATIONS = {
+    'landing.privacy.service_reminders_purpose': {
+        'en': "Service reminders about an order or sign-up you started: if you stop before finishing sign-up, adding your delivery address or placing an order, we may remind you a few times of the one step left, by Telegram or, for an address or an order, by email. We do this to prepare the contract you asked for. You can stop them at any time with the stop button in the message, in the bot's notification settings, in your profile settings on our website, or with the unsubscribe link in the email.",
+        'uz': 'Siz boshlagan buyurtma yoki roʻyxatdan oʻtish haqida xizmat eslatmalari: roʻyxatdan oʻtish, yetkazib berish manzilini qoʻshish yoki buyurtma berishni tugatmasangiz, qolgan bitta qadam haqida bir necha marta Telegram orqali, manzil yoki buyurtma haqida esa email orqali eslatishimiz mumkin. Bu siz soʻragan shartnomani tayyorlash uchun qilinadi. Ularni istalgan vaqtda xabardagi toʻxtatish tugmasi, botning bildirishnoma sozlamalari, saytdagi profil sozlamalari yoki emaildagi obunani bekor qilish havolasi orqali toʻxtatishingiz mumkin.',
+        'ru': 'Сервисные напоминания о начатом вами заказе или регистрации: если вы не закончили регистрацию, добавление адреса доставки или оформление заказа, мы можем несколько раз напомнить об оставшемся шаге в Telegram, а об адресе или заказе — по email. Мы делаем это для подготовки договора, о котором вы просили. Отключить их можно в любой момент кнопкой остановки в сообщении, в настройках уведомлений бота, в настройках профиля на сайте или по ссылке отписки в письме.',
+    },
+}
+BACKEND_TRANSLATIONS.update(PRIVACY_SERVICE_REMINDER_TRANSLATIONS)
 
 
 # ===========================================================================
@@ -10432,6 +10794,37 @@ TELEGRAM_LINK_WEB_TRANSLATIONS = {
     },
 }
 BACKEND_TRANSLATIONS.update(TELEGRAM_LINK_WEB_TRANSLATIONS)
+
+
+# ===========================================================================
+# Onboarding on the web: the checkout phone step and its refusal (spec
+# 2026-12-10 D7, F4). Storefront keys are dotless English; the dotted key is
+# the whole refusal sentence create_order raises. Never "call us".
+# ===========================================================================
+
+ONBOARDING_WEB_TRANSLATIONS = {
+    'Add your phone so the driver can reach you': {
+        'en': 'Add your phone so the driver can reach you',
+        'uz': 'Haydovchi siz bilan bogʻlana olishi uchun telefon raqamingizni qoʻshing',
+        'ru': 'Добавьте номер телефона, чтобы водитель мог с вами связаться',
+    },
+    'Add phone number': {
+        'en': 'Add phone number',
+        'uz': 'Telefon raqamini qoʻshish',
+        'ru': 'Добавить номер телефона',
+    },
+    'Back to checkout': {
+        'en': 'Back to checkout',
+        'uz': 'Buyurtmani rasmiylashtirishga qaytish',
+        'ru': 'Вернуться к оформлению заказа',
+    },
+    'api.orders.phone_required': {
+        'en': 'Add your phone number so the driver can reach you, then place your order.',
+        'uz': 'Haydovchi siz bilan bogʻlana olishi uchun telefon raqamingizni qoʻshing, soʻng buyurtma bering.',
+        'ru': 'Добавьте номер телефона, чтобы водитель мог с вами связаться, и оформите заказ.',
+    },
+}
+BACKEND_TRANSLATIONS.update(ONBOARDING_WEB_TRANSLATIONS)
 
 
 # ============================================================================

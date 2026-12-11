@@ -17,7 +17,6 @@ from business_app.services.reorder_reminders.config import ReminderConfig
 from business_app.services.reorder_reminders.facts import LiveOrderFacts, MemberFacts, ReminderCustomer
 from business_app.utils.delivery_cadence import typical_interval_days
 from business_app.utils.local_windows import local_date
-from shared.enums import UserStatus
 
 PATH_CUSTOMER, PATH_OUTLET, PATH_NONE = "customer", "outlet", "none"
 REASON_STOPPED, REASON_BLOCKED, REASON_NO_CHANNEL = "stopped", "blocked", "no_channel"
@@ -144,7 +143,7 @@ def _scope(customer: ReminderCustomer, recipient: Optional[MemberFacts]) -> Tupl
 def _no_recipient_reason(members: Sequence[MemberFacts]) -> str:
     if members and all(member.is_staff for member in members):
         return "staff"
-    if not any(member.status == UserStatus.ACTIVE.value for member in members if not member.is_staff):
+    if not any(CustomerLinkService.is_active(member) for member in members if not member.is_staff):
         return "inactive"
     return "no_recipient"
 

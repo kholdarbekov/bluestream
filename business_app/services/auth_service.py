@@ -56,6 +56,11 @@ logger = logging.getLogger(__name__)
 # customer in the field from their phone number alone (see OutletService).
 TELEGRAM_SELF_LINK_SOURCES = ("web", "email", "phone", "admin_created", "sales_agent")
 
+# Sources of an account the customer opened themselves: the unfinished sign-up/address/checkout reminders
+# go only to people whose every account is one of these (spec 2026-12-10 D16). An allowlist: a new source
+# (or none recorded) is outside the reminder audience until it is added here.
+SELF_REGISTERED_SOURCES = ("telegram", "web", "email", "phone")
+
 # The password telegram-register stores for a bot signup: no password at all.
 TELEGRAM_PLACEHOLDER_PASSWORD_HASH = "telegram_user"
 

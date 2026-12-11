@@ -71,6 +71,7 @@ TELEGRAM_LOGIN = "/api/v1/auth/telegram-login"
 LANGS = ("en", "uz", "ru")
 # The seeded copy this flow renders, served from the real seed so a test reads what a customer reads.
 BOT_KEYS = (
+    "telegram.registration.phone_why",
     "telegram.web_link.confirm_prompt",
     "telegram.web_link.yes_button",
     "telegram.web_link.connected",
@@ -394,7 +395,7 @@ async def test_an_sms_that_cannot_be_sent_still_greets_and_never_offers_the_cont
 async def test_an_account_without_a_phone_shares_a_contact_and_ends_with_the_greeting(link_bot):   # D12
     bot = await link_bot(confirm=confirmed(phone_status="missing", phone=None)); user = bot.updates()
     await bot.send(user.command(f"/start web_{TOKEN}")); await bot.send(user.tap("weblink_yes", card_id(bot)))
-    assert texts(bot)[-1] == copy("telegram.registration.share_contact_prompt")
+    assert texts(bot)[-1] == copy("telegram.registration.share_contact_prompt") + "\n\n" + copy("telegram.registration.phone_why")
     assert has_contact_button(bot) and state(bot) == PHONE
     await bot.send(user.contact(MY_PHONE_AS_TELEGRAM_SENDS_IT))
     assert len(posts(bot, CHECK_PHONE)) == 1 and posts(bot, LINK_SEND_OTP) == []
@@ -520,7 +521,7 @@ async def test_a_number_whose_account_cannot_be_claimed_asks_for_the_phone_again
     await bot.send(user.command(f"/start web_{TOKEN}")); await bot.send(user.tap("weblink_yes", card_id(bot)))
     await bot.send(share(user, how))
     assert len(posts(bot, CHECK_PHONE)) == 1 and posts(bot, LINK_SEND_OTP) == []
-    assert texts(bot)[-1] == copy("telegram.registration.share_contact_prompt")
+    assert texts(bot)[-1] == copy("telegram.registration.share_contact_prompt") + "\n\n" + copy("telegram.registration.phone_why")
     assert has_contact_button(bot) and state(bot) == PHONE and menu_sends(bot) == []
     assert bot.application.user_data[user.user_id][WEB_LINK_GREETING_KEY] == {"name": "Zarina", "language": "ru"}
 

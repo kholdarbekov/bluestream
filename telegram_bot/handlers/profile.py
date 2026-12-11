@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from telegram import constants, InlineKeyboardMarkup, Update, ReplyKeyboardRemove
+from telegram import constants, InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.helpers import escape_markdown
 from telegram.ext import ContextTypes, ConversationHandler
 
 from i18n import i18n
 from shared import reorder_reminder_copy
-from keyboards import ProfileKeyboards, MenuKeyboards, LanguageKeyboards, KeyboardBuilder, duplicate_candidate_label
+from keyboards import NudgeKeyboards, ProfileKeyboards, MenuKeyboards, LanguageKeyboards, KeyboardBuilder, duplicate_candidate_label
 from shared.constants import (
     TASHKENT_DISTRICTS,
     get_district_name,
@@ -55,9 +55,10 @@ from handlers.address_flow import (
 from handlers.conversation_states import WEB_LINK_CONFIRM
 from api_client import api_client
 from database import db_manager, BotUserRepository
+import address_reminders
 from flow_exit import (
-    ADDRESS_FLOW_KEYS, PHONE_FLOW_KEYS, PHONE_OTP_SENT_AT, address_form_state, leave_all_flows, put_the_menu_back,
-    shows_share_location_keyboard,
+    ADDRESS_ACTIVITY_KEY, ADDRESS_FLOW_KEYS, PHONE_FLOW_KEYS, PHONE_OTP_SENT_AT,
+    address_form_state, leave_all_flows, put_the_menu_back, shows_share_location_keyboard,
 )
 from support_capture import capture_support_message
 from menu_keyboard import is_menu_customer, send_menu_keyboard
@@ -77,6 +78,12 @@ from config import config
 from handlers.base import BaseHandler, reply_error
 
 logger = logging.getLogger('handlers')
+
+
+def _row_log_fields(row: Optional[dict]) -> str:
+    """Log the users row as its id and two booleans: never the row itself (name, email, phone, password hash)."""
+    return f"id={row.get('id') if row else None} exists={row is not None} has_phone={bool(row and row.get('phone'))}"
+
 
 # Column widths of UserAddress.apartment_number / floor_number (both String(20)).
 # A longer answer reaches Postgres as a DataError -> 500, and the customer loses
@@ -110,6 +117,11 @@ WEB_LINK_PENDING_KEY = 'web_link_pending'
 # {'name', 'language'}. A phone-link merge ends with its own success message
 # instead and drops it (R8).
 WEB_LINK_GREETING_KEY = 'web_link_greeting'
+# The masked name of the account a shared phone belongs to, kept beside `pending_link_phone` so the sign-up
+# reminder (registration_reminders.py) can ask the link question again in the same words.
+PENDING_LINK_NAME_KEY = 'pending_link_name'
+# Sign-up's own `user_data` keys: whatever ends registration without its own teardown (its backstop) drops them.
+REGISTRATION_FLOW_KEYS = (*PHONE_FLOW_KEYS, 'pending_link_phone', WEB_LINK_GREETING_KEY, PENDING_LINK_NAME_KEY)
 # The backend's refusals (CustomerTelegramLinkService). A dead link (expired,
 # used, or the account can no longer take a Telegram) and a Telegram that
 # already has its own account read differently (R6); any other failure,
@@ -790,7 +802,7 @@ class ProfileHandlers(BaseHandler):
                 refusal,
                 reply_markup=(
                     ProfileKeyboards.phone_request(language, with_cancel=True) if registered
-                    else ProfileKeyboards.phone_request(language)
+                    else ProfileKeyboards.phone_request(language, persistent=True)
                 )
             )
             return phone_state
@@ -1213,7 +1225,7 @@ class ProfileHandlers(BaseHandler):
             user_repo = BotUserRepository(db_manager)
             # Check if user already exists
             existing_user = await user_repo.get_user_by_telegram_id(user_id)
-            logger.info(f"existing_user {existing_user} for user_id {user_id}")
+            logger.info("existing_user %s for user_id %s", _row_log_fields(existing_user), user_id)
 
             # `/start order_<id>` / `/start sub_<id>` (Click's return to this chat, spec 2026-10-27
             # §4.5, §16 M5): a signed-up customer lands on that screen. Without an account, or still
@@ -1297,12 +1309,8 @@ class ProfileHandlers(BaseHandler):
         # instead of dropping the user at the main menu with no phone.
         if not is_menu_customer(existing_user):
             language = existing_user.get('preferred_language') or await i18n.get_user_language(user_id)
-            keyboard = ProfileKeyboards.phone_request(language)
-
-            await update.message.reply_text(
-                text=i18n.get('telegram.registration.share_contact_prompt', language),
-                reply_markup=keyboard
-            )
+            text, keyboard = self.phone_prompt(language)
+            await update.message.reply_text(text=text, reply_markup=keyboard)
 
             return PHONE
 
@@ -1576,11 +1584,8 @@ class ProfileHandlers(BaseHandler):
 
         context.user_data[WEB_LINK_GREETING_KEY] = greeting
         if data.get('phone_status') == 'missing':
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=i18n.get('telegram.registration.share_contact_prompt', language),
-                reply_markup=ProfileKeyboards.phone_request(language),
-            )
+            text, keyboard = self.phone_prompt(language)
+            await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard)
             return PHONE
         return await self._confirm_number_on_file(update, context, data.get('phone'), language)
 
@@ -1669,15 +1674,13 @@ class ProfileHandlers(BaseHandler):
         """
         greeting = context.user_data.get(WEB_LINK_GREETING_KEY)
         if greeting:
-            await update.message.reply_text(
-                i18n.get('telegram.registration.share_contact_prompt', greeting['language']),
-                reply_markup=ProfileKeyboards.phone_request(greeting['language']),
-            )
+            text, keyboard = self.phone_prompt(greeting['language'])
+            await update.message.reply_text(text, reply_markup=keyboard)
             return PHONE
 
         await update.message.reply_text(
             i18n.get('telegram.phone.already_linked_other_account', language),
-            reply_markup=ProfileKeyboards.phone_request(language)
+            reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
         )
         return PHONE
 
@@ -1702,7 +1705,7 @@ class ProfileHandlers(BaseHandler):
             user_repo = BotUserRepository(db_manager)
 
             existing_user = await user_repo.get_user_by_telegram_id(user_id)
-            logger.info(f"existing_user {existing_user} for user_id {user_id}")
+            logger.info("existing_user %s for user_id %s", _row_log_fields(existing_user), user_id)
 
             if not existing_user:
                 try:
@@ -1773,8 +1776,8 @@ class ProfileHandlers(BaseHandler):
                 await self._ack(query, i18n.get('telegram.registration.language_updated_toast', language_code))
 
             # Proceed to phone number input
-            phone_text = i18n.get('telegram.registration.enter_phone', language_code)
-            keyboard = ProfileKeyboards.phone_request(language_code)
+            phone_text = self._signup_phone_prompt('telegram.registration.enter_phone', language_code)
+            keyboard = ProfileKeyboards.phone_request(language_code, persistent=True)
 
             # Send the phone request message first
             await context.bot.send_message(
@@ -1798,7 +1801,15 @@ class ProfileHandlers(BaseHandler):
             return ConversationHandler.END
 
     async def phone_received(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle phone number from contact - checks for duplicates and offers linking"""
+        """The registration conversation's contact step."""
+        return await self.accept_signup_contact(update, context)
+
+    async def accept_signup_contact(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle the sign-up phone from a shared contact - checks for duplicates and offers linking.
+
+        Returns the next registration state (or `ConversationHandler.END`). Run by the conversation's own contact
+        step and by the group-0 contact fallback for a contact shared after sign-up closed (`bot._handle_contact`).
+        """
         try:
             user_id = update.effective_user.id
             language = await i18n.get_user_language(user_id)
@@ -1815,7 +1826,7 @@ class ProfileHandlers(BaseHandler):
             if not phone:
                 await update.message.reply_text(
                     i18n.get('telegram.phone.invalid_format', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
                 return PHONE
 
@@ -1850,35 +1861,8 @@ class ProfileHandlers(BaseHandler):
                         logger.info(f"Phone check for user {user_id}: available={available}, can_link={can_link}, existing_user={existing_user}")
 
                         if can_link:
-                            # Store phone for linking
-                            context.user_data['pending_link_phone'] = phone
-
-                            # Clean up the temporary phone-share keyboard before next inline step.
-                            await update.message.reply_text(
-                                i18n.get('telegram.phone.phone_accepted', language),
-                                reply_markup=ReplyKeyboardRemove()
-                            )
-
-                            # Show linking option
                             masked_name = existing_user.get('name', '***') if existing_user else '***'
-
-                            link_text = i18n.get(
-                                'telegram.phone.already_registered_link_prompt',
-                                language,
-                                masked_name=masked_name
-                            )
-
-                            keyboard = KeyboardBuilder.build_inline_keyboard([
-                                [{'text': i18n.get('telegram.phone.link_yes_button', language), 'callback_data': "link_yes"}],
-                                [{'text': i18n.get('telegram.phone.link_no_button', language), 'callback_data': "link_no"}]
-                            ])
-
-                            await update.message.reply_text(
-                                text=link_text,
-                                reply_markup=keyboard
-                            )
-
-                            return LINK_ACCOUNT_CONFIRM
+                            return await self._ask_link(update, context, language, phone, masked_name)
                         else:
                             # Cannot link: the number's account may not be claimed (see _number_taken)
                             return await self._number_taken(update, context, language)
@@ -1887,7 +1871,7 @@ class ProfileHandlers(BaseHandler):
                         logger.error(f"Failed to check phone availability: {response.error}")
                         await update.message.reply_text(
                             i18n.get('telegram.phone.verify_unavailable', language),
-                            reply_markup=ProfileKeyboards.phone_request(language)
+                            reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                         )
                         return PHONE
 
@@ -1895,7 +1879,7 @@ class ProfileHandlers(BaseHandler):
                 logger.error(f"API error checking phone: {api_error}")
                 await update.message.reply_text(
                     i18n.get('telegram.phone.verify_unavailable_now', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
                 return PHONE
 
@@ -1909,11 +1893,27 @@ class ProfileHandlers(BaseHandler):
                 language = await i18n.get_user_language(update.effective_user.id)
                 await update.message.reply_text(
                     i18n.get('telegram.phone.already_registered_use_different', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
                 return PHONE
 
             return ConversationHandler.END
+
+    @staticmethod
+    def _signup_phone_prompt(key: str, language: str) -> str:
+        """A first sign-up phone prompt followed by the line saying why the number is asked for."""
+        return i18n.get(key, language) + "\n\n" + i18n.get("telegram.registration.phone_why", language)
+
+    @classmethod
+    def phone_prompt(cls, language: str) -> Tuple[str, ReplyKeyboardMarkup]:
+        """The one PHONE screen sign-up resumes at: the share-contact prompt and the persistent share keyboard.
+
+        Shown by /start for a row with no phone (`_resume_existing_account`) and by a reminder's Continue
+        (`handlers/nudges.py`) and by the web-link sign-up (missing phone, greeting waiting)."""
+        return (
+            cls._signup_phone_prompt('telegram.registration.share_contact_prompt', language),
+            ProfileKeyboards.phone_request(language, persistent=True),
+        )
 
     async def phone_text_received(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle phone number as text"""
@@ -1923,8 +1923,14 @@ class ProfileHandlers(BaseHandler):
             phone_text = update.message.text.strip()
 
             if not await validate_phone_number(phone_text):
+                # Typed text that is not a number: say what to do, then keep the share-contact button up.
                 await update.message.reply_text(
-                    i18n.get('telegram.phone.invalid_format', language)
+                    i18n.get('telegram.registration.phone_invalid_help', language),
+                    reply_markup=NudgeKeyboards.need_help(language, "reg"),
+                )
+                await update.message.reply_text(
+                    i18n.get('telegram.phone.share_phone_using_button', language),
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True),
                 )
                 return PHONE
 
@@ -1949,7 +1955,7 @@ class ProfileHandlers(BaseHandler):
                         if not user_token:
                             await update.message.reply_text(
                                 i18n.get('telegram.auth.failed_try_again', language),
-                                reply_markup=ProfileKeyboards.phone_request(language)
+                                reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                             )
                             return PHONE
 
@@ -1968,35 +1974,8 @@ class ProfileHandlers(BaseHandler):
                         logger.info(f"Phone check for user {user_id}: available={available}, can_link={can_link}, existing_user={existing_user}")
 
                         if can_link:
-                            # Store phone for linking
-                            context.user_data['pending_link_phone'] = phone
-
-                            # Remove the share contact keyboard first
-                            await update.message.reply_text(
-                                i18n.get('telegram.phone.phone_accepted', language),
-                                reply_markup=ReplyKeyboardRemove()
-                            )
-
-                            # Show linking option
                             masked_name = existing_user.get('name', '***') if existing_user else '***'
-
-                            link_text = i18n.get(
-                                'telegram.phone.already_registered_link_prompt',
-                                language,
-                                masked_name=masked_name
-                            )
-
-                            keyboard = KeyboardBuilder.build_inline_keyboard([
-                                [{'text': i18n.get('telegram.phone.link_yes_button', language), 'callback_data': "link_yes"}],
-                                [{'text': i18n.get('telegram.phone.link_no_button', language), 'callback_data': "link_no"}]
-                            ])
-
-                            await update.message.reply_text(
-                                text=link_text,
-                                reply_markup=keyboard
-                            )
-
-                            return LINK_ACCOUNT_CONFIRM
+                            return await self._ask_link(update, context, language, phone, masked_name)
                         else:
                             # Cannot link: the number's account may not be claimed (see _number_taken)
                             return await self._number_taken(update, context, language)
@@ -2005,7 +1984,7 @@ class ProfileHandlers(BaseHandler):
                         logger.error(f"Failed to check phone availability: {response.error}")
                         await update.message.reply_text(
                             i18n.get('telegram.phone.verify_unavailable', language),
-                            reply_markup=ProfileKeyboards.phone_request(language)
+                            reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                         )
                         return PHONE
 
@@ -2013,7 +1992,7 @@ class ProfileHandlers(BaseHandler):
                 logger.error(f"API error checking phone: {api_error}")
                 await update.message.reply_text(
                     i18n.get('telegram.phone.verify_unavailable_now', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
                 return PHONE
 
@@ -2025,11 +2004,49 @@ class ProfileHandlers(BaseHandler):
                 language = await i18n.get_user_language(update.effective_user.id)
                 await update.message.reply_text(
                     i18n.get('telegram.phone.already_registered_use_different', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
                 return PHONE
 
             return ConversationHandler.END
+
+    @staticmethod
+    def link_question(language: str, masked_name: str) -> Tuple[str, List[List[InlineKeyboardButton]]]:
+        """The "this number already has an account: link them?" question and its Yes / No rows.
+
+        One screen for the two phone steps that ask it (`_ask_link`) and the sign-up reminder that asks it again
+        (registration_reminders.py), which adds its own rows below.
+        """
+        text = i18n.get('telegram.phone.already_registered_link_prompt', language, masked_name=masked_name)
+        keyboard = KeyboardBuilder.build_inline_keyboard([
+            [{'text': i18n.get('telegram.phone.link_yes_button', language), 'callback_data': "link_yes"}],
+            [{'text': i18n.get('telegram.phone.link_no_button', language), 'callback_data': "link_no"}],
+        ])
+        return text, [list(row) for row in keyboard.inline_keyboard]
+
+    @classmethod
+    def pending_link_question(
+        cls, language: str, user_data: Any,
+    ) -> Optional[Tuple[str, List[List[InlineKeyboardButton]]]]:
+        """The link question asked again (`link_question`) for the phone sign-up is waiting on, or None when no
+        pending phone is left (the step then goes back to the phone)."""
+        if not user_data.get('pending_link_phone'):
+            return None
+        return cls.link_question(language, user_data.get(PENDING_LINK_NAME_KEY) or '***')
+
+    async def _ask_link(self, update: Update, context: ContextTypes.DEFAULT_TYPE, language: str, phone: str,
+                        masked_name: str) -> int:
+        """The shared phone belongs to an account this Telegram may link: keep the phone and the masked name, take
+        the phone-share keyboard down, and ask the link question."""
+        context.user_data['pending_link_phone'] = phone
+        context.user_data[PENDING_LINK_NAME_KEY] = masked_name
+        await update.message.reply_text(
+            i18n.get('telegram.phone.phone_accepted', language),
+            reply_markup=ReplyKeyboardRemove()
+        )
+        text, rows = self.link_question(language, masked_name)
+        await update.message.reply_text(text=text, reply_markup=InlineKeyboardMarkup(rows))
+        return LINK_ACCOUNT_CONFIRM
 
     async def link_account_confirm(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle user's choice to link or cancel account linking"""
@@ -2097,7 +2114,7 @@ class ProfileHandlers(BaseHandler):
                             await context.bot.send_message(
                                 chat_id=update.effective_chat.id,
                                 text=i18n.get('telegram.phone.share_phone_using_button', language),
-                                reply_markup=ProfileKeyboards.phone_request(language)
+                                reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                             )
                             return PHONE
 
@@ -2110,13 +2127,14 @@ class ProfileHandlers(BaseHandler):
                     await context.bot.send_message(
                         chat_id=update.effective_chat.id,
                         text=i18n.get('telegram.phone.share_phone_using_button', language),
-                        reply_markup=ProfileKeyboards.phone_request(language)
+                        reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                     )
                     return PHONE
 
             elif callback_data == "link_no":
                 # User wants to use different phone
                 context.user_data.pop('pending_link_phone', None)
+                context.user_data.pop(PENDING_LINK_NAME_KEY, None)
 
                 # Rewriting the link question is cosmetic; the share-phone
                 # keyboard below is the whole step. A refused edit used to take
@@ -2131,7 +2149,7 @@ class ProfileHandlers(BaseHandler):
                 await context.bot.send_message(
                     chat_id=update.effective_chat.id,
                     text=i18n.get('telegram.phone.share_phone_using_button', language),
-                    reply_markup=ProfileKeyboards.phone_request(language)
+                    reply_markup=ProfileKeyboards.phone_request(language, persistent=True)
                 )
 
                 return PHONE
@@ -2184,6 +2202,7 @@ class ProfileHandlers(BaseHandler):
                         # Account linked successfully! It ends with the merge's own
                         # message, never a web link's deferred greeting (R8).
                         context.user_data.pop('pending_link_phone', None)
+                        context.user_data.pop(PENDING_LINK_NAME_KEY, None)
                         context.user_data.pop(WEB_LINK_GREETING_KEY, None)
 
                         # Backend wraps payloads as {success, message, data:{...}}.
@@ -2361,26 +2380,6 @@ class ProfileHandlers(BaseHandler):
             import traceback
             logger.error(f"Traceback: {traceback.format_exc()}")
             return ConversationHandler.END
-
-    async def continue_registration(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Continue registration after phone sharing"""
-        try:
-            user_id = update.effective_user.id
-            language = await i18n.get_user_language(user_id)
-
-            # Check if user already has full profile
-            user_data = await self.user_repo.get_user_by_telegram_id(user_id)
-            if user_data and user_data.get('full_name'):
-                # Already registered, show main menu
-                await self.profile_menu(update, context)
-                return
-
-            # Ask for name
-            name_text = i18n.get('telegram.registration.enter_name', language)
-            await update.message.reply_text(name_text)
-
-        except Exception as e:
-            logger.error(f"Error continuing registration: {e}")
 
     async def cancel_registration(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Cancel registration process"""
@@ -2810,7 +2809,9 @@ class ProfileHandlers(BaseHandler):
             logger.error(f"Traceback: {traceback.format_exc()}")
             return ConversationHandler.END
 
-    async def clear_address_flow_keys(self, context: ContextTypes.DEFAULT_TYPE, telegram_id: int) -> None:
+    async def clear_address_flow_keys(
+        self, context: ContextTypes.DEFAULT_TYPE, telegram_id: int, closed: Optional[str] = "cancelled",
+    ) -> None:
         """Clear every key an address-creation flow may leave behind, in
         `user_data` and in `bot_state`.
 
@@ -2835,7 +2836,14 @@ class ProfileHandlers(BaseHandler):
         what end the flow the customer is standing in, so a failure clearing
         a durable twin must not stop those, or surface as a crash on top of an
         otherwise-successful cancel/save.
+
+        This is the one place a form's end is reported to the address ladder: `closed` is the reason sent with it
+        ("cancelled" for Cancel, an exit or an error; "completed" for a save), reported while the activity record
+        is still there. A form that has no record reports nothing; None reports nothing either, for a caller that
+        already reported its own reason (the sweep's close, Stop on the reminder).
         """
+        if closed is not None:
+            address_reminders.report_form_closed(context, telegram_id, closed)
         for name in ADDRESS_FLOW_KEYS:
             context.user_data.pop(name, None)
         # The pin arming now has a DURABLE twin as well, so this teardown has
@@ -3909,7 +3917,7 @@ class ProfileHandlers(BaseHandler):
             resume_checkout_after_save = context.user_data.get('address_flow_origin') == 'checkout'
 
             # Clear temp data
-            await self.clear_address_flow_keys(context, user_id)
+            await self.clear_address_flow_keys(context, user_id, closed="completed")
 
             if resume_checkout_after_save:
                 await self._resume_checkout_after_address(update, context)
@@ -4059,7 +4067,7 @@ class ProfileHandlers(BaseHandler):
         query = update.callback_query
         label = self._label_on_prompt(context, address_id, language)
         origin = context.user_data.get('address_flow_origin')
-        await self.clear_address_flow_keys(context, update.effective_user.id)
+        await self.clear_address_flow_keys(context, update.effective_user.id, closed="completed")
         if query.message is not None:
             context.user_data[ANSWERED_DUPLICATE_PROMPT] = query.message.message_id
 

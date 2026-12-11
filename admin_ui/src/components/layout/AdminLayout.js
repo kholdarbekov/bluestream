@@ -33,7 +33,8 @@ import {
   ShopOutlined,
   SyncOutlined,
   ClockCircleOutlined,
-  RiseOutlined
+  RiseOutlined,
+  UserAddOutlined
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/authStore';
@@ -184,6 +185,11 @@ const AdminLayout = ({ children }) => {
           <Badge count={lapsedFollowUps} size="small" />
         </Space>
       ),
+    }] : []),
+    ...(canManageLapsedCustomers ? [{
+      key: '/onboarding-reminders',
+      icon: <UserAddOutlined />,
+      label: t('ui.nav.onboarding_reminders', 'Unfinished sign-ups'),
     }] : []),
     {
       key: '/orders',

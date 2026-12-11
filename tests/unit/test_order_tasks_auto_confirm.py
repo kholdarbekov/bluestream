@@ -36,13 +36,14 @@ def _error_messages(mock_error):
     return [str(call.args[0]) if call.args else "" for call in mock_error.call_args_list]
 
 
-def _aged_cash_order(db, user, *, delivery_date):
+def _aged_cash_order(db, user, *, delivery_date, with_payment: bool = True):
     """An aged PENDING cash order with a real, in-polygon address.
 
     Cash (not CLICK) so the task's `payment_method.value == "cash"` branch
     fires without needing a COMPLETED payment, and with an address so the
     CONFIRMED transition's `assert_order_address_for_status` passes and
     `create_delivery` would genuinely succeed if the gate let it through.
+    `with_payment=False` leaves the order without a Payment row.
     """
     address = UserAddress(
         user_id=user.id,
@@ -70,15 +71,16 @@ def _aged_cash_order(db, user, *, delivery_date):
     db.session.add(order)
     db.session.flush()
     order.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
-    db.session.add(
-        Payment(
-            order_id=order.id,
-            user_id=user.id,
-            amount=order.total_amount,
-            payment_method=PaymentMethod.CASH,
-            status=PaymentStatus.PENDING,
+    if with_payment:
+        db.session.add(
+            Payment(
+                order_id=order.id,
+                user_id=user.id,
+                amount=order.total_amount,
+                payment_method=PaymentMethod.CASH,
+                status=PaymentStatus.PENDING,
+            )
         )
-    )
     db.session.commit()
     return order
 
@@ -123,3 +125,27 @@ def test_a_genuinely_missing_delivery_still_logs_an_error(app, db, sample_user):
         assert result["confirmed_count"] == 1
         assert Delivery.query.filter_by(order_id=order_id).first() is None
         assert [m for m in _error_messages(log_error) if _MISSING_DELIVERY_ERROR in m]
+
+
+def test_an_aged_order_without_a_payment_is_left_alone_and_nobody_is_messaged(app, db, sample_user, monkeypatch):
+    """D22: the branch that messaged a raw 'payment_reminder' (not a NotificationType) with a link to a page that
+    does not exist (/orders/<id>) every 10 minutes is gone; nothing replaces it (D8)."""
+    from business_app.services.notification_service import NotificationService
+
+    sent = []
+
+    def _record(self, user_id, notification_type, *args, **kwargs):
+        sent.append((user_id, notification_type, kwargs.get("template_data")))
+        return {"success": True}
+
+    monkeypatch.setattr(NotificationService, "send_notification", _record)
+
+    with app.app_context():
+        order = _aged_cash_order(db, sample_user, delivery_date=None, with_payment=False)
+
+        result = auto_confirm_pending_orders()
+
+        assert sent == []
+        assert result == {"confirmed_count": 0, "failed_count": 0}
+        db.session.refresh(order)
+        assert order.status is OrderStatus.PENDING

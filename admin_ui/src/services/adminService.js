@@ -383,6 +383,12 @@ class AdminService {
     return response.data?.data;
   }
 
+  // Unfinished sign-ups / address / checkout reminders (unfinished-reminders spec §11)
+  async getOnboardingRemindersSummary() {
+    const response = await api.get('/admin/onboarding-reminders/summary');
+    return response.data?.data;
+  }
+
   // Lapsed customers worklist (reorder-reminders spec §9.1)
   async getReorderReminderSummary() {
     const response = await api.get('/admin/reorder-reminders/summary');

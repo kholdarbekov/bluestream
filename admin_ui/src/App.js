@@ -36,6 +36,7 @@ import SalesCompensation from './pages/SalesCompensation';
 import PenaltyProposals from './pages/PenaltyProposals';
 import SalesOrderApprovals from './pages/SalesOrderApprovals';
 import LapsedCustomers from './pages/LapsedCustomers';
+import OnboardingReminders from './pages/OnboardingReminders';
 import PriceChanges from './pages/PriceChanges';
 import StaffManagement from './pages/StaffManagement';
 import Prepayments from './pages/Prepayments';
@@ -72,6 +73,14 @@ function App() {
                     element={(
                       <PermissionGuard permission="can_manage_lapsed_customers" fallback={<Navigate to="/dashboard" replace />}>
                         <LapsedCustomers />
+                      </PermissionGuard>
+                    )}
+                  />
+                  <Route
+                    path="/onboarding-reminders"
+                    element={(
+                      <PermissionGuard permission="can_manage_lapsed_customers" fallback={<Navigate to="/dashboard" replace />}>
+                        <OnboardingReminders />
                       </PermissionGuard>
                     )}
                   />

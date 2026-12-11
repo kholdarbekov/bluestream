@@ -743,7 +743,11 @@ def checkout():
     words — which of them the customer actually gets is GET /payments/methods' answer."""
     from business_app.utils.delivery_window import checkout_windows, local_now, schedule_date_bounds
 
+    from business_app.services.customer_telegram_link_service import CustomerTelegramLinkService
+    from business_app.services.onboarding_service import STEP_PHONE, OnboardingService
+
     user = User.query.get(get_jwt_identity())
+    step = OnboardingService.next_step(user) if user else None
     addresses = sorted(user.addresses if user else [], key=lambda address: (not address.is_default, address.id))
     now = local_now()
     first_day, last_day = schedule_date_bounds(now)
@@ -752,6 +756,7 @@ def checkout():
         "frontend/checkout.html",
         user=user,
         addresses=addresses,
+        phone_step=step is not None and step.step == STEP_PHONE,
         schedule={
             "today": first_day.isoformat(),
             "max_date": last_day.isoformat(),
@@ -760,6 +765,7 @@ def checkout():
         },
         delivery_statement=_delivery_statement_text(),
         checkout_payment_methods=sorted(method.value for method in CUSTOMER_SELECTABLE_METHODS),
+        telegram_link_state=CustomerTelegramLinkService.telegram_link_state(user),
     )
 
 
@@ -771,6 +777,7 @@ def order_confirmation():
     (`_order_page_context`), and the way to its tracking page. A cancelled or returned order (its URL stays in the
     browser's history) goes to its own page instead: this page thanks the customer for an order that stands."""
     from business_app.services import customer_links
+    from business_app.services.customer_telegram_link_service import CustomerTelegramLinkService
     from shared.enums import OrderStatus
 
     order = _own_order(request.args.get("order_id", type=int))
@@ -779,7 +786,11 @@ def order_confirmation():
     context = _order_page_context(order)
     if context["display_status"] in (OrderStatus.CANCELLED.value, OrderStatus.RETURNED.value):
         return redirect(customer_links.order_page_path(order))
-    return render_template("frontend/order_confirmation.html", **context)
+    return render_template(
+        "frontend/order_confirmation.html",
+        telegram_link_state=CustomerTelegramLinkService.telegram_link_state(db.session.get(User, order.user_id)),
+        **context,
+    )
 
 
 @frontend_bp.route("/payment/success")
@@ -1534,13 +1545,19 @@ def verify_phone():
     """Confirm a phone number with an SMS code, inside the account. verify-phone.js posts {phone} to
     /api/v1/auth/send-otp, then {otp} to /api/v1/auth/verify-phone, which saves the number to the account only when
     the code sent to it matches. It is both "confirm my number" and "change my number": the pages that link here
-    (profile settings) link to plain GET /verify-phone, and the customer types the number here. No number ever rides
+    (profile settings) link to plain GET /verify-phone (the checkout phone step adds ?next=/checkout), and the customer
+    types the number here. No number ever rides
     in the URL, where analytics, history and logs would keep it. The field starts with the account's number while
     that is unconfirmed; nothing is sent until the customer asks for the code. Signed out: the login page, then back
     here."""
     user = User.query.get(get_jwt_identity())
     prefill = "" if user.phone_verified_at else (user.phone or "")
-    return render_template("frontend/verify_phone.html", user=user, prefill_phone=prefill)
+    return render_template(
+        "frontend/verify_phone.html",
+        user=user,
+        prefill_phone=prefill,
+        continue_url=safe_next_path(request.args.get("next")),
+    )
 
 
 @frontend_bp.route("/forgot-password")

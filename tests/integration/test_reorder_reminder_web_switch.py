@@ -32,10 +32,13 @@ _BASE_JS = Path(__file__).resolve().parents[2] / "business_app" / "static" / "js
 WEB = {"X-Platform": re.search(r"headers\['X-Platform'\] = '([^']+)'", _BASE_JS.read_text(encoding="utf-8")).group(1)}
 PUBLISHED_KEYS = {"enabled", "changed_by_kind", "changed_via", "changed_at"}
 
-LABEL_KEYS = ("Reorder reminders", "Remind me when it is usually time to reorder water")
+SWITCH_LABEL = (
+    "Reminders: when it is usually time to reorder water, and about an order or sign-up you started"
+)
+LABEL_KEYS = ("Reorder reminders", SWITCH_LABEL)
 TOAST_KEYS = {
-    "reorder_reminders_saved": "Reorder reminder setting saved",
-    "reorder_reminders_failed": "Failed to save the reorder reminder setting",
+    "reorder_reminders_saved": "Reminder setting saved",
+    "reorder_reminders_failed": "Failed to save the reminder setting",
 }
 ADMIN_OFF_REASON = "Asked not to be contacted"
 
@@ -127,7 +130,7 @@ def test_an_uzbek_or_russian_page_carries_no_english_for_the_switch(client, app,
     card = switch.find_parent(class_="ae-acp__notify")
     assert card is not None
     assert soup.select_one('label[for="reorderRemindersSwitch"]').get_text(strip=True) == (
-        BACKEND_TRANSLATIONS["Remind me when it is usually time to reorder water"][language]
+        BACKEND_TRANSLATIONS[SWITCH_LABEL][language]
     )
     for field, english in TOAST_KEYS.items():
         assert page_data["i18n"][field] == BACKEND_TRANSLATIONS[english][language], field

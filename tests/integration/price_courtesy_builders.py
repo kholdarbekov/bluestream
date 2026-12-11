@@ -52,7 +52,7 @@ def water(db, product):
 
 def person(app, db, phone: str) -> SimpleNamespace:
     """A verified customer with a home address and the JWT the clients send. `POST /api/v1/orders/` is
-    `@require_verification("phone")`, so the phone is verified."""
+    `OrderService.ensure_self_service_phone`, so the phone is verified."""
     user = make_customer(db, phone=phone)
     user.phone_verified_at = get_utc_now()
     db.session.commit()

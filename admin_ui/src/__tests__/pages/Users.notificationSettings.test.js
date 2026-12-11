@@ -134,7 +134,7 @@ const validationRefusal = ({ errors, errorCode }) => {
 };
 
 const DELIVERY_SWITCH = 'Telegram delivery updates (in transit, arrived)';
-const REMINDER_SWITCH = 'Reorder reminders';
+const REMINDER_SWITCH = 'Reminders';
 
 describe('Users page notification settings modal flow', () => {
   beforeEach(() => {
@@ -262,7 +262,7 @@ describe('Users page notification settings modal flow', () => {
     await openAlice(user);
 
     await user.click(await screen.findByRole('switch', { name: REMINDER_SWITCH }));
-    expect(screen.getByText('Please provide a reason for turning reorder reminders off.')).toBeInTheDocument();
+    expect(screen.getByText('Please provide a reason for turning reminders off.')).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Confirm' })).toBeDisabled();
     await user.type(screen.getByPlaceholderText('Enter reason'), 'Customer moved to Samarkand');
     await user.click(await screen.findByRole('button', { name: 'Confirm' }));
@@ -305,7 +305,7 @@ describe('Users page notification settings modal flow', () => {
       field: 'reorder_reminders_enabled',
       enabled: true,
       reason: 'Back in Tashkent since October',
-      prompt: 'Please provide a reason for turning reorder reminders on.',
+      prompt: 'Please provide a reason for turning reminders on.',
     },
     {
       name: 'Telegram delivery updates off',
@@ -469,7 +469,7 @@ describe('Users page notification settings modal flow', () => {
     expect(screen.getByRole('switch', { name: REMINDER_SWITCH })).not.toBeChecked();
     await expectReasonModalClosed();
     // While it fades out the modal still asks about reminders: it must not flip to the delivery text.
-    expect(screen.getByText('Please provide a reason for turning reorder reminders off.')).toBeInTheDocument();
+    expect(screen.getByText('Please provide a reason for turning reminders off.')).toBeInTheDocument();
     expect(screen.queryByText('Please provide a reason for disabling Telegram delivery updates.')).not.toBeInTheDocument();
   });
 
@@ -567,7 +567,7 @@ describe('Users page notification settings modal flow', () => {
       );
       await user.click(await screen.findByRole('button', { name: EXCLUDE }));
       expect(
-        screen.getByText('Please provide a reason for excluding this customer from reorder reminders (staff off).')
+        screen.getByText('Please provide a reason for excluding this customer from reminders (staff off).')
       ).toBeInTheDocument();
       expect(await screen.findByRole('button', { name: 'Confirm' })).toBeDisabled();
       await user.type(screen.getByPlaceholderText('Enter reason'), 'Asked us to leave him out');

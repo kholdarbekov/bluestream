@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from business_app.models.customer_nudge import CustomerNudge
 from business_app.models.order import Order
 from business_app.models.reorder_reminder import (
     ACTIVE_EPISODE_STATUSES,
@@ -258,3 +259,69 @@ def test_one_lapse_per_anchor_supply_pair_and_mode_on_sqlite_too(db, sample_user
     db.session.add(_episode(sample_user, anchor, is_dry_run=True, **closed))
     db.session.commit()
     assert ReorderReminderEpisode.query.filter_by(anchor_order_id=anchor.id).count() == 2
+
+
+def _live_nudge(db, user, *, is_dry_run=False):
+    row = CustomerNudge(
+        user_id=user.id, kind="cart", anchor_at=NOW, step="checkout", status="open", is_dry_run=is_dry_run
+    )
+    db.session.add(row)
+    db.session.commit()
+    return row
+
+
+@pytest.mark.parametrize("nudge_is_dry_run", [False, True], ids=["live-nudge", "dry-run-nudge"])
+def test_an_event_on_a_nudge_takes_the_nudges_mode(db, sample_user, nudge_is_dry_run):
+    nudge = _live_nudge(db, sample_user, is_dry_run=nudge_is_dry_run)
+    event = record_event(
+        user_id=sample_user.id,
+        kind="reminder_simulated" if nudge_is_dry_run else "reminder_sent",
+        nudge=nudge,
+        step=1,
+        channel="telegram",
+    )
+    db.session.commit()
+
+    stored = ReorderReminderEvent.query.filter_by(id=event.id).one()
+    assert (stored.nudge_id, stored.episode_id, stored.is_dry_run, stored.step) == (
+        nudge.id,
+        None,
+        nudge_is_dry_run,
+        1,
+    )
+
+
+def test_an_event_cannot_name_both_an_episode_and_a_nudge(db, sample_user):
+    episode = _episode(sample_user, _order(db, sample_user, "TG_000820_26"))
+    db.session.add(episode)
+    db.session.commit()
+
+    with pytest.raises(ValueError, match="both"):
+        record_event(user_id=sample_user.id, kind="stop", episode=episode, nudge=_live_nudge(db, sample_user))
+
+
+def test_an_event_cannot_contradict_its_nudges_mode(db, sample_user):
+    with pytest.raises(ValueError, match="nudge"):
+        record_event(user_id=sample_user.id, kind="later", nudge=_live_nudge(db, sample_user), is_dry_run=True)
+
+
+@pytest.mark.parametrize(
+    "kind, detail", [("continued", None), ("help_requested", None), ("reason_given", "delivery_time")]
+)
+def test_the_three_tap_kinds_are_known(db, sample_user, kind, detail):
+    event = record_event(user_id=sample_user.id, kind=kind, nudge=_live_nudge(db, sample_user), detail=detail)
+    db.session.commit()
+
+    assert (event.kind, event.detail) == (kind, detail)
+
+
+def test_a_row_with_both_parents_is_refused_on_sqlite_too(db, sample_user):
+    episode = _episode(sample_user, _order(db, sample_user, "TG_000821_26"))
+    db.session.add(episode)
+    db.session.commit()
+    nudge = _live_nudge(db, sample_user)
+
+    db.session.add(ReorderReminderEvent(user_id=sample_user.id, kind="stop", episode_id=episode.id, nudge_id=nudge.id))
+    with pytest.raises(IntegrityError, match="ck_reorder_reminder_events_one_parent"):
+        db.session.commit()
+    db.session.rollback()

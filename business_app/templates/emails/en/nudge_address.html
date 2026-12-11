@@ -1,0 +1,16 @@
+{% extends "emails/nudge_base.html" %}
+
+{% block title %}One step left: your delivery address - {{ company_name }}{% endblock %}
+
+{% block content %}
+<h2>Hello{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+<p>Only your delivery address is left: add it with a landmark (mo'ljal) on our website — it takes a minute.</p>
+<p style="text-align: center;">
+    <a href="{{ continue_url }}" class="btn-primary">Add my address</a>
+</p>
+{% if last_touch %}
+<p>We'll stop reminding you about this now.</p>
+{% endif %}
+{% endblock %}
+
+{% block unsubscribe_line %}Turn off reminders{% endblock %}

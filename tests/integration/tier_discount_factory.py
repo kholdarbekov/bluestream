@@ -66,7 +66,7 @@ def seed_account(db, user, program, *, qualifying_points: int = 0, balance: int 
 
 
 def verify_phone(db, user):
-    """@require_verification("phone") reads the phone_verified PROPERTY, which
+    """OrderService.self_service_phone_missing reads the phone_verified PROPERTY, which
     derives from phone_verified_at — not from is_verified."""
     user.phone_verified_at = datetime.now(UTC)
     db.session.commit()

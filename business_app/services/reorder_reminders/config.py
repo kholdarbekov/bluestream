@@ -7,8 +7,8 @@ reads the same everywhere. A bad value is logged and replaced by its default (an
 reads as `off`). Nothing raises: a typo in one knob must not stop the run, the worker or the beat
 schedule (spec §11, review R18).
 
-The send window, 09:00 to 18:00 local (PP-265, spec §17), is a rule rather than a tunable, so it
-lives here beside the two clock helpers every sender asks.
+The send window, 09:00 to 18:00 local (PP-265, spec §17), is a rule rather than a tunable: it lives in
+`shared/send_windows.py` (`OUTBOUND`), which every sender asks.
 """
 
 import datetime
@@ -19,8 +19,6 @@ from typing import Any, Callable, Mapping, Optional
 
 from flask import current_app
 
-from business_app.utils.delivery_window import local_now
-from business_app.utils.timezone_utils import ensure_utc
 from shared.business_config import REORDER_REMINDER_DEFAULTS
 
 logger = logging.getLogger(__name__)
@@ -31,11 +29,6 @@ MODES = (MODE_OFF, MODE_DRY_RUN, MODE_ON)
 # At most two reminders per lapse: the copy (R1, then a silent R2) and the *Later* button (R1 only)
 # are written for no more (spec §11).
 MAX_REMINDERS_CEILING = 2
-
-# PP-265: no advertising message before 09:00 or from 18:00 local. The send task refuses outside
-# it, and Celery expires an unsent task at its end.
-SEND_WINDOW_START = datetime.time(9, 0)
-SEND_WINDOW_END = datetime.time(18, 0)
 
 # The daily run's own window: inside the send window, and early enough that the send task and its
 # Telegram retries still finish before 18:00.
@@ -102,22 +95,6 @@ def parse_local_time(raw: Optional[str], default: str = "10:00") -> datetime.tim
 def current_config() -> ReminderConfig:
     """The running app's config. Read it once per run or per send, never per row."""
     return ReminderConfig.from_mapping(current_app.config)
-
-
-def in_send_window(now: datetime.datetime) -> bool:
-    """Is `now` inside 09:00–18:00 local (start inclusive, end exclusive)?"""
-    return SEND_WINDOW_START <= _local(now).time() < SEND_WINDOW_END
-
-
-def send_window_end(now: datetime.datetime) -> datetime.datetime:
-    """18:00 local on the local day of `now`, as aware UTC: a published send's Celery `expires`."""
-    local = _local(now)
-    end = datetime.datetime.combine(local.date(), SEND_WINDOW_END, tzinfo=local.tzinfo)
-    return end.astimezone(datetime.timezone.utc)
-
-
-def _local(now: datetime.datetime) -> datetime.datetime:
-    return ensure_utc(now).astimezone(local_now().tzinfo)
 
 
 def _raw(cfg: Mapping[str, Any], key: str) -> Any:

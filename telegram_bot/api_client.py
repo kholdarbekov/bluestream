@@ -823,11 +823,52 @@ class BusinessAPIClient:
         return await self._make_request('POST', f'/api/v1/reorder-reminders/{episode_id}/later',
                                        user_token=user_token)
 
-    async def stop_reorder_reminders(self, user_token: str, episode_id: Optional[int]) -> APIResponse:
-        """Stop these reminders. The episode only links the event; the route records
-        `telegram_button` itself."""
+    async def stop_reorder_reminders(
+        self, user_token: str, episode_id: Optional[int] = None, *,
+        nudge_id: Optional[int] = None, ladder: Optional[str] = None,
+    ) -> APIResponse:
+        """Stop these reminders. The episode, nudge or ladder only links the event; the route records
+        `telegram_button` itself. Only the link that was given is sent."""
+        body = {k: v for k, v in (('episode_id', episode_id), ('nudge_id', nudge_id), ('ladder', ladder))
+                if v is not None}
         return await self._make_request('POST', '/api/v1/reorder-reminders/stop',
-                                       user_token=user_token, data={'episode_id': episode_id})
+                                       user_token=user_token, data=body)
+
+    async def get_onboarding_next_step(self, user_token: str) -> APIResponse:
+        """The customer's next unfinished sign-up / address / checkout step (C-9)."""
+        return await self._make_request('GET', '/api/v1/onboarding/next-step', user_token=user_token)
+
+    async def record_nudge_tap(
+        self, user_token: str, action: str, *,
+        nudge_id: Optional[int] = None, ladder: Optional[str] = None, reason: Optional[str] = None,
+    ) -> APIResponse:
+        """Record a tap on a reminder (continued, help, reason...). Only the fields given are sent."""
+        body = {'action': action}
+        for name, value in (('nudge_id', nudge_id), ('ladder', ladder), ('reason', reason)):
+            if value is not None:
+                body[name] = value
+        return await self._make_request('POST', '/api/v1/onboarding/nudge-taps',
+                                       user_token=user_token, data=body)
+
+    async def reminder_ladder(
+        self, telegram_id: int, ladder: str, action: str, *,
+        last_answer_at: Optional[datetime] = None, reason: Optional[str] = None,
+    ) -> APIResponse:
+        """Ask the backend whether a sign-up / address-form reminder may go out (`may_send`) or report
+        one `sent`. Signed like telegram-login: no customer JWT exists for a customer who has not
+        finished sign-up. Never raises (as `_make_request`)."""
+        return await self._make_request(
+            'POST',
+            '/api/v1/bot/reminder-ladder',
+            data={
+                'telegram_id': str(telegram_id),
+                'action': action,
+                'ladder': ladder,
+                'last_answer_at': last_answer_at.isoformat() if last_answer_at else None,
+                'reason': reason,
+            },
+            sign=True,
+        )
 
     async def track_order(self, user_token: str, order_id: int) -> APIResponse:
         """Get order tracking information with status timeline"""

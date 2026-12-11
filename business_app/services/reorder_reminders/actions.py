@@ -28,6 +28,8 @@ from business_app.models.reorder_reminder import (
     resolvable_clause,
 )
 from business_app.services.customer_link_service import CustomerLinkService
+from business_app.services.onboarding_reminders.merge import merge_nudges
+from business_app.services.onboarding_reminders.taps import own_nudge
 from business_app.services.reorder_reminders.config import MODE_OFF, current_config
 from business_app.services.reorder_reminders.events import record_event_at
 from business_app.services.reorder_reminders.settings import (
@@ -136,22 +138,38 @@ class ReorderReminderActions:
 
     @staticmethod
     def stop(
-        user_id: int, *, via: str, episode_id: Optional[int] = None, now: Optional[datetime] = None
+        user_id: int,
+        *,
+        via: str,
+        episode_id: Optional[int] = None,
+        nudge_id: Optional[int] = None,
+        ladder: Optional[str] = None,
+        now: Optional[datetime] = None,
     ) -> EffectiveSetting:
         """*Stop these reminders*, in any state and even with no lapse (D5). Customer-off goes
         through the one writer, so a Stop never turns admin-off into customer-off (D20). The `stop`
-        event links the caller's own live lapse when the button named one. Only a customer route
+        event links the caller's own live lapse, or live nudge (by id or bot ladder), when the button
+        named one; naming more than one link is refused. Only a customer route
         (§8 writer table) may carry a Stop; a staff route is refused like any unknown one."""
         if via not in CUSTOMER_SETTING_VIAS:
             raise ValidationError(f"{via!r} is not a customer route", error_code=INVALID)
+        if sum(link is not None for link in (episode_id, nudge_id, ladder)) > 1:
+            raise ValidationError("A Stop names at most one of episode_id, nudge_id, ladder", error_code=INVALID)
         at = _clock(now)
         episode = _own_live_episode(user_id, episode_id) if episode_id is not None else None
+        nudge = (
+            own_nudge(user_id, nudge_id=nudge_id, ladder=ladder)
+            if (nudge_id is not None or ladder is not None)
+            else None
+        )
+        step = episode.step if episode is not None else (nudge.touches_sent or None if nudge is not None else None)
         record_event_at(
             at,
             user_id=user_id,
             kind="stop",
             episode=episode,
-            step=episode.step if episode is not None else None,
+            nudge=nudge,
+            step=step,
             detail=via,
             actor_user_id=user_id,
         )
@@ -289,6 +307,7 @@ class ReorderReminderActions:
         ReorderReminderSettingsService.merge_rows(primary_id, secondary_id)
         for is_dry_run in (False, True):
             _close_superseded_on_merge(primary_id, secondary_id, is_dry_run, at)
+        merge_nudges(primary_id, secondary_id, at)
         db.session.flush()  # the closes land before the re-point the one-active index checks
         Episode.query.filter(Episode.user_id == secondary_id).update({"user_id": primary_id})
         Episode.query.filter(Episode.resolved_by_user_id == secondary_id).update({"resolved_by_user_id": primary_id})

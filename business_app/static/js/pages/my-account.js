@@ -11,27 +11,6 @@
         });
     }
 
-    // The backend mints the one-time link; the page only navigates to what it answers.
-    async function connectTelegram(event) {
-        var button = event.currentTarget;
-        button.disabled = true;
-        button.setAttribute('aria-busy', 'true');
-        try {
-            var response = await apiRequest('/auth/telegram-link?lang=' + encodeURIComponent(PAGE_DATA.language), { method: 'POST' });
-            var result = await response.json();
-            if (response.ok && result.success) {
-                window.location.href = result.data.telegram_link;
-            } else {
-                showNotification(result.message || PAGE_DATA.i18n.telegram_link_failed, 'error');
-            }
-        } catch (error) {
-            showNotification(PAGE_DATA.i18n.telegram_link_failed, 'error');
-        } finally {
-            button.disabled = false;
-            button.removeAttribute('aria-busy');
-        }
-    }
-
     async function downloadAccountData(event) {
         var button = event.currentTarget;
         button.setAttribute('aria-busy', 'true');
@@ -75,10 +54,6 @@
                     window.showOrderDetail(orderId);
                 }
             });
-        });
-
-        document.querySelectorAll('[data-action="connect-telegram"]').forEach(function (btn) {
-            btn.addEventListener('click', connectTelegram);
         });
 
         var downloadBtn = document.querySelector('[data-action="download-account-data"]');

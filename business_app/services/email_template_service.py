@@ -55,6 +55,9 @@ class EmailTemplateService:
         "subscription_schedule_changed": "subscription_schedule_changed",
         "price_change_announcement": "price_change_announcement",
         "price_change_reminder": "price_change_reminder",
+        # The unfinished address / checkout reminders (spec 2026-12-10 §8).
+        "nudge_address": "nudge_address",
+        "nudge_cart": "nudge_cart",
     }
 
     # Email subjects by template and language
@@ -227,6 +230,17 @@ class EmailTemplateService:
             "uz": "Eslatma: {effective_date} dan narxlarimiz o'zgaradi - {company_name}",
             "en": "Reminder: our prices change on {effective_date} - {company_name}",
             "ru": "Напоминаем: с {effective_date} меняются наши цены - {company_name}",
+        },
+        # The unfinished address / checkout reminders (spec 2026-12-10 §8). uz/ru: NATIVE-READ.
+        "nudge_address": {
+            "uz": "Bitta qadam qoldi: yetkazib berish manzili - {company_name}",
+            "en": "One step left: your delivery address - {company_name}",
+            "ru": "Остался один шаг: адрес доставки - {company_name}",
+        },
+        "nudge_cart": {
+            "uz": "Buyurtmangiz deyarli tayyor - {company_name}",
+            "en": "Your order is almost ready - {company_name}",
+            "ru": "Ваш заказ почти готов - {company_name}",
         },
     }
 

@@ -39,8 +39,9 @@ from handlers.profile import (
     SELECT_LANGUAGE,
     WEB_LINK_CONFIRM,
 )
+from handlers.conversation_states import HELP_CAPTURE
 
-from flow_timeouts import REGISTRATION_TIMEOUT_S
+from flow_timeouts import REGISTRATION_BACKSTOP_S
 from tests.telegram_bot.ptb_harness import (
     DEFAULT_USER_ID,
     FakeDatabase,
@@ -83,6 +84,9 @@ TRANSLATIONS = {
     "telegram.phone.phone_accepted": "Phone accepted",
     "telegram.phone.invalid_format": "That is not a valid Uzbek mobile number",
     "telegram.registration.share_own_contact": "Please share YOUR OWN contact",
+    "telegram.registration.phone_invalid_help": "Send your number as 90 123 45 67 or tap the button",
+    "telegram.registration.phone_why": "We need it to confirm your orders",
+    "telegram.registration.phone_placeholder": "+998 90 123 45 67",
     "telegram.registration.share_contact_prompt": "Share your contact to finish signing up",
     "telegram.phone.already_registered_link_prompt": (
         "This number already belongs to {masked_name}. Link the accounts?"
@@ -328,6 +332,11 @@ def payloads(bot, endpoint):
     return [c.data for c in posts(bot, endpoint)]
 
 
+def with_why(prompt):
+    """A first sign-up phone prompt as the customer reads it: the prompt, then why the number is asked for."""
+    return prompt + "\n\n" + TRANSLATIONS["telegram.registration.phone_why"]
+
+
 def state(bot):
     return bot.conversation_state("registration")
 
@@ -546,7 +555,7 @@ async def test_the_language_tapped_at_the_first_step_is_the_language_every_later
     await bot.send(user.tap("set_language_ru"))
 
     assert payloads(bot, REGISTER)[0]["language_code"] == "ru"
-    assert "ru|Отправьте номер телефона" in texts(bot)
+    assert with_why("ru|Отправьте номер телефона") in texts(bot)
 
     bot.telegram.reset()
     await bot.send(user.contact(MY_PHONE_AS_TELEGRAM_SENDS_IT))
@@ -635,7 +644,8 @@ async def test_a_phone_the_validator_rejects_never_reaches_the_backend(bot, user
 
     assert posts(bot, CHECK_PHONE) == [], f"{typed!r} ({why}) was sent to the backend"
     assert posts(bot, SEND_OTP) == [], f"{typed!r} ({why}) cost an SMS"
-    assert last_text(bot) == "That is not a valid Uzbek mobile number"
+    assert "That is not a valid Uzbek mobile number" not in texts(bot)
+    assert TRANSLATIONS["telegram.registration.phone_invalid_help"] in texts(bot)
     assert state(bot) == PHONE, "a rejected number must leave the customer able to retry"
 
 
@@ -883,7 +893,8 @@ async def test_tapping_start_while_waiting_for_the_sms_still_leaves_a_way_to_fin
     bot.telegram.reset()
     await bot.send(user.text("123456"))
     assert posts(bot, VERIFY_PHONE) == [], "a stale code must not be verified out of state"
-    assert last_text(bot) == "That is not a valid Uzbek mobile number"
+    assert TRANSLATIONS["telegram.registration.phone_invalid_help"] in texts(bot)
+    assert last_text(bot) == TRANSLATIONS["telegram.phone.share_phone_using_button"]
 
     # The way out: give the number again and get a new code.
     await bot.send(user.text(MY_PHONE_E164))
@@ -953,7 +964,7 @@ async def test_start_after_giving_up_resumes_at_the_phone_step_and_does_not_regi
         "a customer with a row but no phone is not registered — dropping them "
         "at the main menu gives them a bot that cannot deliver anything"
     )
-    assert "Share your contact to finish signing up" in texts(bot)
+    assert with_why("Share your contact to finish signing up") in texts(bot)
     assert has_contact_button(bot)
     assert len(posts(bot, REGISTER)) == 1, f"registered twice: {payloads(bot, REGISTER)}"
 
@@ -1197,7 +1208,7 @@ async def test_a_failed_delete_of_the_language_message_does_not_stop_the_phone_s
     await bot.send(user.tap("set_language_uz"))
 
     assert state(bot) == PHONE
-    assert "uz|Telefon raqamingizni yuboring" in texts(bot)
+    assert with_why("uz|Telefon raqamingizni yuboring") in texts(bot)
     assert len(posts(bot, REGISTER)) == 1
 
 
@@ -1279,7 +1290,7 @@ async def test_the_language_tap_is_processed_by_the_conversation_alone(bot, user
         f"customer they already use the language they just picked. Got: {toasts(bot)}"
     )
     assert state(bot) == PHONE, "registration is the handler that owns this tap"
-    assert "uz|Telefon raqamingizni yuboring" in texts(bot), (
+    assert with_why("uz|Telefon raqamingizni yuboring") in texts(bot), (
         "and it is registration's phone prompt the customer is left looking at"
     )
     assert toasts(bot) == [], (
@@ -1291,31 +1302,27 @@ async def test_the_language_tap_is_processed_by_the_conversation_alone(bot, user
     )
 
 
-async def test_a_registration_that_times_out_tells_the_customer_and_clears_the_flow(bot, user):
-    """Was a RATCHET: the registration conversation used to expire in silence.
+async def test_a_registration_backstop_ends_quietly_and_clears_the_flow(bot, user):
+    """The registration conversation's seven-day backstop (`REGISTRATION_BACKSTOP_S`).
 
-    It declares `conversation_timeout` (REGISTRATION_TIMEOUT_S). PTB does not announce that: when
-    the timer fires it looks for handlers under the `ConversationHandler.TIMEOUT`
-    key and, finding none, ends the flow without a word. A short timeout is well
-    inside the time an Uzbek SMS can take to arrive, so the customer pasted
-    their code into a conversation that no longer existed — and, because of the
-    group-0 catch-all pinned above, the code was filed as a support ticket
-    instead of verifying anything. From their side the bot simply stopped
-    working half way through signing up.
+    Idle sign-up is reminded and closed by its reminder ladder (spec 2026-12-10 §3); the
+    backstop only catches what the ladder never closes. It must still be HANDLED: PTB
+    looks for handlers under the `ConversationHandler.TIMEOUT` key and, finding none,
+    ends the flow while its keys survive in `user_data`.
 
-    WHAT THE FIX GUARANTEES: a TIMEOUT state — a MessageHandler AND a
-    CallbackQueryHandler, because the synthetic timeout update carries whatever
-    the last real one was — that tells the customer the session expired, points
-    them back at /start, and drops the flow's keys. `awaiting_otp` is the one
-    that matters most: it is read by the group-0 text catch-all, so leaving it
-    set sends the next thing this customer types to the phone-verification
-    endpoint. (The in-conversation signup path deliberately does not set it —
-    see the comment in `phone_text_received` — but the phone-verification flow
-    does, and both share this user_data dict.)
+    WHAT IT GUARANTEES: a TIMEOUT state — a MessageHandler AND a CallbackQueryHandler,
+    because the synthetic timeout update carries whatever the last real one was — that
+    drops the flow's keys and says nothing (the share-contact keyboard stays up on
+    purpose: a later tap on it is answered). `awaiting_otp` is the key that matters
+    most: it is read by the group-0 text catch-all, so leaving it set sends the next
+    thing this customer types to the phone-verification endpoint. (The in-conversation
+    signup path deliberately does not set it — see the comment in
+    `phone_text_received` — but the phone-verification flow does, and both share this
+    user_data dict.)
     """
     handler = bot.conversation("registration")
 
-    assert handler.conversation_timeout == REGISTRATION_TIMEOUT_S, (
+    assert handler.conversation_timeout == REGISTRATION_BACKSTOP_S, (
         "if the timeout is gone this test has nothing to guard"
     )
     timeout_handlers = handler.states.get(ConversationHandler.TIMEOUT)
@@ -1335,7 +1342,7 @@ async def test_a_registration_that_times_out_tells_the_customer_and_clears_the_f
 
     # The states that DO exist, so a renumbering or a dropped branch is loud.
     assert sorted(state for state in handler.states if state != ConversationHandler.TIMEOUT) == sorted(
-        [SELECT_LANGUAGE, PHONE, LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, REGISTER_OTP, WEB_LINK_CONFIRM]
+        [SELECT_LANGUAGE, PHONE, LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, REGISTER_OTP, WEB_LINK_CONFIRM, HELP_CAPTURE]
     )
 
     await reach_register_otp_step(bot, user)
@@ -1351,9 +1358,7 @@ async def test_a_registration_that_times_out_tells_the_customer_and_clears_the_f
     result = await fire_conversation_timeout(bot, "registration", user.text(MY_PHONE_E164))
 
     assert result == ConversationHandler.END
-    assert "uz|Ro'yxatdan o'tish vaqti tugadi. Qaytadan boshlash uchun /start yuboring" in texts(bot), (
-        f"the customer was told nothing when their signup expired: {texts(bot)}"
-    )
+    assert texts(bot) == [], f"the backstop ends sign-up without a word: {texts(bot)}"
     for key in ("awaiting_otp", "otp_prompted_update_id", "pending_phone_verification",
                 "pending_phone", "pending_link_phone"):
         assert key not in flow_data, (
@@ -1452,7 +1457,8 @@ async def test_a_stale_menu_label_while_signup_waits_for_the_phone_gets_the_phon
     await bot.send(user.text("💧 Suv buyurtma berish"))
 
     assert state(bot) == PHONE
-    assert last_text(bot) == "That is not a valid Uzbek mobile number"
+    assert TRANSLATIONS["telegram.registration.phone_invalid_help"] in texts(bot)
+    assert last_text(bot) == TRANSLATIONS["telegram.phone.share_phone_using_button"]
     assert posts(bot, CHECK_PHONE) == []
     assert posts(bot, SUPPORT_MESSAGES) == []
 

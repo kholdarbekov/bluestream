@@ -147,15 +147,21 @@ def build_support_payload(message, prefix: str = '') -> dict:
     return payload
 
 
-async def capture_support_message(update, context, prefix: str = '') -> bool:
+async def capture_support_message(update, context, prefix: str = '', nudge_id: int | None = None) -> bool:
     """Persist an inbound message so an admin can reply. Returns True on success.
 
     Silent by design: no acknowledgement is sent from here. The concern flow
     adds its own ack on a True return.
+
+    `nudge_id` names the sign-up / address / checkout reminder whose Need help
+    this message answers (`handlers/nudges.py`): the backend closes that one
+    series `support`. Every other capture names none and closes nothing.
     """
     message = update.message
     try:
         payload = build_support_payload(message, prefix=prefix)
+        if nudge_id is not None:
+            payload['nudge_id'] = nudge_id
         async with api_client as client:
             user_token = await get_auth_token(update, context, client)
             if not user_token:

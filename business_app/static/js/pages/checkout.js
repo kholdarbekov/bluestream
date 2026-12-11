@@ -43,6 +43,7 @@
     var menuAskedAgain = false;       // a quote refused for the method has asked the menu once; reset by a quote
     var deliveryDate = null;
     var orderAllowed = false;
+    var PHONE_NEEDED = !!PAGE_DATA.phone_needed; // no phone on the account: the phone step stands, nothing is placed
 
     function $(id) { return document.getElementById(id); }
 
@@ -312,7 +313,7 @@
         var warningEl = $('min-order-warning');
         var message = gateMessage(pricing);
         // No way to pay offered: the payment step says so (loadPaymentMethods); the order waits for a cart change.
-        orderAllowed = !message && !!selectedPaymentMethod;
+        orderAllowed = !message && !!selectedPaymentMethod && !PHONE_NEEDED;
         var cartLink = $('min-order-cart-link');
         if (cartLink) cartLink.hidden = !(message && message.cart);
         if (message) {

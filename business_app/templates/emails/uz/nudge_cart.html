@@ -1,0 +1,28 @@
+{% extends "emails/nudge_base.html" %}
+
+{% block title %}Buyurtmangiz deyarli tayyor - {{ company_name }}{% endblock %}
+
+{% block content %}
+{% set step_labels = {"address": "manzil", "payment": "to'lov", "confirm": "tasdiqlash"} %}
+<h2>Assalomu alaykum{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+<p>Buyurtmangiz deyarli tayyor:</p>
+<ul>
+    {% for item in items %}
+    <li>{{ item.name }} × {{ item.quantity }}</li>
+    {% endfor %}
+</ul>
+{% if estimate_total %}
+<p>taxminan {{ estimate_total }} so'm</p>
+{% endif %}
+{% if remaining %}
+<p>Qoldi: {% for step in remaining if step in step_labels %}{{ step_labels[step] }}{% if not loop.last %} / {% endif %}{% endfor %}</p>
+{% endif %}
+<p style="text-align: center;">
+    <a href="{{ continue_url }}" class="btn-primary">Buyurtmani davom ettirish</a>
+</p>
+{% if last_touch %}
+<p>Bu savat haqida boshqa eslatmaymiz — u saqlanib qoladi.</p>
+{% endif %}
+{% endblock %}
+
+{% block unsubscribe_line %}Eslatmalarni o'chirish{% endblock %}

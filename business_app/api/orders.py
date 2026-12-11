@@ -39,9 +39,9 @@ from business_app.serializers.order_serializers import (
 )
 from business_app.serializers.sales_serializers import AgentConfirmationPayload
 from business_app.services.sales.agent_order_confirmation_service import AgentOrderConfirmationService
-from business_app.utils.decorators import validate_json, rate_limit, require_verification
+from business_app.utils.decorators import validate_json, rate_limit
 from business_app.utils.delivery_window import schedule_date_bounds
-from business_app.services.order_service import ADMIN_REASON_REQUIRED_STATUSES
+from business_app.services.order_service import ADMIN_REASON_REQUIRED_STATUSES, OrderService
 from business_app.utils.constants import NotificationType
 from shared.enums import OrderStatus
 from shared.status_transitions import order_transitions_as_strings
@@ -430,11 +430,13 @@ def _judge_checkout_schedule(raw_date, raw_window_start, raw_window_end):
 
 @orders_bp.route("/", methods=["POST"])
 @jwt_required()
-@require_verification("phone")
 def create_order():
     """Create a new order"""
     try:
         current_user_id = get_jwt_identity()
+        # A customer's own order needs a verified phone: the rule the checkout's phone step and the reminders publish
+        # (`OrderService.self_service_phone_missing`), refused in the customer's language.
+        OrderService.ensure_self_service_phone(current_user_id)
 
         # A body that is not a JSON object is the client's mistake, not a server fault
         payload = request.get_json(silent=True)

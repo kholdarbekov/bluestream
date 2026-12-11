@@ -253,7 +253,7 @@ def _users(user_ids: Iterable[int]) -> Dict[int, User]:
     return users
 
 
-def _member(user: User) -> MemberFacts:
+def member_facts(user: User) -> MemberFacts:
     return MemberFacts(
         user_id=user.id,
         status=getattr(user.status, "value", user.status),
@@ -280,7 +280,7 @@ def _newer(own_anchor: Optional[Delivered], place_supply: Optional[Delivered]) -
     return own_anchor
 
 
-def _users_with_live_subscription(user_ids: Iterable[int]) -> Set[int]:
+def users_with_live_subscription(user_ids: Iterable[int]) -> Set[int]:
     statuses = list(LIVE_SUBSCRIPTION_STATUSES)
     found: Set[int] = set()
     for chunk in id_chunks(user_ids):
@@ -369,7 +369,7 @@ def _assemble(clusters: Dict[str, Tuple[int, ...]], *, today: date) -> List[Remi
     }
     place_supply = place_supply_by_customer(place_addresses_by_key, as_of=today)
     live = _live_orders(clusters, place_addresses_by_key, today=today)
-    subscribed = _users_with_live_subscription(all_ids)
+    subscribed = users_with_live_subscription(all_ids)
     outlets = OutletService.outlet_facts_by_user(all_ids)
     settings = ReorderReminderSettingsService.effective_by_key(clusters)
 
@@ -383,7 +383,7 @@ def _assemble(clusters: Dict[str, Tuple[int, ...]], *, today: date) -> List[Remi
             ReminderCustomer(
                 key=key,
                 member_ids=present,
-                members=tuple(_member(users[user_id]) for user_id in present),
+                members=tuple(member_facts(users[user_id]) for user_id in present),
                 own_deliveries=own_deliveries,
                 supply=_newer(own_deliveries[0] if own_deliveries else None, place_supply.get(key)),
                 place_group_ids=groups_by_key[key],

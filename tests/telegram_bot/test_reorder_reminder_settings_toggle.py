@@ -41,9 +41,9 @@ RU_SCREEN_REMINDERS_ON = (
     "Обновления статуса доставки в Telegram\n"
     "Получать Telegram-уведомления для статусов «в пути» и «прибыл».\n\n"
     "Статус: ✅ Включено\n\n"
-    "Напоминания о заказе: вкл."
+    "Напоминания: вкл."
 )
-RU_SCREEN_REMINDERS_OFF = RU_SCREEN_REMINDERS_ON.replace("Напоминания о заказе: вкл.", "Напоминания о заказе: выкл.")
+RU_SCREEN_REMINDERS_OFF = RU_SCREEN_REMINDERS_ON.replace("Напоминания: вкл.", "Напоминания: выкл.")
 
 
 def _preferences(enabled, *, publish_reminders=True, off_by="customer", delivery=True):
@@ -98,9 +98,9 @@ async def test_the_screen_shows_the_published_setting_and_offers_to_turn_it_off(
     await bot.send(user.tap("notification_settings"))
 
     (screen,) = bot.telegram.of("editMessageText")
-    assert screen.text.endswith("\n\nBuyurtma eslatmalari: yoqilgan")
+    assert screen.text.endswith("\n\nEslatmalar: yoqilgan")
     assert screen.callback_data() == [DELIVERY_OFF, REMINDERS_OFF, "menu_profile"]
-    assert "🔕 Buyurtma eslatmalarini oʻchirish" in screen.button_labels()
+    assert "🔕 Eslatmalarni oʻchirish" in screen.button_labels()
 
 
 async def test_the_screen_shows_an_off_setting_and_offers_to_turn_it_on(bot, user):
@@ -109,16 +109,16 @@ async def test_the_screen_shows_an_off_setting_and_offers_to_turn_it_on(bot, use
     await bot.send(user.tap("notification_settings"))
 
     (screen,) = bot.telegram.of("editMessageText")
-    assert screen.text.endswith("\n\nBuyurtma eslatmalari: oʻchirilgan")
+    assert screen.text.endswith("\n\nEslatmalar: oʻchirilgan")
     assert screen.callback_data() == [DELIVERY_OFF, REMINDERS_ON, "menu_profile"]
-    assert "🔔 Buyurtma eslatmalarini yoqish" in screen.button_labels()
+    assert "🔔 Eslatmalarni yoqish" in screen.button_labels()
 
 
 @pytest.mark.parametrize(
     "enabled, text, button, callback",
     [
-        (True, RU_SCREEN_REMINDERS_ON, "🔕 Выключить напоминания о заказе", REMINDERS_OFF),
-        (False, RU_SCREEN_REMINDERS_OFF, "🔔 Включить напоминания о заказе", REMINDERS_ON),
+        (True, RU_SCREEN_REMINDERS_ON, "🔕 Выключить напоминания", REMINDERS_OFF),
+        (False, RU_SCREEN_REMINDERS_OFF, "🔔 Включить напоминания", REMINDERS_ON),
     ],
     ids=["reminders-on", "reminders-off"],
 )
@@ -146,7 +146,7 @@ async def test_turning_reminders_off_sends_only_that_field_and_redraws_from_the_
     assert call.data == {"reorder_reminders_enabled": False}
     assert call.user_token == "test-access-token"
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith("\n\nBuyurtma eslatmalari: oʻchirilgan")
+    assert redrawn.text.endswith("\n\nEslatmalar: oʻchirilgan")
     assert redrawn.callback_data() == [DELIVERY_OFF, REMINDERS_ON, "menu_profile"]
     (ack,) = bot.telegram.of("answerCallbackQuery")
     assert ack.params["text"] == BACKEND_TRANSLATIONS["telegram.notifications.update_success"]["uz"]
@@ -161,7 +161,7 @@ async def test_turning_them_back_on_sends_only_that_field(bot, user):
     (call,) = _puts(bot)
     assert call.data == {"reorder_reminders_enabled": True}
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith("\n\nBuyurtma eslatmalari: yoqilgan")
+    assert redrawn.text.endswith("\n\nEslatmalar: yoqilgan")
     assert redrawn.callback_data() == [DELIVERY_OFF, REMINDERS_OFF, "menu_profile"]
     assert len(bot.telegram.of("answerCallbackQuery")) == 1
 
@@ -194,7 +194,7 @@ async def test_the_delivery_toggle_never_writes_a_reminder_setting(bot, user, de
     assert "reorder_reminders_enabled" not in call.data
     # ... and the redrawn screen still shows the setting the PUT's answer published.
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith("\n\nBuyurtma eslatmalari: yoqilgan")
+    assert redrawn.text.endswith("\n\nEslatmalar: yoqilgan")
     assert REMINDERS_OFF in redrawn.callback_data()
     assert len(bot.telegram.of("answerCallbackQuery")) == 1
 
@@ -212,7 +212,7 @@ async def test_a_customer_pressing_turn_off_over_an_admin_off_sees_off_not_the_f
     (call,) = _puts(bot)
     assert call.data == {"reorder_reminders_enabled": False}
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith("\n\nBuyurtma eslatmalari: oʻchirilgan")
+    assert redrawn.text.endswith("\n\nEslatmalar: oʻchirilgan")
     assert redrawn.callback_data() == [DELIVERY_OFF, REMINDERS_ON, "menu_profile"]
 
 
@@ -226,7 +226,7 @@ async def test_a_customer_turning_on_over_an_admin_off_is_shown_the_applied_sett
     (call,) = _puts(bot)
     assert call.data == {"reorder_reminders_enabled": True}
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith("\n\nBuyurtma eslatmalari: yoqilgan")
+    assert redrawn.text.endswith("\n\nEslatmalar: yoqilgan")
     assert REMINDERS_OFF in redrawn.callback_data()
 
 
@@ -246,7 +246,7 @@ async def test_the_screen_follows_the_answer_even_when_the_flip_did_not_land(
     await bot.send(user.tap(tap))
 
     (redrawn,) = bot.telegram.of("editMessageText")
-    assert redrawn.text.endswith(f"\n\nBuyurtma eslatmalari: {shown}")
+    assert redrawn.text.endswith(f"\n\nEslatmalar: {shown}")
     assert redrawn.callback_data() == [DELIVERY_OFF, offered, "menu_profile"]
 
 
@@ -257,7 +257,7 @@ async def test_a_backend_that_publishes_no_setting_draws_no_reminder_row(bot, us
 
     (screen,) = bot.telegram.of("editMessageText")
     assert screen.callback_data() == [DELIVERY_OFF, "menu_profile"]
-    assert "Buyurtma eslatmalari" not in screen.text
+    assert "Eslatmalar: " not in screen.text
 
 
 async def test_an_update_answer_that_publishes_no_setting_draws_no_reminder_row(bot, user):
@@ -267,7 +267,7 @@ async def test_an_update_answer_that_publishes_no_setting_draws_no_reminder_row(
 
     (redrawn,) = bot.telegram.of("editMessageText")
     assert redrawn.callback_data() == [DELIVERY_OFF, "menu_profile"]
-    assert "Buyurtma eslatmalari" not in redrawn.text
+    assert "Eslatmalar: " not in redrawn.text
 
 
 async def test_a_failed_update_alerts_and_keeps_the_screen(bot, user):

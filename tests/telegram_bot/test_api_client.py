@@ -421,3 +421,66 @@ class TestRetrySafety:
 
         assert len(http.calls) == 1
         assert response.success is False
+
+
+@pytest.mark.anyio
+class TestReminderLadderReport:
+    AT = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+
+    async def test_the_report_is_signed_over_the_exact_bytes_sent(self):
+        client = BusinessAPIClient()
+        client.max_retries = 0
+        fake_http = _FakeHTTPClient(_FakeResponse(200, payload={"success": True, "data": {"nudge_id": 5}}))
+        client._client = fake_http
+        response = await client.reminder_ladder(700100200, "registration", "sent", last_answer_at=self.AT)
+        assert response.success is True
+        assert fake_http.last_url.endswith("/api/v1/bot/reminder-ladder")
+        sent = fake_http.last_kwargs["content"]
+        assert json.loads(sent) == {"telegram_id": "700100200", "action": "sent", "ladder": "registration",
+                                    "last_answer_at": "2026-12-10T12:00:00+00:00", "reason": None}
+        expected = hmac.new(bot_config.security.webhook_secret.encode("utf-8"), sent, hashlib.sha256).hexdigest()
+        assert fake_http.last_headers["X-Bot-Webhook-Signature"] == expected
+
+    async def test_may_send_carries_nulls_for_time_and_reason(self):
+        client = BusinessAPIClient()
+        client._make_request = AsyncMock(return_value=APIResponse(success=True, data={}))
+        await client.reminder_ladder(700100200, "address_form", "may_send")
+        client._make_request.assert_awaited_once_with(
+            "POST", "/api/v1/bot/reminder-ladder",
+            data={"telegram_id": "700100200", "action": "may_send", "ladder": "address_form",
+                  "last_answer_at": None, "reason": None},
+            sign=True,
+        )
+
+
+@pytest.mark.anyio
+class TestNudgeCustomerCalls:
+    @pytest.mark.parametrize("kwargs,body", [
+        ({"nudge_id": 12}, {"action": "continued", "nudge_id": 12}),
+        ({"ladder": "registration", "reason": "later"},
+         {"action": "continued", "ladder": "registration", "reason": "later"}),
+    ])
+    async def test_tap_body_omits_what_was_not_given(self, kwargs, body):
+        client = BusinessAPIClient()
+        client._make_request = AsyncMock(return_value=APIResponse(success=True, data={}))
+        await client.record_nudge_tap("tok", "continued", **kwargs)
+        client._make_request.assert_awaited_once_with(
+            "POST", "/api/v1/onboarding/nudge-taps", user_token="tok", data=body)
+
+    async def test_next_step_is_a_get_with_the_customer_token(self):
+        client = BusinessAPIClient()
+        client._make_request = AsyncMock(return_value=APIResponse(success=True, data={}))
+        await client.get_onboarding_next_step("tok")
+        client._make_request.assert_awaited_once_with("GET", "/api/v1/onboarding/next-step", user_token="tok")
+
+    @pytest.mark.parametrize("args,kwargs,body", [
+        (("tok", 77), {}, {"episode_id": 77}),
+        (("tok",), {"nudge_id": 12}, {"nudge_id": 12}),
+        (("tok",), {"ladder": "address_form"}, {"ladder": "address_form"}),
+    ])
+    async def test_stop_sends_only_the_link_it_was_given(self, args, kwargs, body):
+        client = BusinessAPIClient()
+        client._make_request = AsyncMock(return_value=APIResponse(success=True, data={}))
+        await client.stop_reorder_reminders(*args, **kwargs)
+        client._make_request.assert_awaited_once_with(
+            "POST", "/api/v1/reorder-reminders/stop", user_token="tok", data=body)

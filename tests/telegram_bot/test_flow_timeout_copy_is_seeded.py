@@ -1,8 +1,9 @@
 """Every conversation-timeout message the bot can render must be real copy.
 
 ``BotApplication._flow_timeout`` is the factory behind the ``TIMEOUT`` handler of
-five ConversationHandlers (registration, phone verification, subscription
-creation, item management, update item). It renders its message with
+four ConversationHandlers (phone verification, subscription creation, item
+management, update item); ``_signup_step_expired`` renders the sign-up alert
+(``SIGNUP_STEP_EXPIRED_KEY``) the same way. Both render their message with
 
     text = i18n.get(message_key, language)
 
@@ -18,7 +19,7 @@ creation, item management, update item). It renders its message with
   Telegram.
 
 The key list is read out of ``telegram_bot/bot.py`` by AST rather than pasted,
-so adding a sixth timed-out flow with no copy fails HERE instead of in
+so adding a fifth timed-out flow with no copy fails HERE instead of in
 production.
 """
 
@@ -59,23 +60,26 @@ def _flow_timeout_message_keys() -> list[str]:
 
 
 TIMEOUT_KEYS = sorted(set(_flow_timeout_message_keys()))
+# Registration's TIMEOUT says nothing (its backstop); its key is the alert on a sign-up button whose conversation is
+# gone (`_signup_step_expired`), rendered with no values too.
+SIGNUP_STEP_EXPIRED_KEY = "telegram.registration.flow_timed_out"
+RENDERED_KEYS = [*TIMEOUT_KEYS, SIGNUP_STEP_EXPIRED_KEY]
 
 
-def test_the_five_timed_out_flows_are_all_covered():
+def test_the_four_timed_out_flows_are_all_covered():
     """A sanity floor: the factory is used, and the keys are the expected ones.
 
-    Three distinct keys across five flows — the three subscription-shaped flows
+    Two distinct keys across four flows — the three subscription-shaped flows
     (creation, add item, update item) legitimately share one message.
     """
-    assert len(_flow_timeout_message_keys()) == 5
+    assert len(_flow_timeout_message_keys()) == 4
     assert TIMEOUT_KEYS == [
         "telegram.phone.verification_flow_timed_out",
-        "telegram.registration.flow_timed_out",
         "telegram.subscription.flow_timed_out",
     ]
 
 
-@pytest.mark.parametrize("key", TIMEOUT_KEYS)
+@pytest.mark.parametrize("key", RENDERED_KEYS)
 @pytest.mark.parametrize("language", LANGUAGES)
 def test_timeout_copy_is_seeded_in_every_language(key, language):
     row = BACKEND_TRANSLATIONS.get(key)
@@ -87,7 +91,7 @@ def test_timeout_copy_is_seeded_in_every_language(key, language):
     assert value and value.strip(), f"{key} has no {language} copy"
 
 
-@pytest.mark.parametrize("key", TIMEOUT_KEYS)
+@pytest.mark.parametrize("key", RENDERED_KEYS)
 @pytest.mark.parametrize("language", LANGUAGES)
 def test_timeout_copy_carries_no_placeholder(key, language):
     """The call site passes no values, so a placeholder can never be filled."""
@@ -104,12 +108,11 @@ def test_timeout_copy_carries_no_placeholder(key, language):
 def test_a_dropped_registration_invites_the_customer_to_start_again(language):
     """Registration is the sensitive one and gets a stricter check.
 
-    300s is well inside normal Uzbek SMS latency, so the customer this message
-    reaches was waiting for a code that arrived late. It has to read as an
-    invitation to retry, not as a rejection — /start is the only way back in,
-    and the flow has no menu to offer them.
+    The customer this alert reaches tapped a sign-up button whose question has
+    closed. It has to read as an invitation to carry on, not as a rejection —
+    /start is the only way back in, and the flow has no menu to offer them.
     """
-    value = BACKEND_TRANSLATIONS["telegram.registration.flow_timed_out"][language]
+    value = BACKEND_TRANSLATIONS[SIGNUP_STEP_EXPIRED_KEY][language]
 
     assert "/start" in value, (
         "a half-registered customer has no menu and no buttons left on screen; "

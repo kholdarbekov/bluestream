@@ -238,7 +238,8 @@ class CustomerLinkService:
         return address.user_id in self.get_cluster_user_ids(requester_user_id)
 
     @staticmethod
-    def _is_active(user) -> bool:
+    def is_active(user) -> bool:
+        """The one rule for 'the account is ACTIVE' (a User or a MemberFacts)."""
         status = user.status.value if hasattr(user.status, "value") else user.status
         return status == UserStatus.ACTIVE.value
 
@@ -260,7 +261,7 @@ class CustomerLinkService:
         candidates = [
             member
             for member in members
-            if member.status == UserStatus.ACTIVE.value and not member.is_staff and member.can_order
+            if CustomerLinkService.is_active(member) and not member.is_staff and member.can_order
         ]
         if not candidates:
             return None
@@ -296,7 +297,7 @@ class CustomerLinkService:
         canonical = CanonicalCustomer.query.get(canonical_id)
         if canonical is None:
             return None
-        active = [m for m in members if self._is_active(m)]
+        active = [m for m in members if self.is_active(m)]
         canonical.primary_user_id = active[0].id if active else (members[0].id if members else None)
         return canonical.primary_user_id
 

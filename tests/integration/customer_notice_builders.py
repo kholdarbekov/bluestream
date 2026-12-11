@@ -73,6 +73,11 @@ CONTRACT_KEYS = {
         "kept_order_note",
         "time_kind",
     },
+    # The unfinished sign-up / address / checkout reminders (plan 2026-12-10 Task 13; contract C-10).
+    "nudge_registration_closed": ENVELOPE | {"nudge_id", "touch", "last_touch", "step", "remaining", "welcome_coins"},
+    "nudge_address": ENVELOPE | {"nudge_id", "touch", "last_touch", "step", "remaining"},
+    "nudge_cart": ENVELOPE
+    | {"nudge_id", "touch", "last_touch", "step", "remaining", "items", "estimate_total"},
 }
 
 

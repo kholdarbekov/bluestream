@@ -126,7 +126,7 @@ def _vocabulary_keys():
 
 
 def test_the_scan_sees_the_pages_keys():
-    assert {"ui.users.reorder_reminders_setting", "ui.reorder_reminders.setting_off"} <= _static_keys()
+    assert {"ui.users.reorder_reminders_setting_help", "ui.reorder_reminders.setting_off"} <= _static_keys()
 
 
 @pytest.mark.parametrize("key", sorted(_static_keys() | _vocabulary_keys()))

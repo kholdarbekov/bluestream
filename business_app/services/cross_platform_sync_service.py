@@ -289,25 +289,9 @@ class CrossPlatformSyncService:
 
     def _merge_carts(self, primary_id: int, secondary_id: int):
         """Merge cart items from secondary user to primary user, then delete secondary cart."""
-        from business_app.models.cart import Cart, CartItem
+        from business_app.services.cart_service import CartService
 
-        secondary_cart = Cart.query.filter_by(user_id=secondary_id).first()
-        if not secondary_cart:
-            return  # No cart to merge
-
-        primary_cart = Cart.query.filter_by(user_id=primary_id).first()
-
-        if primary_cart:
-            # Transfer cart items to primary cart
-            CartItem.query.filter_by(cart_id=secondary_cart.id).update({"cart_id": primary_cart.id})
-            # Delete secondary cart
-            db.session.delete(secondary_cart)
-        else:
-            # Just reassign the cart to primary user
-            secondary_cart.user_id = primary_id
-
-        db.session.flush()
-        logger.info(f"Merged cart from user {secondary_id} to user {primary_id}")
+        CartService.merge_into(primary_id, secondary_id)
 
     def _merge_loyalty_membership(self, primary_id: int, secondary_id: int):
         """Merge a secondary user's loyalty membership into the primary user.

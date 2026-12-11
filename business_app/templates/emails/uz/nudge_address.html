@@ -1,0 +1,16 @@
+{% extends "emails/nudge_base.html" %}
+
+{% block title %}Bitta qadam qoldi: yetkazib berish manzili - {{ company_name }}{% endblock %}
+
+{% block content %}
+<h2>Assalomu alaykum{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+<p>Faqat yetkazib berish manzili qoldi: uni saytimizda mo'ljal bilan qo'shing — bir daqiqa vaqt oladi.</p>
+<p style="text-align: center;">
+    <a href="{{ continue_url }}" class="btn-primary">Manzilimni qo'shish</a>
+</p>
+{% if last_touch %}
+<p>Bu haqda endi eslatmaymiz.</p>
+{% endif %}
+{% endblock %}
+
+{% block unsubscribe_line %}Eslatmalarni o'chirish{% endblock %}

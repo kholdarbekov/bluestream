@@ -1,0 +1,58 @@
+{
+ "nudge_address": {
+  "kind": "nudge_address",
+  "language": "en",
+  "last_touch": true,
+  "notice_id": "nudge-12-2",
+  "nudge_id": 12,
+  "remaining": [
+   "address",
+   "order"
+  ],
+  "step": "address",
+  "telegram_id": "810000001",
+  "touch": 2
+ },
+ "nudge_cart": {
+  "estimate_total": 45000.0,
+  "items": [
+   {
+    "name": "Pure Water 19L",
+    "quantity": 2
+   },
+   {
+    "name": "Cups <10>",
+    "quantity": 1
+   }
+  ],
+  "kind": "nudge_cart",
+  "language": "en",
+  "last_touch": false,
+  "notice_id": "nudge-13-1",
+  "nudge_id": 13,
+  "remaining": [
+   "address",
+   "payment",
+   "confirm"
+  ],
+  "step": "checkout",
+  "telegram_id": "810000001",
+  "touch": 1
+ },
+ "nudge_registration_closed": {
+  "kind": "nudge_registration_closed",
+  "language": "en",
+  "last_touch": true,
+  "notice_id": "nudge-11-1",
+  "nudge_id": 11,
+  "remaining": [
+   "phone",
+   "address",
+   "order"
+  ],
+  "step": "phone",
+  "telegram_id": "810000001",
+  "touch": 1,
+  "welcome_coins": 5000
+ }
+}

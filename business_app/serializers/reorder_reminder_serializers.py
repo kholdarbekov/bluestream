@@ -7,14 +7,16 @@ surface publishes through, so no second dict is written here.
 
 from typing import Any, Dict, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, StrictInt, constr, field_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, constr, field_validator, model_validator
 
+from business_app.models.customer_nudge import BOT_LADDER_KINDS
 from business_app.models.reorder_reminder import ESCALATION_FLAGS, OUTCOMES
 from business_app.serializers.sales_serializers import PageQuery, _iso
 
 
 class StopReorderRemindersPayload(BaseModel):
-    """`POST /reorder-reminders/stop`. The episode only links the event; Stop works without one.
+    """`POST /reorder-reminders/stop`. The episode, nudge or bot ladder only links the event (at most one of
+    them); Stop works without any.
 
     Strict on the id: a client that sends `"77"` or `7.5` has a bug the 400 should show, not a Stop
     that quietly drops its link. Unknown keys are ignored, so a body can never name its own route.
@@ -23,6 +25,14 @@ class StopReorderRemindersPayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     episode_id: Optional[StrictInt] = None
+    nudge_id: Optional[StrictInt] = None
+    ladder: Optional[Literal[BOT_LADDER_KINDS]] = None
+
+    @model_validator(mode="after")
+    def _at_most_one_link(self):
+        if sum(link is not None for link in (self.episode_id, self.nudge_id, self.ladder)) > 1:
+            raise ValueError("name at most one of episode_id, nudge_id, ladder")
+        return self
 
 
 class WorklistQuery(PageQuery):

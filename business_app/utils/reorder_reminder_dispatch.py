@@ -34,11 +34,11 @@ def queue_reminder_send(episode_id: int, step: int) -> None:
 
 def _publish_send(episode_id: int, step: int) -> None:
     """Publish one send task, expiring at 18:00 local today: past it, PP-265 forbids the message."""
-    from business_app.services.reorder_reminders.config import send_window_end
     from business_app.tasks.reorder_reminder_tasks import send_reorder_reminder
     from business_app.utils.timezone_utils import get_utc_now
+    from shared.send_windows import OUTBOUND, window_end
 
-    send_reorder_reminder.apply_async(args=[episode_id, step], expires=send_window_end(get_utc_now()))
+    send_reorder_reminder.apply_async(args=[episode_id, step], expires=window_end(OUTBOUND, get_utc_now()))
 
 
 def register_reorder_reminder_dispatch(db) -> None:

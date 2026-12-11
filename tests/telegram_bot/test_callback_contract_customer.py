@@ -72,6 +72,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from telegram import InlineKeyboardMarkup
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -83,6 +84,7 @@ from telegram.ext import (
 # Bot modules resolve by bare name; tests/telegram_bot/conftest.py ranks
 # telegram_bot/ first on sys.path.
 from config import config
+from shared.constants import NUDGE_REASON_CODES
 from flow_exit import FLOW_EXIT_GROUP, FlowExitHandler
 from handlers.subscriptions import (
     CONFIRM_SUBSCRIPTION,
@@ -97,6 +99,7 @@ from keyboards import (
     DeliverySummaryKeyboards,
     LanguageKeyboards,
     MenuKeyboards,
+    NudgeKeyboards,
     OrderKeyboards,
     PaymentKeyboards,
     ProductKeyboards,
@@ -961,6 +964,17 @@ def _keyboard_callbacks(lang: str = "uz") -> list[tuple[str, str]]:
             CustomerNoticeKeyboards.notice(lang, order_id=order_id, subscription_id=subscription_id, pay=published_pay),
         )
     assert CustomerNoticeKeyboards.notice(lang, order_id=None, subscription_id=None, pay=None) is None
+
+    # -- reminder assist rows (spec 2026-12-10 §8, §10.6) ---------------------
+    for target in ("77", "reg", "addr"):
+        add(f"NudgeKeyboards.assist_rows({target})", InlineKeyboardMarkup(NudgeKeyboards.assist_rows(lang, target, why=True)))
+    add("NudgeKeyboards.need_help(reg)", NudgeKeyboards.need_help(lang, "reg"))
+    add("NudgeKeyboards.language_with_stop", NudgeKeyboards.language_with_stop())
+    # The real reminder keyboards: touch 1 (Continue, Need help, Stop) and touch 2 (+ the six reasons), per kind.
+    for kind in CustomerNoticeKeyboards._NUDGE_PRIMARY_KEYS:
+        for touch in (1, 2):
+            add(f"CustomerNoticeKeyboards.nudge({kind}, touch={touch})",
+                CustomerNoticeKeyboards.nudge(lang, nudge_id=77, kind=kind, touch=touch))
 
     return out
 

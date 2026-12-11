@@ -262,7 +262,7 @@ it('opens on Needs follow-up and renders every published field of a long-lapsed 
   const row = rowFor('Alisher Mijoz');
   expect(row).toHaveTextContent('+998937771122');
   expect(within(row).getByText('blocked bot')).toBeInTheDocument();
-  expect(row).toHaveTextContent('Customer switched reorder reminders off on Oct 10, 2026 via telegram_button — service follow-up only.');
+  expect(row).toHaveTextContent('Customer switched reminders off on Oct 10, 2026 via telegram_button — service follow-up only.');
   expect(row).toHaveTextContent('Shared place: Office 12 · 12 Amir Temur, Tashkent');
   expect(row).toHaveTextContent('Bobur Mijoz · +998901110003 · last delivery Jul 20, 2026');
   expect(row).toHaveTextContent('Last delivery Aug 01, 2026 · 75 days ago');
@@ -363,7 +363,7 @@ it('lists do_not_contact first for a restricted row and posts the chosen outcome
 
   fireEvent.click(within(rowFor('Alisher Mijoz')).getByRole('button', { name: 'Record outcome' }));
   const dialog = await screen.findByRole('dialog');
-  expect(within(dialog).getByText('Customer switched reorder reminders off on Oct 10, 2026 via telegram_button — service follow-up only.')).toBeInTheDocument();
+  expect(within(dialog).getByText('Customer switched reminders off on Oct 10, 2026 via telegram_button — service follow-up only.')).toBeInTheDocument();
   const options = within(dialog).getAllByRole('radio').map((radio) => radio.closest('label').textContent);
   expect(options[0]).toBe('do_not_contact');
   expect(options).toHaveLength(9);

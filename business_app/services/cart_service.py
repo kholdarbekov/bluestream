@@ -784,6 +784,43 @@ class CartService:
         }
         return cart_payload
 
+    @staticmethod
+    def _touch(cart: "Cart", at: Optional[datetime] = None) -> None:
+        """Stamp the cart's last activity (`carts.updated_at`): a customer changed a line. An explicit value
+        wins over the column's `onupdate`, so a line-only change would otherwise leave the cart's own stamp
+        behind. Callers touch only when a line really changed."""
+        cart.updated_at = at or get_utc_now()
+
+    @staticmethod
+    def merge_into(primary_user_id: int, secondary_user_id: int) -> None:
+        """Move the secondary account's cart onto the primary's (account merge): its lines join the primary cart
+        and the secondary cart is deleted, or the cart is reassigned when the primary has none. Nothing when the
+        secondary has no cart; an empty secondary cart is deleted. The surviving cart's activity is stamped only
+        when a line moved (a no-op merge leaves `carts.updated_at` alone, like every other writer). Flushes, never
+        commits: the merge owns the transaction."""
+        secondary_cart = Cart.query.filter_by(user_id=secondary_user_id).first()
+        if not secondary_cart:
+            return
+
+        primary_cart = Cart.query.filter_by(user_id=primary_user_id).first()
+        survivor = primary_cart
+        if primary_cart:
+            moved = CartItem.query.filter_by(cart_id=secondary_cart.id).update({"cart_id": primary_cart.id})
+            db.session.delete(secondary_cart)
+        elif CartItem.query.filter_by(cart_id=secondary_cart.id).count():
+            moved = True
+            secondary_cart.user_id = primary_user_id
+            survivor = secondary_cart
+        else:
+            # Nothing to move: dropped rather than reassigned, whose UPDATE would stamp it (the column's onupdate).
+            moved = False
+            db.session.delete(secondary_cart)
+
+        if moved:
+            CartService._touch(survivor)
+        db.session.flush()
+        logger.info(f"Merged cart from user {secondary_user_id} to user {primary_user_id}")
+
     def add_item_to_cart(self, user_id: int, product_id: int, quantity: int) -> "Cart":
         """Add item to user's cart"""
         user = User.query.get(user_id)
@@ -818,6 +855,7 @@ class CartService:
             cart_item = CartItem(cart_id=cart.id, product_id=product_id, quantity=quantity)
             db.session.add(cart_item)
 
+        self._touch(cart)
         db.session.commit()
         return cart
 
@@ -836,11 +874,14 @@ class CartService:
 
         if quantity <= 0:
             db.session.delete(cart_item)
+            self._touch(cart)
         else:
             product = Product.query.filter_by(id=product_id, is_active=True).first()
             if not product:
                 raise NotFoundError(f"Product {product_id} not found or inactive")
             self._ensure_product_quantity_available(product, quantity)
+            if quantity != cart_item.quantity:
+                self._touch(cart)
             cart_item.quantity = quantity
 
         db.session.commit()
@@ -857,6 +898,7 @@ class CartService:
             raise NotFoundError("Item not found in cart")
 
         db.session.delete(cart_item)
+        self._touch(cart)
         db.session.commit()
         return cart
 
@@ -864,7 +906,8 @@ class CartService:
         """Clear all items from user's cart"""
         cart = self.get_cart_by_user_id(user_id)
         if cart:
-            CartItem.query.filter_by(cart_id=cart.id).delete()
+            if CartItem.query.filter_by(cart_id=cart.id).delete():
+                self._touch(cart)
             db.session.commit()
 
     def fill_from_order(self, user_id: int, order_id: int) -> Dict[str, Any]:
@@ -895,7 +938,7 @@ class CartService:
             cart = Cart(user_id=user_id)
             db.session.add(cart)
             db.session.flush()
-        CartItem.query.filter_by(cart_id=cart.id).delete()
+        emptied = CartItem.query.filter_by(cart_id=cart.id).delete()
 
         added: List[Dict[str, int]] = []
         dropped: List[Dict[str, Any]] = []
@@ -908,6 +951,8 @@ class CartService:
             else:
                 db.session.add(CartItem(cart_id=cart.id, product_id=product_id, quantity=quantity))
                 added.append({"product_id": product_id, "quantity": quantity})
+        if emptied or added:
+            self._touch(cart)
         db.session.commit()
         return {"added": added, "dropped": dropped}
 
@@ -940,6 +985,7 @@ class CartService:
         existing_items = {item.product_id: item for item in cart.cart_items}
 
         # Merge local cart items
+        changed = False
         for local_item in local_cart_items:
             product_id = local_item.get("product_id")
             quantity = local_item.get("quantity", 1)
@@ -955,12 +1001,18 @@ class CartService:
 
             if product_id in existing_items:
                 # Update existing item - use max quantity from both sources
-                existing_items[product_id].quantity = max(existing_items[product_id].quantity, quantity)
+                raised = max(existing_items[product_id].quantity, quantity)
+                if raised != existing_items[product_id].quantity:
+                    changed = True
+                existing_items[product_id].quantity = raised
             else:
                 # Add new item
                 cart_item = CartItem(cart_id=cart.id, product_id=product_id, quantity=quantity)
                 db.session.add(cart_item)
+                changed = True
 
+        if changed:
+            self._touch(cart)
         db.session.commit()
 
         # Refresh to get updated cart_items relationship

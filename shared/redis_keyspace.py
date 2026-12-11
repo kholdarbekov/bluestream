@@ -42,6 +42,9 @@ from enum import Enum
 # How long a reorder reminder's send claims are held: the customer bot route's two dedup claims
 # (the request id and the episode step, telegram_bot/webhook_server.py) and the backend's email
 # claim (`reorder_reminders_email_claim`, business_app/services/reorder_reminders/messaging.py).
+# The unfinished sign-up/address/checkout reminders' email claim (`onboarding_reminders_email_claim`,
+# business_app/services/onboarding_reminders/messaging.py) is held as long: a nudge row stays at one
+# touch for days at most (touches 24 h and 72 h after the anchor, a Later tap defers), well inside it.
 # Not the 24 h webhook default: the daily run re-publishes a step's queued send about 24 h after the
 # first push, and an episode can stay at one step for up to REORDER_REMINDER_GAP_DAYS, so a claim
 # that lapsed sooner could send the same reminder twice. One constant for both services.
@@ -230,6 +233,14 @@ class RedisKeyspace:
     def reorder_reminders_run_lock() -> str:
         return "bs:reorder_reminders:run_lock"
 
+    # Tier: RELIABILITY. The hourly unfinished sign-up/address/checkout reminder run's lock (`SET NX EX`, deleted by
+    # its holder only), as `reorder_reminders_run_lock`: the unique indexes and the send task's checks keep the rows
+    # right, so the lock only stops two runs doing the same work twice; without Redis the run is skipped (fail
+    # closed) and the next hour's run picks the work up.
+    @staticmethod
+    def onboarding_reminders_run_lock() -> str:
+        return "bs:onboarding_reminders:run_lock"
+
     # Tier: RELIABILITY. The claim on a reorder-reminder EMAIL for one (episode, step) (`SET NX EX`,
     # taken just before the Brevo call and never released: an email is never retried, spec §12).
     # It closes the two windows the event log cannot: a re-published copy overlapping the original,
@@ -240,6 +251,16 @@ class RedisKeyspace:
     @staticmethod
     def reorder_reminders_email_claim(episode_id: int, step: int) -> str:
         return f"bs:reorder_reminders:email_claim:{episode_id}:{step}"
+
+    # Tier: RELIABILITY. The claim on an unfinished sign-up/address/checkout reminder EMAIL for one
+    # (nudge, touch) (`SET NX EX`, taken just before the Brevo call and never released: an email is
+    # never retried). The row lock cannot cover the email: the bot's 410 path and the email path both
+    # commit, so a re-published copy can pass every check while the first copy is still inside
+    # Brevo's call. Fails OPEN, as `reorder_reminders_email_claim`: the row lock and the
+    # once-per-touch event guard still hold.
+    @staticmethod
+    def onboarding_reminders_email_claim(nudge_id: int, touch: int) -> str:
+        return f"bs:onboarding_reminders:email_claim:{nudge_id}:{touch}"
 
     # Tier: SECURITY. One-time web→Telegram link; fail closed, consumed by GETDEL.
     # The token's payload `{user_id, issued_at, language}` (`SETEX`, CustomerTelegramLinkService).
@@ -396,7 +417,9 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'reservation_details':               RedisUsageTier.TIER_RESERVATION,
     'sales_pay_fresh':                   RedisUsageTier.TIER_CACHE,
     'reorder_reminders_run_lock':        RedisUsageTier.TIER_RELIABILITY,
+    'onboarding_reminders_run_lock':     RedisUsageTier.TIER_RELIABILITY,
     'reorder_reminders_email_claim':     RedisUsageTier.TIER_RELIABILITY,
+    'onboarding_reminders_email_claim':  RedisUsageTier.TIER_RELIABILITY,
     'customer_telegram_link':            RedisUsageTier.TIER_SECURITY,
     'customer_telegram_link_pointer':    RedisUsageTier.TIER_SECURITY,
     'tokens_valid_after':                RedisUsageTier.TIER_SECURITY,

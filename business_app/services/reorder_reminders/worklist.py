@@ -49,6 +49,7 @@ from business_app.models.user import User, UserAddress
 from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.customer_link_service import CustomerLinkService
+from business_app.services.reorder_reminders.block_metric import blocks_after_reminder
 from business_app.services.reorder_reminders.config import ReminderConfig, current_config
 from business_app.services.reorder_reminders.eligibility import REASON_BLOCKED, days_since, evaluate, is_in_progress
 from business_app.services.reorder_reminders.engine import close_decision
@@ -60,7 +61,8 @@ from business_app.services.reorder_reminders.facts import (
     id_chunks,
     load_customers,
 )
-from business_app.services.reorder_reminders.messaging import DETAIL_ALREADY_CLAIMED, DETAIL_BOT_BLOCKED
+from business_app.services.reorder_reminders.events import DETAIL_ALREADY_CLAIMED
+from business_app.services.reorder_reminders.messaging import DETAIL_BOT_BLOCKED
 from business_app.services.reorder_reminders.settings import ACTOR_CUSTOMER, DETAIL_OFF
 from business_app.services.sales.outlet_service import user_display_name
 from business_app.utils import local_windows
@@ -136,7 +138,6 @@ _HISTORY_DETAIL = {DETAIL_BOT_BLOCKED: REASON_BLOCKED}
 # The 30-day metrics (§9.1). Live rows read `reminder_sent` where dry-run rows read
 # `reminder_simulated` (§13).
 _METRICS_WINDOW = timedelta(days=30)
-_BLOCK_AFTER_REMINDER = timedelta(hours=72)
 _SENT_KIND = {False: "reminder_sent", True: "reminder_simulated"}
 
 
@@ -282,13 +283,23 @@ def _metrics_30d(*, is_dry_run: bool, now: datetime) -> dict:
 
     lapses_started = (
         db.session.query(func.count(event.id))
-        .filter(event.kind == "opened", event.is_dry_run == is_dry_run, event.created_at >= since)
+        .filter(
+            event.kind == "opened",
+            event.episode_id.isnot(None),
+            event.is_dry_run == is_dry_run,
+            event.created_at >= since,
+        )
         .scalar()
         or 0
     )
     sent_by_channel = dict(
         db.session.query(event.channel, func.count(event.id))
-        .filter(event.kind == sent_kind, event.is_dry_run == is_dry_run, event.created_at >= since)
+        .filter(
+            event.kind == sent_kind,
+            event.episode_id.isnot(None),
+            event.is_dry_run == is_dry_run,
+            event.created_at >= since,
+        )
         .group_by(event.channel)
         .all()
     )
@@ -321,7 +332,9 @@ def _metrics_30d(*, is_dry_run: bool, now: datetime) -> dict:
         ).count(),
         "escalated_by_flag": {flag: escalated_by_flag.get(flag, 0) for flag in ESCALATION_FLAGS},
         "switched_off_by_customers": _switched_off_by_customers(since),
-        "blocks_after_reminder": _blocks_after_reminder(since, sent_kind=sent_kind, is_dry_run=is_dry_run),
+        "blocks_after_reminder": blocks_after_reminder(
+            sent_kind=sent_kind, is_dry_run=is_dry_run, reminder_of=ReorderReminderEvent.episode_id, since=since
+        ),
     }
 
 
@@ -357,70 +370,6 @@ def _switched_off_by_customers(since: datetime) -> int:
     for chunk in id_chunks(switcher_ids):
         canonical_by_user.update(db.session.query(User.id, User.canonical_customer_id).filter(User.id.in_(chunk)).all())
     return len({customer_key(user_id, canonical_by_user.get(user_id)) for user_id in switcher_ids})
-
-
-def _blocks_after_reminder(since: datetime, *, sent_kind: str, is_dry_run: bool) -> int:
-    """`blocked` events within 72 h after a reminder to the same user (§9.1).
-
-    A block is timed by the instant the customer blocked the bot, the `at` of its payload (the shape
-    `TelegramReachabilityService` writes), never by the event's `created_at`: that is when the
-    report reached us, and a report can come days late (a restart dropped the update; the recovery
-    middleware told us on the customer's next message). The 30-day window runs on the same instant.
-
-    The summary is polled by every open page, so reminders are read only for the users who blocked,
-    and not at all when nobody did.
-    """
-    event = ReorderReminderEvent
-    # A report is never earlier than the block, so `created_at >= since` only narrows the read; the
-    # window itself is applied to the block instant below.
-    reported = (
-        db.session.query(event.id, event.user_id, event.payload)
-        .filter(event.kind == "blocked", event.created_at >= since)
-        .all()
-    )
-    blocks: List[Tuple[int, datetime]] = []
-    for event_id, user_id, payload in reported:
-        blocked_at = _block_instant(event_id, payload)
-        if blocked_at is not None and blocked_at >= since:
-            blocks.append((user_id, blocked_at))
-    if not blocks:
-        return 0
-    sent_at: Dict[int, List[datetime]] = {}
-    for chunk in id_chunks({user_id for user_id, _ in blocks}):
-        sends = (
-            db.session.query(event.user_id, event.created_at)
-            .filter(
-                event.user_id.in_(chunk),
-                event.kind == sent_kind,
-                event.is_dry_run == is_dry_run,
-                event.created_at >= since - _BLOCK_AFTER_REMINDER,
-            )
-            .all()
-        )
-        for user_id, created_at in sends:
-            sent_at.setdefault(user_id, []).append(ensure_utc(created_at))
-    return sum(
-        1
-        for user_id, blocked_at in blocks
-        if any(
-            timedelta(0) <= blocked_at - reminded_at <= _BLOCK_AFTER_REMINDER
-            for reminded_at in sent_at.get(user_id, ())
-        )
-    )
-
-
-def _block_instant(event_id: int, payload: Any) -> Optional[datetime]:
-    """When the customer blocked the bot: the `at` of a `blocked` event's payload, in UTC. A payload
-    that does not have that shape costs this one block (logged), never the summary. A warning, not
-    an error: the summary is polled, and one drifted event would otherwise log on every poll."""
-    try:
-        return ensure_utc(datetime.fromisoformat(payload["at"]))
-    except (KeyError, TypeError, ValueError):
-        logger.warning(
-            "reorder_reminders: `blocked` event %s has an unreadable instant; not counted in blocks_after_reminder",
-            event_id,
-        )
-        return None
 
 
 def _cluster_user_ids_matching(search: str) -> Optional[List[int]]:

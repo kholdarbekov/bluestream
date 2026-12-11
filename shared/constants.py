@@ -470,3 +470,7 @@ def get_geoshape_polygon() -> str:
     ``lat,lng`` pairs.
     """
     return " ".join(f"{lat},{lng}" for lat, lng in TASHKENT_POLYGON)
+
+
+# The "What stopped you?" reason codes of the unfinished sign-up/address/checkout reminders (spec §8/D21).
+NUDGE_REASON_CODES = ("price", "delivery_time", "payment", "phone_or_location", "just_looking", "later")

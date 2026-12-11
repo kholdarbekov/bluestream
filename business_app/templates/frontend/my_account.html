@@ -77,20 +77,7 @@
     </ul>
 
     {% if telegram_link_state == 'available' %}
-    {#- The connect flow asks the backend for a one-time link (my-account.js), so its control is a button, not the
-        bot link telegram_panel() draws; the panel's look is the same. -#}
-    <section class="ae-panel ae-tg-panel ae-dash__tg" id="telegram-link-card" aria-labelledby="telegram-link-title">
-        <span class="ae-icon-tile ae-icon-tile--telegram" aria-hidden="true"><i class="fab fa-telegram-plane"></i></span>
-        <div class="ae-dash__tg-body">
-            <h3 class="ae-dash__tg-title" id="telegram-link-title">{{ 'Get delivery updates in Telegram'|t(current_language) }}</h3>
-            <p class="ae-dash__tg-text">{{ 'Know when your order is confirmed, when the courier is on the way and when they arrive.'|t(current_language) }}</p>
-            <ul class="ae-dash__perks">
-                <li><i class="far fa-check" aria-hidden="true"></i>{{ 'Order again in a few taps'|t(current_language) }}</li>
-                <li><i class="far fa-check" aria-hidden="true"></i>{{ 'Chat with us right in Telegram'|t(current_language) }}</li>
-            </ul>
-        </div>
-        <button type="button" class="ae-btn ae-btn--secondary ae-dash__tg-action" data-action="connect-telegram"><i class="fab fa-telegram-plane" aria-hidden="true"></i>{{ 'Open in Telegram'|t(current_language) }}</button>
-    </section>
+    {% include 'frontend/partials/telegram_link_card.html' %}
     {% elif telegram_connected %}
     {#- A stopped bot: updates come by email only when the customer has a mailbox (updates_channel, the backend's own
         choice); with none, the note says updates cannot reach them, as Profile settings does. -#}
@@ -180,9 +167,7 @@
 {% include 'frontend/partials/order_detail_modal.html' %}
 {% from "frontend/macros/page_data.html" import render_page_data %}
 {{ render_page_data({
-    'language': current_language,
     'i18n': {
-        'telegram_link_failed': 'Something went wrong. Please try again in a minute.' | t(current_language),
         'preparing_download': 'web.cabinet.dashboard.export_preparing' | t,
         'download_success': 'web.cabinet.dashboard.export_done' | t,
         'download_failed': 'web.cabinet.dashboard.export_failed' | t,

@@ -1,0 +1,19 @@
+{% extends "emails/base.html" %}
+{#
+  The unfinished address / checkout reminder emails (spec 2026-12-10 §8), one layout for uz/ru/en.
+
+  The per-language files (nudge_address.html, nudge_cart.html) fill `content` and `unsubscribe_line`. Every link
+  arrives built (`continue_url`, `unsubscribe_url`; customer_notices._nudge_email_links, on the one spelling of the
+  website base): the button opens the website page that finishes the step, never a bare bot link (D20).
+
+  The footer is overridden: no tel: link and no bot link (customers are never told to call), and no dead "update
+  your preferences" line. The one opt-out is the signed unsubscribe link, the URL the List-Unsubscribe header carries.
+#}
+
+{% block footer %}
+<p>&copy; {{ current_year }} {{ company_name }}</p>
+<hr class="divider">
+<p style="font-size: 11px; color: #94a3b8;">
+    <a href="{{ unsubscribe_url }}">{% block unsubscribe_line %}{% endblock %}</a>
+</p>
+{% endblock %}

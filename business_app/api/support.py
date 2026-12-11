@@ -36,6 +36,7 @@ def create_support_message():
             forwarded_from=payload.forwarded_from,
             forwarded_origin_type=payload.forwarded_origin_type,
             forwarded_date=payload.forwarded_date,
+            nudge_id=payload.nudge_id,
         )
         return success_response(data=msg.to_dict(), message="Message received")
     except PydanticValidationError as exc:

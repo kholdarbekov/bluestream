@@ -57,8 +57,9 @@ def test_a_web_only_customer_sees_the_card_in_the_page_language(app, db, sample_
         assert card.find("a") is None
         assert "start=web_" not in html and soup.select_one("#telegram-link-note") is None
         data = json.loads(soup.select_one("script#page-data").string)
-        assert data["language"] == language
-        assert data["i18n"]["telegram_link_failed"] == T["Something went wrong. Please try again in a minute."][language]
+        assert card["data-language"] == language
+        assert card["data-failed-text"] == T["Something went wrong. Please try again in a minute."][language]
+        assert "telegram_link_failed" not in data["i18n"]
         assert "telegram_coming_soon" not in data["i18n"]
 
 

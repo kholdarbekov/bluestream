@@ -131,14 +131,14 @@ class TestStrandedUserReprompt:
         monkeypatch.setattr(profile_module, "BotUserRepository", lambda _db: user_repo)
         monkeypatch.setattr(profile_module.i18n, "get_user_language", AsyncMock(return_value="uz"))
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
-        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang: "phone-kbd")
+        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang, *, with_cancel=False, persistent=False: ("phone-kbd", persistent))
 
         state = await handler.start_registration_new(update, context)
 
         assert state == profile_module.PHONE
         update.message.reply_text.assert_awaited_once_with(
-            text="telegram.registration.share_contact_prompt:uz",
-            reply_markup="phone-kbd",
+            text="telegram.registration.share_contact_prompt:uz\n\ntelegram.registration.phone_why:uz",
+            reply_markup=("phone-kbd", True),
         )
 
     async def test_existing_user_with_phone_shows_main_menu(self, monkeypatch):
@@ -186,7 +186,7 @@ class TestPhoneReceivedApiError:
         monkeypatch.setattr(profile_module.i18n, "get_user_language", AsyncMock(return_value="en"))
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
         monkeypatch.setattr(profile_module, "normalize_phone_number", lambda phone: phone)
-        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang: "phone-kbd")
+        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang, *, with_cancel=False, persistent=False: ("phone-kbd", persistent))
         monkeypatch.setattr(profile_module, "api_client", _APIContext())
 
         state = await handler.phone_received(update, context)
@@ -195,7 +195,7 @@ class TestPhoneReceivedApiError:
         handler.user_repo.set_user_phone_verified.assert_not_awaited()
         update.message.reply_text.assert_awaited_once_with(
             "telegram.phone.verify_unavailable_now:en",
-            reply_markup="phone-kbd",
+            reply_markup=("phone-kbd", True),
         )
 
 
@@ -228,7 +228,7 @@ class TestPhoneReceivedContactValidation:
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
         # Invalid number normalizes to None.
         monkeypatch.setattr(profile_module, "normalize_phone_number", lambda phone: None)
-        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang: "phone-kbd")
+        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang, *, with_cancel=False, persistent=False: ("phone-kbd", persistent))
         monkeypatch.setattr(profile_module, "api_client", _APIContext())
 
         state = await handler.phone_received(update, context)
@@ -238,7 +238,7 @@ class TestPhoneReceivedContactValidation:
         handler.user_repo.set_user_phone_verified.assert_not_awaited()
         update.message.reply_text.assert_awaited_once_with(
             "telegram.phone.invalid_format:en",
-            reply_markup="phone-kbd",
+            reply_markup=("phone-kbd", True),
         )
 
 

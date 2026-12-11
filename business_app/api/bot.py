@@ -13,6 +13,11 @@ from business_app.serializers.bot_serializers import (
     WebLinkConfirmRequest,
     WebLinkPreviewRequest,
 )
+from business_app.serializers.onboarding_serializers import ReminderLadderReport
+from business_app.services.onboarding_reminders.ladder_reports import (
+    REMINDER_LADDER_REPORT_INVALID,
+    LadderReportService,
+)
 from business_app.services.telegram_reachability_service import (
     REACHABILITY_REPORT_INVALID,
     TelegramReachabilityService,
@@ -215,6 +220,53 @@ def report_telegram_reachability():
     except (PydanticValidationError, ValidationError) as exc:
         return validation_error_response(str(exc), error_code=REACHABILITY_REPORT_INVALID)
     return success_response(data={"changed": changed})
+
+
+@bot_bp.route("/reminder-ladder", methods=["POST"])
+@verify_webhook_signature()
+def report_reminder_ladder():
+    """
+    The customer bot reports its sign-up / address-form reminder ladder (spec 2026-12-10 §10.6)
+    ---
+    tags:
+      - Bot
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [telegram_id, action, ladder]
+          properties:
+            telegram_id:
+              type: string
+            action:
+              type: string
+              enum: [may_send, opened, sent, closed]
+            ladder:
+              type: string
+              enum: [registration, address_form]
+            last_answer_at:
+              type: string
+              format: date-time
+              description: ISO-8601 with offset; required for opened, sent and closed
+            reason:
+              type: string
+              enum: [completed, cancelled, expired, stopped, blocked, declined]
+              description: Required for closed
+    responses:
+      200:
+        description: "may_send answers {send, reason, welcome_coins}; the others {nudge_id}"
+      400:
+        description: Report the bot cannot use (error_code REMINDER_LADDER_REPORT_INVALID)
+      401:
+        description: Missing or bad webhook signature
+    """
+    try:
+        report = ReminderLadderReport.model_validate(request.get_json(silent=True) or {})
+    except PydanticValidationError as exc:
+        return validation_error_response(str(exc), error_code=REMINDER_LADDER_REPORT_INVALID)
+    return success_response(data=LadderReportService.handle(report))
 
 
 @bot_bp.route("/web-link/preview", methods=["POST"])

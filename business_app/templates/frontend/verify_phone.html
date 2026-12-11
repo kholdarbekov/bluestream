@@ -3,7 +3,8 @@
     code (macros/auth.html otp_field) with the server's expires_in countdown ("send a new code" shows at the server's
     resend_available_in, when the code expires), and posts the code to
     /api/v1/auth/verify-phone, which saves the number to the account only when the code matches. Success replaces the
-    step. Linked from profile settings as plain /verify-phone: it confirms the current number and changes it. -#}
+    step. Linked from profile settings as plain /verify-phone and from the checkout phone step as /verify-phone?next=/checkout:
+    it confirms the current number and changes it; with a safe `continue_url` the success actions lead back there first. -#}
 {% extends "frontend/cabinet_base.html" %}
 {% set active_menu = 'profile' %}
 {% from 'frontend/macros/auth.html' import field, otp_field, form_alert with context %}
@@ -76,7 +77,12 @@
         <h2 class="ae-empty__title" id="phoneDoneTitle" tabindex="-1">{{ 'web.auth.verify_phone.done_title'|t }}</h2>
         <p class="ae-empty__text" id="phoneDoneText" data-template="{{ 'web.auth.verify_phone.done_text'|t }}"></p>
         <div class="ae-empty__actions">
-            <a class="ae-btn ae-btn--primary" href="{{ url_for('frontend.profile_settings') }}">{{ 'web.auth.verify_phone.to_profile'|t }}</a>
+            {%- if continue_url == url_for('frontend.checkout') %}
+            <a class="ae-btn ae-btn--primary" data-action="back-to-checkout" href="{{ continue_url }}">{{ 'Back to checkout'|t(current_language) }}</a>
+            {%- elif continue_url %}
+            <a class="ae-btn ae-btn--primary" data-action="continue" href="{{ continue_url }}">{{ 'web.auth.verify_phone.continue'|t }}</a>
+            {%- endif %}
+            <a class="ae-btn {{ 'ae-btn--secondary' if continue_url else 'ae-btn--primary' }}" href="{{ url_for('frontend.profile_settings') }}">{{ 'web.auth.verify_phone.to_profile'|t }}</a>
         </div>
     </div>
 </div>

@@ -53,7 +53,6 @@ REGISTER = "/api/v1/auth/telegram-register"
 TRANSLATIONS = {
     "telegram.registration.select_language": "PICK-A-LANGUAGE",
     "telegram.registration.enter_phone": "SHARE-YOUR-PHONE",
-    "telegram.registration.phone_shared": "PHONE-SAVED",
     "telegram.language.already_selected": "already using this",
 }
 

@@ -1,0 +1,18 @@
+{#- The Connect-Telegram card (my account, order confirmation, checkout). The connect flow asks the backend for a
+    one-time link (js/telegram-link-card.js), so its control is a button, not the bot link telegram_panel() draws; the
+    panel's look is the same. Context: telegram_link_state, current_language; nothing renders unless it is 'available'. -#}
+{% if telegram_link_state == 'available' %}
+<section class="ae-panel ae-tg-panel ae-dash__tg" id="telegram-link-card" data-language="{{ current_language }}" data-failed-text="{{ 'Something went wrong. Please try again in a minute.'|t(current_language) }}" aria-labelledby="telegram-link-title">
+    <span class="ae-icon-tile ae-icon-tile--telegram" aria-hidden="true"><i class="fab fa-telegram-plane"></i></span>
+    <div class="ae-dash__tg-body">
+        <h3 class="ae-dash__tg-title" id="telegram-link-title">{{ 'Get delivery updates in Telegram'|t(current_language) }}</h3>
+        <p class="ae-dash__tg-text">{{ 'Know when your order is confirmed, when the courier is on the way and when they arrive.'|t(current_language) }}</p>
+        <ul class="ae-dash__perks">
+            <li><i class="far fa-check" aria-hidden="true"></i>{{ 'Order again in a few taps'|t(current_language) }}</li>
+            <li><i class="far fa-check" aria-hidden="true"></i>{{ 'Chat with us right in Telegram'|t(current_language) }}</li>
+        </ul>
+    </div>
+    <button type="button" class="ae-btn ae-btn--secondary ae-dash__tg-action" data-action="connect-telegram"><i class="fab fa-telegram-plane" aria-hidden="true"></i>{{ 'Open in Telegram'|t(current_language) }}</button>
+</section>
+<script src="{{ asset_url('js/telegram-link-card.js') }}" defer></script>
+{% endif %}

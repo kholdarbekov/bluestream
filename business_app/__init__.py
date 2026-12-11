@@ -78,8 +78,10 @@ def register_blueprints(app: Flask):
     from business_app.api.staff_sales import staff_sales_bp
     from business_app.api.support import support_bp
     from business_app.api.reorder_reminders import reorder_reminders_bp
+    from business_app.api.onboarding import onboarding_bp
     from business_app.api.admin_reorder_reminders import admin_reorder_reminders_bp
     from business_app.api.admin_eta import admin_eta_bp
+    from business_app.api.admin_onboarding_reminders import admin_onboarding_reminders_bp
     from business_app.api.admin_shared_place import admin_shared_place_bp
     from business_app.api.admin_price_changes import admin_price_changes_bp
     from business_app.api.admin_driver_expenses import admin_driver_expenses_bp
@@ -114,8 +116,10 @@ def register_blueprints(app: Flask):
     app.register_blueprint(staff_sales_bp, url_prefix=f"{api_prefix}/staff")
     app.register_blueprint(support_bp, url_prefix=f"{api_prefix}/support")
     app.register_blueprint(reorder_reminders_bp, url_prefix=f"{api_prefix}/reorder-reminders")
+    app.register_blueprint(onboarding_bp, url_prefix=f"{api_prefix}/onboarding")
     app.register_blueprint(admin_reorder_reminders_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_eta_bp, url_prefix=f"{api_prefix}/admin")
+    app.register_blueprint(admin_onboarding_reminders_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_shared_place_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_price_changes_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_driver_expenses_bp, url_prefix=f"{api_prefix}/admin")

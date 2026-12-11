@@ -6,7 +6,7 @@
     are native.
   - Contacts: read-only rows. The phone is added, confirmed or changed on plain /verify-phone (the SMS-code flow that
     saves the number only when the code matches); an unconfirmed email goes to /verify-email; Support changes the email.
-  - Notifications: the reorder-reminders switch (#reorderRemindersSwitch, outside every form, disabled until
+  - Notifications: the reminders switch (#reorderRemindersSwitch, outside every form, disabled until
     GET /api/v1/notifications/preferences answers) and where order updates go (telegram_link_state: Telegram, else email).
   Styles: css/pages/cabinet-account.css (.ae-acp); form helpers: css/pages/auth.css + js/pages/auth-form.js (AEAuth).
 #}
@@ -150,7 +150,7 @@
         <div class="ae-acx__card ae-acp__notify">
             {#- The whole row is the switch's label, so the tap target is the row, not the 28px track. -#}
             <label class="ae-switch ae-acp__toggle" for="reorderRemindersSwitch">
-                <span class="ae-acp__toggle-text">{{ 'Remind me when it is usually time to reorder water'|t }}</span>
+                <span class="ae-acp__toggle-text">{{ 'Reminders: when it is usually time to reorder water, and about an order or sign-up you started'|t }}</span>
                 <input type="checkbox" role="switch" id="reorderRemindersSwitch" name="reorder_reminders_enabled" autocomplete="off" disabled>
             </label>
             {#- updates_channel is the channel the backend would use (the view asks NotificationService); the link state
@@ -189,8 +189,8 @@
         'saved': 'web.account.profile.saved'|t,
         'save_failed': 'web.account.profile.save_failed'|t,
         'network_error': 'web.auth.common.network_error'|t,
-        'reorder_reminders_saved': 'Reorder reminder setting saved'|t,
-        'reorder_reminders_failed': 'Failed to save the reorder reminder setting'|t,
+        'reorder_reminders_saved': 'Reminder setting saved'|t,
+        'reorder_reminders_failed': 'Failed to save the reminder setting'|t,
     },
 }) }}
 <script src="{{ asset_url('js/pages/auth-form.js') }}"></script>

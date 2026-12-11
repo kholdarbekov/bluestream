@@ -1,6 +1,6 @@
 """When an idle address form is reminded and when it closes (spec 2026-12-08 §5, D13).
 
-`address_reminders.next_action` alone, on the shipped defaults: the clock is Asia/Tashkent, reminders go out at
+`reminder_ladder.next_action` alone, on the shipped defaults: the clock is Asia/Tashkent, reminders go out at
 last answer + 3 h, 24 h and 48 h, never at night (09:00-21:00; outside it, the next 10:00) and never within 12 h of
 the previous one; the form closes at last answer + 72 h, never sooner than 24 h after the third reminder.
 
@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import address_reminders
-from address_reminders import next_action
+from reminder_ladder import next_action
+from shared.business_config import ADDRESS_REMINDER_OFFSETS_HOURS
 
 TASHKENT = ZoneInfo("Asia/Tashkent")
 
@@ -81,7 +81,7 @@ def test_close_is_never_sooner_than_24_h_after_reminder_3():
     last_answer = at(0, "12:00")
     activity = {
         "last_answer_at": last_answer.isoformat(),
-        "reminders_sent": len(address_reminders.ADDRESS_REMINDER_OFFSETS_HOURS),
+        "reminders_sent": len(ADDRESS_REMINDER_OFFSETS_HOURS),
         "last_reminder_at": at(3, "11:00").isoformat(),
     }
 

@@ -172,7 +172,7 @@ const LapsedCustomers = () => {
     ? t('ui.lapsed.restriction_blocked', 'Customer blocked the bot on {{date}}.', { date: formatDate(restriction.since) })
     : t(
       'ui.lapsed.restriction_stopped',
-      'Customer switched reorder reminders off on {{date}} via {{via}} — service follow-up only.',
+      'Customer switched reminders off on {{date}} via {{via}} — service follow-up only.',
       {
         date: formatDate(restriction.since),
         via: restriction.via ? t(`ui.reorder_reminders.via.${restriction.via}`, restriction.via) : NO_VALUE,
@@ -533,7 +533,7 @@ const LapsedCustomers = () => {
 
       <Modal
         open={Boolean(turningOff)}
-        title={t('ui.lapsed.turn_off_title', 'Turn off reorder reminders')}
+        title={t('ui.lapsed.turn_off_title', 'Turn off reminders')}
         okText={t('ui.lapsed.action.turn_off', 'Turn off reminders')}
         okButtonProps={{ danger: true }}
         confirmLoading={turnOffMutation.isPending}
@@ -543,7 +543,7 @@ const LapsedCustomers = () => {
       >
         <Space direction="vertical" style={{ width: '100%' }}>
           <Text type="secondary">
-            {t('ui.lapsed.turn_off_hint', 'The customer gets no more reorder reminders. Order and delivery updates continue.')}
+            {t('ui.lapsed.turn_off_hint', 'The customer gets no more reminders of any kind. Order and delivery updates continue.')}
           </Text>
           <label htmlFor="lapsed-turn-off-reason">{t('ui.lapsed.turn_off_reason', 'Reason')}</label>
           <Input.TextArea id="lapsed-turn-off-reason" rows={3} maxLength={500} value={reason} onChange={({ target }) => setReason(target.value)} />

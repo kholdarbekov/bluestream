@@ -143,7 +143,7 @@ def test_the_checkout_page_renders_in_each_language_with_the_main_address_select
     _freeze_tashkent(monkeypatch, 8)  # every window still open: the shell fixture is the same at any hour
     home = _address(db, sample_user, title="Uy")
     office = _address(db, sample_user, title="Ofis", is_default=True, delivery_instructions="2-podyezd")
-    browser, _csrf = _browser(app, sample_user)
+    browser, _csrf = _verified_browser(app, db, sample_user)  # a verified phone: no phone step
 
     soup, html = _get(browser, "/checkout", lang)
 
@@ -463,6 +463,7 @@ PAGES = (
     "order_tracking.html",
     "order_not_found.html",
     "partials/order_parts.html",
+    "partials/telegram_link_card.html",
 )
 
 

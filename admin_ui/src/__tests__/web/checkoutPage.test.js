@@ -145,6 +145,19 @@ describe('/checkout', () => {
   };
   const flat = (text) => text.replace(/\s/g, ' ');
 
+  it('keeps Place order disabled while the phone step stands, even after a good quote', async () => {
+    const phoneNeeded = (document) => {
+      const pageData = document.getElementById('page-data');
+      pageData.textContent = JSON.stringify({ ...JSON.parse(pageData.textContent), phone_needed: true });
+    };
+    const { $$, click, sent } = await boot({}, phoneNeeded);
+
+    expect(sent(ESTIMATE)).toHaveLength(1); // the page still quotes: nothing else changes
+    expect($$('[data-action="place-order"]').map((button) => button.disabled)).toEqual([true, true]);
+    await click('#place-order-btn');
+    expect(sent(ORDERS)).toHaveLength(0);
+  });
+
   it('draws a courtesy line, its total and the thank-you sentence from the quote', async () => {
     const { $1, island, window } = await boot({ [ESTIMATE]: ok(COURTESY_QUOTE) });
 

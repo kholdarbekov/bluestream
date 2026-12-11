@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import or_
+from sqlalchemy import ColumnElement, Exists, or_, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from business_app import db
@@ -1421,18 +1421,40 @@ class TryoutService:
         }
 
     @staticmethod
+    def _in_progress_conditions(phone_expr) -> Tuple[ColumnElement, ...]:
+        """A try-out still in progress for the trial contact phone `phone_expr`: the outcome is pending, it is not
+        cancelled, and no order has picked it up yet. `phone_expr` is a normalized phone string or a phone column
+        (`member.phone`); both sides are stored E.164. The one base of `_open_tryouts_query` and of the
+        reminder-audience exclusion (spec 2026-12-10 C1), which does not wait for the hand-off."""
+        return (
+            TrialContact.phone == phone_expr,
+            ProductTryout.outcome == TryoutOutcome.PENDING,
+            ProductTryout.status != TryoutStatus.CANCELLED,
+            ProductTryout.first_order_id.is_(None),
+        )
+
+    @staticmethod
+    def tryout_in_progress_exists(phone_expr) -> Exists:
+        """EXISTS a try-out in progress (`_in_progress_conditions`) on the phone `phone_expr`, for a SQL clause."""
+        return (
+            select(ProductTryout.id)
+            .join(TrialContact, ProductTryout.trial_contact_id == TrialContact.id)
+            .where(*TryoutService._in_progress_conditions(phone_expr))
+            .exists()
+        )
+
+    @staticmethod
     def _open_tryouts_query(phone: str):
-        """The rule of spec 2026-12-08 §1.1, as one query: the trial contact's phone is `phone`, the outcome is still
-        pending, the try-out is not cancelled, its hand-off is done, and no order has picked it up yet. Oldest
-        first. `open_tryouts_for_customer` lists it; the hook re-asks it for one try-out under that try-out's lock."""
+        """The rule of spec 2026-12-08 §1.1, as one query: a try-out in progress on `phone`
+        (`_in_progress_conditions`) whose hand-off is done. Oldest first. It narrows the shared base because a
+        first order picks up only bottles that were actually handed off (spec 2026-12-10 §1.1 keeps this answer
+        unchanged). `open_tryouts_for_customer` lists it; the hook re-asks it for one try-out under that
+        try-out's lock."""
         return (
             ProductTryout.query.join(TrialContact, ProductTryout.trial_contact_id == TrialContact.id)
             .filter(
-                TrialContact.phone == phone,
-                ProductTryout.outcome == TryoutOutcome.PENDING,
-                ProductTryout.status != TryoutStatus.CANCELLED,
+                *TryoutService._in_progress_conditions(phone),
                 ProductTryout.handoff_completed_at.isnot(None),
-                ProductTryout.first_order_id.is_(None),
             )
             .order_by(ProductTryout.created_at.asc(), ProductTryout.id.asc())
         )

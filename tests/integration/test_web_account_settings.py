@@ -48,7 +48,7 @@ NEW_PHONE = "+998907654321"
 def settings_copy(app, db):
     """The storefront rows the backend seed ships plus the cabinet's, the auth group's and the account group's rows, and
     the site's one full-date format (web.integration.date_year, scripts/seed_web_ui_integration_translations.py)."""
-    seed_copy(db, ("landing.", "web.display_labels", "cabinet.", "api.auth.", "Remind me", "Reorder", "Failed to save",
+    seed_copy(db, ("landing.", "web.display_labels", "cabinet.", "api.auth.", "Reminders", "Reminder setting", "Failed to save",
                    "Telegram is connected"))
     for seed in (CABINET, AUTH, ACCOUNT, INTEGRATION):
         for language, rows in seed.items():

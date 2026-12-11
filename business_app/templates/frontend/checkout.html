@@ -42,6 +42,14 @@
         <div class="ae-container">
             <div class="ae-co__layout">
                 <form class="ae-card ae-co__form" id="checkout-form" novalidate>
+                    {% if phone_step %}
+                    {# 0. Phone: the driver must be able to reach the customer; the step is an icon, not a number. #}
+                    <fieldset class="ae-co__step" id="phone-step">
+                        <legend class="ae-co__step-title"><span class="ae-co__num" aria-hidden="true"><i class="far fa-phone"></i></span>{{ 'Add your phone so the driver can reach you'|t(current_language) }}</legend>
+                        <a class="ae-btn ae-btn--primary" data-action="add-phone" href="{{ url_for('frontend.verify_phone') }}?{{ {'next': url_for('frontend.checkout')}|urlencode }}">{{ 'Add phone number'|t(current_language) }}</a>
+                    </fieldset>
+                    {% endif %}
+
                     {# 1. Where #}
                     <fieldset class="ae-co__step" id="address-section">
                         <legend class="ae-co__step-title"><span class="ae-co__num" aria-hidden="true">1</span>{{ 'web.checkout.co.address_title'|t }}</legend>
@@ -185,11 +193,12 @@
                     <div id="checkoutPaymentState" class="ae-co__state" role="status" aria-live="polite" hidden></div>
 
                     <div class="ae-co__actions">
-                        <button type="button" data-action="place-order" class="ae-btn ae-btn--primary ae-btn--lg ae-btn--block" id="place-order-btn">{{ 'web.checkout.co.place'|t }}</button>
+                        <button type="button" data-action="place-order" class="ae-btn ae-btn--primary ae-btn--lg ae-btn--block" id="place-order-btn"{% if phone_step %} disabled{% endif %}>{{ 'web.checkout.co.place'|t }}</button>
                         <a class="ae-link ae-co__back" href="{{ url_for('frontend.cart') }}"><i class="far fa-arrow-left" aria-hidden="true"></i>{{ 'web.checkout.co.back_to_cart'|t }}</a>
                     </div>
                 </aside>
             </div>
+            {% include 'frontend/partials/telegram_link_card.html' %}
         </div>
     </section>
 
@@ -199,7 +208,7 @@
             <span class="ae-sticky-bar__label">{{ 'web.checkout.co.total'|t }}</span>
             <span class="ae-sticky-bar__value" id="checkout-bar-total">—</span>
         </div>
-        <button type="button" class="ae-btn ae-btn--primary" data-action="place-order">{{ 'web.checkout.co.place'|t }}</button>
+        <button type="button" class="ae-btn ae-btn--primary" data-action="place-order"{% if phone_step %} disabled{% endif %}>{{ 'web.checkout.co.place'|t }}</button>
     </div>
 
     <div id="loading-overlay" class="ae-co-overlay" role="alertdialog" aria-modal="true" aria-labelledby="loading-title" style="display: none;">
@@ -237,6 +246,7 @@
     'method_labels': method_labels,
     'method_notes': method_notes,
     'schedule': schedule,
+    'phone_needed': phone_step,
     'i18n': {
         'free': 'web.checkout.co.free' | t,
         'calculating': 'web.checkout.co.calculating' | t,

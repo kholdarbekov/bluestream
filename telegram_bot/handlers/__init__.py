@@ -21,6 +21,7 @@ from handlers.bottles import BottleBalanceHandler
 from handlers.support import support_flow_handlers
 from handlers.agent_orders import agent_order_handlers
 from handlers.reorder_reminders import reorder_reminder_handlers
+from handlers.nudges import nudge_handlers
 
 bottle_handlers = BottleBalanceHandler()
 
@@ -92,4 +93,5 @@ __all__ = [
     'bottle_handlers',
     'agent_order_handlers',
     'reorder_reminder_handlers',
+    'nudge_handlers',
 ]

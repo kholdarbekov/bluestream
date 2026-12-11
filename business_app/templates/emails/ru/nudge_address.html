@@ -1,0 +1,16 @@
+{% extends "emails/nudge_base.html" %}
+
+{% block title %}Остался один шаг: адрес доставки - {{ company_name }}{% endblock %}
+
+{% block content %}
+<h2>Здравствуйте{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+<p>Остался только адрес доставки: добавьте его с ориентиром на сайте — это займёт минуту.</p>
+<p style="text-align: center;">
+    <a href="{{ continue_url }}" class="btn-primary">Добавить адрес</a>
+</p>
+{% if last_touch %}
+<p>Больше не будем напоминать об этом.</p>
+{% endif %}
+{% endblock %}
+
+{% block unsubscribe_line %}Отключить напоминания{% endblock %}

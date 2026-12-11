@@ -203,11 +203,40 @@ class OrderService:
         subtype (workplace or grocery store) assigned by an admin first, and legacy entity rows
         stay NULL until then.
         """
-        if not user.phone:
-            return "Phone number is required to place an order. Please update your profile."
+        if OrderService.missing_phone(user):
+            return OrderService._phone_required(user)
         if OrderService.entity_subtype_unassigned(user):
             return "Entity subtype must be assigned by admin before placing orders"
         return None
+
+    @staticmethod
+    def missing_phone(user: User) -> bool:
+        """The ONE "no phone" rule of every order (`customer_order_refusal`: staff-placed and subscription orders
+        too). A customer's own order asks more: `self_service_phone_missing`."""
+        return not user.phone
+
+    @staticmethod
+    def self_service_phone_missing(user: User) -> bool:
+        """The ONE rule of the phone a customer's OWN order needs (bot or website, POST /orders): a number they
+        verified (`phone_verified_at`, stamped by Telegram sign-up, the website's phone sign-up and the OTP check).
+        `ensure_self_service_phone` refuses without it, and `OnboardingService.next_step` publishes it as the phone
+        step, so the checkout's phone step, the bot's Continue router and every reminder agree with that guard
+        (a typed or admin-saved number that was never verified is sent to /verify-phone, never to a dead end)."""
+        return OrderService.missing_phone(user) or not user.phone_verified
+
+    @staticmethod
+    def ensure_self_service_phone(user_id) -> None:
+        """POST /orders' first refusal: `self_service_phone_missing`, in the customer's language (the sentence
+        `customer_order_refusal` uses). Raises `ValidationError`, or `NotFoundError` for an unknown account."""
+        user = db.session.get(User, int(user_id))
+        if user is None:
+            raise NotFoundError("User not found")
+        if OrderService.self_service_phone_missing(user):
+            raise ValidationError(OrderService._phone_required(user))
+
+    @staticmethod
+    def _phone_required(user: User) -> str:
+        return get_translation("api.orders.phone_required", user.preferred_language or None)
 
     @staticmethod
     def entity_subtype_unassigned(user: User) -> bool:

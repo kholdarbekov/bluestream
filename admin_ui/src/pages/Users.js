@@ -976,17 +976,17 @@ const Users = () => {
       if (staffOff) {
         return t(
           'ui.users.reorder_reminders_reason_prompt_exclude',
-          'Please provide a reason for excluding this customer from reorder reminders (staff off).'
+          'Please provide a reason for excluding this customer from reminders (staff off).'
         );
       }
       return enabled
         ? t(
           'ui.users.reorder_reminders_reason_prompt_enable',
-          'Please provide a reason for turning reorder reminders on.'
+          'Please provide a reason for turning reminders on.'
         )
         : t(
           'ui.users.reorder_reminders_reason_prompt_disable',
-          'Please provide a reason for turning reorder reminders off.'
+          'Please provide a reason for turning reminders off.'
         );
     }
     return enabled
@@ -1790,12 +1790,12 @@ const Users = () => {
                   <Row gutter={[12, 12]} align="middle" justify="space-between">
                     <Col xs={24} sm={16}>
                       <div style={{ fontWeight: 600 }}>
-                        {t('ui.users.reorder_reminders_setting', 'Reorder reminders')}
+                        {t('ui.reminders.label', 'Reminders')}
                       </div>
                       <div style={{ fontSize: '12px', color: '#666', marginTop: 4 }}>
                         {t(
                           'ui.users.reorder_reminders_setting_help',
-                          'Up to two reminders when the customer is late against their usual ordering rhythm.'
+                          'One switch for every reminder: up to two reorder reminders when the customer is late against their usual rhythm, and reminders about a sign-up, address or order they started.'
                         )}
                       </div>
                       {/* The published setting, as published: who changed it, how, when (not re-derived). */}
@@ -1833,7 +1833,7 @@ const Users = () => {
                     </Col>
                     <Col xs={24} sm={8} style={{ textAlign: responsive.isMobileDevice ? 'left' : 'right' }}>
                       <Switch
-                        aria-label={t('ui.users.reorder_reminders_setting', 'Reorder reminders')}
+                        aria-label={t('ui.reminders.label', 'Reminders')}
                         checked={notificationSettingsPublished
                           && (notificationSettings.reorder_reminders?.enabled ?? true)}
                         disabled={!notificationSettingsPublished}

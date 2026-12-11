@@ -35,7 +35,7 @@ if _sentry_dsn:
         before_send=scrub_event,
     )
 
-from telegram import Update, BotCommand, ReplyKeyboardRemove
+from telegram import BotCommand, ReplyKeyboardRemove, Update
 from telegram.ext import (
     Application, ApplicationHandlerStop, ChatMemberHandler, CommandHandler, MessageHandler,
     CallbackQueryHandler, ConversationHandler, filters, ContextTypes, TypeHandler
@@ -65,31 +65,38 @@ from handlers import (
     product_handlers, order_handlers, subscription_handlers,
     profile_handlers, loyalty_handlers, admin_handlers,
     support_handlers, support_flow_handlers, payment_handlers, bottle_handlers,
-    quick_order_handlers, agent_order_handlers, reorder_reminder_handlers,
+    quick_order_handlers, agent_order_handlers, reorder_reminder_handlers, nudge_handlers,
 )
 from handlers.base import ack_tap
+from handlers.conversation_states import HELP_CAPTURE
+from handlers.nudges import SIGNUP_HELP_CANCEL
 # Import conversation states directly (they are module-level constants)
 from handlers.profile import (
     SELECT_LANGUAGE, PHONE, LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, REGISTER_OTP,
     ADDRESS_LOCATION, ADDRESS_TITLE, ADDRESS_REGION, ADDRESS_DISTRICT,
     ADDRESS_STREET, ADDRESS_BUILDING, ADDRESS_APARTMENT, ADDRESS_FLOOR,
     ADDRESS_DELIVERY_INSTRUCTIONS, ADDRESS_GEOCODE_CONFIRM, ADDRESS_DUPLICATE,
-    WEB_LINK_CONFIRM, WEB_LINK_PENDING_KEY, WEB_LINK_GREETING_KEY, PHONE_OTP_ARMED_AT,
+    WEB_LINK_CONFIRM, PHONE_OTP_ARMED_AT,
 )
 from utils import (
     error_handler, rate_limiter, user_middleware, get_auth_token, is_awaiting_location_stale,
     otp_code_in, OtpShapedFilter, is_stamp_stale, AWAITING_LOCATION_STALE_MINUTES,
 )
-from keyboards import BUY_PATTERN, MenuKeyboards, ORDERS_PAGE_PATTERN, PRODUCT_PAGE_PATTERN
+from keyboards import (
+    BUY_PATTERN, MenuKeyboards, NUDGE_GO_PATTERN, NUDGE_HELP_PATTERN, NUDGE_WHY_PATTERN, ORDERS_PAGE_PATTERN,
+    PRODUCT_PAGE_PATTERN, REM_STOP_PATTERN,
+)
 from menu_keyboard import MENU_INSTALLER_GROUP, ensure_menu_keyboard_middleware, send_menu_keyboard
 from menu_tap import MenuTapFilter
 import address_reminders
-from flow_conversation import FlowConversationHandler, settle_restored_flows
+import registration_reminders
+import reminder_ladder
+from flow_conversation import FlowConversationHandler, set_flow_state, settle_restored_flows
 from flow_persistence import build_flow_persistence
 from flow_timeouts import (
     ITEM_MANAGEMENT_TIMEOUT_S,
     PHONE_VERIFICATION_TIMEOUT_S,
-    REGISTRATION_TIMEOUT_S,
+    REGISTRATION_BACKSTOP_S,
     SUBSCRIPTION_CREATION_TIMEOUT_S,
     UPDATE_ITEM_TIMEOUT_S,
     WEB_LINK_CARD_TIMEOUT_S,
@@ -280,25 +287,23 @@ class WaterBusinessBot:
         return _route
 
     @staticmethod
-    def _flow_timeout(message_key: str, *state_keys: str, offer_menu: bool = True):
+    def _flow_timeout(message_key: str, *state_keys: str):
         """Build the ``ConversationHandler.TIMEOUT`` callback for one flow.
 
         ``conversation_timeout`` is not self-announcing: when the timer fires
         PTB looks for handlers under the TIMEOUT key and, finding none, ends
         the conversation in TOTAL SILENCE. The customer is left on a prompt
         whose buttons are dead, and the flow's keys survive in ``user_data``
-        for the next flow to trip over. Registration was the worst of the five
-        that did this — 300s is well inside normal Uzbek SMS latency, so a
-        customer waiting for their code was dropped mid-signup and never told,
-        and the code they eventually pasted was filed as a support ticket by
-        the group-0 catch-all because ``awaiting_otp`` was still set.
+        for the next flow to trip over.
 
-        One factory rather than five copies: "say so, drop the flow's keys,
+        One factory rather than four copies: "say so, drop the flow's keys,
         end" is one rule, and the per-flow parts are its arguments. It lives
-        here, beside the registrations, because these five flows have no
+        here, beside the registrations, because these four flows have no
         state to unwind beyond those keys. ``address_conversation`` has no
         timeout at all (spec 2026-12-08 §5): an idle form is reminded and then
-        closed quietly by ``address_reminders.py``.
+        closed quietly by ``address_reminders.py``. Registration's TIMEOUT is
+        its backstop, which ends sign-up without a word
+        (``registration_reminders.backstop_timeout``).
 
         Deliberately NOT wrapped in :meth:`_consumes`: PTB dispatches TIMEOUT
         handlers itself and warns that ApplicationHandlerStop has no effect
@@ -319,25 +324,12 @@ class WaterBusinessBot:
 
                 text = i18n.get(message_key, language)
                 # The timeout update is synthetic — it carries whatever the
-                # customer's last real one was — so the reply target is
-                # derived rather than assumed.
-                query = update.callback_query
-                if offer_menu:
-                    chat = update.effective_chat
-                    await send_menu_keyboard(
-                        context.bot, chat.id if chat is not None else user_id, user_id, text, language
-                    )
-                # A half-registered customer has no menu to go back to, and the
-                # step they abandoned left a request_contact REPLY keyboard on
-                # their screen; clearing it is the only honest thing to show.
-                elif query is not None and query.message is not None:
-                    await query.message.reply_text(text, reply_markup=ReplyKeyboardRemove())
-                elif update.message is not None:
-                    await update.message.reply_text(text, reply_markup=ReplyKeyboardRemove())
-                else:
-                    await context.bot.send_message(
-                        chat_id=user_id, text=text, reply_markup=ReplyKeyboardRemove()
-                    )
+                # customer's last real one was — so the chat is derived
+                # rather than assumed.
+                chat = update.effective_chat
+                await send_menu_keyboard(
+                    context.bot, chat.id if chat is not None else user_id, user_id, text, language
+                )
 
             except Exception as e:
                 logger.error("Error announcing conversation timeout (%s): %s", message_key, e)
@@ -474,19 +466,10 @@ class WaterBusinessBot:
             await self._setup_handlers()
             logger.info("Handlers setup completed!")
 
-            # Reminders for an idle address form, then its quiet close (address_reminders.py).
-            self.application.job_queue.run_repeating(
-                address_reminders.sweep_address_forms,
-                interval=address_reminders.SWEEP_INTERVAL_SECONDS,
-                first=address_reminders.SWEEP_FIRST_SECONDS,
-                name=address_reminders.SWEEP_JOB_NAME,
-            )
-            logger.info(
-                "Address-form sweep %s scheduled: every %s s, first run in %s s",
-                address_reminders.SWEEP_JOB_NAME,
-                address_reminders.SWEEP_INTERVAL_SECONDS,
-                address_reminders.SWEEP_FIRST_SECONDS,
-            )
+            # Reminders for an idle address form, then its quiet close (address_reminders.py, reminder_ladder.py).
+            reminder_ladder.schedule(self.application, address_reminders.ADDRESS_SPEC)
+            # Reminders for an idle sign-up, then its quiet close (registration_reminders.py, reminder_ladder.py).
+            reminder_ladder.schedule(self.application, registration_reminders.REGISTRATION_SPEC)
 
             # Set up bot commands
             logger.info("Setting up bot commands...")
@@ -836,6 +819,14 @@ class WaterBusinessBot:
             CallbackQueryHandler(reorder_reminder_handlers.later, pattern=r"^rr_later_\d+$"),
             CallbackQueryHandler(reorder_reminder_handlers.stop, pattern=r"^rr_stop_\d+$"),
 
+            # The primary button on a sign-up / address / cart reminder (spec 2026-12-10 §8), pushed by
+            # telegram_bot/webhook_server.py and built by keyboards.CustomerNoticeKeyboards.nudge. It opens the
+            # caller's next step, so it is claimed here, outside every conversation.
+            CallbackQueryHandler(nudge_handlers.continue_router, pattern=NUDGE_GO_PATTERN),
+            CallbackQueryHandler(nudge_handlers.need_help, pattern=NUDGE_HELP_PATTERN),
+            CallbackQueryHandler(nudge_handlers.why, pattern=NUDGE_WHY_PATTERN),
+            CallbackQueryHandler(nudge_handlers.stop, pattern=REM_STOP_PATTERN),
+
             # Admin callbacks (restricted - access control handled in handler)
             CallbackQueryHandler(admin_handlers.admin_orders, pattern="^admin_orders$"),
             CallbackQueryHandler(admin_handlers.admin_analytics, pattern="^admin_analytics$"),
@@ -866,21 +857,6 @@ class WaterBusinessBot:
             self.application.add_handler(handler)
 
         # Conversation handlers for complex flows
-        registration_timeout = self._flow_timeout(
-            'telegram.registration.flow_timed_out',
-            *PHONE_FLOW_KEYS, 'pending_link_phone', WEB_LINK_GREETING_KEY,
-            offer_menu=False,
-        )
-
-        # While a web link waits for Yes, the timeout says the LINK expired and
-        # drops it (spec 2026-10-19 D15b). Registration's own "Send /start" copy
-        # would put an unknown Telegram on the language card, whose tap creates
-        # the row that then blocks the link.
-        async def _registration_timeout(update: Update, context: ContextTypes.DEFAULT_TYPE):
-            if WEB_LINK_PENDING_KEY in (context.user_data or {}):
-                return await profile_handlers.web_link_timeout(update, context)
-            return await registration_timeout(update, context)
-
         registration_handler = FlowConversationHandler(
             entry_points=[
                 CommandHandler("start", profile_handlers.start_registration_new),
@@ -943,29 +919,64 @@ class WaterBusinessBot:
                         pattern=r"^weblink_no$",
                     ),
                 ],
-                # 300 seconds is well inside normal Uzbek SMS latency, so this
-                # is the flow the silent timeout hurt most. `awaiting_otp` and
-                # friends MUST go with it: they are read by the group-0 text
-                # catch-all, which would otherwise send the next thing this
-                # customer types to the phone-verification endpoint. No main
-                # menu — they are not registered yet — and ReplyKeyboardRemove
-                # clears the request_contact keyboard the phone step left up.
+                # A question typed to Support from a sign-up reminder's "Need help" (nudges.registration_help). The
+                # phone step comes back after it; a shared contact here still signs up. Consumed like every step.
+                HELP_CAPTURE: [
+                    MessageHandler(
+                        filters.CONTACT,
+                        self._consumes(profile_handlers.phone_received),
+                    ),
+                    MessageHandler(
+                        (filters.TEXT & ~filters.COMMAND) | SUPPORT_ATTACHMENT_FILTER,
+                        self._consumes(nudge_handlers.help_captured),
+                    ),
+                    # Its own Cancel, not Support's `support_cancel`, which stays top-level only (a stale one still
+                    # cancels an armed report). Group 0 answers this one once sign-up is gone (_signup_step_expired).
+                    CallbackQueryHandler(
+                        self._consumes(nudge_handlers.help_cancelled),
+                        pattern=rf"^{SIGNUP_HELP_CANCEL}$",
+                    ),
+                ],
+                # The seven-day backstop (idle sign-up is reminded and closed by
+                # its ladder), or the web-link card's own 10 minutes. Ends
+                # without a word, but `awaiting_otp` and friends MUST go: they
+                # are read by the group-0 text catch-all, which would otherwise
+                # send the next thing this customer types to the
+                # phone-verification endpoint. Not wrapped in `_consumes`: PTB
+                # dispatches TIMEOUT handlers itself.
                 ConversationHandler.TIMEOUT: [
-                    MessageHandler(filters.ALL, _registration_timeout),
-                    CallbackQueryHandler(_registration_timeout),
+                    MessageHandler(filters.ALL, registration_reminders.backstop_timeout),
+                    CallbackQueryHandler(registration_reminders.backstop_timeout),
                 ],
             },
             fallbacks=[
                 CommandHandler("start", profile_handlers.start_registration_new),
                 CommandHandler("cancel", profile_handlers.cancel_registration),
+                # A sign-up reminder's reasons and Stop (and the language card's bare Stop), tapped while sign-up is
+                # open: they move or end THIS flow's ladder. Consumed: group 0 answers the same buttons once sign-up
+                # is over.
+                CallbackQueryHandler(
+                    self._consumes(nudge_handlers.registration_why),
+                    pattern=r"^nudge_why_reg_",
+                ),
+                CallbackQueryHandler(
+                    self._consumes(nudge_handlers.registration_help),
+                    pattern=r"^nudge_help_reg$",
+                ),
+                CallbackQueryHandler(
+                    self._consumes(nudge_handlers.registration_stop),
+                    pattern=r"^rem_stop(_reg)?$",
+                ),
             ],
             per_chat=True,
             per_user=True,
-            name="registration",
+            name=registration_reminders.REGISTRATION_CONVERSATION,
             persistent=flows_persistent,
-            conversation_timeout=REGISTRATION_TIMEOUT_S,
-            # The web-link card lives 10 minutes of its own inside the 3-hour signup.
+            conversation_timeout=REGISTRATION_BACKSTOP_S,
+            # The web-link card lives 10 minutes of its own inside the seven-day backstop.
             state_timeouts={WEB_LINK_CONFIRM: WEB_LINK_CARD_TIMEOUT_S},
+            # Each handled update touches `last_bot_interaction` and restarts the ladder's record.
+            on_handled=registration_reminders.on_handled,
             allow_reentry=True
         )
         self.application.add_handler(registration_handler, group=-2)
@@ -1285,6 +1296,10 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.cancel_address),
                         pattern="^cancel_address_creation$",
                     ),
+                CallbackQueryHandler(
+                    self._consumes(address_reminders.stop_from_reminder),
+                    pattern=r"^rem_stop_addr$",
+                ),
             ],
             per_chat=True,
             per_user=True,
@@ -1597,10 +1612,10 @@ class WaterBusinessBot:
             )
         )
 
-        # The account-link answers, for the same reason and in the same shape.
+        # The account-link answers and the sign-up help prompt's Cancel, for the same reason and in the same shape.
         self.application.add_handler(
             CallbackQueryHandler(
-                self._signup_step_expired, pattern=r"^(link_yes|link_no)$"
+                self._signup_step_expired, pattern=rf"^(link_yes|link_no|{SIGNUP_HELP_CANCEL})$"
             )
         )
 
@@ -1961,20 +1976,22 @@ class WaterBusinessBot:
             await main_menu_handler(update, context)
 
     async def _signup_step_expired(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Answer a registration button whose conversation is gone.
+        """Answer a registration button whose conversation is gone (the account-link answers, and the help prompt's
+        Cancel, `nudges.SIGNUP_HELP_CANCEL`, which likewise lives only inside its HELP_CAPTURE state).
 
         `link_yes` / `link_no` are the two answers to the account-link prompt,
         which appears at the most delicate moment in signup: the phone the
         customer just shared already belongs to a web account. Both are
         registered ONLY inside the registration conversation's
         LINK_ACCOUNT_CONFIRM state, so once that conversation has really ended
-        (it timed out, was cancelled or left) neither answer would land
+        (it was closed, cancelled or left) neither answer would land
         anywhere — the customer is left in front of a question about their own
         account, and both buttons do nothing at all. A deploy no longer ends it
         (flow_persistence.py); a Redis outage across one still can.
 
-        Reuses the seeded `telegram.registration.flow_timed_out`, and points
-        them at /start, which is the only thing that can restart signup.
+        Shows the seeded `telegram.registration.flow_timed_out` ("this question
+        has closed"), which points them at /start, the only thing that picks
+        signup up again.
         tests/telegram_bot/test_menu_and_link_buttons_after_restart.py
         """
         query = update.callback_query
@@ -2032,40 +2049,50 @@ class WaterBusinessBot:
             logger.warning("Could not answer an expired address button: %s", e)
 
     async def _handle_contact(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle contact sharing"""
+        """Handle a contact no conversation claimed (group-0 fallback).
+
+        Sign-up's share-contact keyboard outlives the conversation (a restart or the 72 h quiet close), so a contact
+        shared after that finishes sign-up through the same checks the conversation's contact step runs.
+        """
         try:
             user_id = update.effective_user.id
             contact = update.message.contact
 
-            if contact.user_id == user_id:
-                # IDEMPOTENT, because this now runs as a group-0 FALLBACK for a
-                # contact no conversation claimed — and a reply-keyboard tap has
-                # no dedup middleware behind it (that guards inline buttons
-                # only). Somebody on a slow connection taps Share again after
-                # the flow has already finished; without this the second tap
-                # re-ran the whole tail of registration and re-asked for a name
-                # the customer had already given.
-                # tests/telegram_bot/test_registration_journey_dispatcher.py
-                existing = await self.user_repository.get_user_by_telegram_id(user_id)
-                if existing and existing.get('phone'):
-                    logger.info(
-                        "Ignoring a duplicate shared contact for %s; the phone "
-                        "is already recorded.", user_id,
-                    )
-                    return
+            if contact.user_id != user_id:
+                return
 
-                # User shared their own contact
-                phone = contact.phone_number
-                await self.user_repository.set_user_phone(user_id, phone)
+            # IDEMPOTENT, because this runs as a group-0 FALLBACK for a contact no conversation claimed — and a
+            # reply-keyboard tap has no dedup middleware behind it (that guards inline buttons only). Somebody on
+            # a slow connection taps Share again after the flow has already finished.
+            # tests/telegram_bot/test_registration_journey_dispatcher.py
+            existing = await self.user_repository.get_user_by_telegram_id(user_id)
+            if existing and existing.get('phone'):
+                logger.info(
+                    "Ignoring a duplicate shared contact for %s; the phone is already recorded.", user_id,
+                )
+                return
 
+            if existing is None:
+                # No account row: sign-up never got that far, or it was removed. /start picks it up.
                 language = await i18n.get_user_language(user_id)
                 await update.message.reply_text(
-                    i18n.get('telegram.registration.phone_shared', language),
-                    reply_markup=None
+                    i18n.get('telegram.registration.flow_timed_out', language),
+                    reply_markup=ReplyKeyboardRemove(),
                 )
+                return
 
-                # Continue with registration if needed
-                await profile_handlers.continue_registration(update, context)
+            state = await profile_handlers.accept_signup_contact(update, context)
+            if state not in (None, ConversationHandler.END):
+                # The reply moved sign-up on (link question, phone re-prompt): put the conversation there too,
+                # on a fresh ladder, so its buttons are claimed and its timer runs.
+                set_flow_state(
+                    self.application,
+                    registration_reminders.registration_conversation(self.application),
+                    (update.effective_chat.id, user_id),
+                    state,
+                    activity_key=registration_reminders.REGISTRATION_ACTIVITY_KEY,
+                    update=update,
+                )
 
         except Exception as e:
             logger.error(f"Error handling contact: {e}")

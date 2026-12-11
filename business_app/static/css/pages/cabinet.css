@@ -132,20 +132,6 @@
   .ae-dash__stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; }
 }
 
-/* Telegram: the connect promo (available) or the connected / stopped note. */
-.ae-dash__tg { align-items: flex-start; gap: 16px 20px; padding: 22px 24px; }
-.ae-dash__tg-body { flex: 1 1 280px; min-width: 0; }
-.ae-dash__tg-title { margin: 0 0 6px; font-size: 18px; font-weight: 800; line-height: 1.35; color: var(--ae-ink); }
-.ae-dash__tg-text { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ae-ink-soft); }
-.ae-dash__perks { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 12px 0 0; padding: 0; list-style: none; }
-.ae-dash__perks li { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; color: var(--ae-ink); list-style: none; }
-.ae-dash__perks li::before { content: none; }
-.ae-dash__perks i { color: var(--ae-ok); }
-.ae-dash__tg-action { align-self: center; }
-@media (max-width: 575px) {
-  .ae-dash__tg { padding: 18px; }
-  .ae-dash__tg-action { width: 100%; }
-}
 /* The note wraps telegram_panel(); the Bootstrap alert colours on the wrapper are the tests' hook only. */
 .ae-dash__tg-note { margin: 0; padding: 0; border: 0; background: none; color: inherit; }
 .ae-dash__tg-note--ok .ae-panel { background: var(--ae-ok-bg); border-color: #BCE3CF; }

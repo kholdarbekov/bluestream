@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+from business_app.models.customer_nudge import CustomerNudge
 from business_app.models.reorder_reminder import (
     CHANNELS,
     ESCALATION_FLAGS,
@@ -25,7 +26,7 @@ from business_app.models.user import User
 from business_app.services.reorder_reminders import facts as facts_module
 from business_app.services.reorder_reminders.events import record_event, record_event_at
 from business_app.services.reorder_reminders.settings import ACTOR_CUSTOMER, DETAIL_OFF, ReorderReminderSettingsService
-from business_app.services.reorder_reminders.worklist import logger as worklist_logger
+from business_app.services.reorder_reminders.block_metric import logger as block_metric_logger
 from business_app.services.telegram_reachability_service import TelegramReachabilityService
 from shared.enums import UserRole, UserStatus, UserType
 from tests.integration.reorder_reminder_builders import (  # noqa: F401 - the `frozen`, `mode` and `sends` fixtures
@@ -488,7 +489,7 @@ def test_a_block_whose_instant_is_unreadable_costs_only_that_block(client, db, f
     )
     db.session.commit()
 
-    with captured_logs(caplog, worklist_logger, level=logging.WARNING):
+    with captured_logs(caplog, block_metric_logger, level=logging.WARNING):
         metrics = _metrics(client, manager_claim_headers)
 
     assert metrics["blocks_after_reminder"] == 1
@@ -676,3 +677,32 @@ def test_the_worklist_and_the_summary_run_on_postgres(pg_app, pg_db):
         "switched_off_by_customers": 1,
         "blocks_after_reminder": 1,
     }
+
+
+@pytest.mark.parametrize("mode_name", ["on", "dry_run"])
+def test_nudge_events_never_count_in_the_lapsed_customer_metrics(
+    client, db, frozen, mode, manager_claim_headers, mode_name
+):
+    """The event log is shared (spec §10.2): a nudge's opened / reminder_sent / reminder_simulated and a block
+    after a nudge send are not lapses, reorder reminders, or blocks after one, in either row set."""
+    mode(mode_name)
+    customer = make_customer(db, first_name="Nodira", telegram=True)
+    nudge = CustomerNudge(user_id=customer.id, kind="cart", anchor_at=NOW - 2 * DAYS, step="checkout", status="open")
+    dry = CustomerNudge(
+        user_id=customer.id, kind="cart", anchor_at=NOW - 2 * DAYS, step="checkout", status="open", is_dry_run=True
+    )
+    db.session.add_all([nudge, dry])
+    db.session.commit()
+    record_event_at(NOW - 2 * DAYS, user_id=customer.id, kind="opened", nudge=nudge)
+    record_event_at(NOW - 2 * DAYS, user_id=customer.id, kind="reminder_sent", nudge=nudge, step=1, channel="telegram")
+    record_event_at(
+        NOW - 2 * DAYS, user_id=customer.id, kind="reminder_simulated", nudge=dry, step=1, channel="telegram"
+    )
+    db.session.commit()
+    _block(db, customer, at=NOW - 2 * DAYS + HOURS, reported_at=NOW - 2 * DAYS + HOURS)
+
+    metrics = _metrics(client, manager_claim_headers)
+
+    assert metrics["lapses_started"] == 0
+    assert metrics["reminders_sent"] == {channel: 0 for channel in CHANNELS}
+    assert metrics["blocks_after_reminder"] == 0

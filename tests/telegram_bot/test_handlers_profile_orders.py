@@ -323,22 +323,26 @@ class TestProfileHandlerFlows:
         monkeypatch.setattr(profile_module.i18n, "get_user_language", AsyncMock(return_value="en"))
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
         monkeypatch.setattr(profile_module, "normalize_phone_number", lambda phone: phone)
-        monkeypatch.setattr(profile_module.KeyboardBuilder, "build_inline_keyboard", lambda _buttons: "inline-kbd")
         monkeypatch.setattr(profile_module, "api_client", _APIContext())
 
         state = await handler.phone_received(update, context)
 
         assert state == profile_module.LINK_ACCOUNT_CONFIRM
         assert context.user_data["pending_link_phone"] == "+998901112233"
+        assert context.user_data[profile_module.PENDING_LINK_NAME_KEY] == "J***"
         assert update.message.reply_text.await_count == 2
         first_call = update.message.reply_text.await_args_list[0]
         second_call = update.message.reply_text.await_args_list[1]
         assert first_call.args == ("telegram.phone.phone_accepted:en",)
         assert isinstance(first_call.kwargs["reply_markup"], profile_module.ReplyKeyboardRemove)
-        assert second_call.kwargs == {
-            "text": "telegram.phone.already_registered_link_prompt:en",
-            "reply_markup": "inline-kbd",
-        }
+        assert second_call.kwargs["text"] == "telegram.phone.already_registered_link_prompt:en"
+        assert [
+            [(button.text, button.callback_data) for button in row]
+            for row in second_call.kwargs["reply_markup"].inline_keyboard
+        ] == [
+            [("telegram.phone.link_yes_button:en", "link_yes")],
+            [("telegram.phone.link_no_button:en", "link_no")],
+        ]
 
     async def test_cancel_phone_verification_clears_state(self, monkeypatch):
         handler = profile_module.ProfileHandlers()
@@ -395,7 +399,7 @@ class TestProfileHandlerFlows:
         monkeypatch.setattr(profile_module.i18n, "get_user_language", AsyncMock(return_value="en"))
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
         monkeypatch.setattr(profile_module.otp_rate_limiter, "allow_otp_request", AsyncMock(return_value=True))
-        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang: "phone-kbd")
+        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang, *, with_cancel=False, persistent=False: ("phone-kbd", persistent))
         monkeypatch.setattr(profile_module, "api_client", _APIContext())
 
         state = await handler.link_account_confirm(update, context)
@@ -416,7 +420,7 @@ class TestProfileHandlerFlows:
         context.bot.send_message.assert_awaited_once_with(
             chat_id=1201,
             text="telegram.phone.share_phone_using_button:en",
-            reply_markup="phone-kbd",
+            reply_markup=("phone-kbd", True),
         )
 
     async def test_link_account_confirm_link_yes_api_exception_sends_clean_retry_prompt(self, monkeypatch):
@@ -440,7 +444,7 @@ class TestProfileHandlerFlows:
         monkeypatch.setattr(profile_module.i18n, "get_user_language", AsyncMock(return_value="en"))
         monkeypatch.setattr(profile_module.i18n, "get", lambda key, lang, **_: f"{key}:{lang}")
         monkeypatch.setattr(profile_module.otp_rate_limiter, "allow_otp_request", AsyncMock(return_value=True))
-        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang: "phone-kbd")
+        monkeypatch.setattr(profile_module.ProfileKeyboards, "phone_request", lambda _lang, *, with_cancel=False, persistent=False: ("phone-kbd", persistent))
         monkeypatch.setattr(profile_module, "api_client", _APIContext())
 
         state = await handler.link_account_confirm(update, context)
@@ -461,7 +465,7 @@ class TestProfileHandlerFlows:
         context.bot.send_message.assert_awaited_once_with(
             chat_id=1202,
             text="telegram.phone.share_phone_using_button:en",
-            reply_markup="phone-kbd",
+            reply_markup=("phone-kbd", True),
         )
 
     async def test_notification_settings_renders_toggle_screen(self, monkeypatch):

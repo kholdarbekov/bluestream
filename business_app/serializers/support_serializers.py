@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from shared.enums import SupportMessageType
 
@@ -18,6 +18,10 @@ class InboundSupportMessageRequest(BaseModel):
     forwarded_from: Optional[str] = Field(None, max_length=255)
     forwarded_origin_type: Optional[str] = Field(None, max_length=32)
     forwarded_date: Optional[datetime] = None
+    # The sign-up / address / checkout reminder whose Need help this message answers (the bot's help capture); that
+    # series closes `support`. Absent on every other Support message, which closes nothing. Strict, as the Stop and
+    # nudge-tap payloads are.
+    nudge_id: Optional[StrictInt] = None
 
     @model_validator(mode="after")
     def _require_a_payload(self):

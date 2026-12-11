@@ -2416,6 +2416,21 @@ body .page-title .bread-crumb li a:hover { color: var(--ae-navy); text-decoratio
 .ae-tg-panel { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; }
 .ae-tg-panel__text { flex: 1 1 220px; margin: 0; color: var(--ae-ink); font-size: 15px; line-height: 1.55; }
 
+/* Telegram: the connect promo (available) or the connected / stopped note. */
+.ae-dash__tg { align-items: flex-start; gap: 16px 20px; padding: 22px 24px; }
+.ae-dash__tg-body { flex: 1 1 280px; min-width: 0; }
+.ae-dash__tg-title { margin: 0 0 6px; font-size: 18px; font-weight: 800; line-height: 1.35; color: var(--ae-ink); }
+.ae-dash__tg-text { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ae-ink-soft); }
+.ae-dash__perks { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 12px 0 0; padding: 0; list-style: none; }
+.ae-dash__perks li { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; color: var(--ae-ink); list-style: none; }
+.ae-dash__perks li::before { content: none; }
+.ae-dash__perks i { color: var(--ae-ok); }
+.ae-dash__tg-action { align-self: center; }
+@media (max-width: 575px) {
+  .ae-dash__tg { padding: 18px; }
+  .ae-dash__tg-action { width: 100%; }
+}
+
 /* --- 13.3b Order actions (pages/order-actions.js on the My orders cards, the order modal, /order-tracking, the
    checkout's cash rescue and the payment return pages). The buttons are .ae-btn; this is their row, its notes and the
    inline confirm of a skip or cancel (the script prints these classes only, no Bootstrap utilities). */

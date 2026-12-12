@@ -373,12 +373,10 @@ with no `ERROR` from `onboarding_reminders` and no `ladder report dropped` WARNI
 Admin: *Unfinished sign-ups* opens and shows the **live** and **dry run** blocks apart (open, sent, recovered in
 7 days, blocks in 72 h, Stop taps, help requests, reasons).
 
-## 8. The 2-week dry run and the D12 gate
+## 8. Going live
 
-- The owner reviews the admin summary (dry-run block) for 2 weeks: pool sizes per kind, how many would have been
-  sent, how many recovered on their own.
-- **No backend kind goes `on` until counsel has answered D12 and the privacy line
-  (`landing.privacy.service_reminders_purpose`) is live — even after the 2 weeks.**
+- Owner decision 2026-12-12: no counsel gate. The owner switches a backend kind to `on` when they choose; a dry run
+  first is optional. The privacy line (`landing.privacy.service_reminders_purpose`) should be live on `/privacy` first.
 - When a kind goes `on`, set `NUDGE_HOLDOUT_UNTIL` = that day + 3 months (ISO date, e.g. `2027-03-24`), then
   recreate `business_app`, `celery_worker`, `celery_beat` with the production `-f` set and `--no-deps` (§6):
   `docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-deps business_app celery_worker celery_beat`.

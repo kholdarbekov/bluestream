@@ -7385,46 +7385,47 @@ BACKEND_TRANSLATIONS = {
     # The price change (spec 2026-11-16 §5.3): the announcement, its reminder, one price line, the subscriber
     # sentence. No buttons, no digits, no courtesy mention; "so'm" / "сум" is typed beside {price} because the
     # bot's format_price prints only the number. Orders placed before the date keep today's price.
-    # OWNER-APPROVE: the "Why" sentence (a true reason) in all three languages. NATIVE-READ: uz and ru.
     'telegram.customer_notice.price_change_announcement': {
-        'en': '💧 <b>Our prices change on {date}</b>\n\n'
-              'From {date}, our water will cost:\n{items}\n\n'
-              'Why: it costs us more to bring you your water. Electricity for purification, fuel for delivery, '  # OWNER-APPROVE
-              'our team\'s wages and new bottles all cost more than they did.\n\n'  # OWNER-APPROVE
-              'What stays the same: free delivery, the bottle exchange, your AquaCoins and your tier discount.\n\n'
-              'Every order placed before {date} keeps today\'s price, even if it is delivered later.\n\n'
-              'Thank you for staying with us.',
-        'uz': '💧 <b>{date} dan narxlarimiz o\'zgaradi</b>\n\n'  # NATIVE-READ
-              '{date} dan boshlab suvimiz narxi:\n{items}\n\n'  # NATIVE-READ
-              'Sababi: suvni sizga yetkazib berish bizga qimmatroq tushmoqda. Tozalash uchun elektr energiyasi, '  # NATIVE-READ OWNER-APPROVE
-              'yetkazib berish uchun yoqilg\'i, jamoamiz ish haqi va yangi idishlar avvalgidan qimmatlashdi.\n\n'  # NATIVE-READ OWNER-APPROVE
-              'O\'zgarmaydi: bepul yetkazib berish, idish almashinuvi, AquaCoins va daraja chegirmangiz.\n\n'  # NATIVE-READ
-              '{date} dan oldin berilgan har bir buyurtma, keyinroq yetkazilsa ham, bugungi narxda qoladi.\n\n'  # NATIVE-READ
-              'Biz bilan qolganingiz uchun rahmat.',  # NATIVE-READ
-        'ru': '💧 <b>С {date} меняются наши цены</b>\n\n'  # NATIVE-READ
-              'С {date} наша вода будет стоить:\n{items}\n\n'  # NATIVE-READ
-              'Почему: доставлять вам воду стало дороже. Электроэнергия для очистки, топливо для доставки, '  # NATIVE-READ OWNER-APPROVE
-              'зарплаты нашей команды и новые бутыли стоят больше, чем раньше.\n\n'  # NATIVE-READ OWNER-APPROVE
-              'Без изменений: бесплатная доставка, обмен бутылей, ваши AquaCoins и скидка уровня.\n\n'  # NATIVE-READ
-              'Все заказы, оформленные до {date}, сохраняют сегодняшнюю цену, даже если доставка будет позже.\n\n'  # NATIVE-READ
-              'Спасибо, что вы с нами.'  # NATIVE-READ
+        'en': '💧 <b>Our new prices take effect on {date}</b>\n\n'
+              'Starting {date}, the prices for our water will be:\n{items}\n\n'
+              'Why are prices increasing?\n'
+              'The costs of water purification, electricity, delivery, packaging and other operational expenses have increased.\n'
+              'To continue providing you with high-quality water and reliable service, we need to adjust our prices accordingly.\n\n'
+              '<b>What stays the same?:</b> free delivery, bottle exchange, your accumulated AquaCoins and your loyalty tier and corresponding discount.\n\n'
+              '<b>A benefit for you:</b> Every order placed before {date} keeps today\'s price, even if it is delivered later.\n\n'
+              'Thank you for your continued trust in Aqua Element!',
+        'uz': '💧 <b>{date} dan yangi narxlar amal qiladi</b>\n\n'
+              '{date} dan boshlab suvimiz quyidagi narxlarda sotiladi:\n{items}\n\n'
+              'Narxlar nima sababdan oshmoqda?\n'
+              'So\'nggi vaqtlarda suvni tozalash, elektr energiyasi, yetkazib berish, idishlar va boshqa operatsion xarajatlar oshdi.\n'
+              'Sizga yuqori sifatli suv va ishonchli xizmat ko\'rsatishda davom etish uchun narxlarimizni shunga mos ravishda yangilashga majburmiz.\n\n'
+              '<b>Nimalar o\'zgarishsiz qoladi?:</b> bepul yetkazib berish, idishlarni almashtirish, Jamg\'arilgan AquaCoinslaringiz va Sodiqlik darajangiz va unga tegishli chegirma.\n\n'
+              '<b>Siz uchun muhim:</b> {date} dan oldin berilgan barcha buyurtmalar, yetkazib berish keyinroq amalga oshirilsa ham, amaldagi eski narxlarda hisoblanadi.\n\n'
+              'Aqua Elementga bildirayotgan ishonchingiz uchun rahmat!',
+        'ru': '💧 <b>С {date} вступают в силу новые цены</b>\n\n'
+              'С {date} наша вода будет стоить:\n{items}\n\n'
+              '<b>Почему повышаются цены?:</b> За последнее время выросли расходы на очистку воды, электроэнергию, доставку, тару и другие операционные затраты.\n'
+              'Чтобы и дальше обеспечивать вас качественной водой и надёжным сервисом, мы вынуждены скорректировать цены.\n\n'
+              '<b>Что остаётся без изменений?:</b> бесплатная доставка, обмен бутылей, накопленные AquaCoins и ваш уровень программы лояльности и соответствующая скидка.\n\n'
+              '<b>Важный момент:</b> Все заказы, оформленные до {date}, будут рассчитаны по прежним ценам, даже если доставка состоится позднее.\n\n'
+              'Спасибо за ваше доверие к Aqua Element!'
     },
     'telegram.customer_notice.price_change_reminder': {
-        'en': '💧 <b>A reminder: our prices change on {date}</b>\n\n'
-              'From {date}, our water will cost:\n{items}\n\n'
-              'Orders placed before {date} keep today\'s price. Free delivery, the bottle exchange, your AquaCoins '
-              'and your tier discount stay as they are.\n\n'
-              'Thank you for staying with us.',
-        'uz': '💧 <b>Eslatma: {date} dan narxlarimiz o\'zgaradi</b>\n\n'  # NATIVE-READ
-              '{date} dan boshlab suvimiz narxi:\n{items}\n\n'  # NATIVE-READ
-              '{date} dan oldin berilgan buyurtmalar bugungi narxda qoladi. Bepul yetkazib berish, idish '  # NATIVE-READ
-              'almashinuvi, AquaCoins va daraja chegirmangiz o\'zgarmaydi.\n\n'  # NATIVE-READ
-              'Biz bilan qolganingiz uchun rahmat.',  # NATIVE-READ
-        'ru': '💧 <b>Напоминаем: с {date} меняются наши цены</b>\n\n'  # NATIVE-READ
-              'С {date} наша вода будет стоить:\n{items}\n\n'  # NATIVE-READ
-              'Заказы, оформленные до {date}, сохраняют сегодняшнюю цену. Бесплатная доставка, обмен бутылей, '  # NATIVE-READ
-              'ваши AquaCoins и скидка уровня остаются прежними.\n\n'  # NATIVE-READ
-              'Спасибо, что вы с нами.'  # NATIVE-READ
+        'en': '💧 <b>A reminder: our new prices take effect on {date}</b>\n\n'
+              'Starting {date}, the prices for our water will be:\n{items}\n\n'
+              'All orders placed before {date} will be charged at the current prices, even if delivery takes place after that date.\n'
+              'Free delivery, bottle exchange, your accumulated AquaCoins, and your loyalty tier discount will all remain unchanged.\n\n'
+              'Thank you for your continued trust in Aqua Element!',
+        'uz': '💧 <b>Eslatma: {date} dan yangi narxlar amal qiladi</b>\n\n'
+              '{date} dan boshlab suvimiz quyidagi narxlarda sotiladi:\n{items}\n\n'
+              '{date} dan oldin berilgan barcha buyurtmalar, yetkazib berish keyinroq amalga oshirilsa ham, amaldagi eski narxlarda hisoblanadi.\n'
+              'Bepul yetkazib berish, idishlarni almashtirish, jamg\'arilgan AquaCoinslaringiz, sodiqlik darajangiz va unga tegishli chegirma o\'zgarishsiz qoladi.\n\n'
+              'Aqua Elementga bildirayotgan ishonchingiz uchun rahmat!',
+        'ru': '💧 <b>Напоминаем: с {date} вступают в силу новые цены</b>\n\n'
+              'С {date} наша вода будет стоить:\n{items}\n\n'
+              'Все заказы, оформленные до {date}, будут рассчитаны по прежним ценам, даже если доставка состоится позднее.\n'
+              'Бесплатная доставка, обмен бутылей, накопленные AquaCoins, ваш уровень программы лояльности и соответствующая скидка остаются без изменений.\n\n'
+              'Спасибо за ваше доверие к Aqua Element!'
     },
     'telegram.customer_notice.price_change_item': {
         'en': '• {name}: {price} so\'m',

@@ -687,8 +687,9 @@ services:
   # worst case of 16 coordinates (15 stops + origin) with vast headroom,
   # but also permits a much larger 1000x1000 = 1,000,000-cell table if a
   # future caller ever passes asymmetric sources/destinations.
-  # The image tag MUST match OSRM_IMAGE in scripts/prepare_osrm_data.sh —
-  # the data fingerprint embeds the OSRM version.
+  # scripts/prepare_osrm_data.sh reads the image tag below and builds the
+  # data with it — the data fingerprint embeds the OSRM version, so change
+  # the tag first, then run the script.
   #
   # NOTE THE `-debian` SUFFIX: upstream no longer publishes bare `vX.Y.Z`
   # image tags (`:v26.8.0` -> MANIFEST_UNKNOWN). `-debian` is the multi-arch
@@ -710,7 +711,7 @@ services:
   # skip_waypoints=true — verified 2026-08-13: the server starts clean and
   # then fails at QUERY time with code "DisabledDataset" (StringData).
   osrm:
-    image: ghcr.io/project-osrm/osrm-backend:v26.8.0-debian
+    image: ghcr.io/project-osrm/osrm-backend:v26.11.0-debian
     profiles: ["routing"]
     command: osrm-routed --algorithm mld --mmap --max-table-size 1000 /data/uzbekistan-latest.osrm
     volumes:

@@ -47,10 +47,16 @@ Preprocessing needs several GB of RAM — never run it on the Pi. OSRM's
 data fingerprint checks OS, endianness and pointer size (NOT CPU
 architecture) plus the OSRM version, so files prepared in a linux container
 on a workstation load fine on the Pi — as long as the image version matches
-`docker-compose.yml`'s `osrm` service exactly (`ghcr.io/project-osrm/osrm-backend:v26.8.0-debian`
-in both places as of this writing — confirm with
-`grep -n 'OSRM_IMAGE=' scripts/prepare_osrm_data.sh; grep -n "image: ghcr.io/project-osrm" docker-compose.yml`
-before you run the script, in case either has drifted since this doc was written).
+`docker-compose.yml`'s `osrm` service exactly. The script reads the image
+from that `osrm` service, so it always builds with the version compose runs
+(override with `OSRM_IMAGE=... bash scripts/prepare_osrm_data.sh`). To
+upgrade OSRM: change the tag in `docker-compose.yml`, run the script, ship
+the data and the compose change together.
+
+The script always fetches Geofabrik's current map (verified against its
+`.md5`), builds into `./osrm_data.new/`, runs the `--trial=1` check below
+itself, and only then moves the old data to `./osrm_data.prev/` and the new
+build into `./osrm_data/`. A failure leaves `./osrm_data/` untouched.
 
 **Dataset compatibility policy (v26 CalVer series).** Upstream declares
 prepared data incompatible across **every monthly release** — only same-month
@@ -63,7 +69,9 @@ deliberately, upgrade on purpose, never chase `latest`.**
 ```bash
 # On the workstation:
 bash scripts/prepare_osrm_data.sh
-rsync -av --progress ./osrm_data/ <prod-host>:<repo>/osrm_data/
+rsync -av --delete --progress ./osrm_data/ <prod-host>:<repo>/osrm_data/
+# On the Pi (recreate so a changed image tag or new data is picked up):
+docker compose up -d --force-recreate osrm
 ```
 
 **Validate the prepared data before shipping** (v26+ only — `--trial` starts

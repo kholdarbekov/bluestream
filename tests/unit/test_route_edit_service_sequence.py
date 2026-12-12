@@ -218,7 +218,7 @@ class TestSetStopOrder:
         payload = hook.call_args.args[1]
         for key in ("head_changed", "set_changed", "sequence_changed", "driver_initiated"):
             assert key not in payload
-        assert payload["sound"] is True
+        assert payload["sound"] is False
 
 
 class TestReoptimize:

@@ -223,6 +223,12 @@ class Translation:
 
         keys.update(BaseHandler.error_copy_keys())
 
+        # The status-step confirm's question and ✅ Yes, read per status (spec 2026-12-11
+        # driver-status-step-confirmations). Derived from the set the keyboard and handler use.
+        from staff_bot.keyboards.delivery import DeliveryKeyboards
+
+        keys.update(DeliveryKeyboards.step_confirm_copy_keys())
+
         # Sales events: webhook_server.sales_event_handler builds the key with
         # f'staff.sales.notify.{event}' from the backend-supplied event name,
         # and refuses any event outside this same tuple. ONE vocabulary in

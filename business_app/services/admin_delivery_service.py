@@ -198,7 +198,9 @@ class AdminDeliveryService:
         bottles and without a max-concurrent check. Thin wrapper over the canonical
         ``DeliveryAssignmentService.assign_driver`` SSOT with ``require_session=False``, so
         a held or failed row is still refused there. The customer-update task is enqueued
-        after ``assign_driver`` has committed."""
+        after ``assign_driver`` has committed, and the driver's route card redraws silently:
+        an assignment sends the driver no message (owner, 2026-12-11)."""
+        from business_app.services.route_edit_service import RouteEditService
         from business_app.tasks.notification_tasks import send_delivery_update_task
         from shared.enums import AssignmentSource
 
@@ -218,6 +220,10 @@ class AdminDeliveryService:
                     delivery_id,
                     notify_exc,
                 )
+        if result.changed:
+            # Best-effort through the same push the dispatch map uses: a bot outage is
+            # logged there and never undoes the assignment.
+            RouteEditService.refresh_route_card(driver_user_id)
         return result.delivery
 
     @staticmethod
@@ -226,7 +232,11 @@ class AdminDeliveryService:
 
         Thin wrapper over the canonical DeliveryAssignmentService.assign_driver
         SSOT (source=REASSIGN, allow_in_progress=True) so the bottle binding,
-        COD-block, capacity, counter sync, and history are handled once."""
+        COD-block, capacity, counter sync, and history are handled once. Neither
+        driver gets a message: both route cards redraw silently once it commits. The losing
+        driver's push names the stop, so a screen of it he has open gives way (the row may be
+        in progress: picked up, in transit or at the door)."""
+        from business_app.services.route_edit_service import RouteEditService
         from shared.enums import AssignmentSource
 
         delivery = Delivery.query.get(delivery_id)
@@ -252,6 +262,10 @@ class AdminDeliveryService:
             note=f"Reassigned from user {old_person_id} to user {new_person_id} by admin",
             allow_in_progress=True,
         )
+        if result.changed:
+            if old_person_id is not None:
+                RouteEditService.refresh_route_card(old_person_id, delivery_id=delivery_id)
+            RouteEditService.refresh_route_card(new_person_id)
         return result.delivery
 
     @staticmethod

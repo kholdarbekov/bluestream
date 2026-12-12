@@ -3,9 +3,10 @@ audit B-20…B-23), driven through the real dispatcher.
 
 `/delivery/active` publishes what the bot reads: `route_summary.remaining` and `route_summary.route_locked` (B-20),
 each row's `progress_block_code` and the payload's `joinable` (B-21, B-18), and each row's destination coordinates
-(B-22). The bot hides a button the backend would refuse, and keeps every refusal for a stale tap. Picked up, On the
-way and Arrived post the status in one tap; Delivered and Failed keep their confirm (B-23, owner default). The
-backend answers are the recorded fixtures (`tests/fixtures/button_rules/`), and the copy is the seed's uz table.
+(B-22). The bot hides a button the backend would refuse, and keeps every refusal for a stale tap. Picked up posts the
+status in one tap (B-23, owner default); On the way, Arrived and Delivered ask first, and Failed asks the reason (spec
+2026-12-11 driver-status-step-confirmations). The backend answers are the recorded fixtures
+(`tests/fixtures/button_rules/`), and the copy is the seed's uz table.
 """
 
 from __future__ import annotations
@@ -215,25 +216,32 @@ async def test_navigate_hides_without_coordinates(monkeypatch, missing):
 
 
 # ---------------------------------------------------------------------------
-# B-23: one tap to a status, a confirm only for Delivered and Failed
+# B-23 / 2026-12-11: Picked up in one tap; On the way and Arrived ask first
 # ---------------------------------------------------------------------------
 
 
 async def test_picked_up_posts_without_a_confirm(monkeypatch):
-    """Picked up, On the way and Arrived each post on the tap, with the body the confirm used to send (Arrived with
-    the address the screen was drawn with), and the next step is on the same message. Delivered opens the cash step
-    and Failed the reasons, writing nothing."""
+    """Picked up posts on the tap. On the way and Arrived each draw "⬅️ Back" over "✅ Yes" and write nothing until
+    Yes, which posts the body the one tap used to send (Arrived with the address the screen was drawn with); the next
+    step is on the same message. Delivered opens the cash step and Failed the reasons, writing nothing."""
     harness, driver = await driver_bot(monkeypatch, active_answer("active_deliveries_single_locked"))
     errors = capture_errors(harness)
     await open_stop(harness, driver)
 
-    for tap, shown_status, next_step in (
-        (PICKED_UP, f"📦 {uz('staff.delivery.status.picked_up')}", IN_TRANSIT),
-        (IN_TRANSIT, f"🚚 {uz('staff.delivery.status.in_transit')}", ARRIVED),
-        (ARRIVED, f"📍 {uz('staff.delivery.status.arrived')}", DELIVERED),
+    for tap, yes, shown_status, next_step in (
+        (PICKED_UP, None, f"📦 {uz('staff.delivery.status.picked_up')}", IN_TRANSIT),
+        (IN_TRANSIT, "staff_execute_status_1_in_transit", f"🚚 {uz('staff.delivery.status.in_transit')}", ARRIVED),
+        (ARRIVED, "staff_execute_status_1_arrived:1", f"📍 {uz('staff.delivery.status.arrived')}", DELIVERED),
     ):
         harness.telegram.reset()
+        writes = len(status_writes(harness))
         await harness.send(driver.tap(tap))
+        if yes is not None:
+            [question] = harness.telegram.shown
+            assert question.callback_data() == [OPEN_STOP, yes]
+            assert len(status_writes(harness)) == writes
+            harness.telegram.reset()
+            await harness.send(driver.tap(yes))
         [after] = harness.telegram.shown
         assert after.text.endswith(f"✅ {uz('staff.delivery.status_updated').format(status=shown_status)}")
         assert after.callback_data() == [next_step, FAILED, NAVIGATE, BACK]
@@ -248,7 +256,7 @@ async def test_picked_up_posts_without_a_confirm(monkeypatch):
     harness.telegram.reset()
     await harness.send(driver.tap(DELIVERED))
     assert harness.telegram.last_shown().callback_data() == [
-        "staff_cash_full_1", "staff_cash_partial_1", "staff_cash_none_1",
+        "staff_door_back_1", "staff_cash_full_1", "staff_cash_partial_1", "staff_cash_none_1",
     ]
     await harness.send(driver.tap(FAILED))
     assert harness.telegram.last_shown().text.endswith(uz("staff.delivery.select_fail_reason"))
@@ -256,7 +264,8 @@ async def test_picked_up_posts_without_a_confirm(monkeypatch):
 
 
 async def test_a_confirm_drawn_before_the_change_still_posts(monkeypatch):
-    """A "Confirm?" message drawn before B-23 carries `staff_execute_status_1_picked_up`: still registered, one PUT."""
+    """A "Confirm?" message drawn before B-23 carries `staff_execute_status_1_picked_up` (no address): still
+    registered, one PUT."""
     harness, driver = await driver_bot(monkeypatch, active_answer("active_deliveries_single_locked"))
     await open_stop(harness, driver)
 

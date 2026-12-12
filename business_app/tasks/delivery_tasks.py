@@ -326,16 +326,10 @@ def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
             skip_reason = getattr(service, "last_skip_reason", None)
             return {"optimized": False, "reason": skip_reason or "no_active_deliveries"}
 
-        # THE single push gate (route-UX plan 2026-08-11 §5.2):
-        #   sounded ⟺ head_changed AND NOT driver_initiated AND NOT announced.
-        # Missing materiality fails SILENT — this is a noise-reduction
-        # project; never default to loud.
+        # Every route push is silent (owner, 2026-12-11): the card redraws
+        # without a sound, whatever changed. The materiality verdict still
+        # travels in the payload and the task result, for logs.
         materiality = (route.extra_data or {}).get("materiality") or {}
-        sound = (
-            bool(materiality.get("head_changed"))
-            and not bool(materiality.get("driver_initiated"))
-            and not bool(materiality.get("announced"))
-        )
         try:
             # Stable across a `self.retry()` re-run (Celery keeps the same
             # task id across retries of one dispatch), so a retried push
@@ -344,7 +338,7 @@ def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
             # fix 1). Mirrors `staff_tasks.py`'s `f"...:{self.request.id}"`.
             notify_route_updated(
                 driver_id,
-                sound=sound,
+                sound=False,
                 materiality=materiality,
                 trigger=trigger,
                 event_id=f"route_updated:{self.request.id}",
@@ -356,7 +350,7 @@ def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
             "optimized": True,
             "driver_id": driver_id,
             "trigger": trigger,
-            "sounded": sound,
+            "sounded": False,
             "delivery_count": len(route.optimized_order or []),
             "total_distance_km": route.total_distance_km,
             # TRAVEL + a flat per-stop service-time allowance, not travel
@@ -390,8 +384,8 @@ def refresh_driver_route_card_task(self, driver_id: int, delivery_id: int):
     Owner, 2026-10-22: no sound and no alert when an order is cancelled. Published after the
     cancel commits (`business_app/utils/route_card_refresh_dispatch.py`). It re-solves nothing:
     the cascade already dropped the stop from the route, and the card reads `/delivery/active`,
-    which leaves cancelled deliveries out. Not `optimize_driver_route_task`, whose gate can sound
-    on a head cancel and which pushes nothing once the last stop is gone.
+    which leaves cancelled deliveries out. Not `optimize_driver_route_task`: nothing needs
+    re-solving, and that task pushes nothing once the last stop is gone.
 
     The push names the cancelled stop, so the bot can take back a borrowed screen showing it.
     Best-effort, like every route push: `notify_route_updated` never raises, and answers False

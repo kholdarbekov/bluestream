@@ -71,8 +71,8 @@ class TestOrderBriefHelper:
 @pytest.mark.unit
 class TestGenericConfirmPrependsBrief:
     def test_confirm_message_has_brief(self, monkeypatch):
-        """Delivered with no cash due keeps the plain confirm (B-23 drops it only on Picked up, On the way and
-        Arrived), titled with the brief."""
+        """Delivered with no cash due asks first (the step confirm: Back on top, Yes under it), titled with the
+        brief."""
         handler = StatusUpdateHandler()
         monkeypatch.setattr(handler, "_get_language", AsyncMock(return_value="uz"))
         update, cq = _callback_update("staff_status_5_delivered")
@@ -84,7 +84,7 @@ class TestGenericConfirmPrependsBrief:
         assert "👤 Umar" in text and "📦 19 litrlik suv ×3" in text
         markup = cq.edit_message_text.call_args.kwargs["reply_markup"]
         assert [button.callback_data for row in markup.inline_keyboard for button in row] == [
-            "staff_execute_status_5_delivered", "staff_view_active_5",
+            "staff_view_active_5", "staff_execute_status_5_delivered",
         ]
 
 

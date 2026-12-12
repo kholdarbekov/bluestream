@@ -209,47 +209,6 @@ def send_loyalty_notification_task(
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
-def notify_driver_assignment_task(self, delivery_id: int):
-    """Notify driver about new delivery assignment"""
-    try:
-        logger.info(f"Notifying driver about delivery assignment {delivery_id}")
-
-        delivery = Delivery.query.get(delivery_id)
-        if not delivery or not delivery.delivery_person:
-            logger.error(f"Delivery {delivery_id} not found or no driver assigned")
-            return {"success": False, "error": "Delivery or driver not found"}
-
-        notification_service = NotificationService()
-
-        order_address = delivery.order.delivery_address
-        template_data = {
-            "delivery_id": delivery.id,
-            "tracking_code": delivery.tracking_number,
-            "order_number": delivery.order.order_number,
-            "customer_name": f"{delivery.order.user.first_name} {delivery.order.user.last_name}",
-            "delivery_address": order_address.street_address if order_address else None,
-            "customer_phone": delivery.order.user.phone,
-            "estimated_delivery_time": (
-                delivery.estimated_delivery_time.isoformat() if delivery.estimated_delivery_time else None
-            ),  # noqa: E501
-        }
-
-        result = notification_service.send_notification(
-            delivery.delivery_person_id,
-            NotificationType.DELIVERY_UPDATE,
-            [NotificationChannel.TELEGRAM],
-            template_data,
-        )
-
-        logger.info(f"Driver notification sent successfully for delivery {delivery_id}")
-        return result
-
-    except Exception as exc:
-        logger.error(f"Failed to notify driver: {exc}")
-        raise self.retry(exc=exc)
-
-
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
 def notify_delivery_cancellation_task(self, delivery_id: int):
     """Notify about delivery cancellation"""
     try:

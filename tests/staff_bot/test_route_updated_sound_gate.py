@@ -1,12 +1,12 @@
-"""The bot READS the backend-published `sound` field — it never re-derives
-materiality (design principle 3). sound=False -> 200 with no message and no
-dedup consumption; sound=True/missing -> today's sounded behaviour."""
+"""`/internal/route-updated` never sends a message (owner, 2026-12-11): every payload,
+whatever its `sound` field says (or lacks), refreshes the route card silently and
+consumes no dedup slot. The three driver-message routes it replaced are gone (404)."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
 
 from staff_bot.handlers.delivery import route_card
 from staff_bot.utils import route_card_state
@@ -56,53 +56,79 @@ def test_silent_update_sends_no_message_and_skips_dedup():
 
 
 @pytest.mark.unit
-def test_sounded_update_still_sends(monkeypatch):
-    """Fix round 1: sound=True now routes through `route_card.send_head_change_alert`
-    (Task 9), which calls the real `route_card._get_user_language` (a DB
-    lookup) unless mocked -- `_server_with_bot()`'s empty `bot_data` still
-    short-circuits the card-refresh half before any of that matters, but the
-    alert half runs for real, so this mock is required here regardless."""
-    monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
+def test_sound_true_payload_is_handled_silently(monkeypatch):
+    fake_update = AsyncMock(return_value=True)
+    monkeypatch.setattr(route_card, "update_card_for_driver", fake_update)
     server = _server_with_bot()
     payload = {'telegram_id': 777, 'driver_id': 5, 'sound': True,
                'head_changed': True, 'driver_initiated': False}
     with patch('staff_bot.webhook_server.verify_webhook_signature',
-               AsyncMock(return_value=True)), \
-         patch('staff_bot.webhook_server.i18n', _i18n_stub()):
+               AsyncMock(return_value=True)):
         resp = asyncio.run(server.route_updated_handler(_request_with(payload)))
     assert resp.status == 200
-    server.bot_app.bot.send_message.assert_called_once()
+    fake_update.assert_awaited_once_with(server.bot_app, 777)
+    server.bot_app.bot.send_message.assert_not_called()
+    assert server._processed_events == {}
 
 
 @pytest.mark.unit
-def test_missing_sound_field_defaults_to_sounded(monkeypatch):
-    """Rolling-restart safety: an older backend that sends no `sound` keeps
-    today's behaviour."""
-    monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
+def test_missing_sound_field_is_silent(monkeypatch):
+    fake_update = AsyncMock(return_value=True)
+    monkeypatch.setattr(route_card, "update_card_for_driver", fake_update)
     server = _server_with_bot()
     payload = {'telegram_id': 777, 'driver_id': 5}
     with patch('staff_bot.webhook_server.verify_webhook_signature',
-               AsyncMock(return_value=True)), \
-         patch('staff_bot.webhook_server.i18n', _i18n_stub()):
+               AsyncMock(return_value=True)):
         resp = asyncio.run(server.route_updated_handler(_request_with(payload)))
     assert resp.status == 200
-    server.bot_app.bot.send_message.assert_called_once()
+    fake_update.assert_awaited_once_with(server.bot_app, 777)
+    server.bot_app.bot.send_message.assert_not_called()
 
 
 @pytest.mark.unit
-def test_silent_then_sounded_is_not_deduped_away(monkeypatch):
-    """Regression for the §2.3 bug shape: a silent event must never occupy the
-    constant-key fallback slot and swallow the next genuine sounded push."""
-    monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
+def test_a_sounded_cancel_push_still_drops_the_stop_without_a_message(monkeypatch):
+    refresh = AsyncMock(return_value=route_card.RenderOutcome.RENDERED)
+    monkeypatch.setattr(route_card, "refresh_card_from_webhook", refresh)
+    left = AsyncMock()
+    monkeypatch.setattr('staff_bot.webhook_server._leave_dropped_stop', left)
     server = _server_with_bot()
-    silent = {'telegram_id': 777, 'driver_id': 5, 'sound': False}
-    sounded = {'telegram_id': 777, 'driver_id': 5, 'sound': True}
-    with patch('staff_bot.webhook_server.verify_webhook_signature',
-               AsyncMock(return_value=True)), \
-         patch('staff_bot.webhook_server.i18n', _i18n_stub()):
-        asyncio.run(server.route_updated_handler(_request_with(silent)))
-        asyncio.run(server.route_updated_handler(_request_with(sounded)))
-    server.bot_app.bot.send_message.assert_called_once()
+    payload = {'telegram_id': 777, 'driver_id': 5, 'sound': True, 'delivery_id': 41}
+    asyncio.run(handle_route_updated_payload(server, payload))
+    refresh.assert_awaited_once_with(server.bot_app, 777, dropped_delivery_id=41)
+    left.assert_awaited_once_with(server.bot_app, 777, 41)
+    server.bot_app.bot.send_message.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("path", [
+    '/internal/order-assigned', '/internal/order-reassigned', '/internal/order-unassigned',
+])
+def test_retired_driver_message_routes_are_gone(path):
+    async def _post():
+        server = StaffWebhookServer()
+        await server.setup()
+        async with TestClient(TestServer(server.app)) as client:
+            resp = await client.post(path, json={'telegram_id': 777, 'order_info': {'order_number': 'X'}})
+            return resp.status
+
+    assert asyncio.run(_post()) == 404
+
+
+@pytest.mark.unit
+def test_retired_driver_message_keys_leave_the_catalog_and_are_deleted():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "scripts" / "seed_staff_translations.py"
+    spec = importlib.util.spec_from_file_location("seed_staff_translations_t4", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    retired = {
+        "staff.notification.order_assigned", "staff.notification.order_reassigned_from",
+        "staff.notification.order_unassigned", "staff.notification.order_rescheduled",
+        "staff.route.head_changed_alert",
+    }
+    assert retired <= set(module.RETIRED_KEYS)
+    assert not retired & set(module.STAFF_TRANSLATIONS)
 
 
 # --- Task 8: the silent branch edits the card instead of doing nothing -----
@@ -255,22 +281,6 @@ class TestHandleRouteUpdatedPayloadDelegatesSilentBranch:
         server.bot_app.bot.send_message.assert_not_awaited()
         fake_update.assert_awaited_once_with(server.bot_app, 555)
         assert result is False
-
-    def test_dedup_hit_returns_false_meaning_no_new_action(self):
-        """fix round 1, M4: an already-processed SOUNDED event is a genuine
-        no-op -- no message, and the return value says so."""
-        server = StaffWebhookServer.__new__(StaffWebhookServer)
-        server.bot_app = MagicMock()
-        server.bot_app.bot = AsyncMock()
-        server._is_duplicate_event = AsyncMock(return_value=True)
-
-        payload = {'telegram_id': 555, 'driver_id': 303,
-                   'event_id': 'route_updated:dup1', 'sound': True}
-        result = asyncio.run(handle_route_updated_payload(server, payload))
-
-        assert result is False
-        server.bot_app.bot.send_message.assert_not_awaited()
-
 
 @pytest.mark.unit
 class TestSilentBranchEditsCard:
@@ -599,177 +609,6 @@ class TestUpdateCardForDriverReferenceMessageIdPassthrough:
 
 
 @pytest.mark.unit
-def test_sounded_branch_now_sends_the_capped_head_change_alert(monkeypatch):
-    """Fix round 1, item 3: this test used to pin the OLD toast+button as
-    "Task 9's territory, unaffected" -- correct while Task 8 owned this file
-    and Task 9 hadn't wired anything in yet. Task 9 now owns this branch for
-    real (`handle_route_updated_payload` calls `route_card.send_head_change_alert`),
-    so this pins the NEW behaviour instead: still exactly one send at this
-    shallow mocking level (no token manager wired -> the card-refresh half
-    short-circuits, same as the other shallow sound=True tests above). The
-    genuine end-to-end proof, with a real card and a real `update_card_for_driver`,
-    is `TestSoundedBranchSendsCappedAlert` below."""
-    monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
-    server = _server_with_bot()
-    payload = {'telegram_id': 777, 'driver_id': 5, 'sound': True,
-               'head_changed': True, 'driver_initiated': False}
-    with patch('staff_bot.webhook_server.verify_webhook_signature',
-               AsyncMock(return_value=True)), \
-         patch('staff_bot.webhook_server.i18n', _i18n_stub()):
-        resp = asyncio.run(server.route_updated_handler(_request_with(payload)))
-    assert resp.status == 200
-    server.bot_app.bot.send_message.assert_called_once()
-
-
-@pytest.mark.unit
-class TestSoundedBranchSendsCappedAlert:
-    """Fix round 1, items 1 + 3: end-to-end through `route_updated_handler` ->
-    `handle_route_updated_payload` -> the REAL `route_card.send_head_change_alert`
-    -> the REAL `route_card.update_card_for_driver` (nothing mocked at either
-    boundary) -- proves the wiring itself (Task 9 was previously dead code:
-    no production caller) and measures genuine Telegram call counts for the
-    four scenarios the coordinator asked for. An existing (non-borrowed,
-    unless noted) card is seeded so the refresh takes the EDIT branch, which
-    keeps `edit_message_text` unambiguous from the alert's own `send_message`.
-
-    Dedup is bypassed here (`_is_duplicate_event` forced False) -- that gate
-    is already proven independently by `test_dedup_hit_returns_false_meaning_no_new_action`
-    above; mixing it in here would blur what each test is actually proving.
-
-    Message ids below are realistic and monotonic (fix round 2, item 2's
-    fixture note): the card (900), any previous alert (920), and a freshly
-    sent alert (950) are strictly increasing, matching real Telegram
-    per-chat message ids. The original values (card 900, alert send 100)
-    were impossible on Telegram and would have hidden a regression that
-    re-enables `render_route_card`'s repost heuristic on this path --
-    negative `reference_message_id - state["message_id"]` never triggers a
-    repost regardless of the bug, so these tests would have kept passing
-    even with the old bug back.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _reset_card_state(self, monkeypatch):
-        route_card_state.configure(_FakeRedis())
-        route_card_state._locks.clear()
-        monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
-        yield
-        route_card_state.configure(None)
-        route_card_state._locks.clear()
-
-    @staticmethod
-    def _existing_card_state(view=route_card_state.VIEW_NEXT):
-        return {
-            "chat_id": 555, "message_id": 900, "card_date": route_card.local_date_str(),
-            "view": view, "content_sig": "stale-sig",
-        }
-
-    @staticmethod
-    def _server(bot):
-        server = _server_with_bot()
-        server.bot_app = _driver_bot_app(bot)
-        server._is_duplicate_event = AsyncMock(return_value=False)
-        return server
-
-    @staticmethod
-    def _payload(event_id):
-        return {
-            "driver_id": 303, "telegram_id": 555, "event_id": event_id,
-            "sound": True, "trigger": "delivery", "head_changed": True,
-            "set_changed": False, "sequence_changed": False, "driver_initiated": False,
-        }
-
-    def test_first_alert_pings_and_edits_the_card(self, monkeypatch):
-        """No prior `last_alert_at` -> uncapped: 1 send (pings) + 1 edit,
-        0 delete, 0 pin."""
-        asyncio.run(route_card_state.save(555, self._existing_card_state()))
-        bot = _wired_bot(next_message_id=950)
-        server = self._server(bot)
-        monkeypatch.setattr(route_card, "api_client", _api_client_stub(_delivery_payload(2)))
-
-        with patch('staff_bot.webhook_server.verify_webhook_signature',
-                   AsyncMock(return_value=True)):
-            resp = asyncio.run(server.route_updated_handler(_request_with(self._payload("evt-1"))))
-
-        assert resp.status == 200
-        bot.send_message.assert_awaited_once()
-        assert bot.send_message.await_args.kwargs["disable_notification"] is False
-        bot.edit_message_text.assert_awaited_once()
-        bot.delete_message.assert_not_called()
-        bot.pin_chat_message.assert_not_called()
-
-    def test_superseding_alert_inside_window_deletes_old_and_edits_the_card(self, monkeypatch):
-        """last_alert_at 30s ago (< 300s default) -> capped: delete the old
-        alert, send the new one silently, still 1 edit for the card. 1
-        delete + 1 send + 1 edit, 0 pin."""
-        state = self._existing_card_state()
-        state["last_alert_at"] = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
-        state["last_alert_message_id"] = 920
-        asyncio.run(route_card_state.save(555, state))
-        bot = _wired_bot(next_message_id=950)
-        server = self._server(bot)
-        monkeypatch.setattr(route_card, "api_client", _api_client_stub(_delivery_payload(2)))
-
-        with patch('staff_bot.webhook_server.verify_webhook_signature',
-                   AsyncMock(return_value=True)):
-            resp = asyncio.run(server.route_updated_handler(_request_with(self._payload("evt-2"))))
-
-        assert resp.status == 200
-        bot.delete_message.assert_awaited_once()
-        assert bot.delete_message.await_args.kwargs["message_id"] == 920
-        bot.send_message.assert_awaited_once()
-        assert bot.send_message.await_args.kwargs["disable_notification"] is True
-        bot.edit_message_text.assert_awaited_once()
-        bot.pin_chat_message.assert_not_called()
-
-    def test_alert_after_the_window_pings_again_and_edits_the_card(self, monkeypatch):
-        """last_alert_at 1h ago (> 300s default) -> uncapped again: no delete,
-        1 send (pings) + 1 edit, 0 pin."""
-        state = self._existing_card_state()
-        state["last_alert_at"] = (datetime.now(timezone.utc) - timedelta(seconds=3600)).isoformat()
-        state["last_alert_message_id"] = 920
-        asyncio.run(route_card_state.save(555, state))
-        bot = _wired_bot(next_message_id=950)
-        server = self._server(bot)
-        monkeypatch.setattr(route_card, "api_client", _api_client_stub(_delivery_payload(2)))
-
-        with patch('staff_bot.webhook_server.verify_webhook_signature',
-                   AsyncMock(return_value=True)):
-            resp = asyncio.run(server.route_updated_handler(_request_with(self._payload("evt-3"))))
-
-        assert resp.status == 200
-        bot.delete_message.assert_not_called()
-        bot.send_message.assert_awaited_once()
-        assert bot.send_message.await_args.kwargs["disable_notification"] is False
-        bot.edit_message_text.assert_awaited_once()
-        bot.pin_chat_message.assert_not_called()
-
-    def test_alert_while_borrowed_fires_but_card_edit_is_skipped(self, monkeypatch):
-        """Borrowed card: the alert still fires (it is a distinct message),
-        but the card edit is skipped -- `update_card_for_driver`'s own
-        pre-check returns before the API is ever touched. 1 send, 0 edit,
-        0 delete (no prior alert), 0 pin, API never called."""
-        asyncio.run(route_card_state.save(555, self._existing_card_state(
-            view=route_card_state.VIEW_BORROWED,
-        )))
-        bot = _wired_bot(next_message_id=950)
-        server = self._server(bot)
-        api_stub = _api_client_stub(_delivery_payload(2))
-        monkeypatch.setattr(route_card, "api_client", api_stub)
-
-        with patch('staff_bot.webhook_server.verify_webhook_signature',
-                   AsyncMock(return_value=True)):
-            resp = asyncio.run(server.route_updated_handler(_request_with(self._payload("evt-4"))))
-
-        assert resp.status == 200
-        bot.send_message.assert_awaited_once()
-        assert bot.send_message.await_args.kwargs["disable_notification"] is False
-        bot.edit_message_text.assert_not_called()
-        bot.delete_message.assert_not_called()
-        bot.pin_chat_message.assert_not_called()
-        api_stub.client.get_active_deliveries.assert_not_called()
-
-
-@pytest.mark.unit
 class TestMalformedTelegramId:
     """fix round 1, M1: a malformed telegram_id must fail loud (400), not
     silently succeed (200) -- the old shape let `int(data['telegram_id'])`
@@ -856,12 +695,6 @@ class TestOrderCancelledPush:
         route_card_state.configure(_FakeRedis())
         route_card_state._locks.clear()
         monkeypatch.setattr(route_card, "_get_user_language", AsyncMock(return_value="en"))
-        self.alerts = []
-
-        async def send_head_change_alert(bot_app, *, telegram_id):
-            self.alerts.append(telegram_id)
-
-        monkeypatch.setattr(route_card, "send_head_change_alert", send_head_change_alert)
         yield
         route_card_state.configure(None)
         route_card_state._locks.clear()
@@ -906,7 +739,6 @@ class TestOrderCancelledPush:
         assert resp.status == 200
         self._assert_card_redrawn_in_place(bot)
         bot.edit_message_reply_markup.assert_not_called()
-        assert self.alerts == []
         assert user_data == {555: {}}
 
     def test_a_refresh_that_could_not_render_still_leaves_the_cancelled_stop(self, monkeypatch):
@@ -942,7 +774,6 @@ class TestOrderCancelledPush:
         assert resp.status == 200
         self._assert_card_redrawn_in_place(bot)
         bot.edit_message_reply_markup.assert_not_called()
-        assert self.alerts == []
         state = asyncio.run(route_card_state.load(555))
         assert state["view"] == route_card_state.VIEW_NEXT, "the borrow is released"
         assert "borrowed_screen" not in state
@@ -965,7 +796,6 @@ class TestOrderCancelledPush:
 
         assert resp.status == 200
         self._assert_card_redrawn_in_place(bot)
-        assert self.alerts == []
         assert asyncio.run(route_card_state.load(555))["view"] == route_card_state.VIEW_NEXT
         assert user_data == {555: {"authenticated": True, "language": "en"}}
 
@@ -1024,7 +854,6 @@ class TestOrderCancelledPush:
         api_stub.client.get_active_deliveries.assert_not_called()
         assert asyncio.run(route_card_state.load(555)) == before
         assert user_data == {555: _armed_at_door(REMAINING_STOP)}
-        assert self.alerts == []
 
     def test_a_borrowed_screen_of_another_stop_is_left_alone(self, monkeypatch):
         asyncio.run(route_card_state.save(555, _borrowed_card(REMAINING_STOP)))
@@ -1044,7 +873,6 @@ class TestOrderCancelledPush:
         api_stub.client.get_active_deliveries.assert_not_called()
         assert asyncio.run(route_card_state.load(555)) == before
         assert user_data == {555: {"current_delivery": snapshot}}
-        assert self.alerts == []
 
     def test_a_borrow_with_no_noted_screen_is_left_alone_with_everything_the_driver_holds(self, monkeypatch):
         """A borrow from before screens were noted names no stop, so it is never yanked, and the
@@ -1088,7 +916,6 @@ class TestOrderCancelledPush:
         ]
         assert markup == route_card.open_route_card_keyboard("en")
         assert set(kwargs) == {"chat_id", "message_id", "reply_markup"}
-        assert self.alerts == []
         state = asyncio.run(route_card_state.load(555))
         assert state["view"] == route_card_state.VIEW_NEXT
         assert "borrowed_screen" not in state

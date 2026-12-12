@@ -8,7 +8,7 @@ re-derives a routing decision (CLAUDE.md SSOT).
 """
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -45,8 +45,9 @@ class RenderOutcome(str, Enum):
     NOOP = "noop"           # already showing exactly this
     BLOCKED = "blocked"     # borrowed by a detail view -- intentional, not a failure
     FAILED = "failed"       # a Telegram-side failure this function swallowed
-    # The card took back a borrowed screen of the stop an order cancel just took
-    # off the list (`dropped_delivery_id`), and now shows this render.
+    # The card took back a borrowed screen of the stop that just left the driver's
+    # list (`dropped_delivery_id`: an order cancel, or the stop moved off him), and
+    # now shows this render.
     GAVE_WAY = "gave_way"
 
 
@@ -394,7 +395,7 @@ def borrow_shows_stop(state: Optional[dict], delivery_id: Optional[int]) -> bool
 
 def borrow_blocks_push(state: Optional[dict], today: str, dropped_delivery_id: Optional[int]) -> bool:
     """A borrow of the current shift that does not show the dropped stop: a webhook push leaves
-    the card alone (BLOCKED). With no dropped stop (every push but an order cancel's), any
+    the card alone (BLOCKED). With no dropped stop (every push but a lost stop's), any
     current borrow blocks. SSOT for the pre-check in `refresh_card_from_webhook` and the
     in-lock check in `render_route_card`."""
     return is_current_borrow(state, today) and not borrow_shows_stop(state, dropped_delivery_id)
@@ -525,8 +526,9 @@ async def render_route_card(
     date guard a reliable borrow would strand the card indefinitely instead
     of just racily.
 
-    dropped_delivery_id (owner, 2026-10-22): the stop an order cancel just
-    took off the driver's list. A borrow showing one of that stop's screens
+    dropped_delivery_id (owner, 2026-10-22; extended 2026-12-11): the stop an
+    order cancel, a reassign, a pool return or a reschedule just took off the
+    driver's list. A borrow showing one of that stop's screens
     (`borrow_shows_stop`) no longer protects anything, so a webhook render
     takes it back: the card is drawn over it, the borrow is released and its
     note dropped, as a driver's own tap would, and the outcome is GAVE_WAY.
@@ -769,9 +771,6 @@ async def render_route_card(
             # A fresh card is by definition the last message in the chat,
             # so nothing below it has been deleted yet.
             "echoes_deleted": 0,
-            # Alert throttle survives reposts/rollover (Task 9).
-            "last_alert_at": (state or {}).get("last_alert_at"),
-            "last_alert_message_id": (state or {}).get("last_alert_message_id"),
         }
         await route_card_state.save(telegram_id, new_state)
         _keep_hint_warm(new_state)
@@ -845,21 +844,15 @@ async def refresh_card_from_webhook(
 
     reference_message_id (Task 8 fix round 1, M2): pure passthrough to
     `render_route_card`'s repost-when-buried heuristic. Defaults to None,
-    so every existing caller is unaffected -- every webhook caller,
-    including Task 9's `send_head_change_alert`, passes None here (Task 9
-    fix round 2, item 2: threading the alert's OWN message id through was
-    tried and reverted -- Telegram message ids are monotonic, so a freshly
-    sent alert always has a higher id than an existing card, which
-    re-enabled a repost on every buried card on top of the alert send: 2
-    sends + delete + pin per event instead of 1. The alert's own "Open
-    route card" button is what handles a buried card on this path, not a
-    repost). Kept as a real parameter (not deleted) because the driver-tap
+    so every existing caller is unaffected -- every webhook caller passes
+    None here. Kept as a real parameter (not deleted) because the driver-tap
     path (`active_delivery.py`'s `show_active_deliveries` -> `render_route_card`
     directly, not through this function) still has a genuine reference
     message and legitimately uses the repost heuristic.
 
-    dropped_delivery_id (owner, 2026-10-22): the stop an order cancel just
-    took off the driver's list, from the push's `delivery_id`. A card
+    dropped_delivery_id (owner, 2026-10-22; extended 2026-12-11): the stop an
+    order cancel, a reassign, a pool return or a reschedule just took off the
+    driver's list, from the push's `delivery_id`. A card
     borrowed by one of that stop's screens is not skipped: the render takes
     the borrow back and answers GAVE_WAY (`render_route_card`, which
     re-decides inside the lock). The pre-check below asks the same
@@ -904,207 +897,8 @@ async def update_card_for_driver(
     out of an HTTP handler, and tests/staff_bot/test_route_updated_sound_gate.py
     asserts on True/False. The enum's extra resolution is only useful to the
     DRIVER-TAP caller, which reaches render_route_card directly, and to an
-    order cancel's push, which calls `refresh_card_from_webhook` itself.
+    lost stop's push, which calls `refresh_card_from_webhook` itself.
     """
     return card_is_current(await refresh_card_from_webhook(
         bot_app, telegram_id, language=language, reference_message_id=reference_message_id,
     ))
-
-
-# --- head-change alert (Task 9) ----------------------------------------------
-
-def _alert_min_interval_seconds() -> int:
-    """Parse ROUTE_ALERT_MIN_INTERVAL_SECONDS defensively -- same posture as
-    `_repost_gap_messages`: a malformed env value degrades to the documented
-    default instead of taking the whole bot down at import time."""
-    raw = os.environ.get("ROUTE_ALERT_MIN_INTERVAL_SECONDS", "300")
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        logger.warning("Invalid ROUTE_ALERT_MIN_INTERVAL_SECONDS=%r; using default 300", raw)
-        return 300
-
-
-ROUTE_ALERT_MIN_INTERVAL_SECONDS = _alert_min_interval_seconds()
-
-
-def _alert_is_capped(state: Optional[Dict[str, Any]]) -> bool:
-    """True iff the LAST alert is still inside the throttle window, i.e. a
-    new alert must be delivered silently and supersede it.
-
-    `age < ROUTE_ALERT_MIN_INTERVAL_SECONDS` (strictly less than) is the
-    boundary: an age exactly equal to the interval means the window has
-    fully elapsed, so that case pings again, not stays silent. A malformed
-    or missing `last_alert_at` (no prior alert, or state predating this
-    field) degrades to "not capped" -- silence-by-default would mean a
-    genuinely new head-change alert never pings on a driver's very first
-    one, which defeats the point of a SOUNDED alert.
-    """
-    raw = (state or {}).get("last_alert_at")
-    if not raw:
-        return False
-    try:
-        last = datetime.fromisoformat(raw)
-    except (TypeError, ValueError):
-        return False
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - last).total_seconds()
-    return age < ROUTE_ALERT_MIN_INTERVAL_SECONDS
-
-
-async def send_head_change_alert(bot_app, *, telegram_id: int) -> None:
-    """The ONLY sounded message this plan sends -- Plan 1's backend gate
-    (`sound=True`) has already decided the driver's *next* stop changed
-    while they are driving and this is worth interrupting them for. Every
-    other update flows through Task 8's silent `update_card_for_driver`
-    (editMessageText, no notification, ever).
-
-    Capped by ROUTE_ALERT_MIN_INTERVAL_SECONDS (default 300s, env-overridable):
-    outside the window this pings (`disable_notification=False`); inside it,
-    a new alert is still sent (so the driver's chat always shows a CURRENT
-    pointer to what changed) but silently, and the previous alert message is
-    deleted first so the chat never accumulates a stack of superseded
-    "next stop changed" notices. The delete is best-effort -- Telegram's
-    `deleteMessage` only works within 48h, and a message the driver already
-    dismissed is simply gone -- so any failure there is swallowed and must
-    never block the new alert from going out.
-
-    The card itself is refreshed on every call via `update_card_for_driver`
-    (Task 8) -- never re-implemented here (CLAUDE.md SSOT: one function
-    owns "fetch active deliveries, respect borrowed, render"). A borrowed
-    card (driver mid-detail-view) is protected by THAT function's own
-    guarantee, not by anything here -- this alert is a distinct message, so
-    it still fires regardless; only the card *edit* is skipped when
-    borrowed. `reference_message_id` is always passed as `None` (fix round
-    2, item 2) -- see that fix note below for why.
-
-    `bot_app` (fix round 1, Critical/Important): takes the Application
-    wrapper, matching `update_card_for_driver`'s own first parameter, NOT a
-    raw Bot. An earlier revision took `bot` and passed it straight through
-    to `update_card_for_driver` in the `bot_app` slot -- that function reads
-    `bot_app.bot_data` for the token manager and `bot_app.bot` for its own
-    Telegram calls, neither of which a raw `telegram.Bot` has, so the
-    card-refresh half of this function would have silently never worked in
-    production (masked in tests that mock the delegate entirely, or that
-    happen to hit a short-circuit -- like a borrowed card -- before
-    `bot_data` is ever touched). `bot = bot_app.bot` below recovers the raw
-    Bot this function's own Telegram calls need.
-
-    Fix round 2, item 1 (CRITICAL): the state save below used to write back
-    the WHOLE blob this function read at the top, across three awaits
-    (language lookup, an optional delete, the send) with no lock. A driver's
-    tap landing in that window (`route_card_state.mark_borrowed`) got
-    silently overwritten by that stale blob the instant this function saved
-    -- reviewer-probed: `final stored view: next` after a borrow, card edited
-    despite it. Fixed by taking `route_card_state.get_lock(telegram_id)` --
-    the SAME per-driver lock `render_route_card` holds for its own
-    read-modify-write -- and reloading fresh state *inside* the lock,
-    immediately before saving, merging in only this function's own two
-    fields (`last_alert_at`, `last_alert_message_id`) instead of the whole
-    object. The lock is released (the `async with` block ends) before
-    `update_card_for_driver` is called -- `asyncio.Lock` is NOT reentrant
-    and that delegate acquires this same lock internally via
-    `render_route_card`; holding it across that call would deadlock.
-
-    Fix round 2, item 2 (Important): `reference_message_id` is always
-    `None`. Threading the alert's own message id through used to re-enable
-    `render_route_card`'s repost-when-buried heuristic on this path, which
-    (Telegram ids being monotonic -- a freshly-sent alert always has a
-    HIGHER id than an existing card) meant a buried card would get a full
-    repost (send + pin) on top of the alert send: 2 sends + delete + pin per
-    event. The alert already carries an "Open route card" button, so a
-    buried card is handled by that pointer, not by a repost -- restores the
-    single-send-per-event invariant `render_route_card`'s own "webhook edits
-    pass None and can never repost" comment documents.
-
-    Fix round 2, item 4 (Important): the language lookup is now guarded. An
-    unguarded `_get_user_language` failure (a DB blip) used to raise BEFORE
-    any Telegram call, silently dropping the entire sounded event -- no
-    alert, no card refresh, contradicting this docstring's old "never
-    raises" claim. Falls back to `i18n.fallback_language` (a static config
-    value, no DB access) so a DB blip degrades to a language-fallback rather
-    than losing the one message class this plan allows to ping. The trailing
-    `update_card_for_driver` call keeps ITS OWN existing raise-on-I/O-failure
-    contract (token manager / API fetch) -- identical to the silent branch
-    elsewhere in this codebase, and already tolerated by the webhook
-    handler's outer try/except -- but by the time that call runs, the alert
-    itself has already been attempted, so that class of failure never costs
-    the sounded message.
-
-    Fix round 3 (FINAL review, I2): the cap decision (`_alert_is_capped`)
-    used to be computed from `state` loaded at the very top of this
-    function, OUTSIDE any lock, with the lock only wrapping the later
-    merge-and-save. Two sounded events handled concurrently for the same
-    driver (distinct `event_id`s, so the webhook's dedup at
-    `webhook_server.py:297` does not collapse them -- e.g. a dispatcher's
-    multi-save, or accept + auto-assign racing) could both read the same
-    `last_alert_at`, both compute `capped=False`, and both ping. The
-    decision, the supersede-delete, the send, and the save are now ONE
-    critical section under `get_lock(telegram_id)`: a second concurrent
-    caller blocks until the first has both decided AND recorded its own
-    alert, then re-reads state fresh and correctly sees itself as capped.
-    This is not a new pattern -- `render_route_card`'s own docstring already
-    holds this same per-driver lock across its Telegram edit call ("the
-    whole body is serialized per driver... this IS the
-    render-lock/concurrency answer"); this fix just applies that same
-    posture to the alert's decide-then-send. As before, the lock is
-    released before `update_card_for_driver` is called below -- holding it
-    across that call would deadlock, since that delegate reacquires this
-    same lock internally via `render_route_card`.
-    """
-    bot = bot_app.bot
-    try:
-        language = await _get_user_language(telegram_id)
-    except Exception as exc:  # noqa: BLE001 -- a DB blip on language lookup
-        # must not swallow the one message class this plan allows to ping.
-        logger.warning("head-change alert: language lookup failed for %s: %s", telegram_id, exc)
-        language = i18n.fallback_language
-
-    keyboard = open_route_card_keyboard(language)
-
-    # Fix round 3, I2: decide + supersede-delete + send + save as ONE
-    # critical section -- see the docstring note above. Everything that
-    # reads or writes the alert-throttle state now happens inside this
-    # single lock acquisition.
-    sent = None
-    async with route_card_state.get_lock(telegram_id):
-        state = await route_card_state.load(telegram_id) or {}
-        chat_id = state.get("chat_id") or telegram_id
-        capped = _alert_is_capped(state)
-        previous_alert_message_id = state.get("last_alert_message_id")
-        if capped and previous_alert_message_id:
-            try:
-                await bot.delete_message(chat_id=chat_id, message_id=previous_alert_message_id)
-            except Exception as exc:  # noqa: BLE001 -- already gone / past the 48h
-                # window / any other delete failure must never block the new
-                # alert below.
-                logger.debug("superseded head-change alert delete skipped: %s", exc)
-
-        try:
-            sent = await bot.send_message(
-                chat_id=chat_id,
-                text=f"⚠️ {i18n.get('staff.route.head_changed_alert', language)}",
-                reply_markup=keyboard,
-                disable_notification=capped,
-            )
-        except Exception as exc:  # noqa: BLE001 -- a single recipient's send
-            # failure (blocked bot, etc.) must not crash the caller.
-            logger.warning("head-change alert send failed for %s: %s", telegram_id, exc)
-
-        if sent is not None:
-            # Merge-only-our-fields, reloading fresh immediately before
-            # saving (fix round 2, item 1) -- still correct and cheap even
-            # though nothing can mutate `state` out from under us while we
-            # hold this lock; kept for defense in depth against a future
-            # writer added inside this same critical section.
-            fresh_state = await route_card_state.load(telegram_id) or {}
-            fresh_state["last_alert_at"] = datetime.now(timezone.utc).isoformat()
-            fresh_state["last_alert_message_id"] = sent.message_id
-            await route_card_state.save(telegram_id, fresh_state)
-
-    await update_card_for_driver(
-        bot_app, telegram_id,
-        language=language,
-        reference_message_id=None,  # fix round 2, item 2 -- see docstring
-    )

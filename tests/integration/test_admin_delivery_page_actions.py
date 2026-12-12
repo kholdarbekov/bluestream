@@ -19,7 +19,8 @@ restates the re-dispatch rule in SQL, so it is pinned against that rule here too
 import re
 from datetime import UTC, datetime, time
 from decimal import Decimal
-from unittest.mock import patch
+import json
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -27,14 +28,13 @@ from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.order import Order
 from business_app.services.admin_delivery_service import ADMIN_DELIVERY_REASON_REQUIRED_STATUSES
 from business_app.services.staff_service import StaffService
-from business_app.tasks.staff_tasks import notify_staff_order_assigned, notify_staff_order_reassigned
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod
 from tests.integration.test_redispatch_reschedules_to_today import (
     STAFF_FAILED_ONE,
     STAFF_REDISPATCH,
     _freeze_business_clock,
 )
-from tests.integration.test_redispatch_reschedules_to_today import rostered_driver  # noqa: F401 (fixture)
+from tests.integration.test_redispatch_reschedules_to_today import enqueued, rostered_driver  # noqa: F401 (fixtures)
 from tests.unit.test_delivery_service_business_rules import _task_spy
 
 pytestmark = pytest.mark.integration
@@ -43,6 +43,8 @@ LIST = "/api/v1/admin/deliveries"
 ASSIGN = "/api/v1/admin/staff/delivery/assign"
 REASSIGN = "/api/v1/admin/staff/delivery/reassign"
 DISPATCH_ASSIGN = "/api/v1/admin/dispatch/stops/{id}/assign"
+# The one seam every admin route push goes through (`RouteEditService.refresh_route_card`).
+ROUTE_PUSH = "business_app.services.route_edit_service.notify_route_updated"
 ORDERS = "/api/v1/admin/orders"
 
 
@@ -388,7 +390,7 @@ def test_can_assign_is_the_assign_endpoints_own_answer(
 
 @pytest.mark.parametrize("name", ["failed_live", "failed_dead"])
 def test_a_failed_row_is_handed_to_no_driver_by_any_admin_route(
-    client, db, monkeypatch, admin_claim_headers, page, second_delivery_driver, name
+    client, db, enqueued, admin_claim_headers, page, second_delivery_driver, name
 ):
     """F2: a failed delivery leaves `failed` only through a reschedule to a new date, or by
     cancelling its order. A reassign used to keep the row FAILED under the new driver, who
@@ -400,16 +402,14 @@ def test_a_failed_row_is_handed_to_no_driver_by_any_admin_route(
     The row publishes `can_assign: false`, so the page offers neither of its own."""
     failed = page[name]
     failed_id, old_driver_id, new_driver_id = failed.id, failed.delivery_person_id, second_delivery_driver.id
-    reassigned = _task_spy(monkeypatch, notify_staff_order_reassigned, "delay")
-    assigned = _task_spy(monkeypatch, notify_staff_order_assigned, "delay")
 
-    page_reassign = client.put(
-        f"{REASSIGN}/{failed_id}", json={"new_delivery_person_id": new_driver_id}, headers=admin_claim_headers
-    )
-    page_assign = client.post(
-        f"{ASSIGN}/{failed_id}", json={"delivery_person_id": new_driver_id}, headers=admin_claim_headers
-    )
-    with patch("business_app.services.route_edit_service.notify_route_updated", autospec=True) as pushed:
+    with patch(ROUTE_PUSH, autospec=True) as pushed:
+        page_reassign = client.put(
+            f"{REASSIGN}/{failed_id}", json={"new_delivery_person_id": new_driver_id}, headers=admin_claim_headers
+        )
+        page_assign = client.post(
+            f"{ASSIGN}/{failed_id}", json={"delivery_person_id": new_driver_id}, headers=admin_claim_headers
+        )
         map_drop = client.post(
             DISPATCH_ASSIGN.format(id=failed_id), json={"driver_id": new_driver_id}, headers=admin_claim_headers
         )
@@ -426,8 +426,7 @@ def test_a_failed_row_is_handed_to_no_driver_by_any_admin_route(
     assert (row.status, row.delivery_person_id) == (DeliveryStatus.FAILED, old_driver_id)
     assert DeliveryStatusHistory.query.filter_by(delivery_id=failed_id).count() == 0
     pushed.assert_not_called()
-    assert reassigned == []
-    assert assigned == []
+    assert enqueued == []
     assert _listed(client, admin_claim_headers)[failed_id]["can_assign"] is False
 
 
@@ -452,10 +451,10 @@ def _pool_row_with_bottles(db, sample_user, sample_product, quantity):
 
 
 def test_admin_assign_without_driver_session_succeeds(
-    client, db, monkeypatch, admin_claim_headers, admin_user, sample_user, sample_product
+    client, db, monkeypatch, enqueued, admin_claim_headers, admin_user, sample_user, sample_product
 ):
-    from business_app.tasks.notification_tasks import send_delivery_update_task
-    from business_app.utils.staff_order_info import build_staff_order_info
+    """An Assign sends the driver no message (owner, 2026-12-11): his route card redraws silently, once,
+    and the only task published is the customer's update."""
     from tests.unit.test_staff_error_endpoints import _driver
 
     monkeypatch.setitem(client.application.config, "BOTTLE_SESSION_ENFORCEMENT_STRICT", True)
@@ -464,10 +463,11 @@ def test_admin_assign_without_driver_session_succeeds(
     db.session.commit()
     delivery = _pool_row_with_bottles(db, sample_user, sample_product, quantity=2)
     delivery_id, driver_id = delivery.id, driver.id
-    assigned = _task_spy(monkeypatch, notify_staff_order_assigned, "delay")
-    updates = _task_spy(monkeypatch, send_delivery_update_task, "delay")
 
-    response = client.post(f"{ASSIGN}/{delivery_id}", json={"delivery_person_id": driver_id}, headers=admin_claim_headers)
+    with patch(ROUTE_PUSH, autospec=True) as pushed:
+        response = client.post(
+            f"{ASSIGN}/{delivery_id}", json={"delivery_person_id": driver_id}, headers=admin_claim_headers
+        )
 
     assert response.status_code == 200, response.get_data(as_text=True)
     assert response.get_json()["data"]["delivery"]["id"] == delivery_id
@@ -477,8 +477,64 @@ def test_admin_assign_without_driver_session_succeeds(
     history = DeliveryStatusHistory.query.filter_by(delivery_id=delivery_id).one()
     assert history.changed_by == admin_user.id
     assert history.notes == "Assigned via admin_assign"
-    assert assigned == [(("861000861", build_staff_order_info(row)), {})]
-    assert updates == [((history.id,), {})]
+    assert pushed.call_args_list == [call(driver_id)]
+    assert enqueued == [("business_app.tasks.notification_tasks.send_delivery_update_task", (history.id,), {})]
+
+
+def test_admin_reassign_refreshes_both_drivers_silently(
+    client, db, enqueued, admin_claim_headers, page, delivery_driver, second_delivery_driver
+):
+    """A Reassign sends neither driver a message: both route cards redraw, without a sound. The losing
+    driver's card drops the stop and the winning driver's gains it. Only the losing driver's push names
+    the stop, so a screen of it he has open gives way and its at-door flow is cleared, as an order
+    cancel's does (owner, 2026-10-22)."""
+    from business_app.utils.bot_webhook import notify_route_updated
+
+    delivery_driver.telegram_id = "861000871"
+    second_delivery_driver.telegram_id = "861000872"
+    db.session.commit()
+    delivery_id = page["assigned"].id
+    old_uid, new_uid = delivery_driver.id, second_delivery_driver.id
+
+    with patch(ROUTE_PUSH, wraps=notify_route_updated) as pushed, patch(
+        "requests.post", return_value=Mock(status_code=200, text="ok")
+    ) as http_post:
+        response = client.put(
+            f"{REASSIGN}/{delivery_id}", json={"new_delivery_person_id": new_uid}, headers=admin_claim_headers
+        )
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    db.session.expire_all()
+    assert db.session.get(Delivery, delivery_id).delivery_person_id == new_uid
+    assert pushed.call_args_list == [call(old_uid, delivery_id=delivery_id), call(new_uid)]
+    sent = [(c.args[0].rsplit("/", 2)[-2:], json.loads(c.kwargs["data"])) for c in http_post.call_args_list]
+    assert [(path, body["telegram_id"], body["sound"], body.get("delivery_id", "absent")) for path, body in sent] == [
+        (["internal", "route-updated"], 861000871, False, delivery_id),
+        (["internal", "route-updated"], 861000872, False, "absent"),
+    ]
+    assert [name for name, _args, _kwargs in enqueued if name.startswith("staff.")] == []
+
+
+def test_admin_assign_survives_an_unreachable_bot(
+    client, db, admin_claim_headers, sample_user, sample_product
+):
+    """The route refresh runs after the assignment commits; a bot outage must not turn the Assign into a 500."""
+    from tests.unit.test_staff_error_endpoints import _driver
+
+    driver = _driver(db, "+998901000865")
+    delivery = _pool_row_with_bottles(db, sample_user, sample_product, quantity=1)
+    delivery_id, driver_id = delivery.id, driver.id
+
+    with patch(ROUTE_PUSH, autospec=True, side_effect=ConnectionError("staff bot unreachable")) as pushed:
+        response = client.post(
+            f"{ASSIGN}/{delivery_id}", json={"delivery_person_id": driver_id}, headers=admin_claim_headers
+        )
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert pushed.call_args_list == [call(driver_id)]
+    db.session.expire_all()
+    row = db.session.get(Delivery, delivery_id)
+    assert (row.status, row.delivery_person_id) == (DeliveryStatus.ASSIGNED, driver_id)
 
 
 def test_admin_assign_to_short_driver_succeeds(
@@ -520,7 +576,6 @@ def test_admin_assign_logs_admin_assign_source(
     driver = _driver(db, "+998901000863")
     delivery = _pool_row_with_bottles(db, sample_user, sample_product, quantity=1)
     delivery_id, driver_id = delivery.id, driver.id
-    _task_spy(monkeypatch, notify_staff_order_assigned, "delay")
     _task_spy(monkeypatch, send_delivery_update_task, "delay")
 
     logger = client.application.logger
@@ -554,7 +609,6 @@ def test_admin_assign_survives_a_failed_customer_update_enqueue(
     driver = _driver(db, "+998901000864")
     delivery = _pool_row_with_bottles(db, sample_user, sample_product, quantity=1)
     delivery_id, driver_id = delivery.id, driver.id
-    _task_spy(monkeypatch, notify_staff_order_assigned, "delay")
 
     def broker_down(*args, **kwargs):
         raise ConnectionError("broker unreachable")

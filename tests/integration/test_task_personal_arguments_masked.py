@@ -18,7 +18,6 @@ import pytest
 from business_app.tasks import staff_tasks
 from business_app.utils import bot_webhook
 from shared.enums import DeliveryStatus as S
-from shared.secret_scrub import REDACTED
 from tests.integration.celery_task_harness import only_message_of
 from tests.integration.test_admin_order_address_change import CHANGE_URL, _address
 from tests.integration.test_admin_order_reschedule import _seed, rostered_driver  # noqa: F401  fixture
@@ -29,7 +28,6 @@ from tests.integration.test_task_secrets_kept_out_of_celery_logs import (  # noq
 
 pytestmark = pytest.mark.integration
 
-ASSIGN = "/api/v1/admin/staff/delivery/assign/{}"
 TYPED = "Chilonzor 9-kvartal, 12-uy"
 PIN = (41.3271, 69.2149)
 
@@ -60,27 +58,6 @@ def staff_bot_unreachable(monkeypatch):
     monkeypatch.setattr(staff_tasks, "WEBHOOK_SECRET", "test-webhook-secret")
     monkeypatch.setattr(staff_tasks.requests, "post", _post)
     return posted
-
-
-def test_task_received_lines_hide_the_delivery_address(
-    client, db, admin_claim_headers, published, sample_user, rostered_driver, local_noon
-):
-    home = _address(db, sample_user, TYPED, pin=PIN, title="Home")
-    seeded = _seed(home, rostered_driver, S.SCHEDULED, local_noon.date())
-
-    response = client.post(
-        ASSIGN.format(seeded.delivery_id), json={"delivery_person_id": rostered_driver.id}, headers=admin_claim_headers
-    )
-
-    assert response.status_code == 200, response.get_data(as_text=True)
-    message = only_message_of(published, staff_tasks.notify_staff_order_assigned)
-    assert TYPED not in message.shown, message.shown
-    assert f"'delivery_address': '{REDACTED}'" in message.headers["argsrepr"]
-    assert f"'order_id': {seeded.order_id}" in message.headers["argsrepr"]
-    assert message.sent_event["args"] == message.headers["argsrepr"]
-    # The worker still gets the real address to show the driver
-    (_telegram_id, order_info), _kwargs, _embed = message.body
-    assert order_info["delivery_address"] == TYPED
 
 
 def _change_the_address(client, db, admin_claim_headers, sample_user, user_address, rostered_driver, local_noon):

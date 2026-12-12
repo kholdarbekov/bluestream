@@ -6,7 +6,12 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from typing import List, Dict, NamedTuple, Optional, Tuple
 
 from staff_bot.i18n import i18n
-from shared.staff_constants import DELIVERY_STATUS_TRANSITIONS, DRIVER_EXPENSE_CATEGORIES, FAILED_DELIVERY_REASONS
+from shared.staff_constants import (
+    ADDRESS_BOUND_DELIVERY_STATUSES,
+    DELIVERY_STATUS_TRANSITIONS,
+    DRIVER_EXPENSE_CATEGORIES,
+    FAILED_DELIVERY_REASONS,
+)
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils import trip_picker as trip_picker_rules
@@ -14,6 +19,7 @@ from staff_bot.utils.formatters import (
     ACCEPT_BLOCK_LINE_KEYS,
     escape_html,
     format_currency,
+    format_delivery_status,
     format_quantity,
     format_transfer_lines,
     format_vehicle,
@@ -243,9 +249,84 @@ class DeliveryKeyboards:
         R10, or from a row with no address). A malformed delivery id still raises
         ``ValueError``, as the bare ``split('_')`` parse did.
         """
+        return DeliveryKeyboards._parse_drawn_step(data, id_at=2)
+
+    # The steps whose confirm asks its own question and labels its own ✅ Yes (spec 2026-12-11
+    # driver-status-step-confirmations): `staff.delivery.confirm_step.<status>` and
+    # `staff.delivery.confirm_yes.<status>`. Any other status that reaches the confirm keeps the generic
+    # `staff.delivery.confirm_status` / `staff.confirm`.
+    STEP_CONFIRM_STATUSES = frozenset({'in_transit', 'arrived', 'delivered'})
+
+    @staticmethod
+    def step_confirm_copy_keys() -> List[str]:
+        """Every key the step confirm reads by status, for the /health required-key set (`i18n`)."""
+        return [
+            f"staff.delivery.confirm_{kind}.{status}"
+            for status in sorted(DeliveryKeyboards.STEP_CONFIRM_STATUSES)
+            for kind in ("step", "yes")
+        ]
+
+    @staticmethod
+    def step_confirm_question(language: str, status: str) -> str:
+        """The question the status-step confirm asks above :meth:`step_confirm`'s buttons.
+
+        Its own copy for each of `STEP_CONFIRM_STATUSES`, the generic "Change status to …?" for any other status, so
+        the question and the Yes label are picked by the same rule in one class.
+        """
+        if status in DeliveryKeyboards.STEP_CONFIRM_STATUSES:
+            return i18n.get(f'staff.delivery.confirm_step.{status}', language)
+        return i18n.get(
+            'staff.delivery.confirm_status', language,
+            status=format_delivery_status(status, language),
+        )
+
+    @staticmethod
+    def step_confirm(
+        language: str, delivery_id: int, status: str, address_id: Optional[int] = None,
+    ) -> InlineKeyboardMarkup:
+        """The status-step confirm: ⬅️ Back on its own top row, ✅ Yes on the row under it.
+
+        Back sits where the tapped status button was, so the second tap of a double tap
+        lands on it and files nothing; it returns to the stop. Yes carries the address
+        the screen was drawn with (R10, read back by :meth:`parse_execute_callback`) for
+        the address-bound steps only, so a Yes tapped after `/start` or a restart still
+        answers for it. None draws no suffix.
+        """
+        drawn = (
+            f":{address_id}"
+            if address_id is not None and status in ADDRESS_BOUND_DELIVERY_STATUSES
+            else ""
+        )
+        if status in DeliveryKeyboards.STEP_CONFIRM_STATUSES:
+            yes_label = i18n.get(f'staff.delivery.confirm_yes.{status}', language)
+        else:
+            yes_label = i18n.get('staff.confirm', language)
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                f"⬅️ {i18n.get('staff.back', language)}",
+                callback_data=f"staff_view_active_{delivery_id}",
+            )],
+            [InlineKeyboardButton(
+                f"✅ {yes_label}",
+                callback_data=f"staff_execute_status_{delivery_id}_{status}{drawn}",
+            )],
+        ])
+
+    @staticmethod
+    def parse_execute_callback(data) -> Tuple[int, str, Optional[int]]:
+        """Read back ``(delivery_id, status, address_id)`` from a confirm's ✅ Yes.
+
+        The inverse of the callback minted in :meth:`step_confirm`. A Yes drawn
+        before the suffix existed reads ``address_id`` None.
+        """
+        return DeliveryKeyboards._parse_drawn_step(data, id_at=3)
+
+    @staticmethod
+    def _parse_drawn_step(data, *, id_at: int) -> Tuple[int, str, Optional[int]]:
+        """``<words>_{delivery_id}_{status}[:{address_id}]``, the id the ``id_at``-th word."""
         head, _, drawn = str(data).partition(":")
         parts = head.split("_")
-        return int(parts[2]), "_".join(parts[3:]), int(drawn) if drawn.isdigit() else None
+        return int(parts[id_at]), "_".join(parts[id_at + 1:]), int(drawn) if drawn.isdigit() else None
 
     @staticmethod
     def single_stop_nav_url(lat, lng) -> str:
@@ -303,11 +384,23 @@ class DeliveryKeyboards:
         return InlineKeyboardMarkup(keyboard)
 
     @staticmethod
+    def door_back_row(language: str, delivery_id: int) -> List[InlineKeyboardButton]:
+        """⬅️ Back, the top row of every at-door screen before Delivered is filed: the cash options and the
+        bottle prompt (spec 2026-12-11 driver-status-step-confirmations). It files nothing and returns to the
+        stop (`StatusUpdateHandler.leave_door_flow`). On top, where the tapped Delivered button was, so the
+        second tap of a double tap lands on it."""
+        return [InlineKeyboardButton(
+            f"⬅️ {i18n.get('staff.back', language)}",
+            callback_data=f"staff_door_back_{delivery_id}",
+        )]
+
+    @staticmethod
     def cash_collection_options(
         language: str, delivery_id: int, amount: float
     ) -> InlineKeyboardMarkup:
-        """Explicit delivery-completion cash collection options."""
+        """Explicit delivery-completion cash collection options, under ⬅️ Back (:meth:`door_back_row`)."""
         return InlineKeyboardMarkup([
+            DeliveryKeyboards.door_back_row(language, delivery_id),
             [InlineKeyboardButton(
                 f"✅ {i18n.get('staff.delivery.confirm_cash', language, amount=f'{amount:,.0f}')}",
                 callback_data=f"staff_cash_full_{delivery_id}"
@@ -559,13 +652,16 @@ class DeliveryKeyboards:
         - balance > 0  → "All N returned" / "Enter count" / "None returned"
         - balance == 0 → "0 bottles returned" / "Enter count" (the "None returned"
           row would duplicate the zero default, so it is dropped).
+        Both shapes lead with ⬅️ Back (:meth:`door_back_row`).
         """
+        back = DeliveryKeyboards.door_back_row(language, delivery_id)
         enter_btn = InlineKeyboardButton(
             f"✏️ {i18n.get('staff.delivery.bottles_enter_count', language)}",
             callback_data=f"staff_bottles_custom_{delivery_id}",
         )
         if suggested_bottles > 0:
             return InlineKeyboardMarkup([
+                back,
                 [InlineKeyboardButton(
                     f"✅ {i18n.get('staff.delivery.bottles_all_returned', language, count=suggested_bottles)}",
                     callback_data=f"staff_bottles_full_{delivery_id}",
@@ -577,6 +673,7 @@ class DeliveryKeyboards:
                 )],
             ])
         return InlineKeyboardMarkup([
+            back,
             [InlineKeyboardButton(
                 f"✅ {i18n.get('staff.delivery.bottles_zero_returned', language)}",
                 callback_data=f"staff_bottles_full_{delivery_id}",

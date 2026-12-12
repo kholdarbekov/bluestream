@@ -146,7 +146,6 @@ from business_app.utils.api_responses import (
 from business_app.utils.bot_webhook import trigger_translation_reload
 from business_app.utils.pydantic_helpers import dump_changes, validate_json_with_model
 from business_app.utils.request_helpers import json_body_as_sent, parse_bool_arg
-from business_app.utils.staff_order_info import build_staff_order_info as _build_staff_order_info
 from business_app.serializers.subscription_serializers import (
     CLEARABLE_SUBSCRIPTION_FIELDS,
     AdminCreateSubscriptionRequest,
@@ -12495,20 +12494,6 @@ def admin_assign_delivery(delivery_id):
             delivery_id, delivery_person_id, actor_id=int(get_jwt_identity())
         )
 
-        # Notify assigned delivery person via staff bot, if linked Telegram exists.
-        try:
-            assigned_user = User.query.get(delivery_person_id)
-            if assigned_user and assigned_user.telegram_id:
-                from business_app.tasks.staff_tasks import notify_staff_order_assigned
-
-                notify_staff_order_assigned.delay(assigned_user.telegram_id, _build_staff_order_info(delivery))
-        except Exception as notify_exc:
-            current_app.logger.warning(
-                "Failed to enqueue staff assignment notification for delivery %s: %s",
-                delivery_id,
-                notify_exc,
-            )
-
         return success_response(data={"delivery": delivery.to_dict()}, message="Delivery assigned successfully")
 
     except (ValidationError, NotFoundError) as e:
@@ -12548,26 +12533,6 @@ def admin_reassign_delivery(delivery_id):
         )
 
         current_app.logger.info(f"Delivery {delivery_id} reassigned from {old_person_id} to {new_person_id}")
-
-        try:
-            old_user = User.query.get(old_person_id) if old_person_id else None
-            new_user = User.query.get(new_person_id) if new_person_id else None
-            old_telegram_id = old_user.telegram_id if old_user else None
-            new_telegram_id = new_user.telegram_id if new_user else None
-            if old_telegram_id or new_telegram_id:
-                from business_app.tasks.staff_tasks import notify_staff_order_reassigned
-
-                notify_staff_order_reassigned.delay(
-                    old_telegram_id,
-                    new_telegram_id,
-                    _build_staff_order_info(delivery),
-                )
-        except Exception as notify_exc:
-            current_app.logger.warning(
-                "Failed to enqueue staff reassignment notification for delivery %s: %s",
-                delivery_id,
-                notify_exc,
-            )
 
         return success_response(data={"delivery": delivery.to_dict()}, message="Delivery reassigned successfully")
 

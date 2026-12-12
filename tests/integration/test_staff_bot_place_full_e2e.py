@@ -2482,7 +2482,8 @@ def test_at_door_prompt_positive_arm_offers_three_options_anchored_on_the_place(
     assert "staff.delivery.bottles_return_prompt" in text
     assert _kwargs_for(i18n_spy, "staff.delivery.bottles_return_prompt") == {"balance": 4}
     callbacks = _callbacks(_edited_markup(update))
-    assert callbacks == [f"staff_bottles_full_{delivery.id}",
+    assert callbacks == [f"staff_door_back_{delivery.id}",
+                         f"staff_bottles_full_{delivery.id}",
                          f"staff_bottles_custom_{delivery.id}",
                          f"staff_bottles_none_{delivery.id}"]
 
@@ -2505,7 +2506,7 @@ def test_at_door_prompt_zero_arm_drops_the_none_returned_row(
 
     assert "staff.delivery.bottles_return_prompt_no_balance" in _edited_text(update)
     assert _callbacks(_edited_markup(update)) == [
-        f"staff_bottles_full_{delivery.id}", f"staff_bottles_custom_{delivery.id}",
+        f"staff_door_back_{delivery.id}", f"staff_bottles_full_{delivery.id}", f"staff_bottles_custom_{delivery.id}",
     ]
 
 
@@ -2535,7 +2536,7 @@ def test_at_door_prompt_over_returned_arm_names_the_state(
         i18n_spy, "staff.delivery.bottles_return_prompt_over_returned"
     ) == {"count": "3"}
     assert _callbacks(_edited_markup(update)) == [
-        f"staff_bottles_full_{delivery.id}", f"staff_bottles_custom_{delivery.id}",
+        f"staff_door_back_{delivery.id}", f"staff_bottles_full_{delivery.id}", f"staff_bottles_custom_{delivery.id}",
     ]
 
 
@@ -2681,7 +2682,7 @@ def test_a_snapshot_taken_before_the_signed_field_shipped_degrades_gracefully(
     assert not any(c["key"] == "staff.delivery.bottles_return_prompt_over_returned"
                    for c in i18n_spy)
     # ...and the ZERO keyboard, not the positive three-row one.
-    assert _callbacks(keyboard) == ["staff_bottles_full_55", "staff_bottles_custom_55"]
+    assert _callbacks(keyboard) == ["staff_door_back_55", "staff_bottles_full_55", "staff_bottles_custom_55"]
 
 
 def test_backend_pins_the_clamped_and_signed_pair_for_every_address_shape(

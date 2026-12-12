@@ -7,6 +7,8 @@ short line; the admin routes never refuse, they bind only when every line is cov
 Driven through the routes the staff bot and the admin page call, with their bodies. Only external I/O is faked.
 """
 
+from unittest.mock import call, patch
+
 import pytest
 
 from business_app.models.bottle import DriverBottleSessionOrder
@@ -32,6 +34,8 @@ pytestmark = pytest.mark.integration
 ACCEPT = "/api/v1/staff/delivery/accept/{}"
 REASSIGN = "/api/v1/admin/staff/delivery/reassign/{}"
 NO_DRIVER = "no_driver_with_enough_bottles"
+# The silent route-card push every assignment path ends with; the driver gets no message (owner, 2026-12-11).
+ROUTE_PUSH = "business_app.services.route_edit_service.notify_route_updated"
 
 
 def _accept(client, driver, delivery):
@@ -128,12 +132,13 @@ def test_auto_assign_skips_a_crew_short_on_ten_litre(enqueued, db, driver, owner
     order = order_with_lines(db, sample_user, [(small, 4)])
     d = delivery_for(db, order, None, DeliveryStatus.SCHEDULED)
 
-    result = auto_assign_delivery_task.run(d.id)
+    with patch(ROUTE_PUSH, autospec=True) as pushed:
+        result = auto_assign_delivery_task.run(d.id)
 
     assert (result["success"], result["driver_id"]) == (True, owner.id)
     assert Delivery.query.get(d.id).delivery_person_id == owner.id
+    assert pushed.call_args_list == [call(owner.id)]
     assert enqueued == [
-        ("business_app.tasks.notification_tasks.notify_driver_assignment_task", (d.id,), {}),
         ("business_app.tasks.delivery_tasks.optimize_driver_route_task", (owner.id, "accept"), {}),
     ]
 
@@ -160,12 +165,15 @@ def test_admin_assign_binds_only_when_every_line_is_covered(
     d = delivery_for(db, order, driver, DeliveryStatus.ASSIGNED)
     bind(db, a_trip, order, driver)
 
-    covered = client.put(REASSIGN.format(d.id), headers=admin_claim_headers, json={"new_delivery_person_id": owner.id})
+    with patch(ROUTE_PUSH, autospec=True) as pushed:
+        covered = client.put(
+            REASSIGN.format(d.id), headers=admin_claim_headers, json={"new_delivery_person_id": owner.id}
+        )
 
     assert covered.status_code == 200, covered.get_data(as_text=True)
     assert DriverBottleSessionOrder.query.filter_by(order_id=order.id).one().session_id == b_trip.id
-    assert [c[0] for c in enqueued] == ["staff.notify_order_reassigned"]
-    enqueued.clear()
+    assert pushed.call_args_list == [call(driver.id, delivery_id=d.id), call(owner.id)]
+    assert enqueued == []
 
     # Back to the first crew once it is short on 10 L only: the order is moved, never refused, and not bound there.
     from business_app.models.bottle import DriverBottleSessionUnit
@@ -173,9 +181,13 @@ def test_admin_assign_binds_only_when_every_line_is_covered(
     DriverBottleSessionUnit.query.filter_by(session_id=a_trip.id).one().loaded = 3
     db.session.commit()
 
-    short = client.put(REASSIGN.format(d.id), headers=admin_claim_headers, json={"new_delivery_person_id": driver.id})
+    with patch(ROUTE_PUSH, autospec=True) as pushed:
+        short = client.put(
+            REASSIGN.format(d.id), headers=admin_claim_headers, json={"new_delivery_person_id": driver.id}
+        )
 
     assert short.status_code == 200, short.get_data(as_text=True)
     assert Delivery.query.get(d.id).delivery_person_id == driver.id
     assert DriverBottleSessionOrder.query.filter_by(order_id=order.id).first() is None
-    assert [c[0] for c in enqueued] == ["staff.notify_order_reassigned"]
+    assert pushed.call_args_list == [call(owner.id, delivery_id=d.id), call(driver.id)]
+    assert enqueued == []

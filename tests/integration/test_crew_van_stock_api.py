@@ -81,7 +81,8 @@ def _join(client, app, owner, rider, session_id):
 
 
 def _tap(client, app, driver, stop, status):
-    """The staff bot's one-tap status (Picked up, On the way, Arrived), the body its API client builds."""
+    """A status the staff bot files (Picked up in one tap; On the way and Arrived after their confirm's Yes), the body
+    its API client builds."""
     body = StaffAPIClient.delivery_status_body(status)
     return client.put(STAFF_STATUS.format(stop.id), json=body, headers=driver_headers(app, driver))
 

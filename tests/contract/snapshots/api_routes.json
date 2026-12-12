@@ -4411,6 +4411,13 @@
     "rule": "/api/v1/staff/delivery/me/location"
   },
   {
+    "endpoint": "staff.my_location_nudge",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/staff/delivery/me/location-nudge"
+  },
+  {
     "endpoint": "staff.manual_optimize_route",
     "methods": [
       "POST"

@@ -26,7 +26,7 @@ def test_event_id_present_and_formatted(app, _telegram_resolved):
         with patch(
             "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
         ) as hook:
-            notify_route_updated(42, sound=True, materiality={}, trigger="auto")
+            notify_route_updated(42, materiality={}, trigger="auto")
     payload = hook.call_args.args[1]
     event_id = payload["event_id"]
     prefix, _, suffix = event_id.partition(":")
@@ -41,8 +41,8 @@ def test_event_id_unique_per_call(app, _telegram_resolved):
         with patch(
             "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
         ) as hook:
-            notify_route_updated(42, sound=True, materiality={}, trigger="auto")
-            notify_route_updated(42, sound=True, materiality={}, trigger="auto")
+            notify_route_updated(42, materiality={}, trigger="auto")
+            notify_route_updated(42, materiality={}, trigger="auto")
     ids = [c.args[1]["event_id"] for c in hook.call_args_list]
     assert len(set(ids)) == 2
 
@@ -59,7 +59,7 @@ def test_explicit_event_id_is_used_verbatim_not_overridden(app, _telegram_resolv
             "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
         ) as hook:
             notify_route_updated(
-                42, sound=True, materiality={}, trigger="auto", event_id="route_updated:my-task-id"
+                42, materiality={}, trigger="auto", event_id="route_updated:my-task-id"
             )
     payload = hook.call_args.args[1]
     assert payload["event_id"] == "route_updated:my-task-id"
@@ -76,10 +76,23 @@ def test_explicit_event_id_repeated_across_calls_stays_identical(app, _telegram_
             "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
         ) as hook:
             notify_route_updated(
-                42, sound=True, materiality={}, trigger="auto", event_id="route_updated:retry-id"
+                42, materiality={}, trigger="auto", event_id="route_updated:retry-id"
             )
             notify_route_updated(
-                42, sound=True, materiality={}, trigger="auto", event_id="route_updated:retry-id"
+                42, materiality={}, trigger="auto", event_id="route_updated:retry-id"
             )
     ids = [c.args[1]["event_id"] for c in hook.call_args_list]
     assert ids == ["route_updated:retry-id", "route_updated:retry-id"]
+
+
+@pytest.mark.unit
+def test_a_push_is_silent_unless_the_caller_asks_for_sound(app, _telegram_resolved):
+    """Owner, 2026-12-11: no route push makes a sound in the driver's chat. A caller
+    that does not name `sound` (every dispatch path) sends `"sound": False`."""
+    with app.app_context():
+        with patch(
+            "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
+        ) as hook:
+            notify_route_updated(42)
+    assert hook.call_args.args[0] == "/internal/route-updated"
+    assert hook.call_args.args[1]["sound"] is False

@@ -83,6 +83,7 @@ MENU_KEYS = (
     "staff.menu.profile",
     "staff.menu.settings",
     "staff.menu.help",
+    "staff.menu.share_location",
 )
 
 # Copy the driver reads on screen; asserted verbatim where it matters.
@@ -313,7 +314,10 @@ def _labels_by_key(labels, language, keys):
             f"(key {key}), found {hits} in {labels}"
         )
         resolved[key] = hits[0]
-    unmatched = set(labels) - set(resolved.values())
+    # The driver's 📍 button is a request_location button: a tap sends a location, never text, so it has no text route
+    # (tests/staff_bot/test_driver_location_menu_button.py drives it).
+    location_label = _curated("staff.menu.share_location", language)
+    unmatched = {label for label in set(labels) - set(resolved.values()) if not label.strip().endswith(location_label)}
     assert not unmatched, (
         f"the menu renders buttons this test has no route expectation for: {sorted(unmatched)}. "
         "A new main-menu button needs a row in EXPECTED_CLAIMANT/EXPECTED_ACTION, "

@@ -390,6 +390,27 @@ def format_paid_and_due_lines(
     return lines
 
 
+def format_prior_debt_lines(payload: Dict[str, Any], language: str) -> list:
+    """The customer's earlier delivered debt line (📒), or [].
+
+    The figure, its count and its scope are published by the backend
+    (``customer_prior_debt_*``); the bot only renders them. Empty when the key
+    is missing, not a number, or not positive, so a customer with no prior debt
+    gets a byte-identical card.
+    """
+    try:
+        amount = float(payload.get('customer_prior_debt_amount') or 0)
+    except (TypeError, ValueError):
+        return []
+    if amount <= 0:
+        return []
+    return [
+        f"📒 {i18n.get('staff.delivery.prior_debt', language)}: "
+        f"{format_currency(amount, language=language)}"
+        f" ({payload.get('customer_prior_debt_count') or 0})"
+    ]
+
+
 def format_place_cod_lines(payload: Dict[str, Any], language: str) -> list:
     """Place-group COD block for a delivery payload (spec 8), or [].
 
@@ -687,6 +708,7 @@ def format_active_delivery_summary(
                 f"{format_currency(0, language=language)} "
                 f"({i18n.get('staff.delivery.no_cash_note', language)})"
             )
+        lines.extend(format_prior_debt_lines(delivery, language))
 
     notes = escape_html(delivery.get('delivery_notes', ''))
     if notes:

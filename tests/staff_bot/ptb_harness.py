@@ -361,7 +361,7 @@ async def build_staff_harness(monkeypatch, *, translations=None, database=None) 
     from staff_bot import api_client as staff_api_module
     from staff_bot import database as staff_db_module
     from staff_bot import i18n as staff_i18n_module
-    from staff_bot.utils import flow_state, route_card_state
+    from staff_bot.utils import flow_state, location_nudge, route_card_state
 
     telegram = FakeTelegramTransport()
     backend = FakeStaffBackend()
@@ -387,6 +387,11 @@ async def build_staff_harness(monkeypatch, *, translations=None, database=None) 
     monkeypatch.setattr(
         route_card_state, "_redis", None, raising=False
     )
+    # The location nudge is off without Redis, so no journey gains a
+    # `GET .../me/location-nudge` it did not ask for. A nudge test installs a
+    # fake with `monkeypatch.setattr(location_nudge, "_redis", fake)`, which the
+    # same monkeypatch restores.
+    monkeypatch.setattr(location_nudge, "_redis", None)
     del previous_flow_redis, previous_card_redis
 
     # `route_card_state._locks` holds module-level asyncio.Lock objects keyed by

@@ -513,8 +513,8 @@ def test_a_stale_cash_submission_after_a_reschedule_records_nothing_and_disarms_
 @pytest.mark.parametrize(
     "opening_tap, button_prefix, handler_method, expected_put",
     [
-        # Arrived posts on the tap (B-23): the stale tap is the status button itself.
-        (None, "staff_status_", "initiate_status_change", {"status": "arrived"}),
+        # Arrived asks first (spec 2026-12-11): the stale tap is its confirm's ✅ Yes.
+        ("arrived", "staff_execute_status_", "execute_status_change", {"status": "arrived"}),
         (
             "failed",
             "staff_failed_reason_",
@@ -522,7 +522,7 @@ def test_a_stale_cash_submission_after_a_reschedule_records_nothing_and_disarms_
             {"status": "failed", "metadata": {"fail_reason": "customer_unavailable"}},
         ),
     ],
-    ids=["one-tap-status", "fail-reason"],
+    ids=["step-confirm", "fail-reason"],
 )
 def test_a_stale_status_tap_after_a_reassign_is_refused_as_a_stale_card(
     app,
@@ -543,19 +543,16 @@ def test_a_stale_status_tap_after_a_reassign_is_refused_as_a_stale_card(
     driver = _driver(db, phone="+998901240006", first_name="Was")
     colleague = _driver(db, phone="+998901240007", first_name="Now")
     delivery = _delivery(
-        db, sample_user, driver, status=DeliveryStatus.IN_TRANSIT, number=f"ORD-OWN-{opening_tap or 'arrived'}"
+        db, sample_user, driver, status=DeliveryStatus.IN_TRANSIT, number=f"ORD-OWN-{opening_tap}"
     )
     bridge = _RecordingBridge(http, _token(app, driver))
 
     context = _open_delivery_card(monkeypatch, bridge, delivery.id)
     handler = _status_handler(monkeypatch, bridge)
-    if opening_tap is None:
-        button = f"{button_prefix}{delivery.id}_arrived"
-    else:
-        opening, _ = _make_update_context(callback_data=f"staff_status_{delivery.id}_{opening_tap}")
-        asyncio.run(handler.initiate_status_change(opening, context))
-        button = next(cb for cb in _callbacks(_edited_markup(opening)) if cb.startswith(button_prefix))
-        assert context.user_data["pending_status"]["delivery_id"] == delivery.id
+    opening, _ = _make_update_context(callback_data=f"staff_status_{delivery.id}_{opening_tap}")
+    asyncio.run(handler.initiate_status_change(opening, context))
+    button = next(cb for cb in _callbacks(_edited_markup(opening)) if cb.startswith(button_prefix))
+    assert context.user_data["pending_status"]["delivery_id"] == delivery.id
 
     moved = http.put(
         f"/api/v1/admin/staff/delivery/reassign/{delivery.id}",
@@ -595,8 +592,8 @@ def test_a_stale_status_tap_after_a_reassign_is_refused_as_a_stale_card(
 @pytest.mark.parametrize(
     "tap,from_status,final",
     [
-        # Arrived posts on the tap (B-23): its button, drawn before the change, is the last tap.
-        ("arrived", DeliveryStatus.IN_TRANSIT, None),
+        # Arrived asks first (spec 2026-12-11): its confirm's ✅ Yes is the last tap.
+        ("arrived", DeliveryStatus.IN_TRANSIT, "execute_status_change"),
         ("failed", DeliveryStatus.ARRIVED, "select_fail_reason"),
     ],
     ids=["arrived", "failed"],
@@ -615,10 +612,10 @@ def test_a_flow_started_before_an_admin_address_change_is_refused_even_after_the
     from_status,
     final,
 ):
-    """Strict R10. The driver opens the stop and starts the flow (Failed: the reasons; Arrived has
-    no flow, its button is the last tap). The admin moves the order, and the "Address changed"
-    alert refreshes the snapshot from the real row before the last tap. That tap still answers
-    for the screen the flow started from, so it is refused."""
+    """Strict R10. The driver opens the stop and starts the flow (Failed: the reasons; Arrived: its
+    confirm). The admin moves the order, and the "Address changed" alert refreshes the snapshot
+    from the real row before the last tap. That tap still answers for the screen the flow started
+    from, so it is refused."""
     driver = _driver(db, phone="+998901240011", first_name="Moved")
     delivery = _delivery(db, sample_user, driver, status=from_status, number=f"ORD-R10-BOT-{tap}")
     old_id, office = delivery.order.delivery_address_id, _office(db, sample_user)
@@ -628,18 +625,20 @@ def test_a_flow_started_before_an_admin_address_change_is_refused_even_after_the
     opening = f"staff_status_{delivery.id}_{tap}:{old_id}"
     assert opening in buttons  # the real row drew the id
     handler = _status_handler(monkeypatch, bridge)
-    if final is not None:
-        first, _ = _make_update_context(callback_data=opening)
-        asyncio.run(handler.initiate_status_change(first, context))
-        assert context.user_data["pending_status"] == {
-            "delivery_id": delivery.id,
-            "new_status": tap,
-            "flow_address_id": old_id,
-        }
-        # staff_failed_reason_<id>_customer_unavailable
-        button = _callbacks(_edited_markup(first))[0]
-    else:
-        button, final = opening, "initiate_status_change"
+    first, _ = _make_update_context(callback_data=opening)
+    asyncio.run(handler.initiate_status_change(first, context))
+    assert context.user_data["pending_status"] == {
+        "delivery_id": delivery.id,
+        "new_status": tap,
+        "flow_address_id": old_id,
+    }
+    # Failed: staff_failed_reason_<id>_customer_unavailable. Arrived: Yes, under Back.
+    button = next(
+        cb for cb in _callbacks(_edited_markup(first))
+        if cb.startswith(("staff_failed_reason_", "staff_execute_status_"))
+    )
+    if tap == "arrived":
+        assert button == f"staff_execute_status_{delivery.id}_arrived:{old_id}"
 
     moved = http.patch(
         f"/api/v1/admin/orders/{delivery.order_id}/delivery-address",
@@ -673,8 +672,8 @@ def test_a_flow_on_one_stop_lends_its_address_to_no_other_stop(
     monkeypatch, app, http, db, sample_user, echo_i18n, flow_mirror
 ):
     """`pending_status` names one stop (here its Failed reasons are open). A confirm tapped on
-    another stop's older screen sends no id, not this stop's, so it is not refused for an
-    address it never showed."""
+    another stop's older screen (drawn before the Yes carried an address) sends no id, not this
+    stop's, so it is not refused for an address it never showed."""
     driver = _driver(db, phone="+998901240017", first_name="Two")
     first = _delivery(db, sample_user, driver, status=DeliveryStatus.IN_TRANSIT, number="ORD-R10-A")
     second = _delivery(db, sample_user, driver, status=DeliveryStatus.IN_TRANSIT, number="ORD-R10-B")

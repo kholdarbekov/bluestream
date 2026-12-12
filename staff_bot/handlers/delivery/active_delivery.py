@@ -327,6 +327,10 @@ class ActiveDeliveryHandler(BaseHandler):
                 'place_group_label': delivery.get('place_group_label'),
                 'place_outstanding_cod_total': delivery.get('place_outstanding_cod_total', 0),
                 'place_active_cod_debt_count': delivery.get('place_active_cod_debt_count', 0),
+                # Prior-debt context (backend-published; the bot never derives it).
+                'customer_prior_debt_amount': delivery.get('customer_prior_debt_amount', 0),
+                'customer_prior_debt_count': delivery.get('customer_prior_debt_count', 0),
+                'customer_prior_debt_scope': delivery.get('customer_prior_debt_scope'),
             }
 
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')

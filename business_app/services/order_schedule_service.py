@@ -48,9 +48,8 @@ RESCHEDULE_REASON_MAX_LENGTH = DeliveryStatusHistory.__table__.c.reason.type.len
 class RescheduleOutcome:
     """One committed reschedule, as its post-commit side effects need it.
 
-    Captured under the locks and BEFORE the write: who held the stop and what
-    their card showed are exactly what the commit replaces, and the notices go
-    out after it.
+    Captured under the locks and BEFORE the write: who held the stop is exactly
+    what the commit replaces, and the notices go out after it.
     """
 
     order_id: int
@@ -59,10 +58,9 @@ class RescheduleOutcome:
     pre_status: Optional[DeliveryStatus]
     landed_status: Optional[DeliveryStatus]
     old_driver_user_id: Optional[int]
-    old_driver_telegram_id: Optional[str]
-    old_driver_order_info: Optional[dict]
     # R16: a driver held the stop (`driver_holding_stop`), so the reschedule takes it off their
-    # route and tells them. Decided once, here, and read by the post-commit notices.
+    # route and redraws their route card, silently (no message, owner 2026-12-11). Decided once,
+    # here, and read by the post-commit steps.
     driver_loses_stop: bool
     notify_customer: bool
     customer_channel: Optional[str]
@@ -999,13 +997,11 @@ class OrderScheduleService:
         The whole body is one transaction, so a refusal rolls back, lets go of
         both locks at once, and leaves nothing half-written.
         """
-        from business_app import db
         from business_app.services.delivery_service import DeliveryService
         from business_app.services.payment_service import PaymentService
         from business_app.services.staff_service import StaffService
         from business_app.utils.delivery_window import format_delivery_window
         from business_app.utils.exceptions import ValidationError
-        from business_app.utils.staff_order_info import build_staff_order_info
         from business_app.utils.transactions import atomic_transaction
 
         with atomic_transaction():
@@ -1043,9 +1039,6 @@ class OrderScheduleService:
             # The pre-write picture the post-commit notices need (step 4).
             old_driver_user_id = delivery.delivery_person_id if delivery is not None else None
             driver_loses_stop = cls.driver_holding_stop(delivery) is not None
-            old_driver = db.session.get(User, old_driver_user_id) if driver_loses_stop else None
-            old_driver_telegram_id = old_driver.telegram_id if old_driver is not None else None
-            old_driver_order_info = build_staff_order_info(delivery) if driver_loses_stop else None
             # R13, through the same call the detail payload publishes as
             # `reschedule_notifies_customer`, so the modal's promise and the
             # notice queued after the commit are one expression. Safe here:
@@ -1109,8 +1102,6 @@ class OrderScheduleService:
             pre_status=pre_status,
             landed_status=landed_status,
             old_driver_user_id=old_driver_user_id,
-            old_driver_telegram_id=old_driver_telegram_id,
-            old_driver_order_info=old_driver_order_info,
             driver_loses_stop=driver_loses_stop,
             notify_customer=notify_customer,
             customer_channel=customer_channel,
@@ -1165,9 +1156,13 @@ class OrderScheduleService:
         if outcome.notify_customer:
             best_effort_step(event, outcome.order_id, "customer_notice", cls._notify_customer, outcome.order_id)
         if outcome.driver_loses_stop:
-            best_effort_step(event, outcome.order_id, "driver_notice", cls._notify_old_driver, outcome)
             best_effort_step(
-                event, outcome.order_id, "route_refresh", cls._refresh_old_drivers_route, outcome.old_driver_user_id
+                event,
+                outcome.order_id,
+                "route_refresh",
+                cls._refresh_old_drivers_route,
+                outcome.old_driver_user_id,
+                outcome.delivery_id,
             )
         best_effort_step(event, outcome.order_id, "audit", cls._log_reschedule_audit, outcome)
 
@@ -1189,24 +1184,13 @@ class OrderScheduleService:
         send_delivery_rescheduled_notification_task.delay(order_id)
 
     @staticmethod
-    def _notify_old_driver(outcome: RescheduleOutcome) -> None:
-        """The card the driver last saw, plus the new date. `rescheduled_to` is
-        what switches the staff bot from "removed from your route" to the
-        "rescheduled to <date> by dispatch" copy (spec §4.2)."""
-        from business_app.tasks.staff_tasks import notify_staff_order_unassigned
-
-        notify_staff_order_unassigned.delay(
-            outcome.old_driver_telegram_id,
-            {**outcome.old_driver_order_info, "rescheduled_to": outcome.new_date.isoformat()},
-        )
-
-    @staticmethod
-    def _refresh_old_drivers_route(driver_user_id: int) -> None:
+    def _refresh_old_drivers_route(driver_user_id: int, delivery_id: int) -> None:
         """The existing route-updated push, so the driver's route card redraws
-        without the stop `_pull_back_delivery` took off their sequence."""
+        without the stop `_pull_back_delivery` took off their sequence. It names
+        that stop, so a screen of it the driver has open gives way."""
         from business_app.services.route_edit_service import RouteEditService
 
-        RouteEditService._notify_route_updated(driver_user_id)
+        RouteEditService.refresh_route_card(driver_user_id, delivery_id=delivery_id)
 
     @staticmethod
     def _log_reschedule_audit(outcome: RescheduleOutcome) -> None:

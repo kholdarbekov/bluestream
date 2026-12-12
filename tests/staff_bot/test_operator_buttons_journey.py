@@ -96,6 +96,9 @@ async def operator_bot(monkeypatch, roles=("operator",)):
 def test_both_menus_are_drawn_from_one_row_spec(roles):
     """The reply keyboard and the inline main menu carry the same buttons, row for row, for every role mix."""
     reply = [list(row) for row in MenuKeyboards.main_menu("en", list(roles)).keyboard]
+    if "delivery_driver" in roles:
+        # The driver's trailing 📍 row is a reply-only request_location button; the inline menu cannot carry one.
+        reply = reply[:-1]
     inline = MenuKeyboards.main_menu_inline("en", list(roles)).inline_keyboard
     assert [[button.text for button in row] for row in reply] == [[button.text for button in row] for row in inline]
 

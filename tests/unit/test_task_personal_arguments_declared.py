@@ -30,10 +30,7 @@ _SEQUENCES = (list, tuple, collections.abc.Sequence)
 # Task name -> {parameter: mask}. Personal data goes through `personal`; secrets through `hidden` or a phone mask.
 DECLARED = {
     "staff.notify_new_order": {"order_info": personal},
-    "staff.notify_order_assigned": {"order_info": personal},
-    "staff.notify_order_reassigned": {"order_info": personal},
     "staff.notify_order_cancelled": {"order_info": personal},
-    "staff.notify_order_unassigned": {"order_info": personal},
     "staff.push_bottle_event": {"payload": personal},
     "staff.push_expense_event": {"payload": personal},
     "staff.push_stock_event": {"payload": personal},

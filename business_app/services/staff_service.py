@@ -2474,6 +2474,36 @@ class StaffService:
             )
 
     @staticmethod
+    def driver_location_nudge(user_id: int, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+        """Decide whether the staff bot should remind this driver to share their location.
+
+        Due only when the driver is on shift, has no stop under way (Picked up / On the way / Arrived: live
+        location or the in-transit flow already covers them) and their last fix is older than
+        `DRIVER_LOCATION_NUDGE_SECONDS` (never shared counts as stale). Assigned-only drivers are still due.
+        Returns `{"due", "reason", "interval_seconds"}`; the interval is published here so the bot keeps no copy.
+        """
+        from business_app.utils import timezone_utils
+
+        interval = int(current_app.config.get("DRIVER_LOCATION_NUDGE_SECONDS", 1200))
+        now = now or timezone_utils.get_utc_now()
+
+        def verdict(due: bool, reason: str) -> Dict[str, Any]:
+            return {"due": due, "reason": reason, "interval_seconds": interval}
+
+        profile = DeliveryPerson.query.filter_by(user_id=user_id).first()
+        if profile is None:
+            return verdict(False, "no_driver_profile")
+        if not profile.is_working_now:
+            return verdict(False, "off_shift")
+        in_progress = StaffService.get_active_delivery_counts([user_id], StaffService.IN_PROGRESS_DELIVERY_STATUSES)
+        if in_progress.get(int(user_id), 0) > 0:
+            return verdict(False, "in_progress")
+        last_fix = profile.last_location_update
+        if last_fix is not None and timezone_utils.ensure_utc(last_fix) >= now - timedelta(seconds=interval):
+            return verdict(False, "fresh")
+        return verdict(True, "due")
+
+    @staticmethod
     def update_driver_location(
         user_id: int,
         lat: float,
@@ -3986,23 +4016,40 @@ class StaffService:
         are public readers and this is a composition over them.
         """
         from business_app.services.cash_collection_service import CashCollectionService
-        from business_app.services.customer_link_service import CustomerLinkService
 
         cash_service = CashCollectionService()
         statement = cash_service.get_customer_cod_statement(customer_id)
         if not current_app.config.get("PLACE_COD_COLLECTION_ENABLED"):
             return statement
+        return self._publish_place_ceilings(cash_service, customer_id, statement, {})
 
-        places = statement.get("places") or []
+    @staticmethod
+    def _publish_place_ceilings(
+        cash_service: Any,
+        customer_id: int,
+        payload: Dict[str, Any],
+        place_statement_cache: Dict[int, Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Write THE collect ceiling onto each of ``payload["places"]`` the engine will honour; returns ``payload``.
+
+        ``payload`` is a customer statement or its ``CashCollectionService.get_cluster_collect_basis`` subset (the
+        loop reads only those keys). ``place_statement_cache`` maps ``place_group_id`` to its
+        ``get_place_cod_statement`` — the place's debt is the same whoever asks, so a caller resolving several
+        customers in one request (:meth:`prior_debt_by_customer`) reads each place once. The caller honours
+        ``PLACE_COD_COLLECTION_ENABLED``.
+        """
+        from business_app.services.customer_link_service import CustomerLinkService
+
+        places = payload.get("places") or []
         if not places:
-            return statement
+            return payload
 
         cluster_ids = CustomerLinkService().get_cluster_user_ids(customer_id)
         # Both halves of the person's OWN debt, cluster-wide and DELIVERED-only —
         # the identical definition the debtor row is collapsed from
         # (cash_collection_service.py:1544-1561 vs :1935-1944 / :1995).
-        cluster_total = float(statement.get("cluster_delivered_outstanding_amount") or 0)
-        cluster_count = int(statement.get("active_cod_debt_count") or 0)
+        cluster_total = float(payload.get("cluster_delivered_outstanding_amount") or 0)
+        cluster_count = int(payload.get("active_cod_debt_count") or 0)
         for place in places:
             group_id = place.get("place_group_id")
             # 🔴 ASK THE ENGINE FIRST (:func:`place_widening_applies`). A grocery
@@ -4017,7 +4064,11 @@ class StaffService:
             # needs no new key and no new branch anywhere.
             if not place_widening_applies(cash_service, customer_id, place.get("address_id")):
                 continue
-            place_items = cash_service.get_place_cod_statement(int(group_id))["items"] if group_id else []
+            place_items = []
+            if group_id:
+                if int(group_id) not in place_statement_cache:
+                    place_statement_cache[int(group_id)] = cash_service.get_place_cod_statement(int(group_id))
+                place_items = place_statement_cache[int(group_id)]["items"]
             ceiling, ceiling_count = collectible_cod_total(
                 cluster_total=cluster_total,
                 cluster_debt_count=cluster_count,
@@ -4026,7 +4077,39 @@ class StaffService:
             )
             place["place_collect_ceiling_amount"] = ceiling
             place["place_collect_ceiling_debt_count"] = ceiling_count
-        return statement
+        return payload
+
+    def prior_debt_by_customer(self, customer_ids: Iterable[Optional[int]]) -> Dict[Optional[int], Dict[str, Any]]:
+        """What 💸 Collect would offer each customer now — the driver card's prior-debt line (spec 2026-12-11 §1).
+
+        ``{customer_id: {"amount": float, "debt_count": int, "scope_type": "place" | "cluster"}}``, each the
+        :func:`resolve_collect_scope` answer the collect screen publishes as ``collectible_now``
+        (:meth:`get_customer_cod_statement_with_collect_scope`), composed from the same basis and the same
+        :meth:`_publish_place_ceilings` under the same ``PLACE_COD_COLLECTION_ENABLED`` gate — so the card can never
+        name a figure Collect would not offer. DELIVERED-only, so a stop's own order is never in it. Computed once per
+        distinct customer, with one place-statement cache for the whole call. A ``None`` id (a row with no order)
+        maps to the no-debt answer.
+        """
+        from business_app.services.cash_collection_service import CashCollectionService
+        from business_app.services.cod_collect_ceiling import resolve_collect_scope
+
+        cash_service = CashCollectionService()
+        places_enabled = current_app.config.get("PLACE_COD_COLLECTION_ENABLED")
+        place_statement_cache: Dict[int, Dict[str, Any]] = {}
+        result: Dict[Optional[int], Dict[str, Any]] = {}
+        for customer_id in dict.fromkeys(customer_ids):
+            basis = None
+            if customer_id is not None:
+                basis = cash_service.get_cluster_collect_basis(customer_id)
+                if places_enabled:
+                    basis = self._publish_place_ceilings(cash_service, customer_id, basis, place_statement_cache)
+            scope = resolve_collect_scope(basis)
+            result[customer_id] = {
+                "amount": scope["amount"],
+                "debt_count": scope["debt_count"],
+                "scope_type": scope["scope_type"],
+            }
+        return result
 
     def get_customer_cod_statement_with_collect_scope(self, customer_id: int) -> Dict[str, Any]:
         """The staff statement plus what Collect may offer now: `collectible_now` and `collect_scope_address_id`.

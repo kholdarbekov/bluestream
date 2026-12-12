@@ -657,9 +657,10 @@ def request_route_optimization():
             return jsonify({"error": get_translation("api.delivery.error.driver_role_required")}), 403
 
         # Trigger route optimization. trigger="manual" marks this as an
-        # explicit driver request (route-UX plan 2026-08-11 §5.2 push gate):
-        # the default "auto" would be driver_initiated=False and the gate
-        # would sound a push for an optimization the driver just asked for.
+        # explicit driver request (route-UX plan 2026-08-11 §4.4): it
+        # bypasses the hysteresis gate, and the materiality verdict records
+        # it as driver-initiated. The push itself is silent, as every route
+        # push is (owner, 2026-12-11).
         from business_app.tasks.delivery_tasks import optimize_driver_route_task
 
         optimize_driver_route_task.delay(current_user_id, trigger="manual")

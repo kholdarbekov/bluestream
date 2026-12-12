@@ -35,6 +35,7 @@ from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.permissions import require_auth, require_delivery_driver
 from staff_bot.i18n import i18n
+from staff_bot.utils import location_nudge
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,8 @@ class LocationHandler(BaseHandler):
                 "Driver %s location updated via bot (one_shot=%s live=%s)",
                 update.effective_user.id, is_one_shot, is_live_edit,
             )
+            # Any share, a live tick included, answers an outstanding location nudge: take it back and reset its back-off.
+            nudged = await location_nudge.on_location_shared(context.bot, update.effective_user.id)
 
             # ACK only on the first location of a session — on a one-shot
             # share, or on the *first* edit of a live-location stream. We
@@ -175,6 +178,13 @@ class LocationHandler(BaseHandler):
                             parse_mode='HTML',
                         )
                         await _run_optimize_after_location(update, context, language, token)
+                    elif is_one_shot and nudged:
+                        # The answer to a nudge: the shortest ACK, and the main menu stays.
+                        await msg.reply_text(
+                            f"✅ <b>{i18n.get('staff.delivery.location_received_short', language)}</b>",
+                            reply_markup=MenuKeyboards.main_menu(language, staff_roles),
+                            parse_mode='HTML',
+                        )
                     else:
                         ack_text = (
                             f"✅ <b>{i18n.get('staff.delivery.location_received', language)}</b>\n"

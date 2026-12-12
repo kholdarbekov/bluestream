@@ -2,8 +2,7 @@
 
 These complement (do NOT duplicate) the existing focused regressions in
 ``tests/unit/test_delivery_driver_assignment.py``,
-``tests/unit/test_auto_assign_delivery_task.py`` and
-``tests/unit/test_notify_driver_assignment_task.py``.
+and ``tests/unit/test_auto_assign_delivery_task.py``.
 
 Prod incident recap (all silently passed the SQLite suite):
 
@@ -15,18 +14,15 @@ Prod incident recap (all silently passed the SQLite suite):
 * The driver was validated via the drift-prone singular ``User.role`` instead
   of the canonical ``DeliveryPerson`` profile, so legitimate drivers raised
   ``NotFoundError('Driver not found')``.
-* ``notify_driver_assignment_task`` referenced phantom columns
-  (``delivery.driver`` / ``delivery.driver_id`` / ``delivery.tracking_code`` /
-  ``delivery.delivery_address_street``).
 
 These tests assert the ACTUAL PERSISTED COLUMN VALUES after each operation so a
 regression to a phantom attribute is caught even on SQLite (which ignores the
 migration-only CHECK constraint).
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -34,14 +30,9 @@ from business_app.models.delivery import Delivery, DeliveryPerson
 from business_app.models.order import Order
 from business_app.models.user import User, UserAddress
 from business_app.services.delivery_service import DeliveryService
-from business_app.tasks import notification_tasks
 from business_app.tasks.delivery_tasks import auto_assign_delivery_task
-from business_app.tasks.notification_tasks import notify_driver_assignment_task
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from shared.enums import DeliveryStatus, OrderStatus, UserRole, UserType
-
-
-_run_notify = notify_driver_assignment_task.run.__func__
 
 
 # ---------------------------------------------------------------------------
@@ -288,20 +279,6 @@ class TestAssignDeliveryDriverService:
             refreshed = Delivery.query.get(delivery.id)
             assert refreshed.delivery_person_id == driver_a.id
 
-    def test_assignment_enqueues_driver_notification(self, app, db):
-        """The post-commit _notify_driver hook enqueues the driver-assignment
-        notification task addressed to this delivery."""
-        with app.app_context():
-            driver = _make_driver(db, email="nq1@x.com", phone="+998901111211")
-            delivery = _make_scheduled_delivery(db)
-
-            with patch.object(
-                notification_tasks.notify_driver_assignment_task, "delay"
-            ) as notify_delay:
-                DeliveryService().assign_delivery_driver(delivery.id, driver.id)
-
-            notify_delay.assert_called_once_with(delivery.id)
-
 
 # ---------------------------------------------------------------------------
 # auto_assign_delivery_task — end-to-end with real DB
@@ -420,96 +397,3 @@ class TestAutoAssignDeliveryTaskEndToEnd:
             result = auto_assign_delivery_task.run.__func__(mock_self, 987654)
 
             assert result == {"success": False, "error": "Delivery not found"}
-
-
-# ---------------------------------------------------------------------------
-# notify_driver_assignment_task — real columns
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-@pytest.mark.delivery
-class TestNotifyDriverAssignmentTask:
-    def _assigned_delivery(self, db, *, phone, email):
-        driver = _make_driver(db, email=email, phone=phone)
-        delivery = _make_scheduled_delivery(db)
-        delivery.delivery_person_id = driver.id
-        delivery.status = DeliveryStatus.ASSIGNED
-        db.session.commit()
-        return driver, delivery
-
-    def test_notifies_with_real_columns(self, app, db):
-        """Addressed to delivery_person_id, with tracking_number as
-        tracking_code and the order's street_address — all real columns."""
-        with app.app_context():
-            driver, delivery = self._assigned_delivery(
-                db, phone="+998901113201", email="nd1@x.com"
-            )
-            delivery_id, driver_id = delivery.id, driver.id
-            tracking_number = delivery.tracking_number
-
-            fake = MagicMock()
-            fake.send_notification.return_value = {"success": True}
-            mock_self = MagicMock()
-            mock_self.retry.side_effect = AssertionError("must not retry when healthy")
-
-            with patch.object(notification_tasks, "NotificationService", return_value=fake):
-                result = _run_notify(mock_self, delivery_id)
-
-            assert result == {"success": True}
-            assert fake.send_notification.call_args.args[0] == driver_id
-            template = fake.send_notification.call_args.args[3]
-            assert template["tracking_code"] == tracking_number
-            assert template["delivery_address"] == "12 Main St"
-
-    def test_early_return_when_no_delivery_person(self, app, db):
-        """An unassigned delivery (no delivery_person) -> early return failure,
-        no NotificationService call, no crash."""
-        with app.app_context():
-            delivery = _make_scheduled_delivery(db)  # no person assigned
-            delivery_id = delivery.id
-
-            fake = MagicMock()
-            mock_self = MagicMock()
-            mock_self.retry.side_effect = AssertionError("must not retry")
-
-            with patch.object(notification_tasks, "NotificationService", return_value=fake):
-                result = _run_notify(mock_self, delivery_id)
-
-            assert result == {"success": False, "error": "Delivery or driver not found"}
-            fake.send_notification.assert_not_called()
-
-    def test_early_return_when_delivery_missing(self, app, db):
-        with app.app_context():
-            fake = MagicMock()
-            mock_self = MagicMock()
-            mock_self.retry.side_effect = AssertionError("must not retry")
-
-            with patch.object(notification_tasks, "NotificationService", return_value=fake):
-                result = _run_notify(mock_self, 765432)
-
-            assert result == {"success": False, "error": "Delivery or driver not found"}
-            fake.send_notification.assert_not_called()
-
-    def test_template_carries_order_number_and_estimated_time(self, app, db):
-        """Sanity that the rest of the template uses real columns too."""
-        with app.app_context():
-            driver, delivery = self._assigned_delivery(
-                db, phone="+998901113202", email="nd2@x.com"
-            )
-            delivery.estimated_delivery_time = datetime.now(UTC) + timedelta(hours=2)
-            order_number = delivery.order.order_number
-            db.session.commit()
-            delivery_id = delivery.id
-
-            fake = MagicMock()
-            fake.send_notification.return_value = {"success": True}
-            mock_self = MagicMock()
-            mock_self.retry.side_effect = AssertionError("must not retry")
-
-            with patch.object(notification_tasks, "NotificationService", return_value=fake):
-                _run_notify(mock_self, delivery_id)
-
-            template = fake.send_notification.call_args.args[3]
-            assert template["order_number"] == order_number
-            assert template["estimated_delivery_time"] is not None

@@ -52,7 +52,7 @@ def queued_assigns(monkeypatch) -> List[int]:
 
 @pytest.fixture(autouse=True)
 def no_driver_push(monkeypatch):
-    monkeypatch.setattr(DeliveryService, "_notify_driver", lambda self, delivery: None)
+    monkeypatch.setattr(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None)
     monkeypatch.setattr(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None)
 
 

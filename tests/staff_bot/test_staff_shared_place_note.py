@@ -26,6 +26,7 @@ from tests.staff_bot.test_staff_delivery_journey_dispatcher import (
     copy_for,
     menu_label,
     sign_in,
+    tap_status,
     texts,
     visible_answer_texts,
 )
@@ -79,8 +80,8 @@ async def _bot(monkeypatch, question=QUESTION):
 async def _deliver(harness, driver, delivery_id: int, typed="3"):
     """Open the stop, walk it to the door, take the full cash, type the returned count."""
     await harness.send(driver.tap(f"staff_view_active_{delivery_id}"))
-    for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
-        await harness.send(driver.tap(f"staff_status_{delivery_id}_{status}"))
+    for status in ("picked_up", "in_transit", "arrived"):  # Picked up on the tap, the others confirmed
+        await tap_status(harness, driver, f"staff_status_{delivery_id}_{status}")
     await harness.send(driver.tap(f"staff_status_{delivery_id}_delivered"))
     await harness.send(driver.tap(f"staff_cash_full_{delivery_id}"))
     await harness.send(driver.tap(f"staff_bottles_custom_{delivery_id}"))

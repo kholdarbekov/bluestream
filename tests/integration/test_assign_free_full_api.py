@@ -110,7 +110,7 @@ def test_auto_entry_point_requires_session_when_asked(app, db, sample_user, samp
     driver = _driver(db, "+998901000793")  # no session
     delivery = _pool_delivery(db, _order_with_bottles(db, sample_user, sample_product, quantity=2))
 
-    with app.test_request_context(), patch.object(DeliveryService, "_notify_driver", lambda self, d: None), patch.object(
+    with app.test_request_context(), patch.object(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None), patch.object(
         DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None
     ):
         with pytest.raises(ValidationError) as exc:

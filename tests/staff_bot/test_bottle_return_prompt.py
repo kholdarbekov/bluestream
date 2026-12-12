@@ -34,6 +34,7 @@ class TestBottleReturnOptionsKeyboard:
     def test_positive_balance_shows_all_custom_none(self):
         markup = DeliveryKeyboards.bottle_return_options("en", 42, 7)
         assert _callbacks(markup) == [
+            "staff_door_back_42",
             "staff_bottles_full_42",
             "staff_bottles_custom_42",
             "staff_bottles_none_42",
@@ -43,6 +44,7 @@ class TestBottleReturnOptionsKeyboard:
         markup = DeliveryKeyboards.bottle_return_options("en", 42, 0)
         cbs = _callbacks(markup)
         assert cbs == [
+            "staff_door_back_42",
             "staff_bottles_full_42",
             "staff_bottles_custom_42",
         ]
@@ -231,7 +233,7 @@ async def test_door_prompt_names_the_tryout_bottles_and_one_tap_returns_them(mon
     shown = harness.telegram.last_shown()
     assert copy_for("staff.delivery.bottles_return_prompt_tryout").format(balance=2, tryout=2) in shown.text
     assert shown.callback_data() == [
-        "staff_bottles_full_501", "staff_bottles_custom_501", "staff_bottles_none_501",
+        "staff_door_back_501", "staff_bottles_full_501", "staff_bottles_custom_501", "staff_bottles_none_501",
     ]
 
     await harness.send(driver.tap("staff_bottles_full_501"))

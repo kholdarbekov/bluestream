@@ -195,6 +195,15 @@ class RedisKeyspace:
     def staff_bot_new_order_pushes(delivery_id: int) -> str:
         return f"staff_bot:new_order_pushes:{delivery_id}"
 
+    # Tier: CACHE. The staff bot's per-driver location-nudge state: the cached
+    # "is a nudge due" answer, the backend's interval, when the last nudge went
+    # out, its message id (deleted before the next one and on a share) and how
+    # many in a row were ignored (the back-off). 24h TTL: a lost key only means
+    # the next navigation tap asks the backend again with the back-off reset.
+    @staticmethod
+    def staff_bot_location_nudge(telegram_id: int) -> str:
+        return f"staff_bot:location_nudge:{telegram_id}"
+
     # ---- Backend (business_app) ------------------------------------------
 
     # Tier: SECURITY. Per-provider webhook replay guard.
@@ -411,6 +420,7 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'staff_bot_pool_suggestion_queue':   RedisUsageTier.TIER_CACHE,
     'staff_bot_route_card':              RedisUsageTier.TIER_CACHE,
     'staff_bot_new_order_pushes':        RedisUsageTier.TIER_CACHE,
+    'staff_bot_location_nudge':          RedisUsageTier.TIER_CACHE,
     'webhook_provider_rate':             RedisUsageTier.TIER_SECURITY,
     'webhook_replay_nonce':              RedisUsageTier.TIER_SECURITY,
     'inventory_reservation':             RedisUsageTier.TIER_RESERVATION,

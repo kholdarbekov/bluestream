@@ -368,6 +368,19 @@ def update_my_location():
     return get_active_deliveries()
 
 
+@staff_bp.route("/delivery/me/location-nudge", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@require_staff_roles("delivery_driver")
+def my_location_nudge():
+    """Tell the staff bot whether this driver is due a "please share your location" reminder.
+
+    Returns `{"due": bool, "reason": "due"|"no_driver_profile"|"off_shift"|"in_progress"|"fresh",
+    "interval_seconds": int}`. The backend owns the decision and the interval; the bot keeps no copy of either.
+    """
+    return success_response(StaffService.driver_location_nudge(int(get_jwt_identity())), status_code=200)
+
+
 @staff_bp.route("/delivery/<int:delivery_id>/location", methods=["POST"])
 @handle_api_exception
 @jwt_required()
@@ -445,6 +458,15 @@ def _place_cod_context(order) -> dict:
     return CashCollectionService().get_place_cod_context(address_id)
 
 
+def _prior_debt_fields(prior_debt: dict) -> dict:
+    """One `StaffService.prior_debt_by_customer` entry as the row's `customer_prior_debt_*` keys."""
+    return {
+        "customer_prior_debt_amount": prior_debt["amount"],
+        "customer_prior_debt_count": prior_debt["debt_count"],
+        "customer_prior_debt_scope": prior_debt["scope_type"],
+    }
+
+
 @staff_bp.route("/delivery/active", methods=["GET"])
 @handle_api_exception
 @jwt_required()
@@ -460,6 +482,8 @@ def get_active_deliveries():
     2026-11-18 §6.14): informational, it refuses nothing. The driver's trip and its free figures are read once for the
     whole list (`DriverTripState`), and so is his van (`VanState`), not once per stop. `data.joinable` says whether
     the driver has a trip to join (`BottleTrackingService.any_joinable_for`, B-18).
+    `customer_prior_debt_amount` / `_count` / `_scope` are the customer's earlier delivered debt as 💸 Collect would
+    offer it (`StaffService.prior_debt_by_customer`, read once per distinct customer); `_scope` is "place" or "cluster".
     """
     from business_app.services.bottle_tracking_service import BottleTrackingService, DriverTripState
     from business_app.services.van_stock_service import VanState, VanStockService
@@ -468,6 +492,10 @@ def get_active_deliveries():
     deliveries = StaffService.get_active_deliveries(current_user_id)
     trip_state = DriverTripState(int(current_user_id))
     van_state = VanState(int(current_user_id))
+    # What 💸 Collect would offer each stop's customer, once per distinct customer (spec 2026-12-11 §1).
+    prior_debts = StaffService().prior_debt_by_customer(
+        delivery.order.user_id if delivery.order else None for delivery in deliveries
+    )
 
     items = []
     for delivery in deliveries:
@@ -567,6 +595,9 @@ def get_active_deliveries():
                 "place_bottle_balance_signed": _place_bottle_balance_signed(order),
                 # Place-group COD context (spec 8) — zeros when ungrouped.
                 **_place_cod_context(order),
+                # The customer's earlier delivered debt, exactly the 💸 Collect screen's `collectible_now`
+                # (`resolve_collect_scope`); the stop's own order is the "To collect now" figure above, never this.
+                **_prior_debt_fields(prior_debts[order.user_id if order else None]),
             }
         )
 

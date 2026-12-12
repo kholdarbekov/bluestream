@@ -283,7 +283,7 @@ class _StaffTold:
             for method in ("delay", "apply_async")
         ]
         watched = {name for name, _method, _calls in self._published}
-        assert {"staff.notify_order_cancelled", "staff.notify_order_unassigned"} <= watched, watched
+        assert "staff.notify_order_cancelled" in watched, watched
         assert any(name.endswith("optimize_driver_route_task") for name in watched), watched
         self._posted = []
 

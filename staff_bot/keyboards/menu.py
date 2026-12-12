@@ -1,7 +1,7 @@
 """
 Main menu keyboards for Staff Bot - Role-aware keyboard generation
 """
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 from typing import List, Optional
 
 from staff_bot.i18n import i18n
@@ -91,6 +91,13 @@ class MenuKeyboards:
             if shown_to(roles)
         ]
 
+    LOCATION_BUTTON_KEY = 'staff.menu.share_location'
+
+    @staticmethod
+    def location_button_label(language: str) -> str:
+        """The driver's permanent 📍 button text; the location nudge names this same label."""
+        return f"📍 {i18n.get(MenuKeyboards.LOCATION_BUTTON_KEY, language)}"
+
     @staticmethod
     def main_menu(language: str, staff_roles: List[str] = None) -> ReplyKeyboardMarkup:
         """The reply keyboard main menu for `staff_roles` (`MAIN_MENU_ROWS`)."""
@@ -98,6 +105,11 @@ class MenuKeyboards:
             [label for label, _callback in row]
             for row in MenuKeyboards._main_menu_rows(language, staff_roles)
         ]
+        if _driver(staff_roles or []):
+            # A permanent way to share a position in one tap; an inline button cannot carry request_location.
+            keyboard.append([
+                KeyboardButton(MenuKeyboards.location_button_label(language), request_location=True)
+            ])
         # is_persistent (Bot API 6.4): the driver's control surface must
         # always be on screen. Without it the client is free to collapse the
         # keyboard behind the "⌨" affordance, which drivers do not find.

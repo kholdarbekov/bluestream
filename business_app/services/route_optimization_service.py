@@ -67,7 +67,8 @@ DRIVER_INITIATED_TRIGGERS = frozenset(
 EXPLICIT_REQUEST_TRIGGERS = ("manual", "admin_dispatch_reset")
 
 # Triggers whose cause was already announced to the driver by its own message (the admin's
-# address change sends "Address changed"), so the route push that follows stays silent.
+# address change sends "Address changed"). Recorded in the materiality verdict for logs; the
+# route push that follows is silent, as every route push is (owner, 2026-12-11).
 # Deliberately in neither DRIVER_INITIATED_TRIGGERS nor EXPLICIT_REQUEST_TRIGGERS: the driver
 # did not cause it and nobody asked for a fresh optimum, so hysteresis and the manual-override
 # policy still apply.

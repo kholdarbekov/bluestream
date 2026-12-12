@@ -44,6 +44,7 @@ from tests.staff_bot.test_staff_delivery_journey_dispatcher import (  # noqa: F4
     open_the_stop,
     status_endpoint,
     status_writes,
+    tap_status,
     walk_to_the_door,
 )
 from tests.staff_bot.test_webhook_delivery_failed import _FakeRedis, _sign, _webhook_secret  # noqa: F401
@@ -521,7 +522,27 @@ async def test_an_arrived_button_drawn_before_the_change_is_refused_after_the_sn
         assert _snapshot(harness)["delivery_address_id"] == 902
 
         harness.desk.status_outcomes[501] = ADDRESS_CHANGED
-        await harness.send(driver.tap(arrived))  # Arrived posts on the tap (B-23), with the id it was drawn with
+        await tap_status(harness, driver, arrived)  # its confirm's Yes posts the id the button was drawn with
+
+        assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 901})]
+        _refused_as_moved(harness)
+
+
+async def test_an_arrived_confirm_open_across_the_change_is_refused_after_the_snapshot_refresh(monkeypatch):
+    """The driver asked "Arrived?" at 901; the admin moves the order and the alert refreshes the snapshot to 902
+    before Yes. Yes answers for the address its own button was drawn with, so it is refused."""
+    async with _driver_hook(monkeypatch) as (harness, post, _server):
+        harness.desk.active = [active_row(501, "BS-1001", status="in_transit", delivery_address_id=901)]
+        driver, detail = await open_the_stop(harness)
+        await harness.send(driver.tap(_button(detail, "staff_status_501_arrived")))
+        yes = _button(harness.telegram.last_shown(), "staff_execute_status_501_arrived")
+        assert yes == "staff_execute_status_501_arrived:901"
+        harness.desk.active = [_moved_row("in_transit")]
+        await post(NEW)
+        assert _snapshot(harness)["delivery_address_id"] == 902
+
+        harness.desk.status_outcomes[501] = ADDRESS_CHANGED
+        await harness.send(driver.tap(yes))
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 901})]
         _refused_as_moved(harness)
@@ -537,7 +558,7 @@ async def test_a_refusal_the_alert_never_preceded_re_reads_the_stop(monkeypatch)
         harness.desk.status_outcomes[501] = ADDRESS_CHANGED
         assert _snapshot(harness)["delivery_address_id"] == 901
 
-        await harness.send(driver.tap(_button(detail, "staff_status_501_arrived")))
+        await tap_status(harness, driver, _button(detail, "staff_status_501_arrived"))
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 901})]
         _refused_as_moved(harness)
@@ -559,7 +580,7 @@ async def test_a_screen_drawn_after_the_change_sends_the_new_address_and_is_acce
         arrived = _button(screen, "staff_status_501_arrived")
         assert arrived == "staff_status_501_arrived:902"
 
-        await harness.send(driver.tap(arrived))
+        await tap_status(harness, driver, arrived)
 
         assert status_writes(harness) == [(status_endpoint(501), {"status": "arrived", "delivery_address_id": 902})]
         # The screen after the tap is drawn from the refreshed snapshot, so its next rung names 902 too.

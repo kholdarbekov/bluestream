@@ -22,7 +22,6 @@ ROUTE_KEYS = [
     "staff.route.start_this_stop",
     "staff.route.open_stop",
     "staff.route.navigate_all",
-    "staff.route.head_changed_alert",
     "staff.route.open_route_card",
     "staff.route.all_done",
     "staff.route.diversion_offer",

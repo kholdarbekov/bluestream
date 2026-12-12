@@ -35,11 +35,13 @@ from tests.staff_bot.test_staff_delivery_journey_dispatcher import (  # noqa: F4
     _isolated_route_card_state,
     active_row,
     build_driver,
+    capture_errors,
     copy_for,
     menu_label,
     sign_in,
     status_endpoint,
     status_writes,
+    tap_status,
 )
 from tests.staff_bot.test_webhook_delivery_failed import _FakeRedis, _sign, _webhook_secret  # noqa: F401
 
@@ -140,8 +142,8 @@ async def _at_the_door(harness, delivery_id: int):
     await harness.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     card_id = (await route_card_state.load(DRIVER))["message_id"]
     await harness.send(driver.tap(f"staff_view_active_{delivery_id}", message_id=card_id))
-    for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
-        await harness.send(driver.tap(f"staff_status_{delivery_id}_{status}", message_id=card_id))
+    for status in ("picked_up", "in_transit", "arrived"):  # Picked up on the tap, the others through their confirm
+        await tap_status(harness, driver, f"staff_status_{delivery_id}_{status}", message_id=card_id)
     await harness.send(driver.tap(f"staff_status_{delivery_id}_delivered", message_id=card_id))
     await harness.send(driver.tap(f"staff_cash_partial_{delivery_id}", message_id=card_id))
     return driver, card_id
@@ -199,6 +201,79 @@ async def test_the_cash_prompt_of_the_cancelled_stop_gives_way_and_its_flow_is_d
         assert status_writes(harness) == writes_before
         reason_prompt = copy_for("staff.delivery.enter_partial_cash_reason")
         assert not any(reason_prompt in call.text for call in harness.telegram.shown)
+
+
+def _lost_stop_push(delivery_id: int = CANCELLED) -> dict:
+    """The body `RouteEditService.refresh_route_card(driver_id, delivery_id=...)` posts for the driver
+    who LOST a stop (admin reassign, dispatch move, pool return, reschedule), key for key: no trigger,
+    no materiality verdict, and the stop that left his route."""
+    return {
+        "driver_id": 55, "telegram_id": DRIVER, "timestamp": "2026-12-11T03:00:00+00:00",
+        "event_id": "route_updated:lost-stop-1", "sound": False, "trigger": None,
+        "delivery_id": delivery_id,
+    }
+
+
+async def test_a_stop_moved_off_the_driver_takes_back_its_cash_prompt_and_disarms_its_flow(monkeypatch):
+    """Final review I1 (2026-12-11): the reassigned / removed / rescheduled messages are gone, so the
+    losing driver's silent push is his only signal. Reassign allows in-progress stops, so he can be at
+    that very stop's door: the push names the stop, the screen gives way (GAVE_WAY) and its at-door
+    flow is cleared, exactly as for an order cancel (owner, 2026-10-22)."""
+    outcomes = []
+    real_refresh = route_card.refresh_card_from_webhook
+
+    async def _spy(*args, **kwargs):
+        outcome = await real_refresh(*args, **kwargs)
+        outcomes.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(route_card, "refresh_card_from_webhook", _spy)
+    async with _driver_hook(monkeypatch) as (harness, post):
+        errors = capture_errors(harness)
+        driver, card_id = await _at_the_door(harness, CANCELLED)
+        assert (await route_card_state.load(DRIVER))["view"] == route_card_state.VIEW_BORROWED
+        assert _user_data(harness)["pending_delivery_cash_flow"] == {"delivery_id": CANCELLED, "flow_type": "partial"}
+        writes_before = status_writes(harness)
+
+        harness.desk.active = [active_row(KEPT, "BS-1002")]  # dispatch moved 501 to another driver
+        harness.telegram.reset()
+        assert await post(_lost_stop_push()) == (200, {"success": True, "message": "Route-updated handled"})
+
+        assert outcomes == [route_card.RenderOutcome.GAVE_WAY]
+        [redrawn] = harness.telegram.of("editMessageText")
+        assert (redrawn.params["chat_id"], redrawn.params["message_id"]) == (DEFAULT_DRIVER_CHAT_ID, card_id)
+        assert "staff_view_active_502" in redrawn.callback_data()
+        assert f"staff_view_active_{CANCELLED}" not in redrawn.callback_data()
+        assert harness.telegram.of("sendMessage", "pinChatMessage") == []
+        card = await route_card_state.load(DRIVER)
+        assert card["view"] == route_card_state.VIEW_NEXT and "borrowed_screen" not in card
+        held = _user_data(harness)
+        assert not {"current_delivery", "pending_status", "pending_delivery_cash_flow"} & set(held)
+        assert await flow_state.get_active_flow(DRIVER) is None
+
+        # What the driver types next is not money for a stop that is no longer his.
+        await harness.send(driver.text("120000"))
+        assert status_writes(harness) == writes_before
+        assert not errors
+
+
+async def test_the_gaining_drivers_push_names_no_stop_and_leaves_a_borrowed_screen_alone(monkeypatch):
+    """The other half of a reassign: the driver who GAINS a stop gets a push with no `delivery_id`. A
+    screen he has open (of one of his own stops) keeps working: the push is BLOCKED and changes
+    nothing; the card shows the new stop at his next tap."""
+    async with _driver_hook(monkeypatch) as (harness, post):
+        await _at_the_door(harness, KEPT)
+        card_before = await route_card_state.load(DRIVER)
+        held_before = json.loads(json.dumps(_user_data(harness), default=str))
+        gained = _lost_stop_push()
+        gained.pop("delivery_id")
+
+        harness.telegram.reset()
+        assert (await post(gained))[0] == 200
+
+        assert harness.telegram.calls == []
+        assert await route_card_state.load(DRIVER) == card_before
+        assert json.loads(json.dumps(_user_data(harness), default=str)) == held_before
 
 
 async def test_a_cash_prompt_of_another_stop_keeps_its_screen_its_flow_and_its_snapshot(monkeypatch):
@@ -413,8 +488,8 @@ async def test_a_collection_that_owns_the_flow_mirror_keeps_it_when_the_stop_is_
         assert await flow_state.get_active_flow(DRIVER) == "pending_cod_collection_flow"
         cod_flow = dict(_user_data(harness)["pending_cod_collection_flow"])
         await harness.send(driver.tap(f"staff_view_active_{CANCELLED}", message_id=card_id))
-        for status in ("picked_up", "in_transit", "arrived"):  # one tap each (B-23)
-            await harness.send(driver.tap(f"staff_status_{CANCELLED}_{status}", message_id=card_id))
+        for status in ("picked_up", "in_transit", "arrived"):  # Picked up on the tap, the others confirmed
+            await tap_status(harness, driver, f"staff_status_{CANCELLED}_{status}", message_id=card_id)
         await harness.send(driver.tap(f"staff_status_{CANCELLED}_delivered", message_id=card_id))
         await harness.send(driver.tap(f"staff_cash_partial_{CANCELLED}", message_id=card_id))
         assert await flow_state.get_active_flow(DRIVER) == "pending_delivery_cash_flow"

@@ -209,8 +209,9 @@ class DeliveryService:
         """Assign delivery to a driver (auto-assign / single-assign entrypoint).
 
         Thin wrapper over the canonical DeliveryAssignmentService.assign_driver
-        SSOT; keeps this path's post-commit side-effects (driver notify + route
-        reoptimization).
+        SSOT; keeps this path's post-commit side-effects (a silent route-card
+        refresh + route reoptimization). The driver gets no message (owner,
+        2026-12-11).
 
         `require_session=True` (a session is required and its free full bottles must cover the order) is used
         by bot accept and auto-assign, and never by admin paths."""
@@ -228,7 +229,7 @@ class DeliveryService:
 
         delivery = result.delivery
         if result.changed:
-            self._notify_driver(delivery)
+            self._refresh_driver_route_card(driver_id)
             self._optimize_driver_route(driver_id, trigger="accept")
         return delivery
 
@@ -1037,11 +1038,15 @@ class DeliveryService:
         # Assign delivery automatically after 5 minutes
         auto_assign_delivery_task.apply_async(args=[delivery_id], countdown=300)
 
-    def _notify_driver(self, delivery: Delivery):
-        """Notify driver of new delivery assignment"""
-        from ..tasks.notification_tasks import notify_driver_assignment_task
+    def _refresh_driver_route_card(self, driver_user_id: int):
+        """Redraw the driver's route card, silently, with the stop he now owns.
 
-        notify_driver_assignment_task.delay(delivery.id)
+        Not left to the optimize task alone: it pushes nothing when the driver
+        has never shared a location or the solve is debounced. Best-effort, as
+        every route push: a bot outage is logged and never undoes the assignment."""
+        from business_app.services.route_edit_service import RouteEditService
+
+        RouteEditService.refresh_route_card(driver_user_id)
 
     def _optimize_driver_route(self, driver_id: int, trigger: str = "auto"):
         """Optimize route for a specific driver (async)."""

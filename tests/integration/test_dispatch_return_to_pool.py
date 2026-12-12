@@ -15,11 +15,11 @@ that changes two things:
   re-dispatch" reached customers in English. The staff note stays on the
   delivery's own history, which only staff read.
 
-Only the staff-bot pushes are faked, and both fakes check the real signature:
-`notify_route_updated` is autospecced, and the unassigned task's `.delay` binds each
-call against the task (`_task_spy`). `RouteEditService` swallows a push that raises,
+Only the staff-bot push is faked, and the fake checks the real signature:
+`notify_route_updated` is autospecced. `RouteEditService` swallows a push that raises,
 so a drifted call records nothing and turns these tests red instead of vanishing
-into a log line.
+into a log line. The push is the driver's only signal: his route card redraws
+silently, and no message names the order that left (owner, 2026-12-11).
 """
 
 from datetime import datetime, timezone
@@ -31,10 +31,9 @@ import pytest
 from business_app.models.delivery import Delivery, DeliveryPerson, DeliveryRoute, DeliveryStatusHistory
 from business_app.models.order import Order, OrderStatusHistory
 from business_app.models.user import User, UserAddress
-from business_app.tasks.staff_tasks import notify_staff_order_unassigned
 from business_app.utils.password_security import hash_password
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, UserRole, UserStatus, UserType
-from tests.unit.test_delivery_service_business_rules import _task_spy
+from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.integration
 
@@ -130,7 +129,7 @@ def _route(db, driver_id, delivery_ids):
     ids=lambda s: s.value,
 )
 def test_return_to_pool_refuses_a_delivery_no_driver_holds_and_changes_nothing(
-    client, db, sample_user, admin_auth_headers, monkeypatch, status
+    client, db, sample_user, admin_auth_headers, enqueued, status
 ):
     """RESCHEDULED is the stale-board case. The stop was on a driver's route when the
     board was drawn, and an admin has since moved the order to a later day;
@@ -141,7 +140,6 @@ def test_return_to_pool_refuses_a_delivery_no_driver_holds_and_changes_nothing(
         db, sample_user, "RTP-REFUSE", order_status=OrderStatus.CONFIRMED, status=status, driver_id=None
     )
     delivery_id, order_id = delivery.id, delivery.order_id
-    unassigned = _task_spy(monkeypatch, notify_staff_order_unassigned, "delay")
 
     with patch("business_app.services.route_edit_service.notify_route_updated", autospec=True) as pushed:
         resp = client.post(
@@ -157,11 +155,11 @@ def test_return_to_pool_refuses_a_delivery_no_driver_holds_and_changes_nothing(
     assert db.session.get(Order, order_id).status == OrderStatus.CONFIRMED
     assert OrderStatusHistory.query.filter_by(order_id=order_id).count() == 0
     pushed.assert_not_called()
-    assert unassigned == []
+    assert enqueued == []
 
 
 def test_return_to_pool_refuses_a_failed_delivery_and_says_to_reschedule(
-    client, db, sample_user, admin_claim_headers, route_driver, monkeypatch
+    client, db, sample_user, admin_claim_headers, route_driver, enqueued
 ):
     """F2 (docs/superpowers/specs/2026-09-25-failed-delivery-awaits-new-date-design.md): a
     failed delivery leaves `failed` only through a reschedule to a new date, or by
@@ -176,7 +174,6 @@ def test_return_to_pool_refuses_a_failed_delivery_and_says_to_reschedule(
     delivery.failed_delivery_reason = "customer_unavailable"
     db.session.commit()
     delivery_id, order_id, driver_id = delivery.id, delivery.order_id, route_driver.id
-    unassigned = _task_spy(monkeypatch, notify_staff_order_unassigned, "delay")
 
     with patch("business_app.services.route_edit_service.notify_route_updated", autospec=True) as pushed:
         resp = client.post(
@@ -199,7 +196,7 @@ def test_return_to_pool_refuses_a_failed_delivery_and_says_to_reschedule(
     assert db.session.get(Order, order_id).status == OrderStatus.OUT_FOR_DELIVERY
     assert OrderStatusHistory.query.filter_by(order_id=order_id).count() == 0
     pushed.assert_not_called()
-    assert unassigned == []
+    assert enqueued == []
 
 
 @pytest.mark.parametrize(
@@ -217,7 +214,7 @@ def test_return_to_pool_refuses_a_failed_delivery_and_says_to_reschedule(
     ids=["out-for-delivery", "pending"],
 )
 def test_returning_a_stop_leaves_the_staff_note_on_the_delivery_not_on_the_customers_timeline(
-    client, db, sample_user, auth_headers, admin_auth_headers, admin_user, route_driver, monkeypatch,
+    client, db, sample_user, auth_headers, admin_auth_headers, admin_user, route_driver,
     order_status, delivery_status,
 ):
     delivery = _stop(
@@ -227,7 +224,6 @@ def test_returning_a_stop_leaves_the_staff_note_on_the_delivery_not_on_the_custo
     route = _route(db, route_driver.id, [delivery.id])
     delivery_id, order_id, route_id = delivery.id, delivery.order_id, route.id
     driver_id, admin_id = route_driver.id, admin_user.id
-    unassigned = _task_spy(monkeypatch, notify_staff_order_unassigned, "delay")
 
     with patch("business_app.services.route_edit_service.notify_route_updated", autospec=True) as pushed:
         resp = client.post(
@@ -258,24 +254,8 @@ def test_returning_a_stop_leaves_the_staff_note_on_the_delivery_not_on_the_custo
     )
     assert db.session.get(DeliveryRoute, route_id).optimized_order == []
 
-    pushed.assert_called_once_with(driver_id)
-    assert unassigned == [
-        (
-            (
-                DRIVER_TELEGRAM_ID,
-                {
-                    "delivery_id": delivery_id,
-                    "order_id": order_id,
-                    "order_number": "RTP-NOTE",
-                    "status": order_status.value,
-                    "total_amount": 50000.0,
-                    "payment_method": "cash",
-                    "delivery_address": "Amir Temur RTP-NOTE",
-                },
-            ),
-            {},
-        )
-    ]
+    # The push names the stop that left, so a screen of it gives way in the driver's bot.
+    pushed.assert_called_once_with(driver_id, delivery_id=delivery_id)
 
     # What the customer's Track screen reads (GET /orders/<id>/track): every
     # timeline note is printed there, so none may be a staff sentence.

@@ -222,9 +222,7 @@ def test_dispatch_cannot_hand_a_held_delivery_to_a_driver(
     held_id, route_id, driver_id = held.id, route.id, pool_driver.id
     before = _state(db, held_id)
 
-    with patch("business_app.services.route_edit_service.notify_route_updated") as pushed, patch(
-        "business_app.services.route_edit_service.notify_staff_order_reassigned"
-    ) as reassigned:
+    with patch("business_app.services.route_edit_service.notify_route_updated") as pushed:
         resp = client.post(
             f"/api/v1/admin/dispatch/stops/{held_id}/assign",
             json={"driver_id": driver_id},
@@ -236,7 +234,6 @@ def test_dispatch_cannot_hand_a_held_delivery_to_a_driver(
     assert _state(db, held_id) == before == (DeliveryStatus.RESCHEDULED, None, 0)
     assert db.session.get(DeliveryRoute, route_id).optimized_order == []
     pushed.assert_not_called()
-    reassigned.delay.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -259,9 +256,7 @@ def test_the_delivery_page_cannot_hand_a_held_delivery_to_a_driver(
     held_id, route_id, driver_id = held.id, route.id, pool_driver.id
     before = _state(db, held_id)
 
-    with patch("business_app.tasks.staff_tasks.notify_staff_order_assigned.delay") as assigned, patch(
-        "business_app.tasks.staff_tasks.notify_staff_order_reassigned.delay"
-    ) as reassigned:
+    with patch("business_app.services.route_edit_service.notify_route_updated") as pushed:
         resp = getattr(client, method)(
             path.format(id=held_id), json={body_key: driver_id}, headers=admin_claim_headers
         )
@@ -270,8 +265,7 @@ def test_the_delivery_page_cannot_hand_a_held_delivery_to_a_driver(
     assert resp.get_json()["data"]["error_code"] == "STAFF_DELIVERY_NOT_CLAIMABLE"
     assert _state(db, held_id) == before == (DeliveryStatus.RESCHEDULED, None, 0)
     assert db.session.get(DeliveryRoute, route_id).optimized_order == []
-    assigned.assert_not_called()
-    reassigned.assert_not_called()
+    pushed.assert_not_called()
 
 
 # --------------------------------------------------------------------------- #
@@ -374,9 +368,7 @@ def test_on_postgres_a_dispatch_assign_of_a_held_delivery_is_a_400_not_a_check_v
     held_id, driver_id = held.id, driver.id
     token = create_access_token(identity=str(admin.id), additional_claims={"role": "admin"})
 
-    with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-        "business_app.services.route_edit_service.notify_staff_order_reassigned"
-    ):
+    with patch("business_app.services.route_edit_service.notify_route_updated"):
         resp = pg_app.test_client().post(
             f"/api/v1/admin/dispatch/stops/{held_id}/assign",
             json={"driver_id": driver_id},

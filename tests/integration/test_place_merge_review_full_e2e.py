@@ -3381,7 +3381,8 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 717 -> 718: ... and POST /api/v1/bot/reminder-ladder
     # 718 -> 719: ... and POST /api/v1/onboarding/nudge-taps
     # 719 -> 720: ... and GET /api/v1/admin/onboarding-reminders/summary
-    assert len(routes) == 720
+    # 720 -> 721: the driver quiet-pushes build (2026-12-11) added GET /api/v1/staff/delivery/me/location-nudge
+    assert len(routes) == 721
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

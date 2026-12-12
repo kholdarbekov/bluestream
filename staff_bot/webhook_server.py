@@ -782,20 +782,17 @@ async def health_handler(_request):
     }, status=status_code)
 
 
-# The at-door flow's keys. Each carries the `delivery_id` of the stop it was armed for.
-_STOP_FLOW_KEYS = ('pending_status', 'pending_delivery_cash_flow')
-
-
 async def _leave_dropped_stop(bot_app, telegram_id: int, delivery_id: int) -> None:
-    """Leave a stop an order cancel took off the driver's list, as far as the driver's own
-    state goes: run for every outcome of the cancel push except BLOCKED.
+    """Leave a stop that just left the driver's list (an order cancel, or a reassign, pool
+    return or reschedule that moved it off him), as far as the driver's own state goes: run
+    for every outcome of that push except BLOCKED.
 
     - The `current_delivery` snapshot of that stop is forgotten (`address_change.held_snapshot`),
       so an old button of the stop re-reads the active list and is refused as a stale card.
-    - That stop's own at-door flow is cleared: the `_STOP_FLOW_KEYS` naming it, and nothing
-      else. This is deliberately narrower than THE tap-path clean-up
-      (`flow_state.clear_pending_flows`, which the backend's cancelled refusal of a tap runs):
-      a push is not a gesture by the driver, so another conversation's draft (a transfer
+    - That stop's own at-door flow is cleared (`flow_state.leave_stop_flow`): the
+      `flow_state.STOP_FLOW_KEYS` naming it, and nothing else. This is deliberately narrower
+      than THE tap-path clean-up (`flow_state.clear_pending_flows`, which the backend's
+      cancelled refusal of a tap runs): a push is not a gesture by the driver, so another conversation's draft (a transfer
       confirm, a sales visit, a half-entered order) is not this push's to wipe.
     - The active-flow mirror and the deferred offers (`flow_state.clear_and_drain`) go,
       except that the marker is kept while any flow in `flow_state.ACTIVE_FLOW_MARKER_KEYS` is
@@ -817,109 +814,57 @@ async def _leave_dropped_stop(bot_app, telegram_id: int, delivery_id: int) -> No
     user_data = bot_app.user_data.get(telegram_id)
     if not user_data:
         return
-    cleared = [
-        key for key in _STOP_FLOW_KEYS if (user_data.get(key) or {}).get('delivery_id') == delivery_id
-    ]
-    for key in cleared:
-        user_data.pop(key, None)
-    if not cleared or any(user_data.get(key) for key in flow_state.ACTIVE_FLOW_MARKER_KEYS):
-        return
-    await flow_state.clear_and_drain(telegram_id, bot_app.bot, language=user_data.get('language'))
+    await flow_state.leave_stop_flow(user_data, telegram_id, bot_app.bot, delivery_id)
 
 
 async def handle_route_updated_payload(server, data: dict) -> bool:
-    """Apply one parsed `/internal/route-updated` payload.
+    """Apply one parsed `/internal/route-updated` payload. It never sends a message.
 
-    Returns True iff this call caused a new observable action -- a card
-    was actually refreshed (create or edit), or a sounded push was
-    attempted (Telegram-side failure there is swallowed below, matching
-    existing best-effort semantics -- "attempted" still counts). Returns
-    False when the call was a genuine no-op: the event was already
-    deduped, or `update_card_for_driver` itself determined nothing should
-    change (no cached token, borrowed card, API failure). The caller
-    (`route_updated_handler`) does not currently branch on this, but a
-    meaningful value beats an unconditional True that can never be wrong
-    (fix round 1, M4) -- callers and tests can tell "something happened"
-    from "this call was inert".
+    Returns True iff the card was actually refreshed (create or edit). Returns False
+    when `update_card_for_driver` itself determined nothing should change (no cached
+    token, borrowed card, API failure).
 
     Callers must have already validated `data['telegram_id']` is present
-    and int-coercible -- see `route_updated_handler`. This function assumes
-    it.
+    and int-coercible -- see `route_updated_handler`. This function assumes it.
 
-    THE GATE IS PLAN 1'S: `data["sound"]` is the backend's already-computed
-    verdict on whether this update is worth interrupting the driver for.
-    This function reads that field and MUST NOT re-derive it from
-    `head_changed` / `set_changed` / `sequence_changed` / `driver_initiated`
-    -- re-deciding materiality here would put the same rule in two places
-    (CLAUDE.md SSOT). See `docs/*route-ux*` Plan 1 for the gate itself.
+    EVERY payload takes the silent path. `data["sound"]` is ignored: the backend no
+    longer sends route-change messages (owner, 2026-12-11), so a payload that still
+    says `sound=True`, or an older backend that omits the field, gets the same quiet
+    refresh. The driver's route card quietly becomes correct via
+    `route_card.update_card_for_driver`, which edits the existing card in place
+    (`editMessageText` produces no notification) or, on first contact for that
+    driver, sends + pins exactly one silent card (`disable_notification=True`; see
+    `route_card._create_card`). No dedup: a retry of the same event costs one extra
+    `GET /delivery/active` round trip, and the card content-signature check skips the
+    Telegram edit when nothing changed.
 
-    sound=False (the common case, and the whole point of the user's original
-    complaint -- "your address is updated" on every arrival is noise): NO
-    chat message, ever. The driver's route card quietly becomes correct via
-    `route_card.update_card_for_driver` (Task 5), which edits the existing
-    card in place -- `editMessageText` produces no notification -- or, on
-    first contact for that driver, sends + pins exactly one silent card
-    (`disable_notification=True` on both calls; see `route_card._create_card`).
-    Checked BEFORE dedup so a silent event never consumes the dedup slot of
-    a later sounded one -- the bug shape `test_silent_then_sounded_is_not_deduped_away`
-    guards: a constant-key dedup fallback swallowing a genuine sounded push.
-    Trade-off accepted for that ordering (fix round 1, M3): a silent event
-    is never deduped at all, so a backend retry of the SAME silent event
-    costs one extra `GET /delivery/active` round trip (idempotent -- the
-    card content-signature check skips the actual Telegram edit when
-    nothing changed). Cheaper than the alternative: `_is_duplicate_event`'s
-    fallback key is a *constant* per driver, so checking it before the
-    sound gate would let one silent push swallow every later push --
-    including genuine sounded ones -- for the full 24h dedup TTL during a
-    Redis outage.
-
-    A silent push that names a `delivery_id` comes from an order cancel
-    (backend `refresh_driver_route_card_task`): that stop just left the
-    driver's list. A card borrowed by one of that stop's screens (detail,
-    Navigate, status confirm or at-door prompt) is drawn over instead of
-    skipped (`route_card.borrow_shows_stop`). Unless the push was BLOCKED
-    (`route_card.borrow_blocks_push`: a screen of another stop is open, or a borrow that
-    noted no screen), the stop is then left behind: its
-    snapshot forgotten and its own at-door flow cleared
-    (`_leave_dropped_stop`). Still no message.
-
-    sound=True or missing (an older backend that predates the `sound` field
-    keeps today's behaviour, fail-open toward sounding): Task 9's restyled,
-    capped `route_card.send_head_change_alert` -- the ONLY sounded message
-    this plan sends. It refreshes the card alongside the alert (the alert is
-    a pointer, not a data carrier -- Plan 3's Behaviour note), throttled by
-    `ROUTE_ALERT_MIN_INTERVAL_SECONDS`: outside the window it pings, inside
-    it a newest-supersedes silent alert replaces the previous one. Dedup is
-    still checked first here (unlike the silent branch above) -- a sounded
-    push is exactly the kind of driver-visible event a backend retry must
-    not double-send.
+    A push that names a `delivery_id` says that stop just left the driver's list: an order
+    cancel (backend `refresh_driver_route_card_task`), or the losing driver's push of a
+    reassign, dispatch move, pool return or reschedule (`RouteEditService.refresh_route_card`,
+    owner 2026-12-11: no message names the stop any more, so this is his only signal). A card
+    borrowed by one of that stop's screens (detail, Navigate, status confirm or
+    at-door prompt) is drawn over instead of skipped (`route_card.borrow_shows_stop`).
+    Unless the push was BLOCKED (`route_card.borrow_blocks_push`: a screen of another
+    stop is open, or a borrow that noted no screen), the stop is then left behind: its
+    snapshot forgotten and its own at-door flow cleared (`_leave_dropped_stop`).
     """
     from staff_bot.handlers.delivery import route_card
 
     telegram_id = int(data['telegram_id'])
-    driver_id = data.get('driver_id')
-    event_id = data.get('event_id')
-
-    if not data.get('sound', True):
-        dropped = data.get('delivery_id')
-        if dropped is None:
-            return await route_card.update_card_for_driver(server.bot_app, telegram_id)
-        # An order cancel took this stop off the driver's list (owner, 2026-10-22): still no
-        # message, but a screen showing it gives way, and the stop is left behind unless a
-        # screen of another stop blocked the refresh.
-        dropped = int(dropped)
-        outcome = await route_card.refresh_card_from_webhook(
-            server.bot_app, telegram_id, dropped_delivery_id=dropped
-        )
-        if outcome is not route_card.RenderOutcome.BLOCKED:
-            await _leave_dropped_stop(server.bot_app, telegram_id, dropped)
-        return route_card.card_is_current(outcome)
-
-    if await server._is_duplicate_event(event_id, f"route_updated:{telegram_id}:{driver_id}"):
-        return False
-
-    await route_card.send_head_change_alert(server.bot_app, telegram_id=telegram_id)
-    return True
+    dropped = data.get('delivery_id')
+    if dropped is None:
+        return await route_card.update_card_for_driver(server.bot_app, telegram_id)
+    # An order cancel, a reassign, a pool return or a reschedule took this stop off the
+    # driver's list (owner, 2026-10-22; extended 2026-12-11): a screen
+    # showing it gives way, and the stop is left behind unless a screen of another stop
+    # blocked the refresh.
+    dropped = int(dropped)
+    outcome = await route_card.refresh_card_from_webhook(
+        server.bot_app, telegram_id, dropped_delivery_id=dropped
+    )
+    if outcome is not route_card.RenderOutcome.BLOCKED:
+        await _leave_dropped_stop(server.bot_app, telegram_id, dropped)
+    return route_card.card_is_current(outcome)
 
 
 class StaffWebhookServer:
@@ -944,10 +889,7 @@ class StaffWebhookServer:
         # bucket exists purely to clamp a rogue / leaked-key flood.
         self._rate_limiters = {
             '/internal/new-order': _TokenBucket(rate_per_sec=20, burst=60),
-            '/internal/order-assigned': _TokenBucket(rate_per_sec=20, burst=60),
-            '/internal/order-reassigned': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/order-cancelled': _TokenBucket(rate_per_sec=20, burst=60),
-            '/internal/order-unassigned': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/order-address-changed': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/delivery-failed': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/sales-event': _TokenBucket(rate_per_sec=20, burst=60),
@@ -987,10 +929,7 @@ class StaffWebhookServer:
         self.app['staff_webhook_server'] = self
 
         self.app.router.add_post('/internal/new-order', self.new_order_handler)
-        self.app.router.add_post('/internal/order-assigned', self.order_assigned_handler)
-        self.app.router.add_post('/internal/order-reassigned', self.order_reassigned_handler)
         self.app.router.add_post('/internal/order-cancelled', self.order_cancelled_handler)
-        self.app.router.add_post('/internal/order-unassigned', self.order_unassigned_handler)
         self.app.router.add_post('/internal/order-address-changed', self.order_address_changed_handler)
         self.app.router.add_post('/internal/delivery-failed', self.delivery_failed_handler)
         self.app.router.add_post('/internal/sales-event', self.sales_event_handler)
@@ -1213,43 +1152,6 @@ class StaffWebhookServer:
             })
         except Exception as e:
             logger.error(f"Error handling new order notification: {e}", exc_info=True)
-            return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
-
-    async def order_assigned_handler(self, request):
-        """
-        Notify delivery person that an order was assigned to them by admin.
-        POST /internal/order-assigned
-        """
-        try:
-            if not await verify_webhook_signature(request):
-                return web.json_response({'success': False, 'message': 'Invalid signature'}, status=401)
-            limited = await self._check_rate_limit(request)
-            if limited:
-                return limited
-            if not self.bot_app:
-                return web.json_response({'success': False, 'message': 'Bot not initialized'}, status=503)
-
-            data, parse_error = await _parse_json_body(request)
-            if parse_error:
-                return parse_error
-            telegram_id = data.get('telegram_id')
-            order_info = data.get('order_info', {})
-            event_id = data.get('event_id')
-
-            if await self._is_duplicate_event(event_id, f"order_assigned:{telegram_id}:{order_info.get('order_number', '')}"):
-                return web.json_response({'success': True, 'message': 'Already processed'})
-
-            if not telegram_id:
-                return web.json_response({'success': False, 'message': 'Missing telegram_id'}, status=400)
-
-            language = await i18n.get_user_language(int(telegram_id))
-            message = i18n.get('staff.notification.order_assigned', language,
-                               number=order_info.get('order_number', ''))
-            await self.bot_app.bot.send_message(chat_id=telegram_id, text=message)
-
-            return web.json_response({'success': True, 'message': 'Notification sent'})
-        except Exception as e:
-            logger.error(f"Error handling order assigned notification: {e}", exc_info=True)
             return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
 
     async def sales_event_handler(self, request):
@@ -1498,78 +1400,6 @@ class StaffWebhookServer:
             logger.error(f"Error handling stock event: {e}", exc_info=True)
             return web.json_response({"success": False, "message": "Internal server error"}, status=500)
 
-    async def order_reassigned_handler(self, request):
-        """
-        Notify both old and new delivery persons about reassignment.
-        POST /internal/order-reassigned
-        """
-        try:
-            if not await verify_webhook_signature(request):
-                return web.json_response({'success': False, 'message': 'Invalid signature'}, status=401)
-            limited = await self._check_rate_limit(request)
-            if limited:
-                return limited
-            if not self.bot_app:
-                return web.json_response({'success': False, 'message': 'Bot not initialized'}, status=503)
-
-            data, parse_error = await _parse_json_body(request)
-            if parse_error:
-                return parse_error
-            old_telegram_id = data.get('old_telegram_id')
-            new_telegram_id = data.get('new_telegram_id')
-            order_info = data.get('order_info', {})
-            event_id = data.get('event_id')
-
-            if await self._is_duplicate_event(
-                event_id,
-                f"order_reassigned:{old_telegram_id}:{new_telegram_id}:{order_info.get('order_number', '')}"
-            ):
-                return web.json_response({'success': True, 'message': 'Already processed'})
-
-            # F-3: track each leg of the reassignment so the caller can tell
-            # if neither, one, or both of the drivers were notified. Useful
-            # because reassignment is the rare case where a half-success
-            # (only the new driver got the ping) is still meaningful — they
-            # at least know the order is theirs — but the backend may want to
-            # retry for the old driver to clear their stale "you're assigned"
-            # state.
-            failed = []
-            sent = 0
-
-            if old_telegram_id:
-                try:
-                    lang = await i18n.get_user_language(int(old_telegram_id))
-                    msg = i18n.get('staff.notification.order_reassigned_from', lang,
-                                   number=order_info.get('order_number', ''))
-                    await self.bot_app.bot.send_message(chat_id=old_telegram_id, text=msg)
-                    sent += 1
-                except Exception as e:
-                    failed.append({'telegram_id': old_telegram_id, 'role': 'old'})
-                    _log_notify_failure(f"Failed to notify old delivery person {old_telegram_id}", e)
-
-            if new_telegram_id:
-                try:
-                    lang = await i18n.get_user_language(int(new_telegram_id))
-                    msg = i18n.get('staff.notification.order_assigned', lang,
-                                   number=order_info.get('order_number', ''))
-                    await self.bot_app.bot.send_message(chat_id=new_telegram_id, text=msg)
-                    sent += 1
-                except Exception as e:
-                    failed.append({'telegram_id': new_telegram_id, 'role': 'new'})
-                    _log_notify_failure(f"Failed to notify new delivery person {new_telegram_id}", e)
-
-            return web.json_response({
-                'success': not failed,
-                'partial_success': bool(failed) and sent > 0,
-                'sent_count': sent,
-                'failed_count': len(failed),
-                'failed_recipients': failed,
-                'message': 'Reassignment notifications processed',
-            })
-        except Exception as e:
-            logger.error(f"Error handling order reassigned notification: {e}", exc_info=True)
-            return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
-
     async def order_cancelled_handler(self, request):
         """
         Notify assigned delivery person that order was cancelled.
@@ -1607,59 +1437,6 @@ class StaffWebhookServer:
             logger.error(f"Error handling order cancelled notification: {e}", exc_info=True)
             return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
 
-    async def order_unassigned_handler(self, request):
-        """
-        Tell a driver that dispatch removed an order from their route.
-        POST /internal/order-unassigned
-
-        Deliberately separate from /internal/order-cancelled: the order is not
-        cancelled. Either it is back in the pool for another driver, or, when
-        `order_info` carries `rescheduled_to` (an admin reschedule, spec §4.2),
-        it moved to that day. Each gets its own copy; the cancellation copy
-        would be a lie to the driver.
-        """
-        try:
-            if not await verify_webhook_signature(request):
-                return web.json_response({'success': False, 'message': 'Invalid signature'}, status=401)
-            limited = await self._check_rate_limit(request)
-            if limited:
-                return limited
-            if not self.bot_app:
-                return web.json_response({'success': False, 'message': 'Bot not initialized'}, status=503)
-
-            data, parse_error = await _parse_json_body(request)
-            if parse_error:
-                return parse_error
-            telegram_id = data.get('telegram_id')
-            order_info = data.get('order_info', {})
-            event_id = data.get('event_id')
-
-            if await self._is_duplicate_event(
-                event_id, f"order_unassigned:{telegram_id}:{order_info.get('order_number', '')}"
-            ):
-                return web.json_response({'success': True, 'message': 'Already processed'})
-
-            if not telegram_id:
-                return web.json_response({'success': True, 'message': 'No delivery person to notify'})
-
-            language = await i18n.get_user_language(int(telegram_id))
-            number = order_info.get('order_number', '')
-            # `format_local_date` is the staff bot's date SSOT and answers '' for a
-            # missing or unreadable value, so the whole date sentence is gated on it:
-            # never "rescheduled to  by dispatch".
-            rescheduled_to = format_local_date(order_info.get('rescheduled_to'))
-            if rescheduled_to:
-                message = i18n.get('staff.notification.order_rescheduled', language,
-                                   number=number, date=rescheduled_to)
-            else:
-                message = i18n.get('staff.notification.order_unassigned', language, number=number)
-            await self.bot_app.bot.send_message(chat_id=telegram_id, text=message)
-
-            return web.json_response({'success': True, 'message': 'Unassignment notification sent'})
-        except Exception as e:
-            logger.error(f"Error handling order unassigned notification: {e}", exc_info=True)
-            return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
-
     async def delivery_failed_handler(self, request):
         """Alert one operator, admin or manager that a delivery failed (spec F7).
 
@@ -1668,7 +1445,7 @@ class StaffWebhookServer:
            driver_name, attempts, customer_name, customer_phone, address,
            is_operator, language}
 
-        The guards are `order_unassigned_handler`'s; the send is not. The dedup
+        The guards are the other internal handlers' (signature, rate limit, JSON body); the send is not. The dedup
         slot is claimed BEFORE the send, and `push_delivery_failed` retries only
         on a non-200. So a failed send that kept its slot would be answered
         "Already processed" on every retry: the alert lost, and reported
@@ -1856,17 +1633,16 @@ class StaffWebhookServer:
 
         Best-effort. Signature/rate-limit/existence guards live here; the
         parsed payload is delegated to `handle_route_updated_payload` (a
-        free function) so the sound-gate / dedup / card-refresh branching is
-        unit-testable without an aiohttp request. See that function's
-        docstring for the sounded vs. silent split.
+        free function) so the silent card-refresh path is unit-testable
+        without an aiohttp request. Every route update is silent; see that
+        function's docstring.
 
         Every failure from THIS POINT ON (payload handling, or an
         unrecognized exception) still returns 200 (fix round 1, M5,
         confirmed deliberate): this is a fire-and-forget backend->bot ping
         with no caller that acts on failure, so a 5xx here would only
         trigger the backend's webhook retry policy -- re-attempting an
-        already-lost cause and, worse, risking a second driver-visible send
-        on retry for the sounded branch. The malformed-input checks below
+        already-lost cause. The malformed-input checks below
         are the one exception: those ARE surfaced as 4xx, because a
         malformed payload is a backend bug worth making loud, not a
         recipient-side condition retries would fix.
@@ -1904,11 +1680,9 @@ class StaffWebhookServer:
             except Exception as e:  # noqa: BLE001 -- best-effort ping; a
                 # failure applying the update must not turn into a 500 the
                 # backend would retry (and potentially double-notify on retry).
-                # exc_info=True (fix round 2, item 5): this branch now covers
-                # the sounded alert too, a much larger blast radius than the
-                # silent card-only refresh it used to guard alone -- a bare
-                # message with no traceback made a real regression here
-                # invisible in the logs while still returning 200.
+                # exc_info=True (fix round 2, item 5): a bare message with no
+                # traceback made a real regression here invisible in the logs
+                # while still returning 200.
                 logger.warning(
                     f"route_updated handling failed for {data.get('telegram_id')}: {e}",
                     exc_info=True,

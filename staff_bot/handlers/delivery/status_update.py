@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.delivery import shared_place
+from staff_bot.handlers.delivery.active_delivery import ActiveDeliveryHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.common import CommonKeyboards
@@ -19,6 +20,7 @@ from staff_bot.utils.formatters import (
     get_cod_cash_projection,
     format_active_delivery_summary,
     format_place_cod_lines,
+    format_prior_debt_lines,
     format_quantity,
     has_cash_due,
 )
@@ -36,10 +38,11 @@ CASH_NOTE_INPUT = 101
 RECONCILIATION_INPUT = 102
 BOTTLE_RETURN_INPUT = 106
 
-# B-23 (owner default, 2026-11-25): these steps post on the tap. Delivered keeps its confirm (or the
-# cash step) and Failed its reasons: money or bottles are at stake there. Any other status keeps the
-# confirm, so a button left on an old message never posts unasked.
-ONE_TAP_STATUSES = frozenset({'picked_up', 'in_transit', 'arrived'})
+# Picked up posts on the tap (B-23, owner default 2026-11-25). On the way and Arrived ask first again
+# (spec 2026-12-11 driver-status-step-confirmations, superseding B-23 for them): both message the
+# customer and neither can be undone. Delivered keeps its confirm (or the cash step) and Failed its
+# reasons. Any other status keeps the confirm, so a button left on an old message never posts unasked.
+ONE_TAP_STATUSES = frozenset({'picked_up'})
 
 
 class StatusUpdateHandler(BaseHandler):
@@ -49,6 +52,12 @@ class StatusUpdateHandler(BaseHandler):
     # accessories, or the driver is on no van (spec 2026-11-18 §6.14). The office has to record a load first, and the
     # refusal shows the 🚚 screen (`API_ERROR_REMEDY_BUTTONS`); the money step is asked again on the next Delivered.
     DELIVERED_DEAD_END_CODES = frozenset({"STOCK_NOT_ON_BOARD"})
+
+    def __init__(self, active_delivery_handler: Optional[ActiveDeliveryHandler] = None):
+        """`active_delivery_handler` is the bot's stop-view handler (bot.py builds one and hands it here), whose
+        stop detail ⬅️ Back at the door returns to (`leave_door_flow`)."""
+        super().__init__()
+        self.active_delivery_handler = active_delivery_handler or ActiveDeliveryHandler()
 
     @require_auth
     @require_delivery_driver
@@ -281,7 +290,16 @@ class StatusUpdateHandler(BaseHandler):
             )
         # Grouped workplace: show the WHOLE place's open COD total so
         # the driver knows what is collectable at this door (spec 8).
-        place_lines = format_place_cod_lines(delivery_info, language)
+        # The prior-debt line already covers the place when the backend scopes
+        # the debt to "place" — then the 🏢 line would double-state it.
+        prior_debt_lines = format_prior_debt_lines(delivery_info, language)
+        if prior_debt_lines:
+            message_text += "\n" + "\n".join(prior_debt_lines)
+        covered_by_prior_debt = (
+            bool(prior_debt_lines)
+            and delivery_info.get('customer_prior_debt_scope') == 'place'
+        )
+        place_lines = [] if covered_by_prior_debt else format_place_cod_lines(delivery_info, language)
         if place_lines:
             message_text += "\n" + "\n".join(place_lines)
 
@@ -457,8 +475,8 @@ class StatusUpdateHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def initiate_status_change(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """A status button: Picked up, On the way and Arrived post at once (`ONE_TAP_STATUSES`, B-23);
-        Failed asks the reason, Delivered the cash (or a confirm), and anything else a confirm."""
+        """A status button: Picked up posts at once (`ONE_TAP_STATUSES`, B-23); Failed asks the reason,
+        Delivered the cash (or the confirm), and On the way, Arrived and anything else the confirm."""
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)
@@ -542,17 +560,13 @@ class StatusUpdateHandler(BaseHandler):
                 await self._note_status_screen(update, delivery_id, query.message)
                 return
 
-            # Delivered with no cash due, and any other status, still asks first.
-            status_text = format_delivery_status(new_status, language)
-            text = (
-                self._order_brief(context, language)
-                + i18n.get('staff.delivery.confirm_status', language, status=status_text)
-            )
+            # On the way, Arrived, Delivered with no cash due, and any other status ask first. Back
+            # is the top row, where the tapped button was, so a double tap never confirms; Yes
+            # carries the drawn address (R10) so it still answers for it after `/start`.
+            text = self._order_brief(context, language) + DeliveryKeyboards.step_confirm_question(language, new_status)
 
-            keyboard = CommonKeyboards.confirm_cancel(
-                language,
-                confirm_data=f"staff_execute_status_{delivery_id}_{new_status}",
-                cancel_data=f"staff_view_active_{delivery_id}"
+            keyboard = DeliveryKeyboards.step_confirm(
+                language, delivery_id, new_status, address_id=flow_address_id,
             )
 
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
@@ -567,7 +581,7 @@ class StatusUpdateHandler(BaseHandler):
         """This stop's status or at-door prompt is now on `message`: note it (`SCREEN_STATUS`).
 
         Called after every prompt the status tap and its at-door flow draw: the failure
-        reasons, the cash step, the plain confirm or a one-tap step's answer (B-23), the
+        reasons, the cash step, the step confirm or Picked up's answer (B-23), the
         amount and reason prompts, the note prompt and the bottle prompt. Some of those are edits of the tapped message and some
         are NEW messages (the note prompt after a typed amount, the bottle prompt after a
         typed note), so each re-notes the message it is on, and an order cancel's route push
@@ -586,7 +600,13 @@ class StatusUpdateHandler(BaseHandler):
     @require_auth
     @require_delivery_driver
     async def execute_status_change(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Execute the confirmed status change. Also the "Confirm?" left on a message drawn before B-23."""
+        """✅ Yes on the step confirm: file the status. Also the "Confirm?" left on an older message.
+
+        A Yes drawn with an address (`staff_execute_status_{id}_{status}:{address_id}`) re-stamps
+        `pending_status` from it, so the PUT (and a bottle prompt it opens) answers for that address
+        even after `/start` or a restart dropped the flow (R10). A Yes without one leaves
+        `pending_status` as it is, as before.
+        """
         query = update.callback_query
         await self._ack(query)
         language = await self._get_language(update, context)
@@ -596,10 +616,8 @@ class StatusUpdateHandler(BaseHandler):
             return
 
         try:
-            # Parse: staff_execute_status_{delivery_id}_{new_status}
-            parts = query.data.split('_')
-            delivery_id = int(parts[3])
-            new_status = '_'.join(parts[4:])
+            # Parse: staff_execute_status_{delivery_id}_{new_status}[:{address_id}]
+            delivery_id, new_status, drawn_address_id = DeliveryKeyboards.parse_execute_callback(query.data)
 
             # The bottle prompt below is anchored on the snapshot, and
             # `_order_brief` titles every screen from it — so both must be the
@@ -607,6 +625,13 @@ class StatusUpdateHandler(BaseHandler):
             if await self._anchor_current_delivery(update, context, delivery_id) is None:
                 await self._refuse_stale_card(update, language)
                 return
+
+            if drawn_address_id is not None:
+                context.user_data['pending_status'] = {
+                    'delivery_id': delivery_id,
+                    'new_status': new_status,
+                    'flow_address_id': drawn_address_id,
+                }
 
             await self._apply_status_change(update, context, language, token, delivery_id, new_status)
 
@@ -620,7 +645,7 @@ class StatusUpdateHandler(BaseHandler):
     ) -> None:
         """Post the status for the anchored, tapped delivery and draw what follows: the bottle prompt for
         a Delivered with empties to take, the refusal, or "updated" with the next step. The confirm's
-        execute and a one-tap step (B-23) both end here, so the two post the same body."""
+        execute and Picked up's one tap (B-23) both end here, so the two post the same body."""
         query = update.callback_query
         # For non-cash delivered orders: check for returnable bottles first
         if new_status == 'delivered':
@@ -748,6 +773,28 @@ class StatusUpdateHandler(BaseHandler):
         except Exception as e:
             logger.error(f"Error selecting fail reason: {e}", exc_info=True)
             await self._handle_error(update, context)
+
+    @require_auth
+    @require_delivery_driver
+    async def leave_door_flow(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """⬅️ Back on the cash options or the bottle prompt (`staff_door_back_{id}`): file nothing, go back to the stop.
+
+        Nothing is posted before the last at-door screen, so leaving files nothing. The TAPPED stop's at-door flow is
+        dropped by the same rule a stop leaving the driver's list uses (`flow_state.leave_stop_flow`): its cash flow
+        and status step, so no later text is taken as an amount or a bottle count and no later PUT answers for this
+        screen's address. A flow armed for another stop (a Back on an old message) is left as it is, and the Redis
+        marker goes (a parked offer is delivered now) only when no other marker flow, such as a COD collection, is
+        still armed. The stop is redrawn by the stop view itself (`staff_view_active_{id}` ends in the same id).
+        """
+        query = update.callback_query
+        await self._ack(query)
+        delivery_id = int(query.data.split('_')[-1])
+        cleared = await flow_state.leave_stop_flow(
+            context.user_data, update.effective_user.id, context.bot, delivery_id,
+        )
+        if 'pending_status' in cleared:
+            context.user_data.pop('status_metadata', None)
+        await self.active_delivery_handler.view_active_delivery(update, context)
 
     @require_auth
     @require_delivery_driver

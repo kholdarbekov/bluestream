@@ -7,13 +7,14 @@ with the wrong flags silently skips them.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
 from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.services.route_edit_service import RouteEditService
 from shared.enums import AssignmentSource, DeliveryStatus
+from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
 
 
 @pytest.fixture
@@ -110,9 +111,7 @@ class TestMoveStop:
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ) as assign, patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        ) as assign, patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -132,9 +131,7 @@ class TestMoveStop:
         # The assignment SSOT is NOT mocked here: `assign_driver` is what moves
         # a stop between route rows now, so a stub would leave this asserting
         # that the mock did nothing. Only the outbound notifications are patched.
-        with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -145,25 +142,27 @@ class TestMoveStop:
         assert source_route.optimized_order == []
         assert source_route.pinned_stops == {}
 
-    def test_notifies_both_drivers(self, db, assigned_delivery, admin_user, second_delivery_driver):
+    def test_notifies_both_drivers(self, db, enqueued, assigned_delivery, admin_user, second_delivery_driver):
         from business_app.services.delivery_assignment_service import AssignmentResult
 
         source_driver_id = assigned_delivery.delivery_person_id
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated") as route_ping, patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ) as reassigned:
+        ), patch("business_app.services.route_edit_service.notify_route_updated") as route_ping:
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
                 actor_id=admin_user.id,
             )
 
-        pinged = {c.args[0] for c in route_ping.call_args_list}
-        assert pinged == {source_driver_id, second_delivery_driver.id}
-        assert reassigned.delay.called
+        # Only the two silent route-card pushes: no message names the moved order (owner, 2026-12-11).
+        # The losing driver's push names the stop that left, so a screen of it gives way in the bot.
+        assert route_ping.call_args_list == [
+            call(source_driver_id, delivery_id=assigned_delivery.id),
+            call(second_delivery_driver.id),
+        ]
+        assert enqueued == []
 
     def test_rejects_a_move_to_the_same_driver(self, db, assigned_delivery, admin_user):
         from business_app.utils.exceptions import ValidationError
@@ -185,9 +184,7 @@ class TestMoveStop:
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        ), patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -205,9 +202,7 @@ class TestMoveStop:
         # The assignment SSOT is NOT mocked here: `assign_driver` is what moves
         # a stop between route rows now, so a stub would leave this asserting
         # that the mock did nothing. Only the outbound notifications are patched.
-        with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -226,9 +221,7 @@ class TestMoveStop:
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        ), patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -258,9 +251,7 @@ class TestMoveStop:
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        ), patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -280,9 +271,7 @@ class TestMoveStop:
         # The assignment SSOT is NOT mocked here: `assign_driver` is what moves
         # a stop between route rows now, so a stub would leave this asserting
         # that the mock did nothing. Only the outbound notifications are patched.
-        with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_reassigned"
-        ):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -308,7 +297,7 @@ class TestMoveStop:
         with patch(
             "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
             return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_staff_order_reassigned"), patch(
+        ), patch(
             "business_app.utils.bot_webhook._resolve_driver_telegram_id", return_value=777000099
         ), patch("business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True) as hook:
             RouteEditService.move_stop(
@@ -318,11 +307,15 @@ class TestMoveStop:
             )
 
         assert len(hook.call_args_list) == 2  # source + target driver
-        for call in hook.call_args_list:
-            payload = call.args[1]
+        for pushed in hook.call_args_list:
+            payload = pushed.args[1]
             for key in ("head_changed", "set_changed", "sequence_changed", "driver_initiated"):
                 assert key not in payload
-            assert payload["sound"] is True
+            assert payload["sound"] is False
+        # Only the losing driver's push names the stop that left his route.
+        source_payload, target_payload = (pushed.args[1] for pushed in hook.call_args_list)
+        assert source_payload["delivery_id"] == assigned_delivery.id
+        assert "delivery_id" not in target_payload
 
 
 class TestReturnStopToPool:
@@ -330,9 +323,7 @@ class TestReturnStopToPool:
         with patch(
             "business_app.services.route_edit_service.StaffService.return_delivery_to_pool",
             return_value=assigned_delivery,
-        ) as to_pool, patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_unassigned"
-        ):
+        ) as to_pool, patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.return_stop_to_pool(
                 delivery_id=assigned_delivery.id, actor_id=admin_user.id, reason="closed for lunch"
             )
@@ -340,29 +331,24 @@ class TestReturnStopToPool:
         assert to_pool.call_args.args == (assigned_delivery.id, admin_user.id)
         assert to_pool.call_args.kwargs["reason"] == "closed for lunch"
 
-    def test_sends_the_unassigned_message_not_the_cancellation_one(
-        self, db, assigned_delivery, admin_user
-    ):
+    def test_returning_to_pool_sends_no_driver_message(self, db, enqueued, assigned_delivery, admin_user):
+        """The driver's route card redraws silently; no message tells him which order left (owner, 2026-12-11)."""
+        driver_id = assigned_delivery.delivery_person_id
         with patch(
             "business_app.services.route_edit_service.StaffService.return_delivery_to_pool",
             return_value=assigned_delivery,
-        ), patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_unassigned"
-        ) as unassigned, patch(
-            "business_app.tasks.staff_tasks.notify_staff_order_cancelled"
-        ) as cancelled:
+        ), patch("business_app.services.route_edit_service.notify_route_updated") as route_ping:
             RouteEditService.return_stop_to_pool(delivery_id=assigned_delivery.id, actor_id=admin_user.id)
 
-        assert unassigned.delay.called
-        assert not cancelled.delay.called
+        # The push names the stop that left, so a screen of it gives way in the bot.
+        assert route_ping.call_args_list == [call(driver_id, delivery_id=assigned_delivery.id)]
+        assert enqueued == []
 
     def test_drops_the_stop_from_the_route(self, db, assigned_delivery, admin_user):
         driver_id = assigned_delivery.delivery_person_id
         # `return_delivery_to_pool` is the SSOT that now clears the route as
         # part of clearing the owner, so it runs for real here.
-        with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_unassigned"
-        ):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.return_stop_to_pool(delivery_id=assigned_delivery.id, actor_id=admin_user.id)
 
         route = DeliveryRoute.query.filter_by(delivery_person_id=driver_id).first()
@@ -372,9 +358,7 @@ class TestReturnStopToPool:
         driver_id = assigned_delivery.delivery_person_id
         # `return_delivery_to_pool` is the SSOT that now clears the route as
         # part of clearing the owner, so it runs for real here.
-        with patch("business_app.services.route_edit_service.notify_route_updated"), patch(
-            "business_app.services.route_edit_service.notify_staff_order_unassigned"
-        ):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.return_stop_to_pool(delivery_id=assigned_delivery.id, actor_id=admin_user.id)
 
         route = DeliveryRoute.query.filter_by(delivery_person_id=driver_id).first()
@@ -389,7 +373,7 @@ class TestReturnStopToPool:
         with patch(
             "business_app.services.route_edit_service.StaffService.return_delivery_to_pool",
             return_value=assigned_delivery,
-        ), patch("business_app.services.route_edit_service.notify_staff_order_unassigned"), patch(
+        ), patch(
             "business_app.utils.bot_webhook._resolve_driver_telegram_id", return_value=777000099
         ), patch("business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True) as hook:
             RouteEditService.return_stop_to_pool(delivery_id=assigned_delivery.id, actor_id=admin_user.id)
@@ -398,4 +382,5 @@ class TestReturnStopToPool:
         payload = hook.call_args.args[1]
         for key in ("head_changed", "set_changed", "sequence_changed", "driver_initiated"):
             assert key not in payload
-        assert payload["sound"] is True
+        assert payload["sound"] is False
+        assert payload["delivery_id"] == assigned_delivery.id

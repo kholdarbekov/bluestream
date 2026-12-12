@@ -51,7 +51,7 @@ from staff_bot.config import config
 from staff_bot.database import db_manager, StaffUserRepository
 from staff_bot.i18n import i18n
 from staff_bot.api_client import api_client
-from staff_bot.utils import auth_refusals
+from staff_bot.utils import auth_refusals, location_nudge
 from staff_bot.utils.answered_callbacks import build_staff_bot
 from webhook_server import webhook_server
 from staff_bot.token_manager import TokenManager
@@ -390,6 +390,10 @@ class StaffBot:
             from staff_bot.utils import new_order_pushes
             new_order_pushes.configure(self.token_manager.redis if self.token_manager._connected else None)
 
+            # The location nudge's per-driver cool-down: same Redis, same None fallback. Without Redis the nudge is
+            # off (no backend check, no message) rather than asking on every tap.
+            location_nudge.configure(self.token_manager.redis if self.token_manager._connected else None)
+
             # Build Telegram application
             request = ResilientHTTPXRequest(
                 connection_pool_size=config.telegram.request_connection_pool_size,
@@ -574,7 +578,8 @@ class StaffBot:
         # Delivery handlers
         orders_pool_handler = OrdersPoolHandler()
         active_delivery_handler = ActiveDeliveryHandler()
-        status_update_handler = StatusUpdateHandler()
+        # ⬅️ Back at the door returns to the stop detail this handler draws.
+        status_update_handler = StatusUpdateHandler(active_delivery_handler=active_delivery_handler)
         cash_collection_handler = CashCollectionHandler()
         bottle_session_membership_handler = BottleSessionMembershipHandler()
         # Load's 🤝 under a busy van opens the same membership handler's join confirm.
@@ -671,7 +676,7 @@ class StaffBot:
                         reply_markup=MenuKeyboards.main_menu(
                             language, context.user_data.get('staff_roles', []) or []
                         ),
-                        # Drivers are driving: only the head-change alert may ping.
+                        # Drivers are driving: replies to them are silent.
                         disable_notification=True,
                     )
                 return ConversationHandler.END
@@ -969,6 +974,7 @@ class StaffBot:
             # Status updates
             CallbackQueryHandler(status_update_handler.initiate_status_change, pattern=r"^staff_status_\d+_"),
             CallbackQueryHandler(status_update_handler.execute_status_change, pattern=r"^staff_execute_status_\d+_"),
+            CallbackQueryHandler(status_update_handler.leave_door_flow, pattern=r"^staff_door_back_\d+$"),
             CallbackQueryHandler(status_update_handler.select_fail_reason, pattern=r"^staff_failed_reason_\d+_"),
             CallbackQueryHandler(status_update_handler.confirm_full_cash_collection, pattern=r"^staff_cash_full_\d+$"),
             CallbackQueryHandler(status_update_handler.start_partial_cash_collection, pattern=r"^staff_cash_partial_\d+$"),
@@ -2468,7 +2474,23 @@ class StaffBot:
             MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_message)
         )
 
+        # The location nudge, LAST: group 2 runs after every earlier group has finished, so the tap's own reply is
+        # already out and any flow that tap armed is visible to the mid-flow check.
+        self.application.add_handler(
+            TypeHandler(Update, location_nudge.make_handler(self._is_navigation_tap)), group=2
+        )
+
         logger.info("Staff bot handlers setup completed")
+
+    def _is_navigation_tap(self, update: Update) -> bool:
+        """Is this a tap that opens a screen (any command, a main-menu label, a hub or route-card navigation button),
+        rather than a tap inside a task? Only these may be followed by the location nudge."""
+        if update.callback_query is not None:
+            return update.callback_query.data in location_nudge.NAVIGATION_CALLBACKS
+        message = update.message
+        if message is None or not message.text:
+            return False
+        return bool(filters.COMMAND.check_update(update)) or self._match_menu_action(message.text) is not None
 
     async def _setup_bot_commands(self):
         """Set up bot command menu"""
@@ -2943,8 +2965,7 @@ class StaffBot:
                     await message.reply_text(
                         # "Session expired", or why the backend refused it.
                         i18n.get(auth_refusals.session_lost_key(update.effective_user.id), language),
-                        # Drivers are driving: only the head-change alert is
-                        # allowed to make a sound.
+                        # Drivers are driving: replies to them are silent.
                         disable_notification=True,
                     )
                 return

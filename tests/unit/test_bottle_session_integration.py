@@ -956,7 +956,7 @@ def test_assign_delivery_driver_binds_order_to_open_session(db, app, sample_user
     db.session.commit()
 
     with app.test_request_context(), patch.object(
-        DeliveryService, "_notify_driver", lambda self, d: None
+        DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None
     ), patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
         DeliveryService().assign_delivery_driver(delivery.id, driver.id)
 
@@ -986,7 +986,7 @@ def test_assign_delivery_driver_skips_binding_without_open_session(db, app, samp
     db.session.commit()
 
     with app.test_request_context(), patch.object(
-        DeliveryService, "_notify_driver", lambda self, d: None
+        DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None
     ), patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
         DeliveryService().assign_delivery_driver(delivery.id, driver.id)
 
@@ -1398,7 +1398,7 @@ def test_assign_delivery_driver_blocks_cod_blocked_driver(db, app, sample_user, 
     db.session.commit()
     with app.test_request_context(), \
          patch("business_app.services.driver_reconciliation_service.DriverReconciliationService.is_driver_blocked_from_cod", return_value=True), \
-         patch.object(DeliveryService, "_notify_driver", lambda self, d: None), \
+         patch.object(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None), \
          patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
         with pytest.raises(ValidationError) as exc:
             DeliveryService().assign_delivery_driver(delivery.id, driver.id)

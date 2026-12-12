@@ -28,8 +28,7 @@ card_date ('YYYY-MM-DD' in DISPLAY_TIMEZONE — the card is SHIFT-scoped),
 view ('next'|'all'|'borrowed'), content_sig, echoes_deleted (count of the
 driver's own menu-tap messages we deleted from BELOW this card since it was
 posted — input to the repost heuristic; see `note_echo_deleted` for why the
-position matters), last_alert_at (ISO),
-last_alert_message_id, borrowed_screen ({delivery_id, screen, chat_id,
+position matters), borrowed_screen ({delivery_id, screen, chat_id,
 message_id}: which stop screen a borrow put on screen, for the "Address
 changed" redraw and an order cancel's give-way; see `note_borrowed_screen`).
 TTL 48h — deleteMessage only works within 48h, so older state is useless
@@ -120,8 +119,7 @@ async def mark_borrowed(telegram_id: int) -> None:
 
     CORRECTED INVARIANT (FINAL review, C1): this function now takes
     `get_lock(telegram_id)` itself and merges ONLY the `view` field, the
-    same shape `send_head_change_alert` uses at
-    `staff_bot/handlers/delivery/route_card.py:730-734` (acquire the lock,
+    same shape as any other writer (acquire the lock,
     reload fresh state inside it, mutate only your own field, save).
 
     An earlier revision documented the OPPOSITE contract here -- callers

@@ -16,10 +16,8 @@ from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.services.delivery_assignment_service import DeliveryAssignmentService
 from business_app.services.route_optimization_service import RouteOptimizationService
 from business_app.services.staff_service import StaffService
-from business_app.tasks.staff_tasks import notify_staff_order_reassigned, notify_staff_order_unassigned
 from business_app.utils.bot_webhook import notify_route_updated
 from business_app.utils.exceptions import NotFoundError, ValidationError
-from business_app.utils.staff_order_info import build_staff_order_info
 from shared.enums import AssignmentSource
 
 logger = logging.getLogger(__name__)
@@ -102,7 +100,7 @@ class RouteEditService:
         # A save that changed nothing must not ping the driver. Dispatch saves
         # while planning; a no-op ping trains drivers to ignore the real ones.
         if changed:
-            cls._notify_route_updated(driver_id)
+            cls.refresh_route_card(driver_id)
         return route
 
     @classmethod
@@ -119,12 +117,12 @@ class RouteEditService:
         )
         # `optimize_for_driver` computed and persisted the real materiality
         # verdict on `route.extra_data['materiality']` — pass it through
-        # instead of letting `_notify_route_updated` fabricate one. `route`
+        # instead of letting `refresh_route_card` fabricate one. `route`
         # is None only when the re-solve found nothing to optimize (no
         # active deliveries / no driver location); there is genuinely no
         # verdict to report in that case.
         materiality = (route.extra_data or {}).get("materiality") if route is not None else None
-        cls._notify_route_updated(driver_id, materiality=materiality)
+        cls.refresh_route_card(driver_id, materiality=materiality)
         return route
 
     # ----- internals --------------------------------------------------------
@@ -167,19 +165,38 @@ class RouteEditService:
             route.extra_data = {**(route.extra_data or {}), "metrics_stale": True}
 
     @staticmethod
-    def _notify_route_updated(driver_id: int, materiality: Optional[Dict[str, Any]] = None) -> None:
-        """Best-effort: a webhook failure must not roll back a persisted edit.
+    def refresh_route_card(
+        driver_id: int,
+        *,
+        delivery_id: Optional[int] = None,
+        materiality: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Redraw the driver's route card. THE route push every synchronous caller goes through.
+
+        Best-effort: a webhook failure must not roll back a persisted edit.
+        Silent, like every route push: the driver's card redraws without a sound.
+
+        `delivery_id`: the stop that just left THIS driver's route (a dispatch
+        move, a pool return, an admin reassign, a reschedule), passed for the
+        losing driver only. The bot then treats it as an order cancel's push
+        (owner, 2026-10-22): a screen of that stop gives way to the card and
+        its at-door flow is cleared. Without it a borrowed card blocks the
+        push, and the driver who lost the stop would keep its live buttons
+        with nothing telling him, since no message names the stop any more
+        (owner, 2026-12-11). Omitted for the gaining driver and every other push.
 
         `materiality` defaults to None (no verdict): callers that never
         re-solved the route (a hand-authored sequence save, a stop move, a
-        pool return) have no materiality to report, and `notify_route_updated`
+        pool return, an admin assign) have no materiality to report, and `notify_route_updated`
         omits those keys entirely rather than fabricating False for them.
         """
+        extra: Dict[str, Any] = {}
+        if delivery_id is not None:
+            extra["delivery_id"] = delivery_id
+        if materiality is not None:
+            extra["materiality"] = materiality
         try:
-            if materiality is not None:
-                notify_route_updated(driver_id, materiality=materiality)
-            else:
-                notify_route_updated(driver_id)
+            notify_route_updated(driver_id, **extra)
         except Exception as exc:  # noqa: BLE001
             logger.warning("route-updated push failed driver=%s: %s", driver_id, exc)
 
@@ -209,8 +226,6 @@ class RouteEditService:
         if from_driver_id == to_driver_id:
             raise ValidationError("This stop is already on that driver's route", error_code="DISPATCH_SAME_DRIVER")
 
-        old_telegram_id = cls._telegram_id_for(from_driver_id)
-
         DeliveryAssignmentService.assign_driver(
             delivery_id,
             driver_user_id=to_driver_id,
@@ -237,17 +252,11 @@ class RouteEditService:
             position,
         )
 
+        # Neither driver gets a message (owner, 2026-12-11): both route cards redraw silently.
+        # The losing driver's push names the stop, so a screen of it he has open gives way.
         if from_driver_id is not None:
-            cls._notify_route_updated(from_driver_id)
-        cls._notify_route_updated(to_driver_id)
-
-        new_telegram_id = cls._telegram_id_for(to_driver_id)
-        cls._enqueue(
-            notify_staff_order_reassigned,
-            old_telegram_id,
-            new_telegram_id,
-            build_staff_order_info(delivery),
-        )
+            cls.refresh_route_card(from_driver_id, delivery_id=delivery_id)
+        cls.refresh_route_card(to_driver_id)
         return delivery
 
     @classmethod
@@ -264,8 +273,6 @@ class RouteEditService:
             raise NotFoundError("Delivery not found", error_code="STAFF_DELIVERY_NOT_FOUND")
 
         from_driver_id = delivery.delivery_person_id
-        old_telegram_id = cls._telegram_id_for(from_driver_id)
-        order_info = build_staff_order_info(delivery)
 
         delivery = StaffService.return_delivery_to_pool(
             delivery_id,
@@ -276,11 +283,11 @@ class RouteEditService:
 
         # `return_delivery_to_pool` takes the stop off the driver's sequence as
         # part of the same transaction that clears the owner, so this path is
-        # left with only the two things it uniquely owns: telling the driver's
-        # bot its route changed, and telling them which order left them.
+        # left with the one thing it uniquely owns: redrawing the driver's route
+        # card, silently. No message names the order that left (owner, 2026-12-11), so
+        # the push names the stop instead: a screen of it the driver has open gives way.
         if from_driver_id is not None:
-            cls._notify_route_updated(from_driver_id)
-            cls._enqueue(notify_staff_order_unassigned, old_telegram_id, order_info)
+            cls.refresh_route_card(from_driver_id, delivery_id=delivery_id)
 
         logger.info(
             "dispatch_stop_pooled delivery=%s from=%s actor=%s reason=%s",
@@ -311,25 +318,3 @@ class RouteEditService:
         """
         RouteOptimizationService.splice_into_route(driver_id, delivery_id, position)
         db.session.commit()
-
-    @staticmethod
-    def _telegram_id_for(driver_id: Optional[int]) -> Optional[str]:
-        if driver_id is None:
-            return None
-        from business_app.models.user import User
-
-        user = User.query.get(driver_id)
-        return getattr(user, "telegram_id", None)
-
-    @staticmethod
-    def _enqueue(task, *args) -> None:
-        """Best-effort notification dispatch.
-
-        A broker hiccup must not roll back an assignment that already committed
-        through the SSOT — the delivery has genuinely moved, and raising here
-        would leave the admin thinking it had not.
-        """
-        try:
-            task.delay(*args)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("staff notification enqueue failed task=%s: %s", getattr(task, "name", task), exc)

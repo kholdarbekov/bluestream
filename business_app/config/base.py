@@ -325,6 +325,9 @@ class BaseConfig:
     MATRIX_CACHE_TTL_TRAFFIC_SECONDS = int(os.environ.get("MATRIX_CACHE_TTL_TRAFFIC_SECONDS", 1800))
     MATRIX_CACHE_TTL_STATIC_SECONDS = int(os.environ.get("MATRIX_CACHE_TTL_STATIC_SECONDS", 86400))
     DRIVER_LOCATION_FRESH_SECONDS = int(os.environ.get("DRIVER_LOCATION_FRESH_SECONDS", 1800))
+    # A shift-time driver whose last fix is older than this is due a "please share your location" reminder in the
+    # staff bot (the backend decides and publishes the interval; the bot keeps no copy).
+    DRIVER_LOCATION_NUDGE_SECONDS = int(os.environ.get("DRIVER_LOCATION_NUDGE_SECONDS", 1200))
     # Max age of the transition into IN_TRANSIT/ARRIVED for a delivery to still
     # count as the driver's committed stop (spec §4.1). Older than this and the
     # delivery is still active/routed, it just stops anchoring the route.

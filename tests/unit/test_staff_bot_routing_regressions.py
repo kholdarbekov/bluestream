@@ -256,3 +256,27 @@ def test_a_status_button_carries_the_address_it_was_drawn_with_inside_64_bytes()
     keyboard = DeliveryKeyboards.active_delivery_actions("en", 501, "in_transit")
     no_id = [b.callback_data for row in keyboard.inline_keyboard for b in row]
     assert "staff_status_501_arrived" in no_id  # a row without an address draws no suffix
+
+
+def test_a_step_confirm_yes_carries_the_drawn_address_inside_64_bytes():
+    """The step confirm's ✅ Yes names the address for the address-bound steps (spec 2026-12-11), and
+    `^staff_execute_status_\\d+_` (bot.py) still routes it. The widest is a Delivered at the largest ids."""
+    import re
+
+    from staff_bot.keyboards.delivery import DeliveryKeyboards
+
+    widest = 2_147_483_647
+    callbacks = [
+        button.callback_data
+        for status in DeliveryKeyboards.STEP_CONFIRM_STATUSES
+        for row in DeliveryKeyboards.step_confirm("en", widest, status, address_id=widest).inline_keyboard
+        for button in row
+    ]
+    assert f"staff_execute_status_{widest}_delivered:{widest}" in callbacks
+    assert f"staff_execute_status_{widest}_in_transit" in callbacks  # On the way is not address-bound
+    assert max(len(c.encode()) for c in callbacks) <= 64
+    yes = [c for c in callbacks if c.startswith("staff_execute_status_")]
+    assert all(re.match(r"^staff_execute_status_\d+_", c) for c in yes)
+    for callback in yes:
+        delivery_id, status, address_id = DeliveryKeyboards.parse_execute_callback(callback)
+        assert (delivery_id, address_id) == (widest, None if status == "in_transit" else widest)

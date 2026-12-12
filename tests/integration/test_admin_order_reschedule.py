@@ -1246,9 +1246,10 @@ DRIVER_TOLD = frozenset({S.ASSIGNED, S.PICKED_UP, S.IN_TRANSIT, S.ARRIVED})
 
 
 class _FanOut:
-    """What each of the four post-commit seams was asked to do, in call order."""
+    """What each of the three post-commit seams was asked to do, in call order. The driver gets no
+    message (owner, 2026-12-11): his route card redraws silently, through `route`."""
 
-    SEAMS = ("offer", "customer", "driver", "route")
+    SEAMS = ("offer", "customer", "route")
 
     def __init__(self):
         self.calls = {seam: [] for seam in self.SEAMS}
@@ -1267,7 +1268,7 @@ def fanout():
     The Celery `.delay`s are replaced, because the broker is external I/O. `offer_to_drivers` is
     spied on and then runs for real, so the pool fan-out behind it is still exercised. The
     route-updated push is replaced at the staff-bot webhook itself (`notify_route_updated`, under
-    the name `route_edit_service` imported it by), so `RouteEditService._notify_route_updated`,
+    the name `route_edit_service` imported it by), so `RouteEditService.refresh_route_card`,
     the wrapper the reschedule calls, runs for real: a changed argument or a swallowed error in it
     shows up here. Each call is recorded as its bound arguments with the defaults applied, so an
     omitted keyword and an explicit default read the same. A call with the wrong shape raises
@@ -1275,13 +1276,11 @@ def fanout():
     """
     from business_app.services.delivery_service import DeliveryService
     from business_app.tasks.notification_tasks import send_delivery_rescheduled_notification_task
-    from business_app.tasks.staff_tasks import notify_staff_order_unassigned
     from business_app.utils import bot_webhook
 
     recorder = _FanOut()
     real_offer = DeliveryService.offer_to_drivers
     customer_signature = inspect.signature(send_delivery_rescheduled_notification_task.run)
-    driver_signature = inspect.signature(notify_staff_order_unassigned.run)
     route_signature = inspect.signature(bot_webhook.notify_route_updated)
 
     def _bound(signature, args, kwargs):
@@ -1296,16 +1295,13 @@ def fanout():
     def _customer(*args, **kwargs):
         recorder.record("customer", _bound(customer_signature, args, kwargs))
 
-    def _driver(*args, **kwargs):
-        recorder.record("driver", _bound(driver_signature, args, kwargs))
-
     def _route_push(*args, **kwargs):
         recorder.record("route", _bound(route_signature, args, kwargs))
         return True
 
     with patch.object(DeliveryService, "offer_to_drivers", new=_offer), patch.object(
         send_delivery_rescheduled_notification_task, "delay", new=_customer
-    ), patch.object(notify_staff_order_unassigned, "delay", new=_driver), patch(
+    ), patch(
         "business_app.services.route_edit_service.notify_route_updated", new=_route_push
     ):
         yield recorder
@@ -1341,39 +1337,18 @@ def test_each_reschedule_tells_exactly_the_people_it_affects(
         "offer": [delivery.id] if newly_in_pool else [],
         # Only the order id travels: the task re-reads the live order when it sends.
         "customer": [{"order_id": seed.order_id}] if pre_status in CUSTOMER_TOLD else [],
-        # The card the driver last saw -- the order status as it was before the pull-back --
-        # plus the new date, which switches the staff bot to the "rescheduled" copy.
-        "driver": (
-            [
-                {
-                    "telegram_id": DRIVER_TELEGRAM_ID,
-                    "order_info": {
-                        "delivery_id": seed.delivery_id,
-                        "order_id": seed.order_id,
-                        "order_number": seed.order_number,
-                        "status": ORDER_STATUS_FOR[pre_status].value,
-                        "total_amount": 50000.0,
-                        "payment_method": "cash",
-                        "delivery_address": user_address.full_address,
-                        "rescheduled_to": target.isoformat(),
-                    },
-                }
-            ]
-            if driver_loses_stop
-            else []
-        ),
-        # The existing route-updated card refresh, as the webhook receives it: the driver's users.id,
-        # the sounded default, and no materiality verdict, because nothing re-solved the route.
+        # The driver's only signal: the route-updated card refresh, as the webhook receives it --
+        # his users.id, silent, no materiality verdict (nothing re-solved the route), and the stop
+        # that left, so a screen of it he has open gives way, as an order cancel's does.
         "route": (
             [
                 {
                     "driver_id": rostered_driver.id,
-                    "sound": True,
+                    "sound": False,
                     "materiality": None,
                     "trigger": None,
                     "event_id": None,
-                    # Only an order cancel names the stop that left the route.
-                    "delivery_id": None,
+                    "delivery_id": delivery.id,
                 }
             ]
             if driver_loses_stop
@@ -1408,7 +1383,7 @@ def test_a_customer_told_of_an_earlier_reschedule_is_told_of_the_next(
     resp = _reschedule(client, admin_claim_headers, seed.order_id, today + timedelta(days=3), ("14:00", "18:00"))
 
     assert resp.status_code == 200, resp.get_data(as_text=True)
-    assert fanout.calls == {"offer": [], "customer": [{"order_id": seed.order_id}], "driver": [], "route": []}
+    assert fanout.calls == {"offer": [], "customer": [{"order_id": seed.order_id}], "route": []}
 
 
 def test_a_failed_delivery_re_dated_from_the_modal_tells_the_customer_in_the_bot_chat(
@@ -1480,7 +1455,7 @@ def test_one_failed_notice_does_not_stop_the_others(
     """An in-transit delivery moved to today touches every seam at once. Whichever one is down, the
     reschedule still answers 200 and is committed, and every other seam and the audit still run.
 
-    A webhook outage (`route`) is absorbed by `RouteEditService._notify_route_updated`'s own guard;
+    A webhook outage (`route`) is absorbed by `RouteEditService.refresh_route_card`'s own guard;
     a broker outage on any Celery seam is absorbed by that step's `best_effort_step`."""
     fanout.failing = {failing}
     today = local_noon.date()
@@ -1499,8 +1474,8 @@ def test_one_failed_notice_does_not_stop_the_others(
 def test_a_refused_reschedule_tells_nobody(
     client, db, admin_claim_headers, user_address, rostered_driver, local_noon, fanout
 ):
-    """An in-transit row would notify the customer, the driver and the route card. Refused (its
-    date cannot be cleared once released), it notifies none of them."""
+    """An in-transit row would notify the customer and refresh the driver's route card. Refused (its
+    date cannot be cleared once released), it does neither."""
     seed = _seed(user_address, rostered_driver, S.IN_TRANSIT, local_noon.date())
 
     resp = _reschedule(client, admin_claim_headers, seed.order_id, None)

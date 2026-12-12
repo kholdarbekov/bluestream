@@ -261,7 +261,7 @@ def _resolve_driver_telegram_id(driver_id: int) -> Optional[int]:
 def notify_route_updated(
     driver_id: int,
     *,
-    sound: bool = True,
+    sound: bool = False,
     materiality: Optional[Dict[str, Any]] = None,
     trigger: Optional[str] = None,
     event_id: Optional[str] = None,
@@ -269,10 +269,10 @@ def notify_route_updated(
 ) -> bool:
     """Tell the staff bot the driver's optimized route changed.
 
-    `sound` is the SINGLE materiality gate verdict (route-UX plan 2026-08-11
-    §5.2), decided by the caller from the persisted materiality — the bot only
-    reads it. Direct dispatch callers (RouteEditService) keep the default
-    True: a dispatch reorder is exactly the sounded case.
+    `sound` defaults to False, and no backend caller passes anything else:
+    no route change makes a sound in the driver's chat (owner, 2026-12-11).
+    The card redraws quietly. The field stays in the payload because the bot
+    reads it; it is no longer a materiality verdict.
 
     `materiality` is the real verdict dict (`RouteOptimizationService.
     compute_materiality`), or None when the caller genuinely has none to
@@ -291,8 +291,10 @@ def notify_route_updated(
     synchronous Flask request handlers with no retry wrapper, so a random id
     is correct for them: every call really is a distinct event.
 
-    `delivery_id`: the stop that just left the driver's route, sent only by
-    `refresh_driver_route_card_task` after an order cancel. The bot forgets its
+    `delivery_id`: the stop that just left the driver's route, sent by
+    `refresh_driver_route_card_task` after an order cancel, and by
+    `RouteEditService.refresh_route_card` for the driver who LOST a stop to a
+    reassign, dispatch move, pool return or reschedule. The bot forgets its
     snapshot of that stop, and a borrowed card showing that stop's screen gives
     way to the refreshed card. Omitted from the payload when None, so every
     other caller's payload is unchanged.

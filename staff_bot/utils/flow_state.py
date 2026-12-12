@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import redis.asyncio as redis_async
 
@@ -242,8 +242,8 @@ PENDING_FLOW_USER_DATA_KEYS = (
 
 # The flows that arm the active-flow mirror: exactly the keys `mark_active` is called
 # with (the at-door cash flow, the reconciliation hand-off, a COD collection, a bottle
-# collection, a try-out pick-up). A subset of the list above. Read by the order-cancel
-# route push (`webhook_server._leave_dropped_stop`), which keeps the mirror only while
+# collection, a try-out pick-up). A subset of the list above. Read by `leave_stop_flow`
+# (a stop leaving the driver's list, ⬅️ Back at the door), which keeps the mirror only while
 # one of these is still armed; tests/staff_bot/test_webhook_route_updated_cancelled_stop.py
 # checks the set against every `mark_active` call in the source. Every `mark_active` call must
 # pass its flow name as a literal string (positional or `flow_name=`); the test fails on any call
@@ -255,6 +255,49 @@ ACTIVE_FLOW_MARKER_KEYS = (
     'pending_bottle_collection_flow',
     'tryout_pickup_task_id',
 )
+
+
+# The at-door flow's keys. Each carries the `delivery_id` of the stop it was armed for.
+STOP_FLOW_KEYS = ('pending_status', 'pending_delivery_cash_flow')
+
+
+async def leave_stop_flow(user_data, telegram_id: int, bot, delivery_id: int) -> List[str]:
+    """Clear ONE stop's at-door flow: the `STOP_FLOW_KEYS` naming `delivery_id`, and nothing else.
+
+    A key armed for another stop (its bottle prompt or cash step, its status confirm) is left as it is. The
+    active-flow mirror and the deferred offers (`clear_and_drain`) go only when this stop's flow was cleared and no
+    flow in `ACTIVE_FLOW_MARKER_KEYS` is still armed (another stop's at-door cash flow, a COD or bottle collection,
+    the reconciliation hand-off, a try-out pick-up): that flow owns the mirror, and its own exit releases it.
+
+    Shared by the stop that left the driver's list (`webhook_server._leave_dropped_stop`) and ⬅️ Back at the door
+    (`StatusUpdateHandler.leave_door_flow`), so the two leave a stop by the same rule. Returns the keys it cleared.
+    """
+    cleared = [key for key in STOP_FLOW_KEYS if (user_data.get(key) or {}).get('delivery_id') == delivery_id]
+    for key in cleared:
+        user_data.pop(key, None)
+    if cleared and not any(user_data.get(key) for key in ACTIVE_FLOW_MARKER_KEYS):
+        await clear_and_drain(telegram_id, bot, language=user_data.get('language'))
+    return cleared
+
+
+def driver_is_mid_flow(user_data: Mapping) -> bool:
+    """Is the staff member in the middle of something the next tap or text belongs to?
+
+    Armed when any flow the text router owns is live: an active-flow marker, an optimize waiting for its location,
+    the shared-place note prompt, or a trip picker's draft. Not `pending_status`: it lingers after every status change
+    until the next menu tap. Read by the location nudge, which must never interrupt a flow. The handler modules are
+    imported here, not at the top, because both import this module.
+    """
+    from staff_bot.handlers.delivery.bottle_collection import BottleCollectionHandler
+    from staff_bot.handlers.delivery.shared_place import PENDING_NOTE_KEY
+
+    keys = (
+        *ACTIVE_FLOW_MARKER_KEYS,
+        'pending_optimize_after_location',
+        PENDING_NOTE_KEY,
+        *BottleCollectionHandler.PICKER_DRAFT_KEYS.values(),
+    )
+    return any(user_data.get(key) for key in keys)
 
 
 async def clear_pending_flows(context, update=None) -> None:

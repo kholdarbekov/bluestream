@@ -57,6 +57,11 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Xodimlar boti - Asosiy menyu",
         "ru": "Бот сотрудников Aqua Element - Главное меню",
     },
+    "staff.menu.share_location": {
+        "en": "My location",
+        "uz": "Joylashuvim",
+        "ru": "Моё местоположение",
+    },
     "staff.menu.new_orders": {
         "en": "New Orders",
         "uz": "Yangi buyurtmalar",
@@ -464,16 +469,6 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Yangi buyurtma mavjud!",
         "ru": "Доступен новый заказ!",
     },
-    "staff.notification.order_assigned": {
-        "en": "Order #{number} has been assigned to you.",
-        "uz": "#{number} buyurtma sizga biriktirildi.",
-        "ru": "Заказ #{number} назначен вам.",
-    },
-    "staff.notification.order_reassigned_from": {
-        "en": "Order #{number} was reassigned.",
-        "uz": "#{number} buyurtma qayta biriktirildi.",
-        "ru": "Заказ #{number} был переназначен.",
-    },
     "staff.notification.order_cancelled": {
         "en": "Order #{number} was cancelled.",
         "uz": "#{number} buyurtma bekor qilindi.",
@@ -607,19 +602,6 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Outlet activation requested",
         "uz": "Savdo nuqtasini faollashtirish so'rovi",
         "ru": "Заявка на активацию точки",
-    },
-    "staff.notification.order_unassigned": {
-        "uz": "➖ {number}-buyurtma dispetcher tomonidan marshrutingizdan olib tashlandi. U yana umumiy ro'yxatga qaytdi.",
-        "ru": "➖ Заказ {number} снят с вашего маршрута диспетчером и возвращён в общий пул.",
-        "en": "➖ Order {number} was removed from your route by dispatch and returned to the pool.",
-    },
-    # The unassign notice's sibling for an admin RESCHEDULE (spec §4.2, R16): the order moved
-    # to another day rather than back to today's pool, so the copy above would be false.
-    # `{date}` arrives already formatted by `format_local_date`, the same in every language.
-    "staff.notification.order_rescheduled": {
-        "uz": "📅 {number}-buyurtma dispetcher tomonidan {date} sanasiga ko'chirildi va marshrutingizdan olib tashlandi.",
-        "ru": "📅 Заказ {number} перенесён диспетчером на {date} и снят с вашего маршрута.",
-        "en": "📅 Order {number} was rescheduled to {date} by dispatch and removed from your route.",
     },
     # The "Address changed" alert (spec 2026-10-18-admin-order-address-change, D7), sent to the
     # driver holding the stop by `webhook_server.order_address_changed_handler`. `{old}` and
@@ -818,20 +800,6 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Navigatsiya",
         "ru": "Навигация",
     },
-    # FINAL review, I1: the old copy asserted "your suggested next stop
-    # changed" unconditionally, but `RouteEditService`'s dispatch paths
-    # (business_app/services/route_edit_service.py:170-182) all default
-    # `sound=True` regardless of `head_changed` -- so a tail-only reorder
-    # (e.g. swapping stops 4 and 5) pinged the driver with a claim that was
-    # simply false. The gate itself is Plan 1's and out of scope here; only
-    # the copy changes, to a wording that is honest whether the head moved
-    # or the route was reordered further down (and for the deferred 07:00
-    # batch trigger, where the route is merely new for the day).
-    "staff.route.head_changed_alert": {
-        "en": "Your route was updated — your next stop may have changed.",
-        "uz": "Yo'nalishingiz yangilandi — keyingi manzilingiz o'zgargan bo'lishi mumkin.",
-        "ru": "Ваш маршрут обновлён — ваша следующая остановка могла измениться.",
-    },
     "staff.route.open_route_card": {
         "en": "Open route card",
         "uz": "Marshrut kartasini ochish",
@@ -885,6 +853,48 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Location received",
         "uz": "Joylashuv qabul qilindi",
         "ru": "Геопозиция получена",
+    },
+    # The status-step confirm (spec 2026-12-11-driver-status-step-confirmations): the question under the order brief
+    # and the ✅ Yes under ⬅️ Back, one pair per confirmed step (`DeliveryKeyboards.STEP_CONFIRM_STATUSES`).
+    "staff.delivery.confirm_step.in_transit": {
+        "en": "On your way to this customer?",
+        "uz": "Shu mijozga yo'lga chiqdingizmi?",
+        "ru": "Выехали к этому клиенту?",
+    },
+    "staff.delivery.confirm_step.arrived": {
+        "en": "Arrived at the customer?",
+        "uz": "Mijoz manziliga yetib keldingizmi?",
+        "ru": "Прибыли к клиенту?",
+    },
+    "staff.delivery.confirm_step.delivered": {
+        "en": "Delivered this order?",
+        "uz": "Buyurtma topshirildimi?",
+        "ru": "Заказ доставлен?",
+    },
+    "staff.delivery.confirm_yes.in_transit": {
+        "en": "Yes, on my way",
+        "uz": "Ha, yo'ldaman",
+        "ru": "Да, в пути",
+    },
+    "staff.delivery.confirm_yes.arrived": {
+        "en": "Yes, I've arrived",
+        "uz": "Ha, yetib keldim",
+        "ru": "Да, прибыл",
+    },
+    "staff.delivery.confirm_yes.delivered": {
+        "en": "Yes, delivered",
+        "uz": "Ha, topshirdim",
+        "ru": "Да, доставлен",
+    },
+    "staff.delivery.location_received_short": {
+        "en": "Location received",
+        "uz": "Joylashuv qabul qilindi",
+        "ru": "Местоположение получено",
+    },
+    "staff.delivery.location_nudge": {
+        "en": "Please update your location — tap «{button}» below.",
+        "uz": "Joylashuvingizni yangilang — pastdagi «{button}» tugmasini bosing.",
+        "ru": "Обновите местоположение — нажмите «{button}» внизу.",
     },
     "staff.delivery.route_recalculated": {
         "en": "Route has been recalculated based on your current position.",
@@ -3917,6 +3927,11 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Naqd olish kerak",
         "ru": "Получить наличными",
     },
+    "staff.delivery.prior_debt": {
+        "en": "Previous debt",
+        "uz": "Oldingi qarz",
+        "ru": "Предыдущий долг",
+    },
     "staff.delivery.paid_label": {
         "en": "Paid",
         "uz": "To'langan",
@@ -5635,6 +5650,13 @@ def _repo_root() -> Path:
 RETIRED_KEYS = (
     "staff.delivery.bottles_loaded_recorded",
     "staff.delivery.bottles_returned_wh_recorded",
+    # Driver messages the backend no longer sends (owner, 2026-12-11): assigned, reassigned, unassigned,
+    # rescheduled, and the sounded route-change alert. The route card refreshes silently instead.
+    "staff.notification.order_assigned",
+    "staff.notification.order_reassigned_from",
+    "staff.notification.order_unassigned",
+    "staff.notification.order_rescheduled",
+    "staff.route.head_changed_alert",
 )
 
 

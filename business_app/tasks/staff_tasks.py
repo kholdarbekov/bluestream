@@ -220,19 +220,6 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
         raise self.retry(exc=e)
 
 
-@shared_task(name="staff.notify_order_assigned", bind=True, **secret_arguments(order_info=personal))
-def notify_staff_order_assigned(self, telegram_id: str, order_info: dict):
-    """Notify a delivery person that an order was assigned to them by admin."""
-    _send_staff_webhook(
-        "/internal/order-assigned",
-        {
-            "event_id": f"order_assigned:{self.request.id}",
-            "telegram_id": telegram_id,
-            "order_info": order_info,
-        },
-    )
-
-
 def _push_driver_event(task, route: str, telegram_id: int, event: str, payload: dict) -> dict:
     """Post one event to one driver's chat through the staff bot's ``/internal/<route>``; a send it did not take is
     retried.
@@ -286,20 +273,6 @@ def push_stock_event(self, telegram_id: int, event: str, payload: dict):
     return _push_driver_event(self, "stock-event", telegram_id, event, payload)
 
 
-@shared_task(name="staff.notify_order_reassigned", bind=True, **secret_arguments(order_info=personal))
-def notify_staff_order_reassigned(self, old_telegram_id: str, new_telegram_id: str, order_info: dict):
-    """Notify both old and new delivery persons about a reassignment."""
-    _send_staff_webhook(
-        "/internal/order-reassigned",
-        {
-            "event_id": f"order_reassigned:{self.request.id}",
-            "old_telegram_id": old_telegram_id,
-            "new_telegram_id": new_telegram_id,
-            "order_info": order_info,
-        },
-    )
-
-
 @shared_task(name="staff.notify_order_cancelled", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_cancelled(self, telegram_id: str, order_info: dict):
     """Notify delivery person that an assigned order was cancelled."""
@@ -309,28 +282,6 @@ def notify_staff_order_cancelled(self, telegram_id: str, order_info: dict):
         "/internal/order-cancelled",
         {
             "event_id": f"order_cancelled:{self.request.id}",
-            "telegram_id": telegram_id,
-            "order_info": order_info,
-        },
-    )
-
-
-@shared_task(name="staff.notify_order_unassigned", bind=True, **secret_arguments(order_info=personal))
-def notify_staff_order_unassigned(self, telegram_id: str, order_info: dict):
-    """Tell a driver that dispatch took an order off their route.
-
-    Distinct from `notify_staff_order_cancelled`: the order is NOT cancelled.
-    Without `order_info["rescheduled_to"]` it went back to today's pool and
-    someone else will take it. With it (an ISO date an admin reschedule sets)
-    it moved to that day, and the bot says so instead of the pool copy.
-    Reusing the cancellation copy here would tell the driver something false.
-    """
-    if not telegram_id:
-        return
-    _send_staff_webhook(
-        "/internal/order-unassigned",
-        {
-            "event_id": f"order_unassigned:{self.request.id}",
             "telegram_id": telegram_id,
             "order_info": order_info,
         },

@@ -704,6 +704,15 @@ class StaffAPIClient:
             data=data,
         )
 
+    async def get_location_nudge(self, token: str) -> APIResponse:
+        """Is this driver due a "please share your location" reminder? `{"due", "reason", "interval_seconds"}`:
+        the backend owns both the decision and the interval the bot's cool-down is measured in."""
+        return await self._make_request(
+            'GET',
+            f'{config.business_api.delivery_endpoint}/me/location-nudge',
+            token=token,
+        )
+
     async def get_active_deliveries(self, token: str) -> APIResponse:
         """Get my active deliveries"""
         return await self._make_request(

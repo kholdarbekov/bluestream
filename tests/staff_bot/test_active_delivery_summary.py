@@ -44,6 +44,33 @@ class TestFormatActiveDeliverySummary:
         assert "💳" not in out                            # reserved == 0 → no line
         assert "✅" not in out and "ℹ️" not in out        # flag lines dropped
 
+    def test_prior_debt_line_follows_the_to_collect_line(self, monkeypatch):
+        merged = {**i18n.translations.get("en", {}),
+                  "staff.delivery.prior_debt": "Previous debt"}
+        monkeypatch.setitem(i18n.translations, "en", merged)
+        d = _cash_delivery(customer_prior_debt_amount=45000,
+                           customer_prior_debt_count=2,
+                           customer_prior_debt_scope="customer")
+        lines = format_active_delivery_summary(d, "en").splitlines()
+        idx = [i for i, l in enumerate(lines) if l.startswith("💵")][0]
+        assert lines[idx + 1] == "📒 Previous debt: 45,000 Uzs (2)"
+
+    @pytest.mark.parametrize("extra", [
+        {"customer_prior_debt_amount": 0, "customer_prior_debt_count": 0},
+        {},
+    ])
+    def test_no_prior_debt_line_when_zero_or_missing(self, extra):
+        base = format_active_delivery_summary(_cash_delivery(), "en")
+        out = format_active_delivery_summary(_cash_delivery(**extra), "en")
+        assert "📒" not in out
+        assert out == base
+
+    def test_prior_debt_hidden_when_include_money_false(self):
+        d = _cash_delivery(customer_prior_debt_amount=45000,
+                           customer_prior_debt_count=2)
+        out = format_active_delivery_summary(d, "en", include_money=False)
+        assert "📒" not in out
+
     def test_reserved_balance_is_named_inside_the_paid_line(self, monkeypatch):
         # Unit tests never load the DB catalog; seed the one placeholder key.
         merged = {**i18n.translations.get("uz", {}),

@@ -42,6 +42,8 @@ from typing import Optional, Sequence
 
 import pytest
 
+from staff_bot.handlers.delivery.status_update import ONE_TAP_STATUSES
+from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.utils import route_card_state
 from staff_bot.utils.formatters import format_currency
 from tests.staff_bot.conftest import button_fixture
@@ -158,6 +160,7 @@ DELIVERY_KEYS = (
     "staff.delivery.navigate_text",
     "staff.delivery.open_maps",
     "staff.delivery.confirm_status",
+    *DeliveryKeyboards.step_confirm_copy_keys(),
     "staff.delivery.status_updated",
     "staff.delivery.status.assigned",
     "staff.delivery.status.picked_up",
@@ -935,10 +938,25 @@ async def open_the_stop(harness):
     return driver, harness.telegram.last_shown()
 
 
+async def tap_status(harness, driver, callback: str, **tap) -> None:
+    """Tap a status button the way a driver does: Picked up files on the tap (`ONE_TAP_STATUSES`); any
+    other step asks first, and the driver taps the ✅ Yes that confirm drew (spec 2026-12-11). ``tap`` is
+    passed to both taps (e.g. the card's ``message_id``)."""
+    await harness.send(driver.tap(callback, **tap))
+    _delivery_id, status, _address_id = DeliveryKeyboards.parse_status_callback(callback)
+    if status in ONE_TAP_STATUSES:
+        return
+    [yes] = [
+        data for data in harness.telegram.last_shown().callback_data()
+        if data.startswith("staff_execute_status_")
+    ]
+    await harness.send(driver.tap(yes, **tap))
+
+
 async def walk_to_the_door(harness, driver):
-    """picked_up → in_transit → arrived, one tap each (B-23: no confirm on these)."""
+    """picked_up → in_transit → arrived: Picked up on the tap, the other two through their confirm."""
     for status in ("picked_up", "in_transit", "arrived"):
-        await harness.send(driver.tap(f"staff_status_501_{status}"))
+        await tap_status(harness, driver, f"staff_status_501_{status}")
 
 
 @pytest.fixture
@@ -952,8 +970,8 @@ async def stop_bot(monkeypatch):
 async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
     """The status ladder, tapped the way a driver taps it.
 
-    Picked up, On the way and Arrived each post on the tap (B-23), and the
-    keyboard after each must already offer the NEXT rung — otherwise the driver
+    Picked up posts on the tap (B-23); On the way and Arrived each ask first and
+    post on ✅ Yes (spec 2026-12-11). The keyboard after each must already offer the NEXT rung — otherwise the driver
     has to navigate back to the card between every step, which on a phone in a
     moving van is how stops get marked in the wrong order or not at all.
 
@@ -982,8 +1000,16 @@ async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
         "after picking up, the next rung must be one tap away on the same message"
     )
 
-    await stop_bot.send(driver.tap("staff_status_501_in_transit"))
-    await stop_bot.send(driver.tap("staff_status_501_arrived"))
+    for filed_before, status in enumerate(("in_transit", "arrived"), start=1):
+        stop_bot.telegram.reset()
+        await stop_bot.send(driver.tap(f"staff_status_501_{status}"))
+        assert len(status_writes(stop_bot)) == filed_before, (
+            f"the {status} tap filed before the driver confirmed it"
+        )
+        assert stop_bot.telegram.last_shown().callback_data() == [
+            "staff_view_active_501", f"staff_execute_status_501_{status}",
+        ]
+        await stop_bot.send(driver.tap(f"staff_execute_status_501_{status}"))
 
     assert not errors, f"walking the status ladder raised {errors}"
     assert status_writes(stop_bot) == [
@@ -1004,6 +1030,7 @@ async def test_a_delivery_walks_to_the_door_one_status_at_a_time(stop_bot):
         amount=format_currency(150000, language="en")
     ) in prompt.text
     assert prompt.callback_data() == [
+        "staff_door_back_501",
         "staff_cash_full_501",
         "staff_cash_partial_501",
         "staff_cash_none_501",
@@ -1666,7 +1693,7 @@ async def test_a_tap_refused_for_no_bottle_trip_offers_start_or_join_and_start_o
     await bot.send(driver.text(menu_label(labels, "staff.menu.active_deliveries")))
     await bot.send(driver.tap("staff_view_active_1388"))
     bot.telegram.reset()
-    await bot.send(driver.tap(f"staff_status_1388_{status}"))
+    await tap_status(bot, driver, f"staff_status_1388_{status}")  # On the way: the refusal answers its ✅ Yes
 
     refusal = bot.telegram.last_shown()
     assert refusal.text == f"❌ {copy_for('staff.error.api.bottle_session_required')}"

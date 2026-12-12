@@ -3066,11 +3066,7 @@ class CashCollectionService:
         # ever stored (plan 2c global constraint 1).
         from business_app.services.customer_link_service import CustomerLinkService
 
-        # `cluster_ids` is still needed below for the grouped-address lookup.
         cluster_ids = CustomerLinkService().get_cluster_user_ids(customer_id)
-        cluster_delivered_outstanding = self.get_cluster_open_cod_debt_total(customer_id)
-
-        places = self._cluster_place_debts(cluster_ids)
 
         return {
             "customer_id": customer_id,
@@ -3082,13 +3078,15 @@ class CashCollectionService:
                 if customer.entity_subtype is not None and hasattr(customer.entity_subtype, "value")
                 else customer.entity_subtype
             ),
-            # Cluster-wide (spec 5.5) so it agrees with `cod_restricted` and with
-            # what the cap actually enforces. `items` / `total_outstanding_amount`
-            # below stay per-account — a linked sibling can therefore report a
-            # non-zero count with an empty item list, which is what the staff-bot
-            # COD search (`only_with_open_cod`) needs in order to surface the
-            # person whose cluster owes money.
-            "active_cod_debt_count": self.get_cluster_active_cod_debt_count(customer_id),
+            # `active_cod_debt_count` (cluster-wide, spec 5.5, so it agrees with
+            # `cod_restricted` and with what the cap actually enforces),
+            # `cluster_delivered_outstanding_amount` and `places` come from
+            # `get_cluster_collect_basis` (spread below) — the one expression of
+            # what `resolve_collect_scope` reads. `items` /
+            # `total_outstanding_amount` stay per-account — a linked sibling can
+            # therefore report a non-zero count with an empty item list, which is
+            # what the staff-bot COD search (`only_with_open_cod`) needs in order
+            # to surface the person whose cluster owes money.
             # The per-account half of that asymmetry, so a surface can *state*
             # it ("cluster owes 2, none on this account") instead of inferring
             # it from an empty `items` list. Equals `active_cod_debt_count` for
@@ -3111,9 +3109,26 @@ class CashCollectionService:
             # degrade to: cluster_member_count 1, cluster total == this
             # account's delivered outstanding, places [].
             "cluster_member_count": len(cluster_ids),
-            "cluster_delivered_outstanding_amount": float(cluster_delivered_outstanding),
-            "places": places,
+            **self.get_cluster_collect_basis(customer_id),
             "items": items,
+        }
+
+    def get_cluster_collect_basis(self, customer_id: int) -> Dict[str, Any]:
+        """The three statement keys `cod_collect_ceiling.resolve_collect_scope` reads — nothing else.
+
+        `cluster_delivered_outstanding_amount` (the cluster's open DELIVERED debt), `active_cod_debt_count` (its
+        matching cluster-wide count) and `places` (one entry per grouped place, `_cluster_place_debts`).
+        `get_customer_cod_statement` spreads this, so the full statement and a caller that needs only the collect
+        figure (the driver's prior-debt line, `StaffService.prior_debt_by_customer`) read ONE expression — without
+        the statement's payment history, restriction check and prepaid balance.
+        """
+        from business_app.services.customer_link_service import CustomerLinkService
+
+        cluster_ids = CustomerLinkService().get_cluster_user_ids(customer_id)
+        return {
+            "active_cod_debt_count": self.get_cluster_active_cod_debt_count(customer_id),
+            "cluster_delivered_outstanding_amount": float(self.get_cluster_open_cod_debt_total(customer_id)),
+            "places": self._cluster_place_debts(cluster_ids),
         }
 
     def _cluster_place_debts(self, cluster_ids: Sequence[int]) -> List[Dict[str, Any]]:

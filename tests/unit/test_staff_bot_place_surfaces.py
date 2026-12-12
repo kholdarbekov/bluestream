@@ -253,6 +253,41 @@ def test_at_door_cash_prompt_unchanged_when_ungrouped(monkeypatch):
     assert "Place cod total" not in text
 
 
+_PLACE_PAYLOAD = dict(
+    is_place_grouped=True, place_group_label="Acme office",
+    place_outstanding_cod_total=35000.0, place_active_cod_debt_count=2,
+    customer_prior_debt_amount=45000, customer_prior_debt_count=2,
+)
+
+
+@pytest.mark.unit
+def test_at_door_prompt_shows_prior_debt_and_hides_place_line_for_place_scope(monkeypatch):
+    text = _run_initiate_delivered(monkeypatch, dict(
+        _DELIVERED_SNAPSHOT, **_PLACE_PAYLOAD, customer_prior_debt_scope="place",
+    ))
+    assert "📒 Prior debt: 45,000 Uzs (2)" in text
+    assert "🏢" not in text
+
+
+@pytest.mark.unit
+def test_at_door_prompt_keeps_place_line_for_cluster_scope(monkeypatch):
+    text = _run_initiate_delivered(monkeypatch, dict(
+        _DELIVERED_SNAPSHOT, **_PLACE_PAYLOAD, customer_prior_debt_scope="cluster",
+    ))
+    assert "📒 Prior debt: 45,000 Uzs (2)" in text
+    assert "🏢" in text and "35,000" in text
+
+
+@pytest.mark.unit
+def test_at_door_prompt_keeps_place_line_when_place_scope_has_no_debt(monkeypatch):
+    text = _run_initiate_delivered(monkeypatch, dict(
+        _DELIVERED_SNAPSHOT, **dict(_PLACE_PAYLOAD, customer_prior_debt_amount=0),
+        customer_prior_debt_scope="place",
+    ))
+    assert "📒" not in text
+    assert "🏢" in text
+
+
 @pytest.mark.unit
 def test_active_delivery_snapshot_carries_place_keys(monkeypatch):
     """``current_delivery`` WHITELISTS keys, and the at-door prompt reads only
@@ -266,6 +301,8 @@ def test_active_delivery_snapshot_carries_place_keys(monkeypatch):
         _DELIVERED_SNAPSHOT,
         is_place_grouped=True, place_group_id=7, place_group_label="Acme office",
         place_outstanding_cod_total=35000.0, place_active_cod_debt_count=2,
+        customer_prior_debt_amount=45000, customer_prior_debt_count=2,
+        customer_prior_debt_scope="place",
     )
     client = _AsyncClient(get_active_deliveries=AsyncMock(return_value=_ok({"items": [delivery]})))
     _patch_handler(monkeypatch, handler, mod, client)
@@ -277,6 +314,9 @@ def test_active_delivery_snapshot_carries_place_keys(monkeypatch):
     assert snapshot["place_group_label"] == "Acme office"
     assert snapshot["place_outstanding_cod_total"] == 35000.0
     assert snapshot["place_active_cod_debt_count"] == 2
+    assert snapshot["customer_prior_debt_amount"] == 45000
+    assert snapshot["customer_prior_debt_count"] == 2
+    assert snapshot["customer_prior_debt_scope"] == "place"
 
 
 # ---------------------------------------------------------------------------

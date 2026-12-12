@@ -145,10 +145,11 @@ class TestPushGate:
         assert p["driver_id"] == driver.id
         assert p["telegram_id"] == 777000071
 
-    def test_dispatch_head_change_is_sounded(self, app, db, driver, customer):
+    def test_dispatch_head_change_is_silent(self, app, db, driver, customer):
         """New order lands as the next stop with trigger='auto' (pool/dispatch):
-        exactly one sounded payload (spec §11: 'a dispatch reorder that
-        changes the head sends exactly one sounded message').
+        exactly one payload, and it is SILENT. Owner, 2026-12-11: no route
+        change ever makes a sound in the driver's chat; the card redraws
+        quietly. The materiality verdict itself is still computed and sent.
 
         This is the money case carried from Task 5's review: the only
         prior coverage that head_changed=True *persists* was the
@@ -163,10 +164,10 @@ class TestPushGate:
         _run_task_capturing_webhook(app, driver.id, "accept")  # establish route
         _make_delivery(db, customer.id, driver.id, "ORD-G-3", 41.3005, 69.2505)
         result, payloads = _run_task_capturing_webhook(app, driver.id, "auto")
-        assert result["sounded"] is True
+        assert result["sounded"] is False
         assert len(payloads) == 1
         p = payloads[0]
-        assert p["sound"] is True
+        assert p["sound"] is False
         assert p["head_changed"] is True
         assert p["set_changed"] is True
         assert p["driver_initiated"] is False

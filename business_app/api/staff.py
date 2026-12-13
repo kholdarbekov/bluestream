@@ -484,6 +484,9 @@ def get_active_deliveries():
     the driver has a trip to join (`BottleTrackingService.any_joinable_for`, B-18).
     `customer_prior_debt_amount` / `_count` / `_scope` are the customer's earlier delivered debt as 💸 Collect would
     offer it (`StaffService.prior_debt_by_customer`, read once per distinct customer); `_scope` is "place" or "cluster".
+    `planned_arrival_at` / `planned_arrival_day` and `route_summary.finish_eta` are the engine's estimate
+    (`eta_plan.published.driver_times`, owner decision D13): a stop's expected arrival today (aware UTC), or "tomorrow"
+    / "later" without a time, or both null; the finish is the expected arrival at the last stop today, or null.
     """
     from business_app.services.bottle_tracking_service import BottleTrackingService, DriverTripState
     from business_app.services.van_stock_service import VanState, VanStockService
@@ -606,6 +609,13 @@ def get_active_deliveries():
 
     route_svc = RouteOptimizationService()
     items = route_svc.annotate_active_items(current_user_id, items)
+    # The engine's estimate per stop and the finish (owner decision D13), in the order the card lists the stops: the
+    # same rule as the dispatch panel's (`eta_plan.published.driver_times`).
+    from business_app.services.eta_plan import published
+
+    times = published.driver_times(published.load(), int(current_user_id), [item["delivery_id"] for item in items])
+    for item in items:
+        item.update(times.stop_fields(item["delivery_id"]))
 
     return success_response(
         {
@@ -613,7 +623,9 @@ def get_active_deliveries():
             "total": len(items),
             "joinable": BottleTrackingService().any_joinable_for(int(current_user_id)),
             "location_status": route_svc.location_status(int(current_user_id)),
-            "route_summary": route_svc.build_route_summary(int(current_user_id), len(items)),
+            "route_summary": route_svc.build_route_summary(
+                int(current_user_id), len(items), finish_eta=times.finish_at
+            ),
         }
     )
 

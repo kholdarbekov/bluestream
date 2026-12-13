@@ -295,67 +295,86 @@ class TestEtaHonesty:
         assert items[1]["eta_suppressed"] is False
 
 
-def _cache_source_matrix(self, points, traffic=True, use_cache=True):
+def _unroundable_distance_matrix(self, points, traffic=True, use_cache=True):
+    """A measured matrix whose distance cannot be rounded: the ETA minutes are written, then the distance raises."""
     m = {}
     for i in range(len(points)):
         for j in range(len(points)):
             m[(i, j)] = (
                 {"distance_km": 0.0, "duration_minutes": 0.0}
                 if i == j
-                else {"distance_km": 3.0, "duration_minutes": 7.0}
+                else {"distance_km": None, "duration_minutes": 7.0}
             )
-    return m, "cache"
+    return m, "osrm_selfhosted"
 
 
 @pytest.mark.unit
 @pytest.mark.delivery
 class TestEtaSourceProvenance:
-    """Final review round, I3: `eta_source` is a provenance field a
-    not-yet-written Plan 3 will consume. "cache" is a TIER label, not a
-    provider — it must never leak through as if it were one."""
+    """`eta_source` is a provenance field. A cache hit reports the provider that measured the cached figures (the
+    real distance matrix, its Redis tiers included); "cache" is a tier, never a provider."""
 
-    def test_cache_hit_publishes_the_recovered_provider_not_the_tier_label(
+    def test_a_cache_hit_publishes_the_provider_that_measured_it(
         self, app, client, db, driver, driver_person, customer, monkeypatch
     ):
+        from unittest.mock import MagicMock
+
+        from business_app.utils import distance_matrix as dm
+
+        def osrm_table(**kwargs):
+            response = MagicMock(status_code=200)
+            response.json.return_value = {
+                "code": "Ok",
+                "distances": [[0, 3000], [3000, 0]],
+                "durations": [[0, 420], [420, 0]],
+            }
+            return response
+
+        osrm = MagicMock(side_effect=osrm_table)
+        monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm.test")
+        monkeypatch.setattr(dm, "request_with_retry", osrm)
+        monkeypatch.setitem(app.config, "GOOGLE_ROUTES_API_KEY", None)
         _make_assigned_delivery(db, customer.id, driver.id, 41.310, 69.270, "ORD-P1")
-        monkeypatch.setattr(
-            "business_app.services.maps_service.MapsService.get_distance_matrix",
-            _cache_source_matrix,
-        )
-        monkeypatch.setattr(
-            "business_app.services.maps_service.MapsService.get_cached_matrix_source",
-            lambda self, points, traffic=True: "osrm_selfhosted",
-        )
-        monkeypatch.setitem(app.config, "GOOGLE_ROUTES_API_KEY", None)
 
-        response = client.get("/api/v1/staff/delivery/active", headers=_auth_headers(app, driver.id))
-        assert response.status_code == 200
-        top = response.get_json()["data"]["items"][0]
-        assert top["eta_source"] == "osrm_selfhosted"
-        assert top["eta_minutes_from_current_location"] == 7
+        first = client.get("/api/v1/staff/delivery/active", headers=_auth_headers(app, driver.id))
+        calls_after_first = osrm.call_count
+        second = client.get("/api/v1/staff/delivery/active", headers=_auth_headers(app, driver.id))
 
-    def test_cache_hit_with_unrecoverable_provenance_says_so_explicitly(
+        assert osrm.call_count == calls_after_first, "the second read must be a cache hit"
+        for response in (first, second):
+            top = response.get_json()["data"]["items"][0]
+            assert top["eta_source"] == "osrm_selfhosted"
+            assert top["eta_minutes_from_current_location"] == 7
+
+
+    def test_a_straight_line_drive_to_the_next_stop_is_suppressed_not_published_as_osrm(
         self, app, client, db, driver, driver_person, customer, monkeypatch
     ):
-        """The static-tier entry predates this fix (no stashed `source`), or
-        expired between the two lookups — `get_cached_matrix_source` returns
-        None. Must publish an explicit non-provider sentinel, never guess."""
-        _make_assigned_delivery(db, customer.id, driver.id, 41.310, 69.270, "ORD-P2")
-        monkeypatch.setattr(
-            "business_app.services.maps_service.MapsService.get_distance_matrix",
-            _cache_source_matrix,
-        )
-        monkeypatch.setattr(
-            "business_app.services.maps_service.MapsService.get_cached_matrix_source",
-            lambda self, points, traffic=True: None,
-        )
+        """Review fix (batch 6): OSRM measured only the return hop; the one hop the ETA uses is a guess."""
+        from unittest.mock import MagicMock
+
+        from business_app.utils import distance_matrix as dm
+
+        def osrm_table(**kwargs):
+            response = MagicMock(status_code=200)
+            response.json.return_value = {
+                "code": "Ok",
+                "distances": [[0, None], [3000, 0]],
+                "durations": [[0, None], [420, 0]],
+            }
+            return response
+
+        monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm.test")
+        monkeypatch.setattr(dm, "request_with_retry", MagicMock(side_effect=osrm_table))
+        monkeypatch.setattr(dm, "_cache_get_json", lambda key: None)
         monkeypatch.setitem(app.config, "GOOGLE_ROUTES_API_KEY", None)
+        _make_assigned_delivery(db, customer.id, driver.id, 41.310, 69.270, "ORD-P3")
 
         response = client.get("/api/v1/staff/delivery/active", headers=_auth_headers(app, driver.id))
-        assert response.status_code == 200
         top = response.get_json()["data"]["items"][0]
-        assert top["eta_source"] == "cache_unknown_provider"
-        assert top["eta_source"] != "cache"
+        assert top["eta_suppressed"] is True
+        assert top["eta_minutes_from_current_location"] is None
+        assert top.get("eta_source") != "osrm_selfhosted"
 
 
 @pytest.mark.unit
@@ -391,24 +410,16 @@ class TestEtaErrorStateDistinguishable:
     def test_exception_after_values_were_already_populated_still_nulls_them(
         self, app, client, db, driver, driver_person, customer, monkeypatch
     ):
-        """Residuals round, item 4: the I3 provenance lookup
-        (`get_cached_matrix_source`) runs INSIDE the same `try`, after both
-        `eta_minutes_from_current_location`/`distance_km_to_next` are
-        already assigned from a "cache" source. If it raises, the handler
-        must still null the values it already wrote — otherwise
-        `eta_source="error"` could ship alongside a real (partial) ETA, a
-        fourth, undocumented state outside the published three."""
+        """Residuals round, item 4: the `try` can raise after
+        `eta_minutes_from_current_location` is already assigned (here the
+        distance cannot be rounded). The handler must still null the values
+        it already wrote — otherwise `eta_source="error"` could ship
+        alongside a real (partial) ETA, a fourth, undocumented state outside
+        the published three."""
         _make_assigned_delivery(db, customer.id, driver.id, 41.310, 69.270, "ORD-E2")
         monkeypatch.setattr(
             "business_app.services.maps_service.MapsService.get_distance_matrix",
-            _cache_source_matrix,
-        )
-
-        def boom(self, points, traffic=True):
-            raise RuntimeError("redis exploded mid-lookup")
-
-        monkeypatch.setattr(
-            "business_app.services.maps_service.MapsService.get_cached_matrix_source", boom
+            _unroundable_distance_matrix,
         )
         monkeypatch.setitem(app.config, "GOOGLE_ROUTES_API_KEY", None)
 

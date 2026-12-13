@@ -13,7 +13,7 @@ from telegram import InlineKeyboardMarkup
 
 from staff_bot.handlers.delivery import route_card
 from staff_bot.i18n import i18n
-from staff_bot.utils.formatters import format_local_time
+from staff_bot.utils.formatters import format_local_time, telegram_length
 
 # Route-card copy is DB-backed (Task 2 seeded scripts/seed_staff_translations.py
 # under category='staff_bot'), but nothing in this pure-render unit test loads
@@ -65,6 +65,9 @@ _ROUTE_CARD_KEYS = [
     "staff.delivery.active_count",
     "staff.route.refresh",
     "staff.route.refreshed_toast",
+    "staff.route.arrival_estimate_note",
+    "staff.route.arrival_tomorrow",
+    "staff.route.arrival_later",
 ]
 
 
@@ -86,7 +89,7 @@ def _seed_route_card_translations(monkeypatch):
 
 
 def _item(delivery_id, order_no, *, status="assigned", lat=41.31, lng=69.27, district="Chilanzar",
-          eta_suppressed=False, eta_source=None):
+          eta_suppressed=False, eta_source=None, planned_arrival_at=None, planned_arrival_day=None):
     return {
         "delivery_id": delivery_id, "order_id": delivery_id, "order_number": order_no,
         "status": status, "customer_name": "Umar", "customer_phone": "+998909150171",
@@ -100,6 +103,8 @@ def _item(delivery_id, order_no, *, status="assigned", lat=41.31, lng=69.27, dis
         "eta_minutes_from_current_location": None, "distance_km_to_next": None,
         # Plan 2 fields: exactly three legal states, see TestEtaBadgeGating.
         "eta_suppressed": eta_suppressed, "eta_source": eta_source,
+        # D13: the backend's per-stop plan (eta_plan/published.py); UTC ISO, set only for "today".
+        "planned_arrival_at": planned_arrival_at, "planned_arrival_day": planned_arrival_day,
     }
 
 
@@ -276,6 +281,89 @@ class TestAllView:
             if row and (row[0].callback_data or "").startswith("staff_view_active_")
         ]
         assert [len(r) for r in number_rows] == [5, 2]
+
+
+def _copy(key):
+    return _SEED_MODULE._curated_value(key, "en")
+
+
+def _row(text, number):
+    return next(line for line in text.splitlines() if f"#{number}" in line)
+
+
+@pytest.mark.unit
+class TestAllViewPlannedArrival:
+    """D13 (owner, 2026-12-13): each all-stops row carries the engine's planned arrival,
+    formatted from the backend's published fields only -- labelled as an estimate."""
+
+    def test_today_time_renders_local_after_the_number(self):
+        items = [_item(11, "1042", planned_arrival_day="today",
+                       planned_arrival_at="2026-08-12T10:30:00+00:00")]
+        text, _ = route_card.build_all_view(_payload(items), "en")
+        # DISPLAY_TIMEZONE=Asia/Tashkent is UTC+05:00.
+        assert _row(text, "1042").endswith("1. #1042 · ~15:30  Chilanzar")
+
+    def test_tomorrow_and_later_show_their_words(self):
+        items = [
+            _item(11, "1042", planned_arrival_day="tomorrow"),
+            _item(12, "1043", district="Yunusobod", planned_arrival_day="later"),
+        ]
+        text, _ = route_card.build_all_view(_payload(items), "en")
+        assert _row(text, "1042").endswith(f"1. #1042 · {_copy('staff.route.arrival_tomorrow')}  Chilanzar")
+        assert _row(text, "1043").endswith(f"2. #1043 · {_copy('staff.route.arrival_later')}  Yunusobod")
+        assert "~" not in text
+
+    def test_no_fragment_when_the_backend_published_nothing(self):
+        items = [_item(11, "1042"), _item(12, "1043", district="Yunusobod")]
+        text, _ = route_card.build_all_view(_payload(items), "en")
+        assert _row(text, "1042").endswith("1. #1042  Chilanzar")
+        assert _row(text, "1043").endswith("2. #1043  Yunusobod")
+        assert " · " not in "\n".join(text.splitlines()[1:])
+
+    def test_legend_only_when_a_time_shows(self):
+        note = _copy("staff.route.arrival_estimate_note")
+        timed = [_item(11, "1042", planned_arrival_day="today",
+                       planned_arrival_at="2026-08-12T10:30:00+00:00"),
+                 _item(12, "1043", planned_arrival_day="tomorrow")]
+        text, _ = route_card.build_all_view(_payload(timed), "en")
+        assert text.splitlines()[1] == note  # right under the header, counted by the budget
+        assert text.count(note) == 1
+
+        tomorrow_only = [_item(11, "1042", planned_arrival_day="tomorrow")]
+        text, _ = route_card.build_all_view(_payload(tomorrow_only), "en")
+        assert note not in text
+
+        text, _ = route_card.build_all_view(_payload([_item(11, "1042")]), "en")
+        assert note not in text
+
+    @pytest.mark.parametrize("bad_at", ["not-a-time", None, 12345])
+    def test_unparseable_time_is_skipped_without_a_legend(self, bad_at):
+        items = [_item(11, "1042", planned_arrival_day="today", planned_arrival_at=bad_at)]
+        text, _ = route_card.build_all_view(_payload(items), "en")
+        assert _row(text, "1042").endswith("1. #1042  Chilanzar")
+        assert _copy("staff.route.arrival_estimate_note") not in text
+
+    def test_long_route_with_a_time_on_every_row_stays_under_the_limit(self):
+        items = []
+        for n in range(40):
+            it = _item(100 + n, f"TG_00{n:04d}_26", district=f"Massiv nomi {n}",
+                       planned_arrival_day="today",
+                       planned_arrival_at=f"2026-08-12T{4 + n // 6:02d}:{(n * 10) % 60:02d}:00+00:00")
+            it["customer_name"] = f"Mijoz Ismi Familiyasi {n}"
+            it["items"] = [
+                {"product_name": "19 litrlik tozalangan suv", "quantity": 3},
+                {"product_name": "Bir martalik stakan to'plami", "quantity": 2},
+            ]
+            items.append(it)
+        text, kb = route_card.build_all_view(_payload(items), "en")
+
+        assert telegram_length(text) <= 4096
+        assert _copy("staff.route.arrival_estimate_note") in text
+        for n in range(40):
+            assert re.search(rf"#TG_00{n:04d}_26 · ~\d{{2}}:\d{{2}}  Massiv nomi {n}$", text, re.M)
+        btns = _buttons(kb)
+        for n in range(40):
+            assert any(c == f"staff_view_active_{100 + n}" for _, c, _ in btns)
 
 
 @pytest.mark.unit

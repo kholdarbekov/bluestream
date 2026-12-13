@@ -993,15 +993,20 @@ async def test_the_english_announcement_reads_as_written(ws, monkeypatch):
 
     assert resp.status == 200
     assert _sent(ws)["text"] == (
-        "💧 <b>Our prices change on 01.02.2027</b>\n\n"
-        "From 01.02.2027, our water will cost:\n"
+        "💧 <b>Our new prices take effect on 01.02.2027</b>\n\n"
+        "Starting 01.02.2027, the prices for our water will be:\n"
         "• Pure Water 18.9L: 21,000 so'm\n"
         "• Pure &lt;Water&gt; 10L: 12,500 so'm\n\n"
-        "Why: it costs us more to bring you your water. Electricity for purification, fuel for delivery, "
-        "our team's wages and new bottles all cost more than they did.\n\n"
-        "What stays the same: free delivery, the bottle exchange, your AquaCoins and your tier discount.\n\n"
-        "Every order placed before 01.02.2027 keeps today's price, even if it is delivered later.\n\n"
-        "Thank you for staying with us.\n\n"
+        "Why are prices increasing?\n"
+        "The costs of water purification, electricity, delivery, packaging and other operational expenses have "
+        "increased.\n"
+        "To continue providing you with high-quality water and reliable service, we need to adjust our prices "
+        "accordingly.\n\n"
+        "<b>What stays the same?:</b> free delivery, bottle exchange, your accumulated AquaCoins and your loyalty "
+        "tier and corresponding discount.\n\n"
+        "<b>A benefit for you:</b> Every order placed before 01.02.2027 keeps today's price, even if it is "
+        "delivered later.\n\n"
+        "Thank you for your continued trust in Aqua Element!\n\n"
         "🔁 For your subscription, orders created from 01.02.2027 are at the new price."
     )
 

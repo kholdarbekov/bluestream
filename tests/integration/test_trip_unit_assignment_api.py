@@ -32,6 +32,7 @@ from tests.integration.trip_unit_builders import (  # noqa: F401  (fixtures)
 pytestmark = pytest.mark.integration
 
 ACCEPT = "/api/v1/staff/delivery/accept/{}"
+OPTIMIZE = "business_app.tasks.delivery_tasks.optimize_driver_route_task"
 REASSIGN = "/api/v1/admin/staff/delivery/reassign/{}"
 NO_DRIVER = "no_driver_with_enough_bottles"
 # The silent route-card push every assignment path ends with; the driver gets no message (owner, 2026-12-11).
@@ -100,7 +101,12 @@ def test_a_mixed_order_covered_on_both_lines_binds(enqueued, app, client, db, mo
     # The task takes the DeliveryStatusHistory id, not the delivery id (the two only coincide on fresh tables).
     history_id = DeliveryStatusHistory.query.filter_by(delivery_id=d.id).one().id
     assert history_id != d.id
-    assert enqueued == [("business_app.tasks.notification_tasks.send_delivery_update_task", (history_id,), {})]
+    # The driver's route is re-planned with the stop once the accept commits (`route_replan_dispatch`), then the
+    # customer is told.
+    assert enqueued == [
+        (OPTIMIZE, (driver.id, "accept"), {}),
+        ("business_app.tasks.notification_tasks.send_delivery_update_task", (history_id,), {}),
+    ]
 
 
 def test_a_reopened_trip_refuses_any_ten_litre(app, client, db, monkeypatch, driver, small, sample_user):
@@ -173,7 +179,9 @@ def test_admin_assign_binds_only_when_every_line_is_covered(
     assert covered.status_code == 200, covered.get_data(as_text=True)
     assert DriverBottleSessionOrder.query.filter_by(order_id=order.id).one().session_id == b_trip.id
     assert pushed.call_args_list == [call(driver.id, delivery_id=d.id), call(owner.id)]
-    assert enqueued == []
+    # Both drivers' routes are re-planned: the losing one without the stop, the gaining one with it.
+    assert enqueued == [(OPTIMIZE, (driver.id, "reassigned"), {}), (OPTIMIZE, (owner.id, "reassign"), {})]
+    enqueued.clear()
 
     # Back to the first crew once it is short on 10 L only: the order is moved, never refused, and not bound there.
     from business_app.models.bottle import DriverBottleSessionUnit
@@ -190,4 +198,4 @@ def test_admin_assign_binds_only_when_every_line_is_covered(
     assert Delivery.query.get(d.id).delivery_person_id == driver.id
     assert DriverBottleSessionOrder.query.filter_by(order_id=order.id).first() is None
     assert pushed.call_args_list == [call(owner.id, delivery_id=d.id), call(driver.id)]
-    assert enqueued == []
+    assert enqueued == [(OPTIMIZE, (owner.id, "reassigned"), {}), (OPTIMIZE, (driver.id, "reassign"), {})]

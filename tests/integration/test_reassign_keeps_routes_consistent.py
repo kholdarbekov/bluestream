@@ -27,6 +27,9 @@ from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.models.user import UserAddress
 from business_app.services.dispatch_service import DispatchService
 from shared.enums import DeliveryStatus, OrderStatus
+from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
+
+OPTIMIZE = "business_app.tasks.delivery_tasks.optimize_driver_route_task"
 
 
 def _delivery(db, user, sample_order, *, order_number, driver_id, lat=41.31, lng=69.25):
@@ -108,10 +111,15 @@ class TestAdminReassignMovesTheStopBetweenRoutes:
         db.session.refresh(old_route)
         assert old_route.optimized_order == []
 
-    def test_the_stop_joins_the_new_drivers_stored_sequence(
-        self, client, db, manager_auth_headers, delivery_driver, second_delivery_driver,
+    def test_the_stop_joins_the_new_drivers_route_unsequenced_and_both_routes_are_replanned(
+        self, client, db, enqueued, manager_auth_headers, delivery_driver, second_delivery_driver,
         sample_user, sample_order,
     ):
+        """Owner decision D4 (2026-12-12): a stop that joins without a slot is
+        not appended to the stored sequence. The re-plan queued for after the
+        commit places it; until then readers list it after the sequenced stops
+        and the route's figures say they are stale. Both drivers' routes are
+        re-planned (route audit B6)."""
         existing = _delivery(db, sample_user, sample_order, order_number="ORD-RA-2A",
                              driver_id=second_delivery_driver.id, lat=41.32)
         moved = _delivery(db, sample_user, sample_order, order_number="ORD-RA-2B",
@@ -123,7 +131,10 @@ class TestAdminReassignMovesTheStopBetweenRoutes:
         assert _reassign(client, manager_auth_headers, moved.id, second_delivery_driver.id).status_code == 200
 
         db.session.refresh(new_route)
-        assert new_route.optimized_order == [existing.id, moved.id]
+        assert new_route.optimized_order == [existing.id]
+        assert new_route.extra_data["metrics_stale"] is True
+        replans = [(args, kwargs) for name, args, kwargs in enqueued if name == OPTIMIZE]
+        assert replans == [((delivery_driver.id, "reassigned"), {}), ((second_delivery_driver.id, "reassign"), {})]
 
     def test_the_losing_drivers_pin_on_that_stop_is_dropped(
         self, client, db, manager_auth_headers, delivery_driver, second_delivery_driver,

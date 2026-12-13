@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatCalendarDate, formatDateTimeSeconds } from '../dateUtils';
+import { formatCalendarDate, formatDateTimeSeconds, formatLocalTime } from '../dateUtils';
 
 describe('formatDateTimeSeconds', () => {
   it('formats a UTC ISO string to DD-MM-YYYY HH:mm:ss at UTC+5', () => {
@@ -27,5 +27,26 @@ describe('formatCalendarDate', () => {
     expect(formatCalendarDate(null)).toBe('-');
     expect(formatCalendarDate(undefined)).toBe('-');
     expect(formatCalendarDate('')).toBe('-');
+  });
+});
+
+describe('formatLocalTime', () => {
+  it('prints the wall-clock time at UTC+5', () => {
+    expect(formatLocalTime('2026-07-02T08:13:00Z')).toBe('13:13');
+  });
+
+  it('rolls past midnight when +5 crosses it', () => {
+    expect(formatLocalTime('2026-07-02T20:30:00Z')).toBe('01:30');
+  });
+
+  it('parses an explicit +00:00 offset, as the delivery plan publishes it', () => {
+    expect(formatLocalTime('2026-12-13T08:30:00+00:00')).toBe('13:30');
+    expect(formatLocalTime('2026-12-13T13:30:00+05:00')).toBe('13:30');
+  });
+
+  it('returns null for empty input, so the caller can omit the element', () => {
+    expect(formatLocalTime(null)).toBeNull();
+    expect(formatLocalTime(undefined)).toBeNull();
+    expect(formatLocalTime('')).toBeNull();
   });
 });

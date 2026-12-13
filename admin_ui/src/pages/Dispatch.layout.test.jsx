@@ -35,6 +35,10 @@ const SNAPSHOT = {
       estimated_duration_minutes: 126,
       start_lat: 41.3,
       start_lng: 69.24,
+      legs: [
+        { delivery_id: 11, distance_km: 4.2, duration_minutes: 11 },
+        { delivery_id: 22, distance_km: 1.8, duration_minutes: 5 },
+      ],
       stops: [
         {
           delivery_id: 11, order_id: 1, position: 0, pinned: false,
@@ -57,11 +61,6 @@ const SNAPSHOT = {
 const GEOMETRY = {
   driver_id: 5,
   geometry: [[41.3, 69.24], [41.31, 69.25]],
-  legs: [
-    { distance_km: 4.2, duration_minutes: 11 },
-    { distance_km: 1.8, duration_minutes: 5 },
-  ],
-  leg_delivery_ids: [11, 22],
   approximate: false,
   cached: false,
 };
@@ -113,28 +112,28 @@ describe('Dispatch layout', () => {
 });
 
 describe('Dispatch leg wiring', () => {
-  it('passes the measured legs to the route panel', async () => {
+  it("passes the route's own measured legs from the snapshot to the route panel", async () => {
     await renderPage();
     await waitFor(() => expect(screen.getByTestId('stop-leg-11')).toHaveTextContent('4.2 km'));
     expect(screen.getByTestId('stop-leg-22')).toHaveTextContent('1.8 km');
   });
 
-  it('shows no leg figures when the provider measured none', async () => {
-    adminService.getDispatchRouteGeometry.mockResolvedValue({
-      data: { ...GEOMETRY, legs: null, leg_delivery_ids: [] },
+  it('shows no leg figures when the route has none measured', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue({
+      data: { ...SNAPSHOT, routes: [{ ...SNAPSHOT.routes[0], legs: null }] },
     });
     await renderPage();
     await screen.findByTestId('stop-row-11');
     expect(screen.queryByTestId('stop-leg-11')).not.toBeInTheDocument();
   });
 
-  it('still renders the board when geometry has not arrived yet', async () => {
-    // Geometry is a separate request from the snapshot; the stop list must
-    // not wait on it.
+  it('shows the legs without waiting for the road geometry', async () => {
+    // The legs are the route's own measurement, on the snapshot; the polyline
+    // is a separate (paid) request and the stop list must not wait on it.
     adminService.getDispatchRouteGeometry.mockReturnValue(new Promise(() => {}));
     await renderPage();
     expect(await screen.findByTestId('stop-row-11')).toBeInTheDocument();
-    expect(screen.queryByTestId('stop-leg-11')).not.toBeInTheDocument();
+    expect(screen.getByTestId('stop-leg-11')).toHaveTextContent('4.2 km');
   });
 
   it('shows each stop its order items', async () => {

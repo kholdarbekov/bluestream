@@ -126,6 +126,13 @@ SCHEDULED_RELEASE_SWEEP_MINUTES = _int("SCHEDULED_RELEASE_SWEEP_MINUTES", 5)
 # Counted in Redis per Tashkent day (RedisKeyspace.google_routes_calls).
 GOOGLE_ROUTES_DAILY_CAP = _int("GOOGLE_ROUTES_DAILY_CAP", 150)
 
+# ─── Delivery: route sequencing ─────────────────────────────────────────
+# Routes with at most this many stops are sequenced exactly (the provably shortest order under the admin's pins,
+# `business_app/services/route_solver.py`); longer ones by a heuristic that lands within ~1-2% of it. The exact
+# solve's time roughly doubles per extra stop (12 stops: ~0.1 s on a dev Mac), and a pool offer runs two solves per
+# candidate driver inside a 50 s task limit. Raise it only after `scripts/benchmark_route_solver.py` on the Pi.
+ROUTE_EXACT_SOLVER_MAX_STOPS = _int("ROUTE_EXACT_SOLVER_MAX_STOPS", 12)
+
 # ─── Delivery: automatic arrival ────────────────────────────────────────
 # A driver's shared location within this many metres of an in-transit stop marks it arrived (owner decision 2026-11-17).
 AUTO_ARRIVAL_RADIUS_METERS = _int("AUTO_ARRIVAL_RADIUS_METERS", 100)
@@ -218,6 +225,10 @@ ETA_RECOMPUTE_LOCK_SECONDS = _int("ETA_RECOMPUTE_LOCK_SECONDS", 120)
 # The kill switch of the whole shadow engine: with it off, the commit detector requests nothing, the beat run does
 # nothing and the weekly fit does not run. Off in the tests' config.
 ETA_SHADOW_ENGINE_ENABLED = _bool("ETA_SHADOW_ENGINE_ENABLED", True)
+# How long the engine's latest whole plan is kept for staff (RedisKeyspace.eta_plan_snapshot, owner decision D13): the
+# dispatch panel and the staff bot show its per-stop times and finish. Every run writes it anew; the beat runs every 10
+# minutes, so 25 minutes outlives two missed runs, and a plan older than that shows nothing rather than old times.
+ETA_PLAN_SNAPSHOT_TTL_SECONDS = _int("ETA_PLAN_SNAPSHOT_TTL_SECONDS", 1500)
 
 # When a moved promise is worth a message to the customer (spec §4.9). Phase 2 only counts such moves, in shadow.
 # A message when the window end moves later by this many minutes or more...

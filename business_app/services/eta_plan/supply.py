@@ -23,7 +23,7 @@ where and with how many bottles is decided here, once:
   a door still starts the leg, from an unknown point. A car that loaded today but has not started leaves the depot at
   the load plus its allowance, or from a fresh position newer than the load (a driver who loaded and drove off, to a
   petrol station in the city say, before any tap), no earlier than its start. Without a load today it loads at the
-  depot first.
+  depot first. The route optimiser starts each driver's route here too (`leg_start_for_driver`).
 - Bottles (R6): full bottles on board less those of the car's in-flight stops, or a full load for a car that will
   load at its start; and whether a second load today has already been the day's one reload.
 - Later plan days (R10): today's working cars whose driver is available, else that day's early-morning set; each at
@@ -126,6 +126,31 @@ class _Crew:
     @property
     def drivers(self) -> Tuple[int, ...]:
         return (self.driver_id, *sorted(self.member_ids))
+
+
+# Where the next leg starts from (R4), as a route row stores it in `extra_data.start_source`.
+START_FRESH_POSITION = "driver_live"  # the crew's newest position, fresh and newer than the leg's start
+START_LAST_DOOR = "last_completed"  # the door of the crew's last own delivered stop today
+START_DEPOT_DEPARTURE = "depot_departure"  # the current leg left the depot today
+START_WAREHOUSE = "warehouse"  # not on the road yet: the car leaves the depot once loaded
+START_LAST_KNOWN_POSITION = "last_known_position"  # a route's stand-in for an unknown door (leg_start_for_driver)
+START_DOOR_UNKNOWN = "door_unknown"  # the same, with no position today either: the depot stands in
+
+
+class LegStart(NamedTuple):
+    """Where a car's next leg starts from (R4), and on what evidence.
+
+    - `point`: None for a delivered stop whose door is unknown (its address had no coordinates).
+    - `at`: when the evidence is from. None for a car not on the road that leaves the depot: when it leaves is its
+      start, which only the plan's times decide (`_todays_cars`).
+    - `leg_from_depot`: the current leg left the depot (the planner times its first leg on the depot line).
+    - `source`: one of the START_* labels.
+    """
+
+    point: Optional[Point]
+    at: Optional[datetime]
+    leg_from_depot: bool
+    source: str
 
 
 class _Move(NamedTuple):
@@ -463,7 +488,6 @@ def _todays_cars(
     for crew in crews:
         person = people[crew.driver_id]
         crew_moves = sorted((move for driver_id in crew.drivers for move in moves[driver_id]), key=lambda m: m.at)
-        pickups = [move.at for move in crew_moves if move.status is DeliveryStatus.PICKED_UP]
         loads = loads_today[crew.driver_id]
         started = bool(crew_moves)
         roster_start, roster_end_at = _roster(person, day)
@@ -483,18 +507,14 @@ def _todays_cars(
                 start_at, start_is_load = floored, False
 
         crew_fixes = _fixes((people[driver_id] for driver_id in crew.drivers), now)
+        leg = _leg_start(crew_moves, loads, crew_fixes, depot, bounds, allowance)
+        origin, leg_from_depot = leg.point, leg.leg_from_depot
         if started:
-            origin, origin_at, leg_from_depot = _started_origin(
-                crew_moves, pickups, loads, crew_fixes, depot, bounds, allowance
-            )
+            origin_at = leg.at
+        elif leg.at is not None:
+            origin_at = max(leg.at, start_at)  # a position after the load: it sets off no earlier than its start
         else:
-            origin, origin_at, leg_from_depot = depot, start_at + (allowance if start_is_load else timedelta(0)), True
-            # Loaded, then a newer fresh position before any tap: it wins, with no wait for the loading allowance, and
-            # the car sets off from it no earlier than its start (owner rule 2026-11-09). The load's own depot stamp, a
-            # moment after the session starts, is the load itself and moves nothing.
-            newest = _newest_fresh_fix([fix for fix in crew_fixes if fix.point != depot])
-            if loads and newest is not None and newest.at > loads[-1]:
-                origin, origin_at = newest.point, max(newest.at, start_at)
+            origin_at = start_at + (allowance if start_is_load else timedelta(0))
 
         full_load = full_loads.get(crew.driver_id, fleet_load)
         if crew.session is None or (not started and not loads):
@@ -525,16 +545,71 @@ def _todays_cars(
     return cars
 
 
-def _started_origin(
+def leg_start_for_driver(driver_id: int, now: datetime) -> LegStart:
+    """R4 for the car `driver_id` is in, as of `now`: where the driver's route starts (route-engine audit D2).
+
+    Read as `cars_for_day` reads it, so a route and the customer ETA never start from two places: the crew is the
+    driver's effective session's (its owner and active co-drivers, `BottleTrackingService.crew_driver_ids`), else the
+    driver alone; the loads are the owner's; the moves and positions are the crew's, in the plan day of `now`.
+
+    A route needs a point where R4 has none (the last delivered stop's door is unknown): the crew's newest position on
+    record in the plan day (START_LAST_KNOWN_POSITION), else the depot as a stand-in (START_DOOR_UNKNOWN: the car is
+    on the road, so never START_WAREHOUSE's "not on the road yet"). Never a route row's start, of any day: that
+    carried one fix forward for weeks.
+    """
+    now = ensure_utc(now)
+    bounds = work_day_bounds(work_day_of(now))
+    session = BottleTrackingService().get_effective_session(driver_id)
+    owner = session.driver_user_id if session is not None else driver_id
+    drivers = BottleTrackingService.crew_driver_ids(session) if session is not None else [driver_id]
+    moves = _moves_today(drivers, bounds)
+    crew_moves = sorted((move for member in drivers for move in moves[member]), key=lambda m: m.at)
+    fixes = _fixes(DeliveryPerson.query.filter(DeliveryPerson.user_id.in_(drivers)).all(), now)
+    depot = get_warehouse_coordinates()
+    allowance = timedelta(minutes=current_app.config["ETA_LOADING_ALLOWANCE_MINUTES"])
+    leg = _leg_start(crew_moves, loads_in([owner], bounds)[owner], fixes, depot, bounds, allowance)
+    if leg.point is not None:
+        return leg
+    known = max((fix for fix in fixes if fix.at >= bounds[0]), key=lambda fix: fix.at, default=None)
+    if known is not None:
+        return leg._replace(point=known.point, at=known.at, source=START_LAST_KNOWN_POSITION)
+    return leg._replace(point=depot, source=START_DOOR_UNKNOWN)
+
+
+def _leg_start(
     moves: Sequence[_Move],
-    pickups: Sequence[datetime],
     loads: Sequence[datetime],
     fixes: Sequence[_Fix],
     depot: Point,
     bounds: Tuple[datetime, datetime],
     allowance: timedelta,
-) -> Tuple[Optional[Point], datetime, bool]:
-    """R4 for a car on the road today: (origin, origin_at, leg_from_depot).
+) -> LegStart:
+    """R4: where the crew's next leg starts from. `moves` are the crew's real moves today, oldest first; `loads` the
+    owner's loads today, oldest first; `fixes` the crew's positions on record.
+
+    A car on the road (any move today) is `_started_origin`'s. One not on it leaves the depot (`at` None: its start
+    decides when), unless it loaded and a fresh position newer than the load came after: then it sets off from there,
+    with no wait for the loading allowance (owner rule 2026-11-09). The load's own depot stamp, a moment after the
+    session starts, is the load itself and moves nothing. Without a load today it loads at the depot first, wherever
+    it is now.
+    """
+    if moves:
+        return _started_origin(moves, loads, fixes, depot, bounds, allowance)
+    newest = _newest_fresh_fix([fix for fix in fixes if fix.point != depot])
+    if loads and newest is not None and newest.at > loads[-1]:
+        return LegStart(newest.point, newest.at, True, START_FRESH_POSITION)
+    return LegStart(depot, None, True, START_WAREHOUSE)
+
+
+def _started_origin(
+    moves: Sequence[_Move],
+    loads: Sequence[datetime],
+    fixes: Sequence[_Fix],
+    depot: Point,
+    bounds: Tuple[datetime, datetime],
+    allowance: timedelta,
+) -> LegStart:
+    """R4 for a car on the road today.
 
     The current leg started at the depot when the latest depot departure today is newer than the last delivered stop,
     and at that stop otherwise. A depot departure is: after a load, the later of the load plus the loading allowance and
@@ -548,6 +623,7 @@ def _started_origin(
     DRIVER_LOCATION_FRESH_SECONDS old): the newest evidence wins (owner rule 2026-11-09). `leg_from_depot` stays the
     leg's: the planner decides how a depot leg from a position is timed.
     """
+    pickups = [move.at for move in moves if move.status is DeliveryStatus.PICKED_UP]
     departures = [max(load + allowance, next((p for p in pickups if p >= load), load)) for load in loads]
     if not loads and pickups:
         departures.append(pickups[0])
@@ -556,16 +632,16 @@ def _started_origin(
     last_stop = stops[-1] if stops else None
     departed = max(departures, default=None)
     if departed is not None and (last_stop is None or departed > last_stop.at):
-        leg_start, leg_start_at, leg_from_depot = depot, departed, True
+        leg = LegStart(depot, departed, True, START_DEPOT_DEPARTURE)
     elif last_stop is not None:
-        leg_start, leg_start_at, leg_from_depot = last_stop.point, last_stop.at, False
+        leg = LegStart(last_stop.point, last_stop.at, False, START_LAST_DOOR)
     else:
-        leg_start, leg_start_at, leg_from_depot = depot, moves[0].at, True
+        leg = LegStart(depot, moves[0].at, True, START_DEPOT_DEPARTURE)
 
     newest = _newest_fresh_fix(fixes)
-    if newest is not None and newest.at > leg_start_at:
-        return newest.point, newest.at, leg_from_depot
-    return leg_start, leg_start_at, leg_from_depot
+    if newest is not None and newest.at > leg.at:
+        return leg._replace(point=newest.point, at=newest.at, source=START_FRESH_POSITION)
+    return leg
 
 
 def _fixes(crew_people: Iterable[DeliveryPerson], now: datetime) -> List[_Fix]:

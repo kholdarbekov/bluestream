@@ -957,7 +957,7 @@ def test_assign_delivery_driver_binds_order_to_open_session(db, app, sample_user
 
     with app.test_request_context(), patch.object(
         DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None
-    ), patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
+    ), patch("business_app.utils.route_replan_dispatch._publish_replan", lambda driver_id, trigger: None):
         DeliveryService().assign_delivery_driver(delivery.id, driver.id)
 
     refreshed = Delivery.query.get(delivery.id)
@@ -987,7 +987,7 @@ def test_assign_delivery_driver_skips_binding_without_open_session(db, app, samp
 
     with app.test_request_context(), patch.object(
         DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None
-    ), patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
+    ), patch("business_app.utils.route_replan_dispatch._publish_replan", lambda driver_id, trigger: None):
         DeliveryService().assign_delivery_driver(delivery.id, driver.id)
 
     refreshed = Delivery.query.get(delivery.id)
@@ -1399,7 +1399,7 @@ def test_assign_delivery_driver_blocks_cod_blocked_driver(db, app, sample_user, 
     with app.test_request_context(), \
          patch("business_app.services.driver_reconciliation_service.DriverReconciliationService.is_driver_blocked_from_cod", return_value=True), \
          patch.object(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None), \
-         patch.object(DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None):
+         patch("business_app.utils.route_replan_dispatch._publish_replan", lambda driver_id, trigger: None):
         with pytest.raises(ValidationError) as exc:
             DeliveryService().assign_delivery_driver(delivery.id, driver.id)
     assert exc.value.error_code == "STAFF_DRIVER_COD_BLOCKED"

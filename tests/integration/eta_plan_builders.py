@@ -597,14 +597,16 @@ class FakeRedis(reorder_reminder_builders.FakeRedis):
 
 @pytest.fixture(name="eta_redis")
 def eta_redis_fixture(monkeypatch) -> FakeRedis:
-    """The Redis of the recompute's queued marker and run lock, faked in both modules that reach it (the engine and
-    the request side): the suite's lanes share the real Redis DBs."""
-    from business_app.services.eta_plan import engine
+    """The Redis of the recompute's queued marker and run lock and of the plan it keeps for staff, faked in every module
+    that reaches it (the engine, the request side, and the kept plan's writer and readers, `published`): the suite's
+    lanes share the real Redis DBs."""
+    from business_app.services.eta_plan import engine, published
     from business_app.utils import eta_recompute_dispatch
 
     fake = FakeRedis()
     monkeypatch.setattr(engine, "redis_client", fake)
     monkeypatch.setattr(eta_recompute_dispatch, "redis_client", fake)
+    monkeypatch.setattr(published, "redis_client", fake)
     return fake
 
 

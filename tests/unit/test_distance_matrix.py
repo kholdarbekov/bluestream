@@ -126,7 +126,7 @@ class TestCacheSplitBehaviour:
             n_calls = len(call_log)
             matrix, source = dm.get_distance_matrix(pts, traffic=True)
 
-            assert source == "cache"
+            assert source == "osrm_selfhosted", "a cache hit names the provider that measured it, never 'cache'"
             assert len(call_log) == n_calls, "second identical call must make zero HTTP requests"
             assert matrix[(0, 1)]["distance_km"] == 1.5
             assert matrix[(1, 2)]["duration_minutes"] == 4.0
@@ -207,7 +207,7 @@ class TestCacheSplitBehaviour:
 
             matrix, source = dm.get_distance_matrix([origin, b, a], traffic=True)  # stops reordered
 
-            assert source == "cache"
+            assert source == "osrm_selfhosted"
             assert len(call_log) == n_calls, "reordering stops must not issue any new requests"
             assert matrix[(0, 1)]["distance_km"] == 13.0  # origin -> b (was index 2 originally)
             assert matrix[(0, 2)]["distance_km"] == 12.0  # origin -> a (was index 1 originally)
@@ -345,7 +345,7 @@ class TestHaversineFallback:
             monkeypatch.setitem(app.config, "OSRM_BASE_URL", "")
             calls = []
             monkeypatch.setattr(
-                dm, "_store_split_cache", lambda points, traffic, mx, source: calls.append(points)
+                dm, "_store_split_cache", lambda points, traffic, mx, source, estimated=frozenset(): calls.append(points)
             )
             dm.get_distance_matrix(
                 [(41.30, 69.25), (41.32, 69.27)],
@@ -732,7 +732,7 @@ class TestOsrmMajorityRealCellGuard:
             monkeypatch.setattr(dm, "_cache_get_json", lambda key: None)
             monkeypatch.setattr(
                 dm, "_store_split_cache",
-                lambda points, traffic, mx, source: cache_calls.append(source),
+                lambda points, traffic, mx, source, estimated=frozenset(): cache_calls.append(source),
             )
 
             matrix, source = dm.get_distance_matrix(
@@ -984,7 +984,7 @@ class TestSourceLabelObservability:
         assert "distance_matrix_built source=osrm_selfhosted" in joined
         assert "static_tier=miss live_tier=miss" in joined
 
-    def test_full_cache_hit_logs_the_cache_label(self, app, monkeypatch, caplog):
+    def test_full_cache_hit_logs_the_measuring_provider_and_both_tier_hits(self, app, monkeypatch, caplog):
         store = {}
         with app.app_context():
             monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm:5000")
@@ -1001,9 +1001,9 @@ class TestSourceLabelObservability:
                     _, source = dm.get_distance_matrix(pts, traffic=True)
             finally:
                 dm.logger.removeHandler(caplog.handler)
-        assert source == "cache"
+        assert source == "osrm_selfhosted"
         joined = "\n".join(r.getMessage() for r in caplog.records)
-        assert "distance_matrix_built source=cache" in joined
+        assert "distance_matrix_built source=osrm_selfhosted" in joined
         assert "static_tier=hit live_tier=hit" in joined
 
     def test_moved_origin_reuses_static_tier_logs_fetched_live_tier(self, app, monkeypatch, caplog):
@@ -1179,3 +1179,197 @@ class TestNoUnapprovedMatrixProviders:
         body = inspect.getsource(dm.get_distance_matrix)
         for label in dm._TRAFFIC_AWARE_SOURCES:
             assert f'"{label}"' in body, f"{label} can never be produced — stale entry"
+
+
+@pytest.mark.unit
+class TestEstimatedCellsAreNeverCached:
+    """B22 (route-engine audit 2026-12-12): a cell OSRM left null is filled in from the straight line so the
+    solver has a number, but that guess must never be served from cache under the provider's label; a mostly
+    guessed origin row is refused like a mostly guessed full matrix; and a cache hit reports the provider that
+    measured it."""
+
+    ORIGIN, A, B = (41.300, 69.250), (41.310, 69.270), (41.320, 69.280)
+
+    def _osrm(self, call_log, null_cells=()):
+        """A fake `/table`: every cell 1.5 km / 4 min except `null_cells`, given as (i, j) of the FULL matrix."""
+
+        def fake_request(**kw):
+            url = kw.get("url", "")
+            params = dict(kw.get("params") or {})
+            call_log.append(params)
+            n = url.rsplit("/", 1)[-1].count(";") + 1
+            rows = [0] if params.get("sources") == "0" else list(range(n))
+
+            def cell(i, j, value):
+                if i == j:
+                    return 0.0
+                return None if (i, j) in null_cells else value
+
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "code": "Ok",
+                "distances": [[cell(i, j, 1500.0) for j in range(n)] for i in rows],
+                "durations": [[cell(i, j, 240.0) for j in range(n)] for i in rows],
+            }
+            return resp
+
+        return fake_request
+
+    def _wire(self, app, monkeypatch, call_log, null_cells=()):
+        store = {}
+        monkeypatch.setattr(dm, "_cache_get_json", lambda key: store.get(key))
+        monkeypatch.setattr(dm, "_cache_set_json", lambda key, payload, ttl: store.__setitem__(key, payload))
+        monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm:5000")
+        monkeypatch.setattr(dm, "request_with_retry", self._osrm(call_log, null_cells))
+        return store
+
+    @staticmethod
+    def _tiers(store):
+        return sorted(key.split(":")[1] for key in store)
+
+    def test_a_guessed_stop_to_stop_cell_keeps_the_static_tier_out_of_the_cache(self, app, monkeypatch):
+        call_log = []
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log, null_cells={(1, 2)})
+            points = [self.ORIGIN, self.A, self.B]
+
+            _, source = dm.get_distance_matrix(points, traffic=True)
+            assert source == "osrm_selfhosted"
+            assert self._tiers(store) == ["live"]
+
+            dm.get_distance_matrix(points, traffic=True)
+
+        assert len(call_log) == 2, "with no static tier, the repeat call measures again"
+
+    def test_a_guessed_origin_cell_keeps_the_live_tier_out_of_the_cache(self, app, monkeypatch):
+        call_log = []
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log, null_cells={(0, 1)})
+            dm.get_distance_matrix([self.ORIGIN, self.A, self.B], traffic=True)
+
+        assert self._tiers(store) == ["static"]
+
+    def test_a_fully_measured_matrix_fills_both_tiers(self, app, monkeypatch):
+        call_log = []
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log)
+            dm.get_distance_matrix([self.ORIGIN, self.A, self.B], traffic=True)
+
+        assert self._tiers(store) == ["live", "static"]
+
+    def test_a_mostly_guessed_origin_row_is_refused_for_a_full_measurement(self, app, monkeypatch):
+        call_log = []
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log)
+            dm.get_distance_matrix([self.ORIGIN, self.A, self.B], traffic=True)
+            # The driver moves; OSRM now cannot reach either stop from the new origin in the row call.
+            monkeypatch.setattr(dm, "request_with_retry", self._osrm(call_log, null_cells={(0, 1), (0, 2)}))
+            _, source = dm.get_distance_matrix([(41.305, 69.255), self.A, self.B], traffic=True)
+
+        row_calls = [c for c in call_log if c.get("sources") == "0"]
+        full_calls = [c for c in call_log if "sources" not in c]
+        assert len(row_calls) == 1
+        assert len(full_calls) == 2, "the refused row falls through to a full measurement"
+        # The full measurement is 4/6 measured, so it stands; its guessed origin cells keep the new origin's live
+        # tier out of the cache (only the first origin's live entry is there).
+        assert source == "osrm_selfhosted"
+        assert self._tiers(store) == ["live", "static"]
+
+    def test_a_partly_guessed_origin_row_is_used_but_not_cached(self, app, monkeypatch):
+        call_log = []
+        moved = (41.305, 69.255)
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log)
+            dm.get_distance_matrix([self.ORIGIN, self.A, self.B], traffic=True)
+            live_keys_before = {k for k in store if ":live:" in k}
+            monkeypatch.setattr(dm, "request_with_retry", self._osrm(call_log, null_cells={(0, 2)}))
+            matrix, source = dm.get_distance_matrix([moved, self.A, self.B], traffic=True)
+
+        assert source == "osrm_selfhosted"
+        assert matrix[(0, 1)]["distance_km"] == 1.5
+        assert {k for k in store if ":live:" in k} == live_keys_before, "the guessed row is not cached"
+
+    def test_a_cache_entry_that_does_not_name_its_provider_is_measured_again(self, app, monkeypatch):
+        call_log = []
+        points = [self.ORIGIN, self.A, self.B]
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log)
+            dm.get_distance_matrix(points, traffic=True)
+            for key, payload in store.items():
+                if ":static:" in key:
+                    payload.pop("source")
+            _, source = dm.get_distance_matrix(points, traffic=True)
+
+        assert source == "osrm_selfhosted"
+        assert len(call_log) == 2
+
+    def test_a_static_tier_from_another_provider_is_not_completed_under_the_self_hosted_label(
+        self, app, monkeypatch
+    ):
+        call_log = []
+        with app.app_context():
+            store = self._wire(app, monkeypatch, call_log)
+            dm.get_distance_matrix([self.ORIGIN, self.A, self.B], traffic=True)
+            for key, payload in store.items():
+                if ":static:" in key:
+                    payload["source"] = "osrm_table"
+            dm.get_distance_matrix([(41.305, 69.255), self.A, self.B], traffic=True)
+
+        assert not [c for c in call_log if c.get("sources") == "0"], "no origin-row completion"
+        assert len(call_log) == 2
+
+
+@pytest.mark.unit
+class TestTheGuardCountsOnlyPricedCells:
+    """Review fix (batch 6): no route returns to the start, so only cells (i, j) with j != 0 are ever priced. The
+    majority guard counts those; a 2-point call whose one priced hop is a straight-line guess is a straight-line
+    answer, not a half-measured one."""
+
+    DRIVER, STOP = (41.300, 69.250), (41.320, 69.280)
+
+    def _wire(self, app, monkeypatch, distances, durations, demo=False):
+        store = {}
+
+        def fake_request(**kw):
+            if demo and kw.get("url", "").startswith("http://osrm:5000"):
+                raise dm.ProviderUnavailableError("down", provider="osrm_selfhosted")
+            resp = MagicMock(status_code=200)
+            resp.json.return_value = {"code": "Ok", "distances": distances, "durations": durations}
+            return resp
+
+        monkeypatch.setattr(dm, "_cache_get_json", lambda key: store.get(key))
+        monkeypatch.setattr(dm, "_cache_set_json", lambda key, payload, ttl: store.__setitem__(key, payload))
+        monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm:5000")
+        monkeypatch.setitem(app.config, "OSRM_PUBLIC_FALLBACK_ENABLED", demo)
+        monkeypatch.setattr(dm, "get_circuit_breaker", lambda *a, **kw: CircuitBreaker())
+        monkeypatch.setattr(dm, "request_with_retry", fake_request)
+        return store
+
+    def test_a_guessed_outbound_hop_is_a_straight_line_answer(self, app, monkeypatch):
+        with app.app_context():
+            store = self._wire(app, monkeypatch, [[0, None], [3000, 0]], [[0, None], [420, 0]])
+            _, source = dm.get_distance_matrix([self.DRIVER, self.STOP], traffic=True)
+
+        assert source == dm.STRAIGHT_LINE_SOURCE
+        assert store == {}
+
+    def test_a_guessed_return_hop_changes_nothing_anyone_prices(self, app, monkeypatch):
+        with app.app_context():
+            store = self._wire(app, monkeypatch, [[0, 3000], [None, 0]], [[0, 420], [None, 0]])
+            matrix, source = dm.get_distance_matrix([self.DRIVER, self.STOP], traffic=True)
+
+        assert source == "osrm_selfhosted"
+        assert matrix[(0, 1)] == {"distance_km": 3.0, "duration_minutes": 7.0}
+        assert any(":live:" in key for key in store), "the priced row is measured, so it is cached"
+
+    def test_the_demo_tier_keeps_its_guessed_cells_out_of_the_cache_too(self, app, monkeypatch):
+        points = [self.DRIVER, (41.310, 69.270), self.STOP]
+        distances = [[0, 1500, 1500], [1500, 0, None], [1500, 1500, 0]]
+        durations = [[0, 240, 240], [240, 0, None], [240, 240, 0]]
+        with app.app_context():
+            store = self._wire(app, monkeypatch, distances, durations, demo=True)
+            _, source = dm.get_distance_matrix(points, traffic=True)
+
+        assert source == "osrm_table"
+        assert sorted(key.split(":")[1] for key in store) == ["live"]

@@ -24,8 +24,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from business_app.services import maps_service as maps_module
 from business_app.services.maps_service import MapsService
+from business_app.utils import http_client as http_client_module
 from business_app.utils.exceptions import ExternalServiceError
 
 _ENCODED_POLYLINE = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
@@ -53,10 +53,14 @@ def _fake_response(json_payload, status_code=200):
 
 
 def _capture_get(monkeypatch, payload=_OSRM_PAYLOAD):
-    """Patch requests.get and hand back the mock so the URL can be asserted."""
+    """Patch the one HTTP seam (the retrying client) and hand back the mock so the URL can be asserted."""
     mock_get = MagicMock(return_value=_fake_response(payload))
-    monkeypatch.setattr(maps_module.requests, "get", mock_get)
+    monkeypatch.setattr(http_client_module.requests, "request", mock_get)
     return mock_get
+
+
+def _url(mock_get):
+    return mock_get.call_args.kwargs["url"]
 
 
 @pytest.mark.unit
@@ -74,7 +78,7 @@ class TestOsrmRouteUsesSelfHostedEngine:
             svc.provider = "osm"
             result = svc.get_route(41.30, 69.25, 41.35, 69.30)
 
-        url = mock_get.call_args[0][0]
+        url = _url(mock_get)
         assert url.startswith("http://osrm:5000/route/v1/driving/"), url
         assert "router.project-osrm.org" not in url
         # and the response still normalises the way every caller expects
@@ -92,7 +96,7 @@ class TestOsrmRouteUsesSelfHostedEngine:
             svc.provider = "osm"
             svc.get_route(41.30, 69.25, 41.35, 69.30)
 
-        url = mock_get.call_args[0][0]
+        url = _url(mock_get)
         assert "//route/v1" not in url.replace("http://", "")
         assert url.startswith("http://osrm:5000/route/v1/driving/"), url
 
@@ -108,7 +112,7 @@ class TestOsrmRouteUsesSelfHostedEngine:
             svc.provider = "osm"
             svc.get_route(41.30, 69.25, 41.35, 69.30, waypoints=[(41.32, 69.27)])
 
-        url = mock_get.call_args[0][0]
+        url = _url(mock_get)
         assert url.endswith("69.25,41.3;69.27,41.32;69.3,41.35"), url
 
 
@@ -205,7 +209,7 @@ class TestPublicDemoStaysGated:
             svc.provider = "osm"
             svc.get_route(41.30, 69.25, 41.35, 69.30)
 
-        assert "router.project-osrm.org" in mock_get.call_args[0][0]
+        assert "router.project-osrm.org" in _url(mock_get)
 
     def test_no_engine_and_no_opt_in_refuses_rather_than_calling_the_demo(self, app, monkeypatch):
         """The defect this file exists to prevent: silently falling back to a
@@ -223,3 +227,103 @@ class TestPublicDemoStaysGated:
                 svc.get_route(41.30, 69.25, 41.35, 69.30)
 
         mock_get.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.delivery
+class TestTheMapLineFollowsTheMatrixEngine:
+    """B16/B23 (route-engine audit 2026-12-12): the dispatch map's line comes from the engine that measured the
+    figures beside it, may turn round at a stop as the `/table` matrix does, and shares that engine's breaker."""
+
+    def _svc(self, app, monkeypatch, provider="google"):
+        monkeypatch.setitem(app.config, "OSRM_BASE_URL", "http://osrm:5000")
+        monkeypatch.setitem(app.config, "OSRM_PUBLIC_FALLBACK_ENABLED", False)
+        monkeypatch.setitem(app.config, "MAPS_PROVIDER", provider)
+        return MapsService()
+
+    @pytest.mark.parametrize("provider", ["google", "yandex", "osm"])
+    def test_the_road_comes_from_osrm_whatever_the_geocoding_provider(self, app, monkeypatch, provider):
+        mock_get = _capture_get(monkeypatch)
+        with app.app_context():
+            result = self._svc(app, monkeypatch, provider).get_road_route(
+                41.30, 69.25, 41.35, 69.30, waypoints=[(41.32, 69.27)]
+            )
+
+        mock_get.assert_called_once()
+        assert _url(mock_get) == "http://osrm:5000/route/v1/driving/69.25,41.3;69.27,41.32;69.3,41.35"
+        assert result["geometry"] and result["distance_km"] == 5.0
+
+    def test_the_route_may_turn_round_at_a_stop(self, app, monkeypatch):
+        mock_get = _capture_get(monkeypatch)
+        with app.app_context():
+            self._svc(app, monkeypatch).get_road_route(41.30, 69.25, 41.35, 69.30)
+
+        assert mock_get.call_args.kwargs["params"]["continue_straight"] == "false"
+
+    def test_the_self_hosted_engine_gets_the_matrix_tiers_timeout(self, app, monkeypatch):
+        from business_app.utils.distance_matrix import _OSRM_SELFHOSTED_TIMEOUT_SECONDS
+
+        mock_get = _capture_get(monkeypatch)
+        with app.app_context():
+            self._svc(app, monkeypatch).get_road_route(41.30, 69.25, 41.35, 69.30)
+
+        assert mock_get.call_args.kwargs["timeout"] == _OSRM_SELFHOSTED_TIMEOUT_SECONDS
+
+    def test_an_osrm_error_status_is_a_failure_not_a_route(self, app, monkeypatch):
+        """Even with a route-shaped body: the status alone decides."""
+        _capture_get(monkeypatch, _OSRM_PAYLOAD)
+        http_client_module.requests.request.return_value.status_code = 400
+        with app.app_context():
+            with pytest.raises(ExternalServiceError):
+                self._svc(app, monkeypatch).get_road_route(41.30, 69.25, 41.35, 69.30)
+
+    def test_a_dead_engine_opens_the_breaker_the_matrix_uses(self, app, monkeypatch):
+        """After the breaker opens, the map stops waiting on a dead engine, and the matrix tier sees it open."""
+        import requests as requests_lib
+
+        monkeypatch.setattr(http_client_module, "_CIRCUIT_BREAKERS", {})
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        dead = MagicMock(side_effect=requests_lib.ConnectionError("refused"))
+        monkeypatch.setattr(http_client_module.requests, "request", dead)
+
+        with app.app_context():
+            svc = self._svc(app, monkeypatch)
+            for _ in range(5):
+                with pytest.raises(ExternalServiceError):
+                    svc.get_road_route(41.30, 69.25, 41.35, 69.30)
+            calls_before = dead.call_count
+            with pytest.raises(ExternalServiceError):
+                svc.get_road_route(41.30, 69.25, 41.35, 69.30)
+
+        assert dead.call_count == calls_before, "an open breaker must fail fast, without a request"
+        assert not http_client_module.get_circuit_breaker("osrm_selfhosted").allow_request()
+
+
+@pytest.mark.unit
+@pytest.mark.delivery
+class TestOneReadingOfTheSelfHostedBase:
+    """Review fix (batch 6): the map line and the matrix tiers read OSRM_BASE_URL through one helper."""
+
+    @pytest.mark.parametrize("configured", ["http://osrm:5000/ ", " http://osrm:5000"])
+    def test_a_padded_base_url_still_means_the_self_hosted_engine_and_its_breaker(self, app, monkeypatch, configured):
+        mock_get = _capture_get(monkeypatch)
+        with app.app_context():
+            monkeypatch.setitem(app.config, "OSRM_BASE_URL", configured)
+            monkeypatch.setitem(app.config, "OSRM_PUBLIC_FALLBACK_ENABLED", True)
+            svc = MapsService()
+            svc.get_road_route(41.30, 69.25, 41.35, 69.30)
+
+        assert svc.osm_routing_circuit == "osrm_selfhosted"
+        assert _url(mock_get).startswith("http://osrm:5000/route/v1/driving/")
+
+    def test_a_blank_base_url_is_no_engine_for_either_reader(self, app, monkeypatch):
+        from business_app.utils.distance_matrix import osrm_selfhosted_base_url
+
+        with app.app_context():
+            monkeypatch.setitem(app.config, "OSRM_BASE_URL", "  ")
+            monkeypatch.setitem(app.config, "OSRM_PUBLIC_FALLBACK_ENABLED", True)
+            svc = MapsService()
+            assert osrm_selfhosted_base_url() == ""
+
+        assert svc.osm_routing_circuit == "osrm_table"
+        assert svc.osm_routing_url.startswith("https://router.project-osrm.org/")

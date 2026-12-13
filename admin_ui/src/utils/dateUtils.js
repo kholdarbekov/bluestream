@@ -68,3 +68,10 @@ export const formatDateTimeSeconds = (date) => {
 export const nowTashkent = (format = 'DD/MM/YYYY, HH:mm') => {
   return dayjs().utcOffset(OFFSET_MINUTES).format(format);
 };
+
+// A wall-clock time ("13:30") at the display offset, or null for empty input so a caller can omit the element
+// rather than render a placeholder. Any ISO offset in the input is honoured ("+00:00" as well as "Z").
+export const formatLocalTime = (date) => {
+  if (!date) return null;
+  return toTashkent(date).format('HH:mm');
+};

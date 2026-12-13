@@ -3382,7 +3382,11 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 718 -> 719: ... and POST /api/v1/onboarding/nudge-taps
     # 719 -> 720: ... and GET /api/v1/admin/onboarding-reminders/summary
     # 720 -> 721: the driver quiet-pushes build (2026-12-11) added GET /api/v1/staff/delivery/me/location-nudge
-    assert len(routes) == 721
+    # 721 -> 717: the route-engine audit (2026-12-12, D10) removed the legacy route writers: POST /api/v1/admin/
+    # delivery-routes (admin.create_delivery_route), PUT and DELETE /api/v1/admin/delivery-routes/<int:route_id>
+    # (admin.update_delivery_route, admin.delete_delivery_route) and PUT /api/v1/admin/delivery-routes/<int:route_id>/
+    # status (admin.update_route_status). The merge-preview route is untouched.
+    assert len(routes) == 717
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

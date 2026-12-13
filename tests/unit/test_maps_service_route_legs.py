@@ -55,7 +55,7 @@ class TestOsrmRouteLegs:
             ],
         }
         monkeypatch.setattr(
-            "business_app.services.maps_service.requests.get",
+            "business_app.services.maps_service.request_with_retry",
             lambda *a, **kw: _fake_response(payload),
         )
         with app.app_context():

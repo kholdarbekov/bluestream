@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import dayjs from 'dayjs';
 
 // Exposes the props the wiring tests need to observe: the `geometry` map the
@@ -29,6 +29,13 @@ vi.mock('../components/OperationsMap', () => ({
 }));
 
 vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+// Interpolates `{{name}}` from the options argument, as i18next does (Vitest does not init i18n, and react-i18next's
+// not-ready `t` returns the default uninterpolated). Same pattern as PlaceGroupPanel.test.jsx; one stable `t`.
+vi.mock('react-i18next', () => {
+  const t = (key, fallback, options) => (typeof fallback === 'string' ? fallback : key)
+    .replace(/{{(\w+)}}/g, (match, name) => (options && name in options ? options[name] : match));
+  return { useTranslation: () => ({ t }) };
+});
 
 const SNAPSHOT = {
   data: {
@@ -47,6 +54,7 @@ const SNAPSHOT = {
       manual_override: false,
       total_distance_km: 18.2,
       estimated_duration_minutes: 62,
+      geometry_key: 'line-1',
       stops: [
         { delivery_id: 11, position: 0, order_number: 'A-1', customer_name: 'Ann', address_label: 'x', pinned: false, lat: 41.3, lng: 69.2, delivery_status: 'assigned' },
         { delivery_id: 22, position: 1, order_number: 'A-2', customer_name: 'Bob', address_label: 'y', pinned: false, lat: 41.31, lng: 69.21, delivery_status: 'assigned' },
@@ -170,6 +178,20 @@ describe('Dispatch page', () => {
     expect(adminService.setDispatchStops).not.toHaveBeenCalled();
   });
 
+  // A driver with live work but no route row yet: nothing to save onto, so
+  // nothing to draft either; the board keeps refreshing.
+  it('starts no draft for a driver with no route yet', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue({
+      data: { ...SNAPSHOT.data, routes: [{ ...SNAPSHOT.data.routes[0], route_id: null }] },
+    });
+    renderPage();
+    const down = await screen.findByTestId('stop-down-11');
+    expect(down).toBeDisabled();
+    fireEvent.click(down);
+    expect(screen.getByTestId('route-save')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /discard/i })).toBeDisabled();
+  });
+
   it('pooling a stop calls unassign immediately with the delivery id', async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId('stop-pool-22'));
@@ -187,6 +209,145 @@ describe('Dispatch page', () => {
     fireEvent.click(screen.getByTestId('route-save'));
 
     expect(await screen.findByTestId('route-conflict')).toBeInTheDocument();
+  });
+});
+
+describe('Dispatch page legs while a reorder is unsaved (route-engine audit B17)', () => {
+  // What the snapshot publishes: each leg names the stop it arrives at and the one it leaves (null = the start).
+  const MEASURED = {
+    data: {
+      ...SNAPSHOT.data,
+      routes: [{
+        ...SNAPSHOT.data.routes[0],
+        legs: [
+          { delivery_id: 11, from_delivery_id: null, distance_km: 4.2, duration_minutes: 11 },
+          { delivery_id: 22, from_delivery_id: 11, distance_km: 1.8, duration_minutes: 5 },
+        ],
+      }],
+    },
+  };
+
+  it('shows the measured legs and no saved-order mark before any edit', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(MEASURED);
+    renderPage();
+
+    expect(await screen.findByTestId('stop-leg-11')).toHaveTextContent('4.2 km');
+    expect(screen.getByTestId('stop-leg-22')).toHaveTextContent('1.8 km');
+    expect(screen.queryByTestId('route-metrics-saved')).not.toBeInTheDocument();
+  });
+
+  it('a reordered draft asks to save to measure the hops it changed, and marks the header as the saved order', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(MEASURED);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('stop-down-11'));
+
+    // Draft [22, 11]: neither stop is reached the way it was measured.
+    expect(screen.queryByTestId('stop-leg-11')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stop-leg-22')).not.toBeInTheDocument();
+    expect(screen.getByTestId('stop-leg-unmeasured-11')).toHaveTextContent('save to measure');
+    expect(screen.getByTestId('stop-leg-unmeasured-22')).toHaveTextContent('save to measure');
+    expect(screen.getByTestId('route-metrics-saved')).toHaveTextContent('saved order');
+  });
+
+  it('discarding the draft brings the measured legs back', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(MEASURED);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('stop-down-11'));
+    fireEvent.click(screen.getByText('Discard'));
+
+    expect(await screen.findByTestId('stop-leg-11')).toHaveTextContent('4.2 km');
+    expect(screen.queryByTestId('stop-leg-unmeasured-22')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('route-metrics-saved')).not.toBeInTheDocument();
+  });
+});
+
+describe('Dispatch page planned arrivals (D13)', () => {
+  // What the snapshot publishes (eta_plan/published.py decides it): per stop an aware UTC instant and its plan
+  // day, per route the plan's finish and when the plan was made. The board shows them at +05:00.
+  const route = SNAPSHOT.data.routes[0];
+  const third = {
+    delivery_id: 55, position: 2, order_number: 'A-5', customer_name: 'Dan', address_label: 'w', pinned: false,
+    lat: 41.33, lng: 69.23, delivery_status: 'assigned',
+  };
+  const PLANNED = {
+    data: {
+      ...SNAPSHOT.data,
+      routes: [{
+        ...route,
+        planned_finish_at: '2026-12-13T09:10:00+00:00',
+        planned_at: '2026-12-13T08:05:00+00:00',
+        stops: [
+          { ...route.stops[0], planned_arrival_at: '2026-12-13T08:30:00+00:00', planned_arrival_day: 'today' },
+          { ...route.stops[1], planned_arrival_at: '2026-12-13T08:45:00+00:00', planned_arrival_day: 'today' },
+          { ...third, planned_arrival_at: null, planned_arrival_day: 'tomorrow' },
+        ],
+      }],
+    },
+  };
+
+  it('shows each planned time, the rolled stop, and the finish', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(PLANNED);
+    renderPage();
+
+    expect(await screen.findByTestId('stop-arrival-11')).toHaveTextContent('~13:30');
+    expect(screen.getByTestId('stop-arrival-22')).toHaveTextContent('~13:45');
+    expect(screen.getByTestId('stop-arrival-tomorrow-55')).toHaveTextContent('tomorrow');
+    expect(screen.getByTestId('route-finish')).toHaveTextContent('finish ~14:10');
+  });
+
+  it('a reorder hides the times from the moved position on, and the finish', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(PLANNED);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('stop-down-22'));
+
+    // Draft [11, 55, 22]: nothing in front of 11 moved.
+    expect(screen.getByTestId('stop-arrival-11')).toHaveTextContent('~13:30');
+    expect(screen.queryByTestId('stop-arrival-22')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stop-arrival-tomorrow-55')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('route-finish')).not.toBeInTheDocument();
+  });
+
+  it('pinning a stop keeps every time and the finish', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(PLANNED);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('stop-pin-22'));
+
+    expect(screen.getByTestId('route-save')).not.toBeDisabled();
+    expect(screen.getByTestId('stop-arrival-22')).toHaveTextContent('~13:45');
+    expect(screen.getByTestId('stop-arrival-tomorrow-55')).toBeInTheDocument();
+    expect(screen.getByTestId('route-finish')).toHaveTextContent('finish ~14:10');
+  });
+
+  it('discarding the draft brings the times and the finish back', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue(PLANNED);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('stop-down-11'));
+    expect(screen.queryByTestId('stop-arrival-11')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Discard'));
+
+    expect(await screen.findByTestId('stop-arrival-11')).toHaveTextContent('~13:30');
+    expect(screen.getByTestId('stop-arrival-22')).toHaveTextContent('~13:45');
+    expect(screen.getByTestId('stop-arrival-tomorrow-55')).toBeInTheDocument();
+    expect(screen.getByTestId('route-finish')).toHaveTextContent('finish ~14:10');
+  });
+
+  it('a snapshot with nothing planned (another day, or no plan) shows no time and no finish', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValue({
+      data: {
+        ...SNAPSHOT.data,
+        routes: [{
+          ...route,
+          planned_finish_at: null,
+          planned_at: null,
+          stops: route.stops.map((stop) => ({ ...stop, planned_arrival_at: null, planned_arrival_day: null })),
+        }],
+      },
+    });
+    renderPage();
+    await screen.findByTestId('stop-row-11');
+    expect(screen.queryByTestId('stop-arrival-11')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stop-arrival-22')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('route-finish')).not.toBeInTheDocument();
   });
 });
 
@@ -294,22 +455,49 @@ describe('Dispatch page route geometry (fetched for every visible route)', () =>
   });
 });
 
-describe('Dispatch page route geometry stays in step with the stop set', () => {
+describe('Dispatch page redraws a road the engine could not draw (route-engine audit B23)', () => {
+  // `clearAllMocks` keeps implementations: put the shared default back for the tests after these.
+  afterEach(() => {
+    adminService.getDispatchRouteGeometry.mockResolvedValue({ data: { geometry: null, approximate: false } });
+  });
+
+  it('asks again when the endpoint names a retry, and stops once the road is drawn', async () => {
+    // Real responses say 60 s; a fraction of a second keeps the test off fake timers.
+    adminService.getDispatchRouteGeometry
+      .mockResolvedValueOnce({ data: { geometry: null, approximate: true, retry_after_seconds: 0.05 } })
+      .mockResolvedValue({ data: { geometry: [[41.3, 69.2], [41.31, 69.21]], approximate: false, retry_after_seconds: null } });
+    renderPage();
+
+    await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(2);
+  });
+
+  it('a drawn road is never polled: only a new geometry_key asks again', async () => {
+    adminService.getDispatchRouteGeometry.mockResolvedValue({
+      data: { geometry: [[41.3, 69.2], [41.31, 69.21]], approximate: false, retry_after_seconds: null },
+    });
+    renderPage();
+
+    await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Dispatch page route geometry follows the geometry_key the snapshot publishes', () => {
   // The polyline is the first thing an admin reads the city from, and it was
-  // the last thing to notice a reassignment. `['dispatchRouteGeometry',
-  // driverId]` never polls and is only invalidated by this page's OWN five
-  // mutations, so a driver change made anywhere else — the Delivery page's
-  // reassign modal, a bulk action, a driver claiming from the staff bot, a
-  // second admin's browser — left a real, solid road path drawn through stops
-  // the driver no longer had, for as long as the tab stayed open. The snapshot
-  // poll corrected the panels underneath it, which made the map the only
-  // surface still lying.
+  // the last thing to notice a change made elsewhere: a reassignment from the
+  // Delivery page, a bulk action, a driver claiming in the staff bot, a second
+  // admin's browser, or the driver simply moving on (route audit 2026-12-12,
+  // §2D: the line kept starting where he had been). The backend publishes one
+  // identity of the line, `geometry_key` (`DispatchService.geometry_key`: the
+  // route's start on a ~150 m grid and its stops in order), and the page keys
+  // the query on it; it never decides for itself what "the same line" is.
   //
-  // Keying geometry on the stop set rather than the driver alone makes the
-  // 30-second snapshot poll the refresh trigger: new stops => new key => fetch.
-  // `setQueryData` here IS that poll landing — the same cache write react-query
-  // performs when the interval refetch returns changed data, without depending
-  // on timer faking inside jsdom.
+  // `setQueryData` here IS the 30-second snapshot poll landing — the same
+  // cache write react-query performs when the interval refetch returns
+  // changed data, without depending on timer faking inside jsdom.
   const renderPageWithClient = () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -320,47 +508,68 @@ describe('Dispatch page route geometry stays in step with the stop set', () => {
     return qc;
   };
 
-  const withStops = (stops) => ({
-    data: { ...SNAPSHOT.data, routes: [{ ...SNAPSHOT.data.routes[0], stops }] },
-  });
+  const poll = (qc, route) => {
+    const [snapshotQuery] = qc.getQueryCache().findAll({ queryKey: ['dispatchSnapshot'] });
+    qc.setQueryData(snapshotQuery.queryKey, {
+      data: { ...SNAPSHOT.data, routes: [{ ...SNAPSHOT.data.routes[0], ...route }] },
+    });
+  };
 
-  it('re-fetches geometry when a poll drops a stop from the route, with no local mutation', async () => {
+  const loaded = async () => {
     const qc = renderPageWithClient();
     await screen.findByTestId('stop-row-22');
     await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1));
+    return qc;
+  };
 
-    const [snapshotQuery] = qc.getQueryCache().findAll({ queryKey: ['dispatchSnapshot'] });
-    qc.setQueryData(snapshotQuery.queryKey, withStops([SNAPSHOT.data.routes[0].stops[0]]));
+  it('re-fetches geometry when a poll drops a stop from the route, with no local mutation', async () => {
+    const qc = await loaded();
+    poll(qc, { stops: [SNAPSHOT.data.routes[0].stops[0]], geometry_key: 'line-2' });
 
     await waitFor(() => expect(screen.queryByTestId('stop-row-22')).toBeNull());
     await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(2));
   });
 
-  it('re-fetches geometry when a poll only re-sequences the same stops', async () => {
-    // A pure reorder — same two deliveries, swapped. The drawn path genuinely
-    // differs, so a key that ignored sequence would keep the old polyline.
-    const qc = renderPageWithClient();
-    await screen.findByTestId('stop-row-22');
-    await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1));
+  it('re-fetches geometry when the driver moved on: a new start, a new key, the new legs', async () => {
+    // The route was re-measured from where he now is (150 m or more away):
+    // the backend gave the line a new key, so the line is asked for again
+    // from the new start, and the per-stop legs follow the same measurement.
+    const qc = await loaded();
+    poll(qc, {
+      start_lat: 41.305,
+      start_lng: 69.27,
+      geometry_key: 'line-2',
+      legs: [{ delivery_id: 11, from_delivery_id: null, distance_km: 0.7, duration_minutes: 3 }],
+    });
 
-    const [snapshotQuery] = qc.getQueryCache().findAll({ queryKey: ['dispatchSnapshot'] });
-    const [first, second] = SNAPSHOT.data.routes[0].stops;
-    qc.setQueryData(snapshotQuery.queryKey, withStops([second, first]));
-
+    await waitFor(() => expect(screen.getByTestId('stop-leg-11')).toHaveTextContent('0.7 km'));
     await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(2));
   });
 
-  it('does not re-fetch geometry when a poll changes nothing about the stops', async () => {
-    // The counterweight: the endpoint calls a paid routing provider, and the
-    // board polls every 30 seconds. An identical stop set must reuse the cache.
-    const qc = renderPageWithClient();
-    await screen.findByTestId('stop-row-22');
-    await waitFor(() => expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1));
+  it('does not re-fetch geometry while the key stands, but still shows the new legs', async () => {
+    // GPS jitter at a status tap moves the start a few metres: same grid cell,
+    // same key, the cached line stands; the legs still come fresh from the
+    // snapshot.
+    const qc = await loaded();
+    poll(qc, {
+      start_lat: 41.3001,
+      start_lng: 69.2001,
+      legs: [{ delivery_id: 11, from_delivery_id: null, distance_km: 0.7, duration_minutes: 3 }],
+    });
 
-    const [snapshotQuery] = qc.getQueryCache().findAll({ queryKey: ['dispatchSnapshot'] });
-    qc.setQueryData(snapshotQuery.queryKey, withStops([...SNAPSHOT.data.routes[0].stops]));
+    await waitFor(() => expect(screen.getByTestId('stop-leg-11')).toHaveTextContent('0.7 km'));
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-fetch geometry when a poll changes nothing', async () => {
+    // The counterweight: the board polls every 30 seconds; an unchanged route
+    // must reuse the cached line.
+    const qc = await loaded();
+    poll(qc, { stops: [...SNAPSHOT.data.routes[0].stops] });
 
     await waitFor(() => expect(screen.getByTestId('stop-row-22')).toBeInTheDocument());
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
     expect(adminService.getDispatchRouteGeometry).toHaveBeenCalledTimes(1);
   });
 });

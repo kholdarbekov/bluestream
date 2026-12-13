@@ -24,6 +24,18 @@ KEYS = {
         "Включает время на остановке (погрузка/передача) на каждой доставке, а не только время в пути",
         "Includes stop time (loading/handoff) at each delivery, not travel alone",
     ),
+    "ui.dispatch.metrics_approximate_hint": (
+        "Taxminiy, to'g'ri chiziq bo'yicha: marshrut o'lchanganda yo'l masofalari mavjud emas edi",
+        "Оценка по прямой: при расчёте маршрута дорожные расстояния были недоступны",
+        "Straight-line estimate: road distances were unavailable when this route was measured",
+    ),
+    "ui.dispatch.saved_figures": ("saqlangan tartib", "сохранённый порядок", "saved order"),
+    "ui.dispatch.saved_figures_hint": (
+        "Bu raqamlar saqlangan tartib uchun. Yangisini o'lchash uchun marshrutni saqlang.",
+        "Эти цифры относятся к сохранённому порядку. Сохраните маршрут, чтобы рассчитать новый.",
+        "These figures are for the saved order. Save the route to measure the new one.",
+    ),
+    "ui.dispatch.leg_save_to_measure": ("o'lchash uchun saqlang", "сохраните для расчёта", "save to measure"),
     "ui.dispatch.save_route": ("Marshrutni saqlash", "Сохранить маршрут", "Save route"),
     "ui.dispatch.discard": ("Bekor qilish", "Отменить", "Discard"),
     "ui.dispatch.reoptimize": ("Optimalga qaytarish", "Сбросить к оптимальному", "Reset to optimal"),
@@ -43,6 +55,17 @@ KEYS = {
         "Return this stop to the unassigned pool?",
     ),
     "ui.dispatch.locked_by": ("Belgilagan:", "Задал:", "Set by"),
+    "ui.dispatch.in_progress": ("Jarayonda", "В процессе", "In progress"),
+    "ui.dispatch.head_locked_hint": (
+        "Kuryer shu manzilga yo'lda, shuning uchun u birinchi bo'lib qoladi",
+        "Курьер уже едет по этому адресу, поэтому он остаётся первым",
+        "The driver is on the way to this stop, so it stays first",
+    ),
+    "ui.dispatch.no_route_yet_hint": (
+        "Bu kuryerda hali marshrut yo'q. U kuryer joylashuvini yuborgach yaratiladi.",
+        "У этого курьера ещё нет маршрута. Он появится, когда курьер отправит своё местоположение.",
+        "This driver has no route yet. It is created once they share their location.",
+    ),
     "ui.dispatch.dispatch": ("dispecher", "диспетчер", "dispatch"),
     "ui.dispatch.saved": ("Marshrut saqlandi", "Маршрут сохранён", "Route saved"),
     "ui.dispatch.save_failed": ("Marshrutni saqlab bo'lmadi", "Не удалось сохранить маршрут", "Could not save the route"),
@@ -104,22 +127,43 @@ KEYS = {
     ),
     "ui.dispatch.collapse_map": ("Xaritani yig'ish", "Свернуть карту", "Collapse map"),
     "ui.dispatch.expand_map": ("Xaritani yoyish", "Развернуть карту", "Expand map"),
+    # The delivery plan's estimates on the panel (owner decision D13): a per-stop "~13:30", a rolled stop's
+    # "tomorrow" / "later" tag, the header's finish, and their tooltips.
+    "ui.dispatch.finish_at": ("tugash ~{{time}}", "финиш ~{{time}}", "finish ~{{time}}"),
+    "ui.dispatch.planned_estimate_hint": (
+        "Taxminiy vaqt: yetkazish rejasi bo'yicha (yangilangan {{time}}), yo'l o'lchovi emas",
+        "Ориентировочное время по плану доставки (обновлён в {{time}}), не замер по дорогам",
+        "Estimate from the delivery plan (updated {{time}}), not a road measurement",
+    ),
+    "ui.dispatch.arrival_tomorrow": ("ertaga", "завтра", "tomorrow"),
+    "ui.dispatch.arrival_later": ("keyinroq", "позже", "later"),
+    "ui.dispatch.arrival_rolled_hint": (
+        "Reja bu manzilni keyingi ish kuniga o'tkazdi: bugungi smenaga sig'maydi",
+        "План перенёс эту остановку на следующий рабочий день: она не помещается в сегодняшнюю смену",
+        "The delivery plan moves this stop to a later work day: it does not fit in today's shift",
+    ),
     "ui.users.map.layer_orders": ("Faol buyurtmalar", "Активные заказы", "Active orders"),
     "ui.users.map.layer_drivers": ("Kuryerlar va marshrutlar", "Курьеры и маршруты", "Drivers & routes"),
     "ui.users.map.open_dispatch": ("Dispecherda ochish ↗", "Открыть в Диспетчере ↗", "Open in Dispatch ↗"),
 }
 
-app = create_app()
-with app.app_context():
-    delivery_payload = {"uz": {}, "ru": {}, "en": {}}
-    users_payload = {"uz": {}, "ru": {}, "en": {}}
-    for key, (uz, ru, en) in KEYS.items():
-        target = users_payload if key.startswith("ui.users.") else delivery_payload
-        target["uz"][key] = uz
-        target["ru"][key] = ru
-        target["en"][key] = en
 
-    Translation.bulk_create_or_update(delivery_payload, category="ui_delivery")
-    Translation.bulk_create_or_update(users_payload, category="ui_users")
-    db.session.commit()
-    print(f"Seeded {len(KEYS)} dispatch translation keys x3 languages")
+def main():
+    app = create_app()
+    with app.app_context():
+        delivery_payload = {"uz": {}, "ru": {}, "en": {}}
+        users_payload = {"uz": {}, "ru": {}, "en": {}}
+        for key, (uz, ru, en) in KEYS.items():
+            target = users_payload if key.startswith("ui.users.") else delivery_payload
+            target["uz"][key] = uz
+            target["ru"][key] = ru
+            target["en"][key] = en
+
+        Translation.bulk_create_or_update(delivery_payload, category="ui_delivery")
+        Translation.bulk_create_or_update(users_payload, category="ui_users")
+        db.session.commit()
+        print(f"Seeded {len(KEYS)} dispatch translation keys x3 languages")
+
+
+if __name__ == "__main__":
+    main()

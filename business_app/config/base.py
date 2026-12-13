@@ -304,6 +304,7 @@ class BaseConfig:
     ETA_RECOMPUTE_COUNTDOWN_SECONDS = business_config.ETA_RECOMPUTE_COUNTDOWN_SECONDS
     ETA_RECOMPUTE_LOCK_SECONDS = business_config.ETA_RECOMPUTE_LOCK_SECONDS
     ETA_SHADOW_ENGINE_ENABLED = business_config.ETA_SHADOW_ENGINE_ENABLED
+    ETA_PLAN_SNAPSHOT_TTL_SECONDS = business_config.ETA_PLAN_SNAPSHOT_TTL_SECONDS
     ETA_CHANGE_LATER_MINUTES = business_config.ETA_CHANGE_LATER_MINUTES
     ETA_CHANGE_EARLIER_MINUTES = business_config.ETA_CHANGE_EARLIER_MINUTES
     ETA_CHANGE_MIN_GAP_MINUTES = business_config.ETA_CHANGE_MIN_GAP_MINUTES
@@ -333,8 +334,9 @@ class BaseConfig:
     # delivery is still active/routed, it just stops anchoring the route.
     COMMITTED_STOP_MAX_AGE_HOURS = int(os.environ.get("COMMITTED_STOP_MAX_AGE_HOURS", 48))
 
-    # Hysteresis for re-sequencing an UNCHANGED delivery set (route-UX plan
-    # 2026-08-11 §4.4). Starting values to calibrate, not derived constants.
+    # Stability gate (route-UX plan 2026-08-11 §4.4; owner decision D7, 2026-12-12): a re-plan keeps the published
+    # order (with any joined stop at its cheapest slot) unless the fresh solve saves at least both of these in travel
+    # time. Read only by `RouteOptimizationService._keeps_order`. Starting values to calibrate, not derived constants.
     ROUTE_RESEQUENCE_MIN_GAIN_MINUTES = float(os.environ.get("ROUTE_RESEQUENCE_MIN_GAIN_MINUTES", 4.0))
     ROUTE_RESEQUENCE_MIN_GAIN_RATIO = float(os.environ.get("ROUTE_RESEQUENCE_MIN_GAIN_RATIO", 0.08))
 

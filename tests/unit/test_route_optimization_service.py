@@ -24,10 +24,9 @@ from business_app.models.delivery import (
 )
 from business_app.models.order import Order
 from business_app.models.user import User, UserAddress
-from business_app.services.route_optimization_service import (
-    RouteOptimizationService,
-    _driver_day_start_utc,
-)
+from business_app.services import route_solver
+from business_app.services.route_optimization_service import RouteOptimizationService
+from business_app.utils.local_windows import work_day_bounds, work_day_of
 from shared.enums import DeliveryStatus, OrderStatus, UserRole, UserType
 
 
@@ -149,24 +148,24 @@ def _matrix_from_points(points):
 @pytest.mark.unit
 @pytest.mark.delivery
 class TestTSPSolver:
-    """Pure-function tests for `_solve_tsp` — no DB, no network."""
+    """Pure-function tests for the service's solver entry (`_solve`) — no DB, no network."""
 
     def test_solver_visits_every_node_exactly_once(self):
         # Build a clean 4-node matrix and assert the result is a valid permutation.
         points = [(0, 0), (0, 1), (1, 0), (1, 1)]
         matrix = _matrix_from_points(points)
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
 
         assert order[0] == 0, "must start from start_idx"
         assert sorted(order) == [0, 1, 2, 3], "every node visited exactly once"
 
     def test_solver_returns_singleton_for_single_node(self):
         matrix = {(0, 0): {"distance_km": 0, "duration_minutes": 0}}
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
         assert order == [0]
 
     def test_solver_returns_empty_for_empty_matrix(self):
-        assert RouteOptimizationService._solve_tsp({}, start_idx=0) == []
+        assert RouteOptimizationService._solve({}) == []
 
     def test_solver_picks_close_neighbor_first(self):
         # 0 sits at origin; node 1 is right next door, node 2 is far away.
@@ -182,7 +181,7 @@ class TestTSPSolver:
             (2, 1): {"distance_km": 9, "duration_minutes": 9},
             (2, 2): {"distance_km": 0, "duration_minutes": 0},
         }
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
         assert order == [0, 1, 2]
 
     def test_solver_breaks_clear_zigzag_with_2opt(self):
@@ -206,7 +205,7 @@ class TestTSPSolver:
             (3, 2): {"distance_km": 1, "duration_minutes": 1},
             (3, 3): {"distance_km": 0, "duration_minutes": 0},
         }
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
         # Both 0,1,3,2 (cost 3.5) and 0,2,3,1 (cost 4.5) are local optima for NN+2opt;
         # we just verify the solver beats the naïve NN seed (0,1,2,3 cost 12.5).
         path_cost = sum(matrix[(order[i], order[i + 1])]["duration_minutes"] for i in range(len(order) - 1))
@@ -241,7 +240,7 @@ class TestTSPSolver:
         m[(2, 3)] = {"distance_km": 100.0, "duration_minutes": 100.0}  # B -> C: long
         m[(3, 2)] = {"distance_km": 1.0, "duration_minutes": 1.0}  # C -> B: short
 
-        order = RouteOptimizationService._solve_tsp_heuristic(matrix=m, start_idx=0)
+        order = route_solver.heuristic(route_solver.cost_table(m, 4, "duration_minutes"))
         path_cost = sum(
             m[(order[i], order[i + 1])]["duration_minutes"]
             for i in range(len(order) - 1)
@@ -273,7 +272,7 @@ class TestTSPSolver:
             (list((0,) + perm) for perm in itertools.permutations(range(1, len(points)))),
             key=path_cost,
         )
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
         assert order[0] == 0
         assert sorted(order) == list(range(len(points)))
         assert path_cost(order) == pytest.approx(path_cost(brute_best), rel=1e-9), (
@@ -282,22 +281,22 @@ class TestTSPSolver:
         )
 
     def test_heuristic_path_above_threshold_runs(self):
-        # n = HELDKARP_MAX_DELIVERIES + 2 (i.e. start + 13 deliveries) routes
-        # through the NN+2-opt branch. We just assert the result is a valid
+        # One stop above ROUTE_EXACT_SOLVER_MAX_STOPS routes through the
+        # heuristic branch. We just assert the result is a valid
         # permutation that visits every node exactly once.
         import random
 
-        from business_app.services.route_optimization_service import HELDKARP_MAX_DELIVERIES
+        from shared.business_config import ROUTE_EXACT_SOLVER_MAX_STOPS
 
         rng = random.Random(20260506)
-        n_deliveries = HELDKARP_MAX_DELIVERIES + 1  # one above the threshold
+        n_deliveries = ROUTE_EXACT_SOLVER_MAX_STOPS + 1  # one above the threshold
         points = [(41.30, 69.25)] + [
             (41.30 + rng.uniform(-0.05, 0.05), 69.25 + rng.uniform(-0.05, 0.05))
             for _ in range(n_deliveries)
         ]
         matrix = _matrix_from_points(points)
 
-        order = RouteOptimizationService._solve_tsp(matrix, start_idx=0)
+        order = RouteOptimizationService._solve(matrix)
         assert order[0] == 0
         assert len(order) == len(points)
         assert sorted(order) == list(range(len(points))), "all indices visited exactly once"
@@ -384,14 +383,15 @@ class TestRouteDayRollover:
 
 class TestStartPointResolution:
     def test_uses_driver_live_location_when_fresh(
-        self, app, db, driver_user, driver_with_live_location, customer_user
+        self, app, db, driver_user, driver_with_live_location, customer_user, loaded_today
     ):
         with app.app_context():
+            loaded_today(driver_user.id)
             addr = _make_address(db, customer_user.id, 41.32, 69.28)
             delivery = _make_delivery(db, customer_user.id, driver_user.id, addr)
 
             svc = RouteOptimizationService()
-            point, source = svc._resolve_start_point(driver_user.id, [delivery])
+            point, source = svc._resolve_start_point(driver_user.id)
 
             assert source == "driver_live"
             assert point == (
@@ -418,13 +418,12 @@ class TestStartPointResolution:
             delivery = _make_delivery(db, customer_user.id, driver_user.id, addr)
 
             # A completed delivery earlier today with a recorded GPS fix.
-            # Clamped to the start of the driver's day: a bare `now - 45min`
-            # lands in YESTERDAY for the first 45 minutes after midnight, so
-            # this test failed every night for 45 minutes. Uses the production
-            # boundary so the two can never disagree.
-            completed_at = max(
-                _driver_day_start_utc(), datetime.now(UTC) - timedelta(minutes=45)
-            )
+            # Clamped to the start of the plan day the start rule reads
+            # (05:00 local, `supply.leg_start_for_driver`): a bare
+            # `now - 45min` lands before it for the first 45 minutes after
+            # 05:00, so this test would fail every morning in that window.
+            now = datetime.now(UTC)
+            completed_at = max(work_day_bounds(work_day_of(now))[0], now - timedelta(minutes=45))
             history = DeliveryStatusHistory(
                 delivery_id=delivery.id,
                 old_status=DeliveryStatus.IN_TRANSIT,
@@ -438,7 +437,7 @@ class TestStartPointResolution:
             db.session.commit()
 
             svc = RouteOptimizationService()
-            point, source = svc._resolve_start_point(driver_user.id, [delivery])
+            point, source = svc._resolve_start_point(driver_user.id)
 
             assert source == "last_completed"
             assert point == (41.4001, 69.5001)
@@ -457,7 +456,7 @@ class TestStartPointResolution:
             delivery = _make_delivery(db, customer_user.id, driver_user.id, addr)
 
             svc = RouteOptimizationService()
-            point, source = svc._resolve_start_point(driver_user.id, [delivery])
+            point, source = svc._resolve_start_point(driver_user.id)
 
             assert source == "warehouse"
             assert point == (41.2111, 69.1222)
@@ -751,6 +750,24 @@ class TestAnnotateActiveItems:
             assert out[0]["distance_km_to_next"] == 1.5
             assert out[0]["eta_minutes_from_current_location"] == 4
             assert out[1]["distance_km_to_next"] is None
+
+    def test_the_next_stop_eta_is_from_the_live_position_even_when_the_route_starts_at_the_depot(
+        self, app, db, driver_user, driver_with_live_location
+    ):
+        """'From where you are now' is the driver's fresh position. A driver who has not loaded today has a route
+        that starts at the depot (the ETA plan's leg start, audit D2); their next-stop ETA still does not."""
+        with app.app_context():
+            svc = RouteOptimizationService()
+            assert svc._resolve_start_point(driver_user.id)[1] == "warehouse"
+            items = [{"delivery_id": 11, "destination_latitude": 41.31, "destination_longitude": 69.26}]
+            with patch.object(
+                svc.maps,
+                "get_distance_matrix",
+                return_value=({(0, 1): {"distance_km": 1.5, "duration_minutes": 4}}, "osrm_selfhosted"),
+            ) as matrix:
+                svc.annotate_active_items(driver_user.id, items)
+
+            assert [tuple(p) for p in matrix.call_args.args[0]] == [(41.3000, 69.2500), (41.31, 69.26)]
 
     def test_suppresses_eta_when_driver_location_is_missing(self, app, db, driver_user):
         """When the driver has no fresh GPS fix, the resolved start point is

@@ -114,5 +114,6 @@ class TestDayBoundaryHasOneDefinition:
         assert 'datetime.now(timezone.utc).replace(hour=0' not in source
         assert source.count("def _driver_day_start_utc") == 1
         # Every consumer goes through the helper: a call that reads the wall clock, or one handed a `now` (the ETA
-        # plan's `current_route(driver_id, now=...)` passes its own).
-        assert len(re.findall(r"(?<!def )_driver_day_start_utc\(", source)) >= 4
+        # plan's `current_route(driver_id, now=...)` passes its own). The route's start no longer reads a day of its
+        # own: it is the ETA plan's leg start, over the plan day (`supply.leg_start_for_driver`, audit D2).
+        assert len(re.findall(r"(?<!def )_driver_day_start_utc\(", source)) >= 3

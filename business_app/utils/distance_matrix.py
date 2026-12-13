@@ -40,7 +40,7 @@ import json
 import logging
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 import redis
 from flask import current_app
@@ -60,6 +60,11 @@ _YANDEX_ROUTE_URL = "https://api.routing.yandex.net/v2/route"
 # OSRM_PUBLIC_FALLBACK_ENABLED — its usage policy forbids production use.
 # The primary tier is the self-hosted instance at OSRM_BASE_URL.
 _OSRM_DEMO_BASE_URL = "https://router.project-osrm.org"
+
+# Circuit-breaker keys, one per OSRM host. Every call to a host shares its
+# breaker: the matrix tiers here and the map polyline in `MapsService`.
+OSRM_SELFHOSTED_CIRCUIT = "osrm_selfhosted"
+OSRM_DEMO_CIRCUIT = "osrm_table"
 
 # Self-hosted OSRM is a same-network / LAN service, not an internet API. Its
 # retry policy is tuned tighter than the other tiers (15s timeout / 2
@@ -150,6 +155,37 @@ _ZERO_CELL = {"distance_km": 0.0, "duration_minutes": 0.0}
 _MIN_REAL_CELL_RATIO = 0.5
 
 
+def _mostly_measured(estimated_cells: int, total_cells: int) -> bool:
+    """The `_MIN_REAL_CELL_RATIO` guard, in one place for every OSRM fetch."""
+    return total_cells > 0 and (total_cells - estimated_cells) / total_cells >= _MIN_REAL_CELL_RATIO
+
+
+def _costed(estimated: FrozenSet[Tuple[int, int]]) -> FrozenSet[Tuple[int, int]]:
+    """The estimated cells a route can actually price: none that returns to the start (index 0).
+
+    Every path starts at index 0 and never comes back to it (see
+    `_fetch_origin_row_col`), so a guessed `(i, 0)` cell changes no figure
+    anyone sees. Counting it let a 2-point matrix whose only priced hop,
+    driver -> stop, was a straight-line guess pass the majority guard as
+    "half measured" and be published as a measured drive.
+    """
+    return frozenset(cell for cell in estimated if cell[1] != 0)
+
+
+def _costed_cell_count(n_points: int) -> int:
+    """How many cells of an n-point matrix a path can price: every (i, j), i != j, j != 0."""
+    return (n_points - 1) * (n_points - 1)
+
+
+def osrm_selfhosted_base_url() -> str:
+    """The self-hosted OSRM base URL, normalised, or "" when none is configured.
+
+    The one reading of `OSRM_BASE_URL`: the matrix tiers here and the map line
+    in `MapsService` must agree on whether the self-hosted engine exists.
+    """
+    return (current_app.config.get("OSRM_BASE_URL") or "").strip().rstrip("/")
+
+
 def _pt_key(p: Point) -> str:
     """Stable string identity for a coordinate at cache precision (~1 m)."""
     return f"{round(p[0], 5):.5f},{round(p[1], 5):.5f}"
@@ -216,8 +252,20 @@ def _cell_or_haversine(d_m, t_s, a: Point, b: Point) -> Dict[str, float]:
     return {"distance_km": d_m / 1000.0, "duration_minutes": t_s / 60.0}
 
 
-def _store_split_cache(points: List[Point], traffic: bool, matrix: Matrix, source: str) -> None:
+def _store_split_cache(
+    points: List[Point],
+    traffic: bool,
+    matrix: Matrix,
+    source: str,
+    estimated: FrozenSet[Tuple[int, int]] = frozenset(),
+) -> None:
     """Persist a freshly fetched full matrix as the two tiers (spec 8.3).
+
+    `estimated` names the cells the provider did not measure (a null OSRM cell
+    filled in from the straight line). A tier holding one of them is not
+    stored: it would be served for up to a day under the provider's label, as
+    if that guess had been measured. Skipping it means the next call measures
+    again; a measured tier is still stored.
 
     The static tier's 24h TTL assumes free-flow data — true for self-hosted
     OSRM (the primary tier, source="osrm_selfhosted"/"osrm_table") which has
@@ -254,14 +302,14 @@ def _store_split_cache(points: List[Point], traffic: bool, matrix: Matrix, sourc
         else current_app.config.get("MATRIX_CACHE_TTL_STATIC_SECONDS", _STATIC_TTL_DEFAULT)
     )
     live_ttl = int(current_app.config.get("MATRIX_LIVE_ORIGIN_TTL_SECONDS", _LIVE_ORIGIN_TTL_DEFAULT))
-    # `"source"` alongside `cells` lets a later full cache HIT recover which
-    # provider actually produced this data — see `get_cached_matrix_source`
-    # (final review round, I3). `get_distance_matrix` itself keeps returning
-    # the "cache" tier label on a hit (several tests pin that literal); this
-    # is a separate, optional lookup a caller can make when it needs real
-    # provenance instead of the tier label.
-    _cache_set_json(_static_key(stops, traffic), {"cells": static_cells, "source": source}, static_ttl)
-    _cache_set_json(_live_key(points[0], stops, traffic), {"row": row, "col": col}, live_ttl)
+    # `"source"` alongside `cells` is what a later cache HIT reports as its
+    # source: the provider that measured the data, never a tier name.
+    if not any(i != 0 and j != 0 for i, j in estimated):
+        _cache_set_json(_static_key(stops, traffic), {"cells": static_cells, "source": source}, static_ttl)
+    # Only the origin ROW is ever priced; a guessed return cell in `col` is
+    # never read for a figure (see `_costed`), so it does not hold the tier back.
+    if not any(i == 0 for i, _ in estimated):
+        _cache_set_json(_live_key(points[0], stops, traffic), {"row": row, "col": col}, live_ttl)
 
 
 def _assemble_from_tiers(points: List[Point], static_payload: dict, live_payload: dict) -> Optional[Matrix]:
@@ -292,42 +340,28 @@ def _assemble_from_tiers(points: List[Point], static_payload: dict, live_payload
     return matrix
 
 
-def _load_split_cache(points: List[Point], traffic: bool) -> Optional[Matrix]:
+def _load_split_cache(points: List[Point], traffic: bool) -> Optional[Tuple[Matrix, str]]:
+    """A full cache hit as `(matrix, source)`, or None.
+
+    `source` is the provider that measured the cached data, stored beside the
+    cells by `_store_split_cache`. "cache" is a tier, not a provider: a route
+    that persisted it as `matrix_source`, or an `eta_source` that published
+    it, could no longer say what measured its figures. An entry without a
+    stored source counts as a miss and is measured again.
+    """
     static_payload = _cache_get_json(_static_key(points[1:], traffic))
-    if static_payload is None:
+    if static_payload is None or not static_payload.get("source"):
         return None
     live_payload = _cache_get_json(_live_key(points[0], points[1:], traffic))
     if live_payload is None:
         return None
-    return _assemble_from_tiers(points, static_payload, live_payload)
-
-
-def get_cached_matrix_source(points: List[Point], traffic: bool) -> Optional[str]:
-    """Recover the provider that actually produced a full cache HIT (final
-    review round, I3).
-
-    `get_distance_matrix` returns the tier label `"cache"` on a full hit —
-    useful for its own `static_tier=hit live_tier=hit` diagnostics, but it
-    discards which provider's fetch originally populated the tier, and a
-    caller that needs real provenance (e.g. `eta_source`, a field Plan 3
-    will consume) must not publish `"cache"` as if it were a provider name.
-    `_store_split_cache` stashes the originating `source` under the static
-    tier's `"source"` key; this reads it back WITHOUT changing
-    `get_distance_matrix`'s own return contract (several tests pin
-    `source == "cache"` literally, and changing that would ripple beyond
-    this fix's scope).
-
-    Returns None when the static tier is a miss, or when it was written
-    before this fix (no `"source"` key) — callers MUST treat None as
-    "not recoverable" and say so explicitly, never guess a provider.
-    """
-    static_payload = _cache_get_json(_static_key(points[1:], traffic))
-    if not static_payload:
+    matrix = _assemble_from_tiers(points, static_payload, live_payload)
+    if matrix is None:
         return None
-    return static_payload.get("source")
+    return matrix, static_payload["source"]
 
 
-def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[dict]:
+def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[Tuple[dict, bool]]:
     """Fetch ONLY the origin→stop row from self-hosted OSRM, as a live-tier
     payload {"row": {pt_key: cell}, "col": {...}}.
 
@@ -339,21 +373,12 @@ def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[dict]:
     driver→committed-stop leg and the bot's next-leg ETA, both N=2 with an
     always-moving origin — task-4 review fix 1/2).
 
-    INVARIANT that makes the mirror safe (final review round, I1; corrected
-    again in the residuals round — the first correction misattributed the
-    reason): every matrix consumer walks an OPEN path that starts at index 0
-    and never returns to it, so a cell at `matrix[(i, 0)]` is never COSTED,
-    even though `_solve_with_pins` DOES read it (it copies
-    `matrix[(free_node, 0)]` into its `local_matrix` sub-problem while
-    building the free-node TSP). `_solve_tsp_exact`'s Held-Karp DP and
-    `_solve_tsp_heuristic`'s NN+2-opt are open-ended by construction — no
-    return edge exists to look up in the first place. `_two_opt_frozen` is
-    NOT protected by treating index 0 as a "frozen" position (`frozen_positions`
-    never contains 0 — it only ever holds positions >= 1, see
-    `_solve_with_pins`'s `frozen = {i + 1 for ...}`); it is protected because
-    its reversal loop is `range(1, len(best) - 1)`, so index 0 can never sit
-    inside a reversed slice and `path[0]` stays `start_idx` forever — no
-    `(v, 0)` edge is ever produced. `col` therefore only needs to satisfy
+    INVARIANT that makes the mirror safe: every matrix consumer walks an OPEN
+    path that starts at index 0 and never returns to it, so a cell at
+    `matrix[(i, 0)]` is never COSTED. The solver (`route_solver`) reads the
+    whole matrix into its cost table, but no move it makes can put index 0
+    anywhere but first: the start is position 0 of every path and never a
+    target of an edge. `col` therefore only needs to satisfy
     shape (same keys as `row`), never value.
     `tests/unit/test_route_optimization_pins.py::TestReturnColumnNeverCosted`
     pins this with a SINGLE asymmetric poisoned cell (a uniform poison across
@@ -369,9 +394,14 @@ def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[dict]:
     `_OSRM_SELFHOSTED_RETRY_CONFIG`) rather than the internet-tier defaults
     — a same-network service must not wait 15s (task-4 review fix 3).
 
+    Returns `(payload, fully_measured)`. `fully_measured` is False when OSRM
+    left a cell null and it was filled in from the straight line: the caller
+    still uses the row but does not cache it. A row that is mostly such
+    guesses fails the same `_MIN_REAL_CELL_RATIO` guard as a full fetch.
+
     Returns None on any failure — including a slow/dead OSRM, an HTTP error,
-    an unexpected response shape, or a non-"Ok" `code` — so the caller falls
-    back to a full fetch. Failures are logged through the throttled
+    an unexpected response shape, a non-"Ok" `code`, or a mostly-guessed
+    row — so the caller falls back to a full fetch. Failures are logged through the throttled
     `_log_osrm_selfhosted_unavailable` (same helper the primary tier uses)
     instead of an unthrottled `logger.warning`, so a hung/erroring OSRM
     can't flood the log once per call (task-4 review fix 6).
@@ -385,7 +415,7 @@ def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[dict]:
             url=f"{base_url}/table/v1/driving/{coord_str}",
             timeout_seconds=_OSRM_SELFHOSTED_TIMEOUT_SECONDS,
             retry_config=_OSRM_SELFHOSTED_RETRY_CONFIG,
-            circuit_key="osrm_selfhosted",
+            circuit_key=OSRM_SELFHOSTED_CIRCUIT,
             params={"annotations": "distance,duration", "sources": "0"},
         )
         if response.status_code >= 400:
@@ -401,13 +431,20 @@ def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[dict]:
             _log_osrm_selfhosted_unavailable("origin-row fetch response shape mismatch")
             return None
         row: Dict[str, Dict[str, float]] = {}
+        estimated = 0
         for j in range(1, n):
-            row[skeys[j - 1]] = _cell_or_haversine(distances[0][j], durations[0][j], points[0], points[j])
-        # `col` mirrors `row` — see docstring: it IS read (into
-        # `_solve_with_pins`'s local sub-matrix) but never costed, because
-        # the solver only ever walks an open path pinned at index 0. Never a
-        # second HTTP call.
-        return {"row": row, "col": dict(row)}
+            d_m = distances[0][j] if j < len(distances[0]) else None
+            t_s = durations[0][j] if j < len(durations[0]) else None
+            if d_m is None or t_s is None:
+                estimated += 1
+            row[skeys[j - 1]] = _cell_or_haversine(d_m, t_s, points[0], points[j])
+        if not _mostly_measured(estimated, n - 1):
+            _log_osrm_selfhosted_unavailable(f"origin-row fetch mostly unmeasured ({estimated}/{n - 1} null)")
+            return None
+        # `col` mirrors `row` — see docstring: it IS read (into the solver's
+        # cost table) but never costed, because the solver only ever walks an
+        # open path pinned at index 0. Never a second HTTP call.
+        return {"row": row, "col": dict(row)}, estimated == 0
     except Exception as exc:  # noqa: BLE001
         _log_osrm_selfhosted_unavailable(f"origin-row fetch error: {exc}")
         return None
@@ -421,7 +458,7 @@ def _osrm_matrix(
     provider_label: str,
     timeout_seconds: float = 15.0,
     retry_config: Optional[RetryConfig] = None,
-) -> Tuple[Matrix, int, int]:
+) -> Tuple[Matrix, FrozenSet[Tuple[int, int]]]:
     """Build a real-road matrix via an OSRM /table endpoint.
 
     Serves both the self-hosted instance (base_url=OSRM_BASE_URL,
@@ -437,15 +474,13 @@ def _osrm_matrix(
     instead — see those constants for why a same-network service needs a
     much tighter policy.
 
-    Returns `(matrix, real_cells, total_cells)`, mirroring
-    `_yandex_pairwise`'s `(matrix, success, total_pairs)` shape (final review
-    round, I2): a single OSRM response can carry `null` cells for individual
-    unreachable pairs (a disconnected component in the extract, a stop
-    snapped onto a private road), each backfilled with Haversine via
-    `_cell_or_haversine`. Unlike `_yandex_pairwise`, that backfill previously
-    had no ceiling — the caller now applies the same
-    `_MIN_REAL_CELL_RATIO` majority guard before trusting/caching this as
-    real-road data.
+    Returns `(matrix, estimated)`: a single OSRM response can carry `null`
+    cells for individual unreachable pairs (a disconnected component in the
+    extract, a stop snapped onto a private road), each backfilled with
+    Haversine via `_cell_or_haversine`. `estimated` names those cells, so the
+    caller can apply the `_MIN_REAL_CELL_RATIO` majority guard before trusting
+    this as real-road data, and so `_store_split_cache` never caches a guess
+    under the provider's label.
     """
     coord_str = ";".join(f"{lng},{lat}" for lat, lng in points)
     response = request_with_retry(
@@ -476,21 +511,19 @@ def _osrm_matrix(
             provider=provider_label,
         )
     matrix: Matrix = {}
-    real_cells = 0
-    total_cells = 0
+    estimated = set()
     for i in range(n):
         for j in range(n):
             if i == j:
                 matrix[(i, j)] = dict(_ZERO_CELL)
                 continue
-            total_cells += 1
             d_m = distances[i][j] if j < len(distances[i]) else None
             t_s = durations[i][j] if j < len(durations[i]) else None
-            if d_m is not None and t_s is not None:
-                real_cells += 1
+            if d_m is None or t_s is None:
+                estimated.add((i, j))
             # Unreachable cell falls back to Haversine for this pair.
             matrix[(i, j)] = _cell_or_haversine(d_m, t_s, points[i], points[j])
-    return matrix, real_cells, total_cells
+    return matrix, frozenset(estimated)
 
 
 def _yandex_step_metric(raw: object) -> Optional[float]:
@@ -726,16 +759,17 @@ def get_distance_matrix(
         use_cache: skip Redis lookup when False (forces a fresh call).
 
     Returns:
-        (matrix, source) where source ∈ {"cache", "osrm_selfhosted",
-        "yandex_matrix", "yandex_pairwise", "osrm_table", "haversine"
-        (STRAIGHT_LINE_SOURCE), "empty", "trivial"}.
+        (matrix, source) where source ∈ {"osrm_selfhosted", "yandex_matrix",
+        "yandex_pairwise", "osrm_table", "haversine" (STRAIGHT_LINE_SOURCE),
+        "empty", "trivial"}. A cache hit reports the provider that measured
+        the cached data, never a tier name.
     """
     if not points:
         return {}, "empty"
     if len(points) == 1:
         return {(0, 0): {"distance_km": 0.0, "duration_minutes": 0.0}}, "trivial"
 
-    osrm_base_url = (current_app.config.get("OSRM_BASE_URL") or "").rstrip("/")
+    osrm_base_url = osrm_selfhosted_base_url()
     # Whether the static-tier Redis GET actually found an entry, independent
     # of whether we went on to exploit it — the fall-through log at the
     # bottom of this function reads this so an OSRM-down incident (static
@@ -746,12 +780,14 @@ def get_distance_matrix(
     if use_cache:
         cached = _load_split_cache(points, traffic)
         if cached is not None:
+            cached_matrix, cached_source = cached
             logger.info(
-                "distance_matrix_built source=cache n=%d traffic=%s static_tier=hit live_tier=hit",
+                "distance_matrix_built source=%s n=%d traffic=%s static_tier=hit live_tier=hit",
+                cached_source,
                 len(points),
                 traffic,
             )
-            return cached, "cache"
+            return cached_matrix, cached_source
 
         # A static-tier hit alone still saves the expensive part: fetch only
         # the origin row/column and splice it onto the cached stop↔stop
@@ -767,15 +803,26 @@ def get_distance_matrix(
             # buys zero reuse and would still cost its own request on top of
             # whatever the full chain needs — fall straight through to a
             # single full fetch instead (task-4 review fix 2).
-            if static_tier_hit and len(points) > 2 and static_payload.get("cells"):
-                live_payload = _fetch_origin_row_col(points, osrm_base_url)
-                if live_payload is not None:
+            # Only a self-hosted static tier is completed here: the origin row
+            # comes from the self-hosted engine, and the result is labelled as
+            # such, so stop cells measured by another provider must not hide
+            # under that label.
+            if (
+                static_tier_hit
+                and len(points) > 2
+                and static_payload.get("cells")
+                and static_payload.get("source") == "osrm_selfhosted"
+            ):
+                origin_fetch = _fetch_origin_row_col(points, osrm_base_url)
+                if origin_fetch is not None:
+                    live_payload, fully_measured = origin_fetch
                     assembled = _assemble_from_tiers(points, static_payload, live_payload)
                     if assembled is not None:
                         live_ttl = int(
                             current_app.config.get("MATRIX_LIVE_ORIGIN_TTL_SECONDS", _LIVE_ORIGIN_TTL_DEFAULT)
                         )
-                        _cache_set_json(_live_key(points[0], points[1:], traffic), live_payload, live_ttl)
+                        if fully_measured:
+                            _cache_set_json(_live_key(points[0], points[1:], traffic), live_payload, live_ttl)
                         logger.info(
                             "distance_matrix_built source=osrm_selfhosted n=%d traffic=%s "
                             "static_tier=hit live_tier=fetched",
@@ -791,6 +838,9 @@ def get_distance_matrix(
 
     matrix: Optional[Matrix] = None
     source = STRAIGHT_LINE_SOURCE
+    # The OSRM tier's straight-line-filled cells: never cached (see
+    # `_store_split_cache`).
+    estimated: FrozenSet[Tuple[int, int]] = frozenset()
     # Populated when an OSRM tier wins, so the fall-through log below can
     # report how many cells were real vs per-cell Haversine backfill even on
     # a result that cleared the `_MIN_REAL_CELL_RATIO` guard (final review
@@ -805,7 +855,7 @@ def get_distance_matrix(
     #   4. Haversine               — straight-line, never cached
     # A paid vendor was removed from tier 2 on 2026-08-16 (module docstring).
     if osrm_base_url:
-        breaker = get_circuit_breaker("osrm_selfhosted")
+        breaker = get_circuit_breaker(OSRM_SELFHOSTED_CIRCUIT)
         if not breaker.allow_request():
             # Circuit already open (e.g. OSRM_BASE_URL points at a hostname
             # that doesn't resolve) — skip the network round-trip entirely
@@ -814,21 +864,25 @@ def get_distance_matrix(
             _log_osrm_selfhosted_unavailable("circuit open")
         else:
             try:
-                osrm_result, real_cells, total_cells = _osrm_matrix(
+                osrm_result, osrm_estimated = _osrm_matrix(
                     points,
                     base_url=osrm_base_url,
-                    circuit_key="osrm_selfhosted",
+                    circuit_key=OSRM_SELFHOSTED_CIRCUIT,
                     provider_label="osrm_selfhosted",
                     timeout_seconds=_OSRM_SELFHOSTED_TIMEOUT_SECONDS,
                     retry_config=_OSRM_SELFHOSTED_RETRY_CONFIG,
                 )
+                total_cells = _costed_cell_count(len(points))
+                real_cells = total_cells - len(_costed(osrm_estimated))
                 # Same majority guard as `_yandex_pairwise` below (final
                 # review round, I2): a response that is mostly Haversine
                 # backfill under the hood must not be cached/trusted as
-                # "osrm_selfhosted" real-road data.
-                if total_cells > 0 and real_cells / total_cells >= _MIN_REAL_CELL_RATIO:
+                # "osrm_selfhosted" real-road data. Counted over the cells a
+                # route can price (`_costed`).
+                if _mostly_measured(total_cells - real_cells, total_cells):
                     matrix = osrm_result
                     source = "osrm_selfhosted"
+                    estimated = osrm_estimated
                     real_cell_counts = (real_cells, total_cells)
                 else:
                     logger.warning(
@@ -887,17 +941,20 @@ def get_distance_matrix(
     # self-hosted instance is healthy.
     if matrix is None and demo_enabled:
         try:
-            demo_result, demo_real_cells, demo_total_cells = _osrm_matrix(
+            demo_result, demo_estimated = _osrm_matrix(
                 points,
                 base_url=_OSRM_DEMO_BASE_URL,
-                circuit_key="osrm_table",
+                circuit_key=OSRM_DEMO_CIRCUIT,
                 provider_label="osrm_table",
             )
+            demo_total_cells = _costed_cell_count(len(points))
+            demo_real_cells = demo_total_cells - len(_costed(demo_estimated))
             # Same majority guard as the self-hosted tier above (final
             # review round, I2).
-            if demo_total_cells > 0 and demo_real_cells / demo_total_cells >= _MIN_REAL_CELL_RATIO:
+            if _mostly_measured(demo_total_cells - demo_real_cells, demo_total_cells):
                 matrix = demo_result
                 source = "osrm_table"
+                estimated = demo_estimated
                 real_cell_counts = (demo_real_cells, demo_total_cells)
             else:
                 logger.warning(
@@ -929,7 +986,7 @@ def get_distance_matrix(
 
     if source != STRAIGHT_LINE_SOURCE:
         # Never cache the Haversine fallback — retry real providers next time.
-        _store_split_cache(points, traffic, matrix, source)
+        _store_split_cache(points, traffic, matrix, source, estimated)
 
     logger.info(
         "distance_matrix_built source=%s n=%d traffic=%s static_tier=%s live_tier=miss " "real_cells=%s",

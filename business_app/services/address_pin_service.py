@@ -319,6 +319,14 @@ class AddressPinService:
                     address, actor=actor, pin_moved_m=pin_moved_m, by_staff=not customer_rules
                 )
 
+            # Every route row a stop of this address is on, in driver-id order, before the first is written
+            # (`RouteOptimizationService.lock_routes`): `destination_changed` locks them one order at a time, in
+            # order-id order, which an assignment between two of these drivers takes the other way round.
+            from business_app.services.route_optimization_service import RouteOptimizationService
+
+            RouteOptimizationService.lock_routes(
+                OrderScheduleService.driver_holding_stop(delivery) for _order, delivery in locked
+            )
             outcomes = [
                 OrderAddressChangeService.destination_changed(
                     order,

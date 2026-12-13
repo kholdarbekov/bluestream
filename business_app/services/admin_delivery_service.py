@@ -481,7 +481,12 @@ class AdminDeliveryService:
         if previous_driver_id and delivery.delivery_person_id != previous_driver_id:
             from business_app.services.route_optimization_service import RouteOptimizationService
 
-            RouteOptimizationService.drop_from_route(previous_driver_id, delivery.id)
+            RouteOptimizationService.drop_from_route(
+                previous_driver_id,
+                delivery.id,
+                replan=RouteOptimizationService.exit_replan_trigger(new_status, by_driver=False),
+                name_stop=True,
+            )
 
         if new_status == DeliveryStatus.RETURNED:
             if delivery.order:

@@ -27,6 +27,9 @@ ROUTE_KEYS = [
     "staff.route.diversion_offer",
     "staff.route.go_here_first",
     "staff.route.keep_current",
+    "staff.route.arrival_estimate_note",
+    "staff.route.arrival_tomorrow",
+    "staff.route.arrival_later",
 ]
 
 

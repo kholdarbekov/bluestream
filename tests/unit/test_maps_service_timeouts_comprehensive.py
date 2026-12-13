@@ -15,7 +15,7 @@ matching provider set, and assert the outbound HTTP layer received a positive
 ``timeout=`` kwarg. The companion ``test_maps_service_request_timeout.py``
 covers the yandex-geocode case only; this file is exhaustive.
 
-NOTE on the yandex *route* path: it does NOT use ``requests.get`` — it goes
+NOTE on the yandex and OSRM *route* paths: they do NOT use ``requests.get`` — they go
 through ``business_app.utils.http_client.request_with_retry`` which calls
 ``requests.request(..., timeout=timeout_seconds)`` internally. We assert the
 timeout on that real underlying call so the end-to-end path is exercised.
@@ -167,9 +167,11 @@ def _fake_response(json_payload, status_code=200):
 
 
 def _install_get(monkeypatch, json_payload):
-    """Patch maps_service.requests.get to a recording mock returning a fake resp."""
+    """Patch both outbound seams (a bare `requests.get` and the retrying client's `requests.request`) to one
+    recording mock returning a fake resp."""
     mock_get = MagicMock(return_value=_fake_response(json_payload))
     monkeypatch.setattr(maps_module.requests, "get", mock_get)
+    monkeypatch.setattr(http_client_module.requests, "request", mock_get)
     return mock_get
 
 
@@ -470,6 +472,7 @@ class TestNoOutboundCallWithoutTimeout:
             svc.google_api_key = "g-key"
             svc.yandex_api_key = "y-key"
             monkeypatch.setattr(maps_module.requests, "get", recording_get)
+            monkeypatch.setattr(http_client_module.requests, "request", recording_get)
 
             invoke(svc)
 

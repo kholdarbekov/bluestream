@@ -1,8 +1,10 @@
-"""Hysteresis (spec §4.4): with an unchanged delivery set, a re-sequence is
-published only when it beats the current sequence by BOTH the absolute floor
-(ROUTE_RESEQUENCE_MIN_GAIN_MINUTES) and the relative margin
-(ROUTE_RESEQUENCE_MIN_GAIN_RATIO). Set changes always publish. Both orders
-are costed on the SAME matrix snapshot."""
+"""Stability gate (spec §4.4; owner decision D7, 2026-12-12): a re-sequence is
+published only when it beats the order the driver already has by BOTH the
+absolute floor (ROUTE_RESEQUENCE_MIN_GAIN_MINUTES) and the relative margin
+(ROUTE_RESEQUENCE_MIN_GAIN_RATIO). When stops joined, "the order he already
+has" is the published one with each joined stop at its cheapest slot. Both
+orders are costed on the SAME matrix snapshot. Explicit requests ("manual",
+"admin_dispatch_reset") and a pinned locked route that grew are never gated."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -223,36 +225,6 @@ class TestHysteresis:
             m = (r2.extra_data or {})["materiality"]
             assert m["sequence_changed"] is True
             assert m["head_changed"] is True
-
-    def test_set_change_always_publishes(self, app, db, driver, customer, monkeypatch):
-        d1, d2 = self._two_stop_setup(db, driver, customer)
-        with app.app_context():
-            svc = RouteOptimizationService()
-            first = _fixed_matrix_factory({
-                (0, 1): 10.0, (0, 2): 40.0, (1, 0): 10.0,
-                (1, 2): 30.0, (2, 0): 40.0, (2, 1): 30.0,
-            })
-            monkeypatch.setattr(
-                "business_app.services.maps_service.MapsService.get_distance_matrix", first
-            )
-            svc.optimize_for_driver(driver.id, trigger="accept")
-            d3 = _make_delivery(db, customer.id, driver.id, "ORD-H-3", 41.30, 69.29)
-            def haversine(self, points, traffic=True, use_cache=True):
-                from business_app.utils.helpers import calculate_distance
-                matrix = {}
-                for i, pi in enumerate(points):
-                    for j, pj in enumerate(points):
-                        km = 0.0 if i == j else calculate_distance(pi[0], pi[1], pj[0], pj[1])
-                        matrix[(i, j)] = {"distance_km": km, "duration_minutes": km * 2.4}
-                return matrix, "haversine"
-            monkeypatch.setattr(
-                "business_app.services.maps_service.MapsService.get_distance_matrix", haversine
-            )
-            r2 = svc.optimize_for_driver(driver.id, trigger="auto")
-            assert d3.id in r2.optimized_order
-            m = (r2.extra_data or {})["materiality"]
-            assert m["set_changed"] is True
-            assert m["sequence_changed"] is True
 
     def test_travel_only_gain_publishes_despite_service_time_penalty(
         self, app, db, driver, customer, monkeypatch
@@ -480,7 +452,9 @@ class TestExplicitRequestBypass:
             # Clear the Task 11 debounce gate so this call reaches the
             # hysteresis logic under test.
             extra = dict(r1.extra_data or {})
-            extra["last_optimized_at"] = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
+            aged = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
+            extra["last_optimized_at"] = aged
+            extra["metrics_measured_at"] = aged  # the debounce window counts from the measurement
             r1.extra_data = extra
             db.session.commit()
             person = DeliveryPerson.query.filter_by(user_id=driver.id).first()
@@ -600,7 +574,7 @@ class TestHysteresisWithCommittedAnchor:
 @pytest.mark.unit
 @pytest.mark.delivery
 class TestPrevRespectsPinsBranch:
-    """Fix 2 (review round): the `prev_respects_pins` branch (a previously
+    """Fix 2 (review round): the `kept_respects_pins` check (a previously
     published order is only eligible to stand if it satisfies the CURRENT
     solve's pins) was untested. Exercised here via the committed-stop pin:
     a delivery becomes newly committed (pinned to slot 0 by this solve), but
@@ -665,7 +639,7 @@ class TestPrevRespectsPinsBranch:
             # deliberately scripted asymmetric to (0,1) (9.5 vs 5.0, not a
             # realistic "same two points" distance) so that prev_min (10.0,
             # via 0->1->2) barely beats total_min (9.5, via 0->2->1): gain=
-            # 0.5min, decisively below BOTH thresholds. If prev_respects_pins
+            # 0.5min, decisively below BOTH thresholds. If kept_respects_pins
             # were skipped (the bug this test guards against), the gate would
             # find that sub-threshold gain and incorrectly suppress back to
             # the previous [d1, d2] — the assertion below would then fail.
@@ -683,3 +657,121 @@ class TestPrevRespectsPinsBranch:
             assert r2.optimized_order == [d2.id, d1.id]
             m = (r2.extra_data or {})["materiality"]
             assert m["sequence_changed"] is True
+
+
+def _symmetric(minutes):
+    """`_fixed_matrix_factory` from one minutes figure per unordered pair."""
+    legs = {}
+    for (i, j), mins in minutes.items():
+        legs[(i, j)] = mins
+        legs[(j, i)] = mins
+    return _fixed_matrix_factory(legs)
+
+
+# The published route [d1, d2] (matrix 0 = driver, 1 = d1, 2 = d2).
+_FIRST = {(0, 1): 10.0, (0, 2): 40.0, (1, 2): 30.0}
+# d3 joins (index 3), close to d1 and far from d2. The published order with d3
+# at its cheapest slot is [d1, d3, d2] = 10 + 4 + 14 = 28; the fresh optimum
+# [d2, d1, d3] = 12 + 10 + 4 = 26: 2 min better, under both thresholds.
+_JOIN_SUB_THRESHOLD = {(0, 1): 10.0, (0, 2): 12.0, (0, 3): 15.0, (1, 2): 10.0, (1, 3): 4.0, (2, 3): 14.0}
+# The same, but d2 is now 8 min from the driver: [d2, d1, d3] = 8 + 10 + 4 = 22,
+# 6 min (21%) better than the kept 28: over both thresholds.
+_JOIN_MATERIAL = {**_JOIN_SUB_THRESHOLD, (0, 2): 8.0}
+
+
+@pytest.mark.unit
+@pytest.mark.delivery
+class TestAJoinedStopKeepsThePublishedOrder:
+    """D7: a stop that joins goes in at its cheapest slot in the order the
+    driver already has; the route is re-sequenced only when that saves real
+    time. Before D7 every join published a fresh solve."""
+
+    def _published(self, app, db, driver, customer, monkeypatch):
+        d1 = _make_delivery(db, customer.id, driver.id, "ORD-HJ-1", 41.30, 69.26)
+        d2 = _make_delivery(db, customer.id, driver.id, "ORD-HJ-2", 41.30, 69.33)
+        monkeypatch.setattr("business_app.services.maps_service.MapsService.get_distance_matrix", _symmetric(_FIRST))
+        route = RouteOptimizationService().optimize_for_driver(driver.id, trigger="accept")
+        assert route.optimized_order == [d1.id, d2.id]
+        d3 = _make_delivery(db, customer.id, driver.id, "ORD-HJ-3", 41.30, 69.27)
+        return d1, d2, d3
+
+    @pytest.mark.parametrize("trigger", ["accept", "admin_assign", "admin_bulk", "reassign", "auto"])
+    def test_a_join_under_the_threshold_keeps_the_order_with_the_stop_at_its_cheapest_slot(
+        self, app, db, driver, customer, monkeypatch, trigger
+    ):
+        with app.app_context():
+            d1, d2, d3 = self._published(app, db, driver, customer, monkeypatch)
+            monkeypatch.setattr(
+                "business_app.services.maps_service.MapsService.get_distance_matrix", _symmetric(_JOIN_SUB_THRESHOLD)
+            )
+            route = RouteOptimizationService().optimize_for_driver(driver.id, trigger=trigger)
+            assert route.optimized_order == [d1.id, d3.id, d2.id]
+            # Totals and legs describe the order published, not the solve.
+            assert route.total_distance_km == pytest.approx(28.0 / 2.4)
+            assert [leg["delivery_id"] for leg in route.extra_data["legs"]] == [d1.id, d3.id, d2.id]
+            assert [leg["duration_minutes"] for leg in route.extra_data["legs"]] == [10.0, 4.0, 14.0]
+            m = route.extra_data["materiality"]
+            assert m["set_changed"] is True
+            assert m["head_changed"] is False
+
+    def test_a_join_that_saves_enough_publishes_the_fresh_solve(self, app, db, driver, customer, monkeypatch):
+        with app.app_context():
+            d1, d2, d3 = self._published(app, db, driver, customer, monkeypatch)
+            monkeypatch.setattr(
+                "business_app.services.maps_service.MapsService.get_distance_matrix", _symmetric(_JOIN_MATERIAL)
+            )
+            route = RouteOptimizationService().optimize_for_driver(driver.id, trigger="accept")
+            assert route.optimized_order == [d2.id, d1.id, d3.id]
+            assert route.total_distance_km == pytest.approx(22.0 / 2.4)
+
+    @pytest.mark.parametrize(
+        "trigger, respect_override", [("manual", True), ("admin_dispatch_reset", False)]
+    )
+    def test_an_explicit_request_with_a_join_publishes_the_fresh_solve(
+        self, app, db, driver, customer, monkeypatch, trigger, respect_override
+    ):
+        with app.app_context():
+            d1, d2, d3 = self._published(app, db, driver, customer, monkeypatch)
+            monkeypatch.setattr(
+                "business_app.services.maps_service.MapsService.get_distance_matrix", _symmetric(_JOIN_SUB_THRESHOLD)
+            )
+            route = RouteOptimizationService().optimize_for_driver(
+                driver.id, trigger=trigger, respect_override=respect_override
+            )
+            assert route.optimized_order == [d2.id, d1.id, d3.id]
+
+    def test_a_joined_stop_he_is_driving_to_leads_and_the_rest_keep_their_order(
+        self, app, db, driver, customer, monkeypatch
+    ):
+        """A stop moved to him while he is already driving to it leads (D3);
+        the stops he had keep their order behind it unless re-sequencing them
+        saves enough. Anchored: matrix 0 is its door, 1 = d1, 2 = d2, 3 = it."""
+        from business_app.models.delivery import DeliveryStatusHistory
+
+        with app.app_context():
+            d1, d2, d3 = self._published(app, db, driver, customer, monkeypatch)
+            d3.status = DeliveryStatus.IN_TRANSIT
+            db.session.add(
+                DeliveryStatusHistory(
+                    delivery_id=d3.id,
+                    old_status=DeliveryStatus.PICKED_UP,
+                    new_status=DeliveryStatus.IN_TRANSIT,
+                    changed_by=driver.id,
+                    changed_at=datetime.now(UTC),
+                )
+            )
+            db.session.commit()
+            # Kept: [d3, d1, d2] = 0 + 12 + 28 = 40. Fresh: [d3, d2, d1] =
+            # 0 + 24 + 14 = 38, 2 min better: kept.
+            legs = {
+                (0, 1): 12.0, (1, 0): 12.0, (0, 2): 24.0, (2, 0): 24.0, (0, 3): 0.0, (3, 0): 0.0,
+                (1, 2): 28.0, (2, 1): 14.0, (1, 3): 12.0, (3, 1): 12.0, (2, 3): 24.0, (3, 2): 24.0,
+            }
+            monkeypatch.setattr(
+                "business_app.services.maps_service.MapsService.get_distance_matrix",
+                _fixed_matrix_with_leg_factory(legs, leg_minutes=15.0),
+            )
+            route = RouteOptimizationService().optimize_for_driver(driver.id, trigger="reassign")
+            assert route.optimized_order == [d3.id, d1.id, d2.id]
+            # The kept tail plus the driver's own leg to the stop he drives to.
+            assert route.total_distance_km == pytest.approx((40.0 + 15.0) / 2.4)

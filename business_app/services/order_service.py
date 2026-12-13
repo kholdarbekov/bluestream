@@ -3224,7 +3224,10 @@ class OrderService:
             # slot on the dispatch panel and a vertex on the drawn polyline
             # until some unrelated re-solve happens to rebuild the list. Same
             # membership rule the assignment SSOTs apply, at the other exit.
-            RouteOptimizationService.drop_from_route(driver_id, delivery.id)
+            #
+            # No re-plan (`replan=None`): the card refresh below re-measures the
+            # stops that are left in their order (`refresh_driver_route_card_task`).
+            RouteOptimizationService.drop_from_route(driver_id, delivery.id, replan=None)
             # Owner, 2026-10-22: the driver's pinned route card is refreshed
             # silently, published once the commit that persists this cancel
             # lands. Whatever drop_from_route answered: with no route row today

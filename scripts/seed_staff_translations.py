@@ -775,6 +775,24 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "yangilandi {time}",
         "ru": "обновлено {time}",
     },
+    # D13 (2026-12-13): the all-stops view's per-stop arrival, from the backend's
+    # planned_arrival_day/at. A "today" stop shows "~HH:MM" (no key); the legend
+    # line under the header says those times are estimates.
+    "staff.route.arrival_estimate_note": {
+        "en": "~ arrival times are estimates",
+        "uz": "~ yetib borish vaqtlari taxminiy",
+        "ru": "~ время прибытия примерное",
+    },
+    "staff.route.arrival_tomorrow": {
+        "en": "tomorrow",
+        "uz": "ertaga",
+        "ru": "завтра",
+    },
+    "staff.route.arrival_later": {
+        "en": "later",
+        "uz": "keyinroq",
+        "ru": "позже",
+    },
     "staff.route.all_stops_header": {
         "en": "All stops · {count} remaining",
         "uz": "Barcha manzillar · {count} ta qoldi",

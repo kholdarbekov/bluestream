@@ -57,6 +57,8 @@
     "place_group_id": null,
     "place_group_label": null,
     "place_outstanding_cod_total": 0.0,
+    "planned_arrival_at": null,
+    "planned_arrival_day": null,
     "progress_block_code": "BOTTLE_SESSION_REQUIRED",
     "progress_block_details": null,
     "route_position": null,

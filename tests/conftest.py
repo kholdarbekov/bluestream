@@ -747,6 +747,47 @@ def driver_with_location(db, delivery_driver):
 
 
 @pytest.fixture
+def loaded_today(app, db, monkeypatch):
+    """`loaded_today(driver_id)`: the driver loaded bottles earlier in today's plan day, as every driver on the job has.
+
+    A route starts where the ETA plan's car stands (`supply.leg_start_for_driver`, route-engine audit D2), and a car
+    that has not loaded today goes to the depot first, whatever position it shares. So a test that means "the route
+    starts from the driver" needs a driver who has loaded. The load is two hours ago, or at the plan day's 05:00 start
+    if that is later, and the loading allowance is 0, so a load in the day's first minutes is never "still loading":
+    nothing here depends on the wall clock. No depot stamp: the driver keeps the position the test gave them.
+    """
+    from datetime import timedelta
+
+    from business_app.models.bottle import DriverBottleSession
+    from business_app.utils.local_windows import work_day_bounds, work_day_of
+    from shared.enums import DriverBottleSessionStatus
+
+    monkeypatch.setitem(app.config, "ETA_LOADING_ALLOWANCE_MINUTES", 0)
+
+    def load(driver_id: int) -> DriverBottleSession:
+        now = datetime.now(UTC)
+        session = DriverBottleSession(
+            driver_user_id=driver_id,
+            bottles_loaded=20,
+            status=DriverBottleSessionStatus.OPEN,
+            loaded_by_user_id=driver_id,
+            started_at=max(work_day_bounds(work_day_of(now))[0], now - timedelta(hours=2)),
+        )
+        db.session.add(session)
+        db.session.commit()
+        return session
+
+    return load
+
+
+@pytest.fixture
+def working_driver(driver_with_location, loaded_today):
+    """`driver_with_location`, on the job: loaded today, so its routes start from its fresh position."""
+    loaded_today(driver_with_location.id)
+    return driver_with_location
+
+
+@pytest.fixture
 def sample_category(db):
     """Create a sample product category for testing."""
     category = ProductCategory(

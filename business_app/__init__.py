@@ -676,6 +676,7 @@ def create_app(config_class=None):
     )
     from business_app.utils.reorder_reminder_dispatch import register_reorder_reminder_dispatch
     from business_app.utils.route_card_refresh_dispatch import register_route_card_refresh_dispatch
+    from business_app.utils.route_replan_dispatch import register_route_replan_dispatch
     from business_app.utils.shared_place_case_dispatch import register_shared_place_case_dispatch
     from business_app.utils.van_stock_zero_dispatch import register_van_stock_zero_dispatch
 
@@ -683,6 +684,7 @@ def create_app(config_class=None):
     register_payment_confirmation_dispatch(db)
     register_reorder_reminder_dispatch(db)
     register_route_card_refresh_dispatch(db)
+    register_route_replan_dispatch(db)
     register_eta_recompute_dispatch(db)
     register_shared_place_case_dispatch(db)
     register_indexnow_dispatch(db)

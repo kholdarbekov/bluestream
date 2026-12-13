@@ -110,9 +110,7 @@ def test_auto_entry_point_requires_session_when_asked(app, db, sample_user, samp
     driver = _driver(db, "+998901000793")  # no session
     delivery = _pool_delivery(db, _order_with_bottles(db, sample_user, sample_product, quantity=2))
 
-    with app.test_request_context(), patch.object(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None), patch.object(
-        DeliveryService, "_optimize_driver_route", lambda self, *a, **k: None
-    ):
+    with app.test_request_context(), patch.object(DeliveryService, "_refresh_driver_route_card", lambda self, driver_user_id: None), patch("business_app.utils.route_replan_dispatch._publish_replan", lambda driver_id, trigger: None):
         with pytest.raises(ValidationError) as exc:
             DeliveryService().assign_delivery_driver(delivery.id, driver.id, require_session=True)
         assert exc.value.error_code == "BOTTLE_SESSION_REQUIRED"

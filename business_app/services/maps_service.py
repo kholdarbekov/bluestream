@@ -9,8 +9,14 @@ from typing import Dict, Any, List, Optional, Tuple
 from flask import current_app
 
 from business_app.utils.address_format import shorten_geocoded_address
-from business_app.utils.distance_matrix import _OSRM_DEMO_BASE_URL
-from business_app.utils.distance_matrix import get_cached_matrix_source as _get_cached_matrix_source
+from business_app.utils.distance_matrix import (
+    _OSRM_DEMO_BASE_URL,
+    _OSRM_SELFHOSTED_RETRY_CONFIG,
+    _OSRM_SELFHOSTED_TIMEOUT_SECONDS,
+    OSRM_DEMO_CIRCUIT,
+    OSRM_SELFHOSTED_CIRCUIT,
+    osrm_selfhosted_base_url,
+)
 from business_app.utils.distance_matrix import get_distance_matrix as _get_distance_matrix
 from business_app.utils.distance_matrix import yandex_leg_totals, yandex_route_totals
 from business_app.utils.exceptions import (
@@ -59,7 +65,12 @@ class MapsService:
         # third-party box while our own OSRM sat there with the geometry
         # dataset loaded. `None` means "no OSRM route tier is available" and
         # `_osm_get_route` refuses rather than quietly reaching for the demo.
-        self.osm_routing_url = self._resolve_osrm_route_base()
+        #
+        # `osm_routing_circuit` is the breaker of that host, the one the matrix
+        # tier on the same host already uses: a dead self-hosted OSRM trips it
+        # once, and the map polyline then fails fast instead of waiting out its
+        # own timeout.
+        self.osm_routing_url, self.osm_routing_circuit = self._resolve_osrm_route_tier()
 
     @staticmethod
     def _normalized_legs(measurements) -> Optional[List[Dict[str, float]]]:
@@ -120,14 +131,15 @@ class MapsService:
         return text[:1].upper() + text[1:]
 
     @staticmethod
-    def _resolve_osrm_route_base() -> Optional[str]:
-        """Self-hosted first, public demo only if explicitly opted in."""
-        base = (current_app.config.get("OSRM_BASE_URL") or "").rstrip("/")
+    def _resolve_osrm_route_tier() -> Tuple[Optional[str], Optional[str]]:
+        """`(route base URL, circuit key)`: self-hosted first, public demo only if explicitly opted in,
+        `(None, None)` when neither is available."""
+        base = osrm_selfhosted_base_url()
         if base:
-            return f"{base}/route/v1/driving"
+            return f"{base}/route/v1/driving", OSRM_SELFHOSTED_CIRCUIT
         if current_app.config.get("OSRM_PUBLIC_FALLBACK_ENABLED"):
-            return f"{_OSRM_DEMO_BASE_URL}/route/v1/driving"
-        return None
+            return f"{_OSRM_DEMO_BASE_URL}/route/v1/driving", OSRM_DEMO_CIRCUIT
+        return None, None
 
     @staticmethod
     def _with_short_address(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -215,6 +227,33 @@ class MapsService:
                 return self._yandex_get_route(start_lat, start_lon, end_lat, end_lon, waypoints)
             else:  # OpenStreetMap/OSRM
                 return self._osm_get_route(start_lat, start_lon, end_lat, end_lon, waypoints)
+        except Exception as e:
+            raise ExternalServiceError(f"Route calculation failed: {e}")
+
+    def get_road_route(
+        self,
+        start_lat: float,
+        start_lon: float,
+        end_lat: float,
+        end_lon: float,
+        waypoints: List[Tuple[float, float]] = None,
+    ) -> Dict[str, Any]:
+        """The road a planned route is drawn along: always the OSRM route tier.
+
+        Never `MAPS_PROVIDER`. That setting picks the geocoder; the route's own
+        figures (header totals and per-stop legs) are measured by the OSRM
+        distance matrix, so the line under them must come from the same engine
+        and road graph. A Google or Yandex polyline could take a road the
+        figures never priced, and in production it was a paid call.
+
+        Same return shape as `get_route`. Raises `ExternalServiceError` when the
+        OSRM tier is unavailable; the dispatch map then draws straight dashed
+        legs marked approximate.
+        """
+        try:
+            return self._osm_get_route(start_lat, start_lon, end_lat, end_lon, waypoints)
+        except ExternalServiceError:
+            raise
         except Exception as e:
             raise ExternalServiceError(f"Route calculation failed: {e}")
 
@@ -616,19 +655,11 @@ class MapsService:
         """Return a distance/duration matrix for `points`.
 
         Delegates to `business_app.utils.distance_matrix.get_distance_matrix`,
-        which handles Yandex matrix → pairwise → Haversine fallback and Redis
-        caching. Returns (matrix, source_label).
+        which owns the provider chain and the Redis tiers. Returns
+        (matrix, source_label); the label always names the provider that
+        measured the data, a cache hit included.
         """
         return _get_distance_matrix(points, traffic=traffic, provider=self.provider, use_cache=use_cache)
-
-    def get_cached_matrix_source(self, points: List[Tuple[float, float]], traffic: bool = True) -> Optional[str]:
-        """Recover the provider that produced a full cache HIT for `points`.
-
-        Delegates to `business_app.utils.distance_matrix.get_cached_matrix_source`
-        (final review round, I3). Returns None when not recoverable (miss, or
-        a cache entry written before this fix) — callers must not guess.
-        """
-        return _get_cached_matrix_source(points, traffic=traffic)
 
     def _yandex_find_nearby(
         self, latitude: float, longitude: float, place_type: str, radius: int
@@ -712,13 +743,37 @@ class MapsService:
         # Google's overview_polyline encoding. If this is ever changed to
         # `polyline6`, `decode_polyline` below must be called with
         # `precision=6` or every decoded point will be off by 10x.
-        params = {"overview": "full", "geometries": "polyline", "steps": "true"}
+        #
+        # `continue_straight=false` lets the route turn round at a stop. The
+        # OSRM profile default forbids that at every waypoint, while the
+        # `/table` matrix that measures the route's km/min prices each hop from
+        # a standing start. With the default, the line drawn between two stops
+        # could be a detour the figures beside it never priced.
+        params = {
+            "overview": "full",
+            "geometries": "polyline",
+            "steps": "true",
+            "continue_straight": "false",
+        }
 
-        response = requests.get(url, params=params, timeout=self.request_timeout)
-        response.raise_for_status()
+        selfhosted = self.osm_routing_circuit == OSRM_SELFHOSTED_CIRCUIT
+        response = request_with_retry(
+            method="GET",
+            url=url,
+            # The self-hosted engine is a same-network service: the matrix
+            # tier's timeout and retry policy apply to it as they do there.
+            timeout_seconds=_OSRM_SELFHOSTED_TIMEOUT_SECONDS if selfhosted else self.request_timeout,
+            retry_config=(
+                _OSRM_SELFHOSTED_RETRY_CONFIG if selfhosted else RetryConfig(max_retries=1, backoff_base_seconds=0.5)
+            ),
+            circuit_key=self.osm_routing_circuit,
+            params=params,
+        )
+        if response.status_code >= 400:
+            raise ExternalServiceError(f"OSRM route returned {response.status_code}")
 
         data = response.json()
-        if data["code"] != "Ok" or not data["routes"]:
+        if data.get("code") != "Ok" or not data.get("routes"):
             raise ExternalServiceError("Route not found")
 
         route = data["routes"][0]

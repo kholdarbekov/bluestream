@@ -370,6 +370,8 @@ PLAN_TUNABLES = {
     "ETA_RECOMPUTE_SCHEDULED_TTL_SECONDS": 30,
     "ETA_RECOMPUTE_COUNTDOWN_SECONDS": 5,
     "ETA_RECOMPUTE_LOCK_SECONDS": 120,
+    # D13: how long the plan kept for staff lives (two missed beat runs and some)
+    "ETA_PLAN_SNAPSHOT_TTL_SECONDS": 1500,
     # Spec §4.9: when a changed estimate is worth telling the customer (counted in shadow in Phase 2)
     "ETA_CHANGE_LATER_MINUTES": 30,
     "ETA_CHANGE_EARLIER_MINUTES": 60,
@@ -460,6 +462,11 @@ class TestTheKeysAndTheRowVocabulary:
         assert RedisKeyspace.eta_recompute_lock() == "bs:eta_recompute:lock"
         assert KEYSPACE_TIERS["eta_recompute_scheduled"] is RedisUsageTier.TIER_CACHE
         assert KEYSPACE_TIERS["eta_recompute_lock"] is RedisUsageTier.TIER_RELIABILITY
+
+    def test_the_plan_kept_for_staff_has_a_versioned_cache_key(self):
+        """Owner decision D13: lost, staff see no times until the next run; the version moves with the JSON shape."""
+        assert RedisKeyspace.eta_plan_snapshot() == "bs:eta_plan:snapshot:v1"
+        assert KEYSPACE_TIERS["eta_plan_snapshot"] is RedisUsageTier.TIER_CACHE
 
     def test_the_engines_hidden_rows_have_a_stage_and_a_model_of_their_own(self):
         assert ETA_STAGE_WAITING == "waiting"

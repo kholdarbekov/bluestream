@@ -107,7 +107,7 @@ def _make_delivery(db, customer_id, driver_id, order_no, status, delivered_at=No
 @pytest.mark.unit
 @pytest.mark.delivery
 class TestRouteSummaryField:
-    def test_summary_counts_committed_and_finish_eta(self, app, client, db, driver, customer):
+    def test_summary_counts_committed_and_takes_no_finish_from_the_measurement(self, app, client, db, driver, customer):
         active_a = _make_delivery(db, customer.id, driver.id, "ORD-RS-1", DeliveryStatus.IN_TRANSIT)
         _make_delivery(db, customer.id, driver.id, "ORD-RS-2", DeliveryStatus.ASSIGNED)
         # Clamped to the start of the driver's day: a bare `now - 1h` lands in
@@ -156,35 +156,10 @@ class TestRouteSummaryField:
         # helper the middleware calls rather than reimplementing the
         # conversion here.
         assert summary["updated_at"] == utc_to_local(solved_at, DISPLAY_TIMEZONE).isoformat()
-        expected_finish = solved_at + timedelta(minutes=45)
-        assert summary["finish_eta"] == expected_finish.isoformat()
-
-    def test_haversine_fallback_suppresses_finish_eta(self, app, client, db, driver, customer):
-        active = _make_delivery(db, customer.id, driver.id, "ORD-RS-4", DeliveryStatus.ASSIGNED)
-        route = DeliveryRoute(
-            name="test-route-hv",
-            delivery_person_id=driver.id,
-            start_location_lat=41.30,
-            start_location_lng=69.25,
-            route_date=datetime.now(UTC),
-            optimized_order=[active.id],
-            estimated_duration_minutes=45,
-            extra_data={
-                "committed_delivery_id": None,
-                "last_optimized_at": datetime.now(UTC).isoformat(),
-                "fallback": True,
-            },
-        )
-        db.session.add(route)
-        db.session.commit()
-
-        resp = client.get("/api/v1/staff/delivery/active", headers=_auth_headers(app, driver.id))
-
-        assert resp.status_code == 200
-        summary = resp.get_json()["data"]["route_summary"]
+        # The finish is the ETA engine's arrival at the last stop (owner decision D13,
+        # tests/integration/test_staff_planned_arrival_times.py), never the solve or
+        # measurement time plus the route's duration: with no plan kept, there is none.
         assert summary["finish_eta"] is None
-        assert summary["committed_delivery_id"] is None
-        assert summary["remaining"] == 1
 
     def test_no_route_row_yields_null_optional_fields(self, app, client, db, driver, customer):
         _make_delivery(db, customer.id, driver.id, "ORD-RS-5", DeliveryStatus.ASSIGNED)

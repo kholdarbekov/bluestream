@@ -12,7 +12,7 @@ import OperationsMap from '../components/OperationsMap';
 import DriverRoutePanel from '../components/dispatch/DriverRoutePanel';
 import PoolPanel from '../components/dispatch/PoolPanel';
 import {
-  buildSavePayload, clampPins, isDirty, routeStopSignature, togglePin,
+  buildSavePayload, clampPins, isDirty, togglePin,
 } from '../components/dispatch/dispatchLogic';
 import adminService from '../services/adminService';
 
@@ -74,29 +74,33 @@ const Dispatch = () => {
   // Real road geometry is a separate, per-driver endpoint (see
   // admin_dispatch.py's dispatch_route_geometry). Fetched for EVERY visible
   // route, not just a selected one — the product decision is always real
-  // road geometry, and the backend caches on a sequence hash with a 15-minute
-  // TTL, so panning and the 30s snapshot poll are free; only a real sequence
-  // change re-fetches.
+  // road geometry.
   //
-  // The key carries the route's STOP SIGNATURE, not just the driver id, which
-  // is what makes "only a real sequence change re-fetches" true rather than
-  // merely intended. `invalidate()` below covers changes THIS page makes; the
-  // signature covers every change it does not — a reassignment from the
-  // Delivery page, a bulk action, a driver claiming in the staff bot, another
-  // admin's browser. Those arrive through the 30s snapshot poll, and a
-  // driver-only key meant the panels updated underneath a polyline that kept
-  // its original shape for as long as the tab stayed open. New stops => new
-  // key => fetch; identical stops => cache hit, so the poll stays free.
-  // Still no `refetchInterval`: with the signature in the key there is nothing
-  // for a timer to discover that the snapshot has not already reported.
+  // The key carries the route's `geometry_key`, which the backend publishes on
+  // the snapshot (`DispatchService.geometry_key`: the route's start on a
+  // ~150 m grid and its stops in order) and caches the line under. The page
+  // never decides for itself what "the same line" is. `invalidate()` below
+  // covers changes THIS page makes; the key covers every change it does not —
+  // a reassignment from the Delivery page, a bulk action, a driver claiming in
+  // the staff bot, another admin's browser, and the driver moving on, which
+  // re-measures the route from where he now is. Those arrive through the 30s
+  // snapshot poll: a new key => fetch; the same key => cache hit, so the poll
+  // stays free. The one thing the snapshot cannot report is a road engine
+  // coming back: a route drawn as dashed legs keeps its key. For that the
+  // endpoint names `retry_after_seconds` on a missing line, and only such a
+  // route re-asks.
   const geometryQueries = useQueries({
     queries: routes.map((route) => ({
       queryKey: [
-        'dispatchRouteGeometry', day.format('YYYY-MM-DD'), route.driver_id, routeStopSignature(route.stops),
+        'dispatchRouteGeometry', day.format('YYYY-MM-DD'), route.driver_id, route.geometry_key ?? null,
       ],
       queryFn: () => adminService.getDispatchRouteGeometry(
         route.driver_id, { date: day.format('YYYY-MM-DD') },
       ),
+      refetchInterval: (query) => {
+        const seconds = Number(query.state.data?.data?.retry_after_seconds);
+        return seconds > 0 ? seconds * 1000 : false;
+      },
     })),
   });
   const geometry = useMemo(
@@ -199,7 +203,9 @@ const Dispatch = () => {
     const server = serverStateFor(route);
     setDrafts((prev) => {
       const copy = { ...prev };
-      if (isDirty(next.ids, next.pinned, server.ids, server.pinned)) {
+      // No route row (`route_id` null): no draft, since nothing can save it
+      // and a draft would hold the board's refresh (DriverRoutePanel `canSave`).
+      if (route.route_id != null && isDirty(next.ids, next.pinned, server.ids, server.pinned)) {
         copy[route.driver_id] = next;
       } else {
         delete copy[route.driver_id];
@@ -332,13 +338,11 @@ const Dispatch = () => {
                     pinned={state.pinned}
                     dirty={Boolean(drafts[route.driver_id])}
                     saving={saveMutation.isPending}
-                    // Straight off the geometry payload, including the id list
-                    // that says which stop each leg arrives at. Not zipped
-                    // against `orderedStops` here: the backend drops stops it
-                    // could not geocode before measuring, so position is not a
-                    // valid join key (see DriverRoutePanel's legByDeliveryId).
-                    legs={geometry[route.driver_id]?.legs ?? null}
-                    legDeliveryIds={geometry[route.driver_id]?.leg_delivery_ids ?? null}
+                    // The route's own measurement, published on the snapshot:
+                    // measured from the driver's current position by the same
+                    // matrix as the header, so it moves with the 30s poll and
+                    // costs no provider call. Each leg names its stop.
+                    legs={route.legs ?? null}
                     onFocusStop={focusStop}
                     onReorder={(ids) => updateDraft(route, { ids, pinned: clampPins(state.pinned, ids) })}
                     onTogglePin={(deliveryId) => updateDraft(route, {

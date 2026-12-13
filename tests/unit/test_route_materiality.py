@@ -231,7 +231,7 @@ class TestComputeMateriality:
 
     def test_driver_initiated_trigger_set_is_exact(self):
         assert DRIVER_INITIATED_TRIGGERS == frozenset(
-            {"arrival", "delivery", "location_update", "manual", "accept", "picked_up", "in_transit"}
+            {"arrival", "delivery", "failed", "location_update", "manual", "accept", "picked_up", "in_transit"}
         )
 
 
@@ -308,7 +308,12 @@ class TestMaterialityPersistence:
         return must also stamp a FRESH materiality verdict against the
         CURRENT prev/new pair — not carry over the value computed on the
         previous solve, which is exactly the class of bug the earlier
-        `committed_delivery_id` staleness fix round closed."""
+        `committed_delivery_id` staleness fix round closed.
+
+        d1 leaves here without the route being edited (as the Orders page
+        does). The verdict is measured against the stops the driver still
+        has, [d2], the same pair the driver's own Delivered leaves (it drops
+        the stop first): the set did not change (batch 3 review)."""
         d1 = _make_delivery(db, customer.id, driver.id, "ORD-MP-5", 41.30, 69.26)
         d2 = _make_delivery(db, customer.id, driver.id, "ORD-MP-6", 41.30, 69.33)
         monkeypatch.setattr(
@@ -330,10 +335,10 @@ class TestMaterialityPersistence:
             route = svc.optimize_for_driver(driver.id, trigger="delivery")
             assert route.optimized_order == [d2.id]
             m = (route.extra_data or {}).get("materiality")
-            assert m["set_changed"] is True  # d1 left the route
+            assert m["set_changed"] is False  # measured against [d2], what is left
             assert m["head_changed"] is False  # first unstarted stays d2
             assert m["driver_initiated"] is True
-            assert m["trigger"] == "delivery"
+            assert m["trigger"] == "delivery"  # stamped on this solve, not the "auto" one
 
 
 class TestAnnouncedTriggers:

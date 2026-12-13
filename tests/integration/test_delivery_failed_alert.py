@@ -202,9 +202,11 @@ def test_every_failure_reason_keeps_the_order_and_queues_one_alert_carrying_its_
     _driver_fails(app, client, driver, delivery_id, reason)
 
     failed = DeliveryStatusHistory.query.filter_by(delivery_id=delivery_id, new_status=DeliveryStatus.FAILED).one()
-    # Everything the failure publishes: the customer's status update and the staff alert.
+    # Everything the failure publishes: the re-plan of the driver's route without the stop (route audit B7),
+    # the customer's status update and the staff alert.
     assert sorted(enqueued) == sorted(
         [
+            ("business_app.tasks.delivery_tasks.optimize_driver_route_task", (driver.id, "failed"), {}),
             (notification_tasks.send_delivery_update_task.name, (failed.id,), {}),
             (staff_tasks.notify_delivery_failed.name, (delivery_id, driver.id), {}),
         ]

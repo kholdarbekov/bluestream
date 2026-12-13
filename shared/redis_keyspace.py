@@ -250,6 +250,30 @@ class RedisKeyspace:
     def onboarding_reminders_run_lock() -> str:
         return "bs:onboarding_reminders:run_lock"
 
+    # Tier: RELIABILITY. One driver's route re-plans take turns (business_app/utils/route_replan_turn.py): the turn
+    # (`SET NX EX`, deleted by its holder only) and the re-plan requests parked while another run held it, a hash
+    # holding the first `trigger` and a set of the stops named as left. Only efficiency rides on these: each re-plan
+    # re-checks the route under its row lock before writing, so without Redis the re-plans run unserialised (fail
+    # open) and stay correct.
+    @staticmethod
+    def route_replan_turn(driver_id: int) -> str:
+        return f"bs:route_replan:turn:{int(driver_id)}"
+
+    @staticmethod
+    def route_replan_parked(driver_id: int) -> str:
+        return f"bs:route_replan:parked:{int(driver_id)}"
+
+    @staticmethod
+    def route_replan_parked_left(driver_id: int) -> str:
+        return f"bs:route_replan:parked_left:{int(driver_id)}"
+
+    # Tier: CACHE. The road line of one driver's route on the dispatch map (`api/admin_dispatch.py`), keyed by the
+    # route's `geometry_key` (`DispatchService.geometry_key`: its start on a ~150 m grid and its stops in order), so
+    # the snapshot tells the page when to ask again. Without Redis the line is fetched on every ask.
+    @staticmethod
+    def dispatch_route_geometry(driver_id: int, geometry_key: str) -> str:
+        return f"dispatch:route_geom:v5:{int(driver_id)}:{geometry_key}"
+
     # Tier: RELIABILITY. The claim on a reorder-reminder EMAIL for one (episode, step) (`SET NX EX`,
     # taken just before the Brevo call and never released: an email is never retried, spec §12).
     # It closes the two windows the event log cannot: a re-published copy overlapping the original,
@@ -347,6 +371,14 @@ class RedisKeyspace:
     def eta_recompute_lock() -> str:
         return "bs:eta_recompute:lock"
 
+    # Tier: CACHE. The ETA engine's latest whole plan, kept for staff (`eta_plan/published.py`, owner decision D13):
+    # one JSON value each run writes (`SET EX` ETA_PLAN_SNAPSHOT_TTL_SECONDS), read by the dispatch snapshot and the
+    # staff bot's active list for their per-stop times and finish. There is no other source: lost, staff see no
+    # times until the next run.
+    @staticmethod
+    def eta_plan_snapshot() -> str:
+        return "bs:eta_plan:snapshot:v1"
+
     # Tier: CACHE. The IndexNow submission's "a submission is already queued" marker (`SET NX EX`
     # INDEXNOW_SCHEDULED_TTL_SECONDS, deleted by the run as it starts, and by a request whose publish failed). It
     # debounces a burst of saves into one submission; losing it costs one extra submission, never a missed one.
@@ -442,6 +474,11 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'google_routes_calls':               RedisUsageTier.TIER_CACHE,
     'eta_recompute_scheduled':           RedisUsageTier.TIER_CACHE,
     'eta_recompute_lock':                RedisUsageTier.TIER_RELIABILITY,
+    'eta_plan_snapshot':                 RedisUsageTier.TIER_CACHE,
+    'route_replan_turn':                 RedisUsageTier.TIER_RELIABILITY,
+    'route_replan_parked':               RedisUsageTier.TIER_RELIABILITY,
+    'route_replan_parked_left':          RedisUsageTier.TIER_RELIABILITY,
+    'dispatch_route_geometry':           RedisUsageTier.TIER_CACHE,
     'indexnow_submit_scheduled':         RedisUsageTier.TIER_CACHE,
     'van_stock_zero_alert':              RedisUsageTier.TIER_RELIABILITY,
 }

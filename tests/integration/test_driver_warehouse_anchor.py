@@ -227,16 +227,17 @@ def test_optimize_route_stops_demanding_a_pin_after_loading_bottles(
 def test_warehouse_anchor_is_fresh_enough_to_start_a_route_from(
     app, client, db, driver_auth_headers, delivery_driver, driver_person_without_location, warehouse_coords
 ):
-    """`_resolve_start_point` must pick the anchor as the driver's own position,
-    not fall all the way through to its last-resort warehouse branch."""
+    """A driver who has just loaded leaves from the depot: the route starts at the
+    warehouse (the ETA plan's leg start, audit D2), and the anchor is a fresh
+    position, so the driver's Optimize tap is not refused for a missing one."""
     from business_app.services.route_optimization_service import RouteOptimizationService
 
     client.post(OPEN_URL, json={"bottles_loaded": 20}, headers=driver_auth_headers)
 
     db.session.expire_all()
     service = RouteOptimizationService()
-    point, source = service._resolve_start_point(delivery_driver.id, [])
+    point, source = service._resolve_start_point(delivery_driver.id)
 
     assert point == pytest.approx((WAREHOUSE_LAT, WAREHOUSE_LNG))
-    assert source == "driver_live"
+    assert source == "warehouse"
     assert service.location_status(delivery_driver.id) == "fresh"

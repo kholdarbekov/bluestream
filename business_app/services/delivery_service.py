@@ -209,9 +209,9 @@ class DeliveryService:
         """Assign delivery to a driver (auto-assign / single-assign entrypoint).
 
         Thin wrapper over the canonical DeliveryAssignmentService.assign_driver
-        SSOT; keeps this path's post-commit side-effects (a silent route-card
-        refresh + route reoptimization). The driver gets no message (owner,
-        2026-12-11).
+        SSOT; keeps this path's post-commit side effect, a silent route-card
+        refresh (the re-plan is queued by `assign_driver` itself). The driver
+        gets no message (owner, 2026-12-11).
 
         `require_session=True` (a session is required and its free full bottles must cover the order) is used
         by bot accept and auto-assign, and never by admin paths."""
@@ -230,7 +230,6 @@ class DeliveryService:
         delivery = result.delivery
         if result.changed:
             self._refresh_driver_route_card(driver_id)
-            self._optimize_driver_route(driver_id, trigger="accept")
         return delivery
 
     def update_delivery_status(
@@ -291,6 +290,25 @@ class DeliveryService:
 
         # Update status-specific fields
         self._update_delivery_status_fields(delivery, new_status, current_location)
+
+        # A stop that left the driver's active set (the Orders page's or a bulk
+        # Delivered, a cancel) re-plans his route once this commits, whoever
+        # commits it (`commit=False` callers included). Only queued: the
+        # re-plan drops the stop from the stored sequence itself. This path
+        # does not write the route row, because a Delivered takes the driver's
+        # route row last (THE lock order, `CashCollectionService`), after the
+        # settlement its caller runs once this returns.
+        from business_app.services.route_optimization_service import ACTIVE_DELIVERY_STATUSES, RouteOptimizationService
+
+        if delivery.delivery_person_id and new_status not in ACTIVE_DELIVERY_STATUSES:
+            from business_app.utils.route_replan_dispatch import queue_route_replan
+
+            by_driver = driver_id is not None and driver_id == delivery.delivery_person_id
+            queue_route_replan(
+                delivery.delivery_person_id,
+                RouteOptimizationService.exit_replan_trigger(new_status, by_driver=by_driver),
+                left_delivery_id=None if by_driver else delivery.id,
+            )
 
         # Create status history
         history = self._create_delivery_status_history(delivery_id, old_status, new_status, driver_id, notes)
@@ -366,6 +384,13 @@ class DeliveryService:
         )
         db.session.add(history)
         db.session.flush()
+        # The stop he set off to leads his route now (D3 on a locked route, the
+        # solver's committed-stop pin otherwise), as the staff bot's own
+        # In transit re-plans it.
+        if delivery.delivery_person_id:
+            from business_app.utils.route_replan_dispatch import queue_route_replan
+
+            queue_route_replan(delivery.delivery_person_id, DeliveryStatus.IN_TRANSIT.value)
         db.session.commit()
 
         self._enqueue_delivery_status_notification(history.id)
@@ -401,9 +426,9 @@ class DeliveryService:
 
         lat, lng = addr.latitude, addr.longitude
 
-        # Always populate the history columns — `RouteOptimizationService.
-        # _resolve_start_point` already reads them for its `last_completed`
-        # fallback, so until now that fallback path was effectively dead.
+        # Always populate the history columns: the leg start (R4,
+        # `eta_plan.supply`) reads a delivered row's door from them, for the
+        # customer ETA and the route's start alike.
         history.location_lat = lat
         history.location_lng = lng
 
@@ -904,13 +929,9 @@ class DeliveryService:
         if pending_commit:
             db.session.commit()
 
-        # Notify customer and driver
+        # Notify customer and driver. The driver's route is re-planned without the
+        # stop once this commits: `update_delivery_status` took it off the route.
         self._notify_delivery_cancellation(delivery)
-
-        # Re-optimize the affected driver's remaining route now that this stop
-        # has been pulled.
-        if cancelled_driver_id:
-            self._optimize_driver_route(cancelled_driver_id, trigger="cancel")
 
         return delivery
 
@@ -1047,12 +1068,6 @@ class DeliveryService:
         from business_app.services.route_edit_service import RouteEditService
 
         RouteEditService.refresh_route_card(driver_user_id)
-
-    def _optimize_driver_route(self, driver_id: int, trigger: str = "auto"):
-        """Optimize route for a specific driver (async)."""
-        from ..tasks.delivery_tasks import optimize_driver_route_task
-
-        optimize_driver_route_task.delay(driver_id, trigger)
 
     def _parse_time_slot(self, time_slot: str) -> Tuple[datetime.time, datetime.time]:
         """Parse time slot string into start and end times"""

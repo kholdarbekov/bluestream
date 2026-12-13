@@ -304,7 +304,10 @@ def test_an_order_whose_driver_only_accepted_it_moves_and_the_driver_is_told(
     [call] = address_fanout.calls["driver"]
     assert (call["delivery_id"], call["driver_id"]) == (delivery_id, rostered_driver.id)
     assert (call["payload"]["old_address"], call["payload"]["new_address"]) == (HOME_LABEL, "2 Work St, Tashkent")
-    assert address_fanout.calls["optimize"] == [{"driver_id": rostered_driver.id, "trigger": "address_change"}]
+    # No stop left the route: the re-plan names none.
+    assert address_fanout.calls["optimize"] == [
+        {"driver_id": rostered_driver.id, "trigger": "address_change", "left_delivery_ids": None}
+    ]
     [route] = address_fanout.calls["route"]
     assert (route["driver_id"], route["sound"], route["trigger"]) == (rostered_driver.id, False, "address_change")
 

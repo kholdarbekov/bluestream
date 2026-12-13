@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 Point = Tuple[float, float]
 
 # `source` of a SHOWN row: where its minutes came from, or why it has none. A shadow row carries the distance
-# matrix's own label instead ("osrm_selfhosted", "cache", STRAIGHT_LINE_SOURCE, ...), or SOURCE_ERROR.
+# matrix's own provider label instead ("osrm_selfhosted", STRAIGHT_LINE_SOURCE, ...), or SOURCE_ERROR.
 SOURCE_GOOGLE_TRAFFIC = "google_traffic"
 SOURCE_STALE_ESTIMATE = "stale_estimate"  # position too old for Google: our own engine's minutes plus an allowance
 SOURCE_GOOGLE_UNAVAILABLE = "google_unavailable"  # asked, no answer: no key, the day's cap spent, or Google failed

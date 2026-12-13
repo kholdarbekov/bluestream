@@ -246,8 +246,8 @@ const OperationsMap = ({
         const legPoints = [[route.start_lat, route.start_lng], ...stopPoints];
         // A single shared condition for BOTH which points to draw and whether
         // they're a real road path: `geo.geometry` can resolve to `[]` (the
-        // geometry endpoint does `result.get("polyline") or result.get("geometry")`,
-        // which can plausibly yield an empty list), and `[]` is truthy. Two
+        // geometry endpoint relays whatever line the road engine returned,
+        // which can plausibly be an empty list), and `[]` is truthy. Two
         // separate truthiness checks previously let that empty-array case fall
         // through to the straight-leg fallback while still being drawn SOLID —
         // presenting hops between stops as if they were a driveable road.

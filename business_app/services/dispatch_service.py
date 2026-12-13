@@ -26,6 +26,9 @@ Read-only: no writes, no external API calls. Route geometry is a separate,
 cached endpoint precisely so this stays cheap enough to poll.
 """
 
+import hashlib
+import json
+import math
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -41,6 +44,7 @@ from business_app.serializers.order_serializers import summarize_order_items
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.services.route_optimization_service import (
     ACTIVE_DELIVERY_STATUSES,
+    COMMITTED_STATUSES,
     RouteOptimizationService,
     _driver_day_start_utc,
 )
@@ -198,7 +202,9 @@ class DispatchService:
         }
 
     @classmethod
-    def route_stop_coordinates(cls, route: DeliveryRoute) -> List[Tuple[float, float]]:
+    def route_stop_coordinates(
+        cls, route: DeliveryRoute, *, include_unsequenced: bool = True
+    ) -> List[Tuple[float, float]]:
         """Ordered `(lat, lng)` for one route's planned stops, in
         `optimized_order` sequence, skipping any stop whose address has no
         coordinates.
@@ -210,7 +216,32 @@ class DispatchService:
         would be a lot of query for nothing. Keeps the API layer free of any
         direct `Delivery`/`Order` model access (service-layer-first).
         """
-        return [point for _delivery_id, point in cls.route_stop_points(route)]
+        return [point for _delivery_id, point in cls.route_stop_points(route, include_unsequenced=include_unsequenced)]
+
+    @staticmethod
+    def geometry_key(route: Optional[DeliveryRoute], points: List[Tuple[float, float]]) -> Optional[str]:
+        """THE identity of a route's road line on the dispatch map (route audit 2026-12-12, §2D): the route's start
+        and its stops in the order they are driven. None when the map draws no line (no route row, nothing sequenced
+        yet, or no stop with coordinates), which is exactly when the geometry endpoint answers without one.
+
+        The snapshot publishes it (`routes[].geometry_key`) and the page keys its geometry query on it; the endpoint
+        caches the line under it. Both build `points` from `sequence_active_stops` over the same stops, so they agree.
+
+        The start is placed on a grid of about `ROUTE_OPTIMIZE_MIN_MOVE_METERS`: the line follows the driver as the
+        route does (a re-plan moves the start only once he has moved that far), but GPS jitter at a status tap does
+        not refetch it. The line is the self-hosted OSRM's (`MapsService.get_road_route`), never a paid provider.
+        """
+        if route is None or not route.optimized_order or not points:
+            return None
+        start = None
+        lat, lng = route.start_location_lat, route.start_location_lng
+        if lat is not None and lng is not None:
+            # At least a metre: 0 is a valid setting for the re-plan debounce ("every move"), not a grid.
+            step_lat = max(float(current_app.config["ROUTE_OPTIMIZE_MIN_MOVE_METERS"]), 1.0) / 111_320.0
+            step_lng = step_lat / max(math.cos(math.radians(round(float(lat), 1))), 0.01)
+            start = [round(float(lat) / step_lat), round(float(lng) / step_lng)]
+        payload = json.dumps([start, [[float(a), float(b)] for a, b in points]])
+        return hashlib.sha1(payload.encode("utf-8")).hexdigest()  # noqa: S324 - an identity, not a secret
 
     @classmethod
     def route_for_driver(cls, driver_id: int, target_date: Optional[date] = None) -> Optional[DeliveryRoute]:
@@ -238,16 +269,17 @@ class DispatchService:
         return query.order_by(DeliveryRoute.created_at.desc()).first()
 
     @classmethod
-    def route_stop_points(cls, route: DeliveryRoute) -> List[Tuple[int, Tuple[float, float]]]:
+    def route_stop_points(
+        cls, route: DeliveryRoute, *, include_unsequenced: bool = True
+    ) -> List[Tuple[int, Tuple[float, float]]]:
         """The same resolved stops as `route_stop_coordinates`, but each one
         still carrying the delivery it belongs to.
 
         This exists because the filter above is lossy: a stop with no
         coordinates is silently absent from the returned sequence, so the
         Nth point is NOT necessarily the Nth entry of `optimized_order`. Any
-        caller that wants to attribute a per-point result — the geometry
-        endpoint's per-leg distances, for instance — back to a stop has to be
-        told which stops actually made it in. Re-deriving that by zipping
+        caller that wants to attribute a per-point result back to a stop has
+        to be told which stops actually made it in. Re-deriving that by zipping
         against `optimized_order` gets it silently wrong on exactly the routes
         that have an ungeocoded stop.
 
@@ -255,6 +287,9 @@ class DispatchService:
         `sequence_active_stops`. Without that, the polyline, `distance_km`,
         `duration_minutes` and every per-leg figure were measured over stops
         the driver no longer had.
+
+        `include_unsequenced`: as the snapshot reads it (`_routes`), only for
+        today's route; another day's route does not grow by today's work.
         """
         deliveries = (
             Delivery.query.options(joinedload(Delivery.order).joinedload(Order.delivery_address))
@@ -265,7 +300,9 @@ class DispatchService:
             .all()
         )
         stops: List[Tuple[int, Tuple[float, float]]] = []
-        for delivery in cls.sequence_active_stops(deliveries, route.optimized_order):
+        for delivery in cls.sequence_active_stops(
+            deliveries, route.optimized_order, include_unsequenced=include_unsequenced
+        ):
             address = delivery.order.delivery_address if delivery.order else None
             if address and address.latitude is not None and address.longitude is not None:
                 stops.append((delivery.id, (float(address.latitude), float(address.longitude))))
@@ -586,9 +623,19 @@ class DispatchService:
             by_driver.setdefault(delivery.delivery_person_id, []).append(delivery)
 
         routes = []
+        route_service = RouteOptimizationService()
+        # The engine's per-stop times and finish (owner decision D13), on today's board only: the engine plans
+        # today's plan day onward and keeps no past plan. Read once for the whole board.
+        from business_app.services.eta_plan import published
+
+        plan = published.load() if is_today else None
         for driver_id in sorted(newest.keys() | by_driver.keys()):
             row = newest.get(driver_id)
             pinned = {str(k): int(v) for k, v in ((row.pinned_stops if row else None) or {}).items()}
+            # The stop the driver is driving to, on today's board only: a past day's route has none. Asked
+            # only of a driver with a stop under way, so a board of idle drivers costs no query.
+            under_way = any(d.status in COMMITTED_STATUSES for d in by_driver.get(driver_id, []))
+            committed = route_service.get_committed_stop(driver_id) if is_today and under_way else None
             stops = []
             for position, delivery in enumerate(
                 cls.sequence_active_stops(
@@ -617,12 +664,31 @@ class DispatchService:
                         "address_label": cls._address_label(address),
                         "customer_name": order.user.full_name if order and order.user else "",
                         "delivery_status": cls._value(delivery.status),
+                        # On the way to it or at its door (`COMMITTED_STATUSES`):
+                        # the panel's "In progress" tag reads this, never the status.
+                        "in_progress": delivery.status in COMMITTED_STATUSES,
                         **cls._items_fields(order),
                         "van_shortfall": shortfalls(order, delivery),
                     }
                 )
+            # The first stop is the one the driver is driving to, which stays
+            # first (owner decision D3, `RouteOptimizationService.hoist_committed`):
+            # the panel keeps that row in place and lets nothing move above it.
+            head_locked = bool(stops) and committed is not None and stops[0]["delivery_id"] == committed.id
+            times = published.driver_times(plan, driver_id, [s["delivery_id"] for s in stops])
+            for stop in stops:
+                stop.update(times.stop_fields(stop["delivery_id"]))
+            planned_fields = {"planned_finish_at": times.finish_at, "planned_at": times.planned_at}
             if row is None:
-                routes.append({"driver_id": driver_id, **cls._unplanned_route_fields(), "stops": stops})
+                routes.append(
+                    {
+                        "driver_id": driver_id,
+                        **cls._unplanned_route_fields(),
+                        **planned_fields,
+                        "head_locked": head_locked,
+                        "stops": stops,
+                    }
+                )
                 continue
             routes.append(
                 {
@@ -636,15 +702,41 @@ class DispatchService:
                     # `extra_data["metrics_stale"]` is set whenever a stop moves
                     # on/off this route (RouteOptimizationService's
                     # `mark_metrics_stale`, called from every ownership change)
-                    # or the sequence is hand-edited without a fresh matrix
-                    # figure (route_edit_service.py `_refresh_metrics`) — the
+                    # or a re-measure of the sequence failed
+                    # (`RouteOptimizationService.apply_measurement`) — the
                     # distance/duration above can describe a route that no
                     # longer matches `stops`. This must reach the admin panel so
                     # it can qualify the number instead of showing it as
                     # confidently current.
                     "metrics_stale": bool((row.extra_data or {}).get("metrics_stale", False)),
+                    # The figures above and the legs below are a straight-line
+                    # estimate (`extra_data["fallback"]`, decided where the route
+                    # is measured): no road engine answered; the panel qualifies
+                    # the numbers. The finish time is not these figures but the
+                    # engine's (`planned_finish_at`, owner decision D13).
+                    "metrics_approximate": bool((row.extra_data or {}).get("fallback", False)),
+                    # Per-stop drive to each stop, `[{delivery_id,
+                    # from_delivery_id, distance_km, duration_minutes}]`, from the
+                    # same measurement as the totals above
+                    # (`RouteOptimizationService._write_metrics`): from the
+                    # driver's position at that measurement, travel only. Each leg
+                    # names both its stops, so a reader pairs by id, never by
+                    # position. None on a row measured before legs were recorded.
+                    "legs": (row.extra_data or {}).get("legs"),
                     "start_lat": row.start_location_lat,
                     "start_lng": row.start_location_lng,
+                    # When the road line must be fetched again (`geometry_key`),
+                    # from the stops drawn here, as the geometry endpoint draws them.
+                    "geometry_key": cls.geometry_key(
+                        row, [(s["lat"], s["lng"]) for s in stops if s["lat"] is not None and s["lng"] is not None]
+                    ),
+                    # The engine's expected arrival at this driver's last stop
+                    # today and when its plan was made (`eta_plan.published`),
+                    # an estimate the panel labels as one; each stop carries
+                    # `planned_arrival_at` / `planned_arrival_day` from the same
+                    # rule. Aware UTC, None when nothing is shown.
+                    **planned_fields,
+                    "head_locked": head_locked,
                     "stops": stops,
                 }
             )
@@ -663,8 +755,11 @@ class DispatchService:
             "total_distance_km": None,
             "estimated_duration_minutes": None,
             "metrics_stale": False,
+            "metrics_approximate": False,
+            "legs": None,
             "start_lat": start_lat,
             "start_lng": start_lng,
+            "geometry_key": None,
         }
 
 

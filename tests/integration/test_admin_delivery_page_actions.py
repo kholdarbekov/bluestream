@@ -478,7 +478,12 @@ def test_admin_assign_without_driver_session_succeeds(
     assert history.changed_by == admin_user.id
     assert history.notes == "Assigned via admin_assign"
     assert pushed.call_args_list == [call(driver_id)]
-    assert enqueued == [("business_app.tasks.notification_tasks.send_delivery_update_task", (history.id,), {})]
+    # The driver's route is re-planned with the stop once the assign commits (route audit B6), then the customer
+    # is told.
+    assert enqueued == [
+        ("business_app.tasks.delivery_tasks.optimize_driver_route_task", (driver_id, "admin_assign"), {}),
+        ("business_app.tasks.notification_tasks.send_delivery_update_task", (history.id,), {}),
+    ]
 
 
 def test_admin_reassign_refreshes_both_drivers_silently(

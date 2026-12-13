@@ -15,7 +15,8 @@ from shared.enums import DeliveryStatus, OrderStatus, UserRole, UserType
 
 
 @pytest.fixture
-def driver(db):
+def driver(db, loaded_today):
+    """A driver on the job: a fresh position, and loaded earlier today (`loaded_today`), so routes start from it."""
     user = User(
         email="anchor-driver@example.com",
         phone="+998900000041",
@@ -40,6 +41,7 @@ def driver(db):
     )
     db.session.add(person)
     db.session.commit()
+    loaded_today(user.id)
     return user
 
 

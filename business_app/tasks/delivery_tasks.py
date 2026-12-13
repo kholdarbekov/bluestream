@@ -19,6 +19,7 @@ from shared.enums import DeliveryStatus, UserRole, OrderStatus
 from business_app import db
 from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
+from business_app.utils.route_replan_turn import replan_turn
 from business_app.utils.task_retry import retries_exhausted
 
 logger = get_task_logger(__name__)
@@ -299,28 +300,97 @@ def monitor_delivery_delays():
         return {"error": str(e)}
 
 
+def _push_route_updated(driver_id, trigger, event_id, *, materiality=None, delivery_id=None):
+    """One silent route-card push for `optimize_driver_route_task`. Best-effort."""
+    from business_app.utils.bot_webhook import notify_route_updated
+
+    named = {"delivery_id": delivery_id} if delivery_id is not None else {}
+    try:
+        notify_route_updated(
+            driver_id, sound=False, materiality=materiality, trigger=trigger, event_id=event_id, **named
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("route_updated webhook push failed driver=%s: %s", driver_id, exc)
+
+
 @shared_task(bind=True, max_retries=3, default_retry_delay=30, time_limit=300, soft_time_limit=270)
-def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
+def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto", left_delivery_ids=None):
     """Recompute the optimal delivery sequence for a driver.
 
     Persists the result to `DeliveryRoute.optimized_order` and pushes a
     "/internal/route-updated" webhook to the staff bot so any open menu
     refreshes. `trigger` is a human-readable label ("accept", "manual",
     "cancel", "pool_insert") for log/observability.
+
+    `left_delivery_ids`: stops someone other than the driver took off his
+    route (`route_replan_dispatch`). The push names each, so a screen of that
+    stop gives way, and it goes out even when nothing could be re-planned.
+
+    One driver's re-plans take turns (`business_app/utils/route_replan_turn.py`):
+    while another run holds the turn this request is parked for it and the
+    task returns `coalesced`; the run holding it re-plans once for every
+    request parked so far.
     """
+    from business_app import redis_client
+
+    from business_app.services.route_optimization_service import EXPLICIT_REQUEST_TRIGGERS
+
+    with replan_turn(
+        redis_client,
+        driver_id,
+        trigger,
+        left_delivery_ids,
+        publish_drain=_publish_drain_replan,
+        explicit_triggers=EXPLICIT_REQUEST_TRIGGERS,
+    ) as run:
+        if run is None:
+            return {"optimized": False, "reason": "coalesced", "driver_id": driver_id, "trigger": trigger}
+        try:
+            return _optimize_driver_route(self, driver_id, run.trigger, run.left)
+        except SoftTimeLimitExceeded:
+            # Soft limit hit: abort gracefully so the hard limit never SIGKILLs the
+            # worker mid-commit. A blind retry would just re-run the same slow I/O.
+            run.failed()
+            db.session.rollback()
+            logger.warning("Route optimization for driver %s exceeded soft time limit; skipping", driver_id)
+            return {"optimized": False, "reason": "time_budget_exceeded"}
+        except Retry:
+            # `self.retry` scheduled a re-run: it takes this request again, with
+            # everything parked since.
+            run.failed(retrying=True)
+            raise
+        except BaseException:
+            run.failed()  # retries spent, or a crash: this request is dropped
+            raise
+
+
+def _publish_drain_replan(driver_id: int, trigger: str, countdown: int = 0) -> None:
+    """The extra re-plan `replan_turn` publishes for requests parked during a run."""
+    if countdown:
+        optimize_driver_route_task.apply_async((driver_id, trigger), countdown=countdown)
+    else:
+        optimize_driver_route_task.delay(driver_id, trigger)
+
+
+def _optimize_driver_route(task, driver_id: int, trigger: str, left_delivery_ids) -> Dict[str, Any]:
+    """The re-plan itself, run while this task holds the driver's turn."""
     try:
         from business_app.services.route_optimization_service import RouteOptimizationService
-        from business_app.utils.bot_webhook import notify_route_updated
 
         service = RouteOptimizationService()
         route = service.optimize_for_driver(driver_id, trigger=trigger)
 
         if route is None:
+            for left_id in left_delivery_ids or []:
+                _push_route_updated(
+                    driver_id, trigger, f"route_updated:{task.request.id}:{left_id}", delivery_id=left_id
+                )
             # `last_skip_reason` is set only for the debounced-location_update
-            # path (route-UX plan §4.5); every other None cause (no active
+            # path (route-UX plan §4.5) and a re-plan that gave up because the
+            # route kept moving under it; every other None cause (no active
             # deliveries, no shared location) keeps the pre-existing generic
-            # label. Distinguishing the debounce case lets debounce rate be
-            # counted from task results instead of only from service logs.
+            # label. Distinguishing them lets those rates be counted from task
+            # results instead of only from service logs.
             # getattr, not a direct attribute access: some tests substitute a
             # minimal service stub that only implements optimize_for_driver.
             skip_reason = getattr(service, "last_skip_reason", None)
@@ -330,21 +400,22 @@ def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
         # without a sound, whatever changed. The materiality verdict still
         # travels in the payload and the task result, for logs.
         materiality = (route.extra_data or {}).get("materiality") or {}
-        try:
-            # Stable across a `self.retry()` re-run (Celery keeps the same
-            # task id across retries of one dispatch), so a retried push
-            # dedups against the original on the bot side instead of
-            # minting a fresh event_id and double-sending (Task 8 review
-            # fix 1). Mirrors `staff_tasks.py`'s `f"...:{self.request.id}"`.
-            notify_route_updated(
-                driver_id,
-                sound=False,
-                materiality=materiality,
-                trigger=trigger,
-                event_id=f"route_updated:{self.request.id}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("route_updated webhook push failed driver=%s: %s", driver_id, exc)
+        # Stable across a `self.retry()` re-run (Celery keeps the same task id
+        # across retries of one dispatch), so a retried push dedups against
+        # the original on the bot side instead of minting a fresh event_id and
+        # double-sending (Task 8 review fix 1). Mirrors `staff_tasks.py`'s
+        # `f"...:{self.request.id}"`.
+        if left_delivery_ids:
+            for left_id in left_delivery_ids:
+                _push_route_updated(
+                    driver_id,
+                    trigger,
+                    f"route_updated:{task.request.id}:{left_id}",
+                    materiality=materiality,
+                    delivery_id=left_id,
+                )
+        else:
+            _push_route_updated(driver_id, trigger, f"route_updated:{task.request.id}", materiality=materiality)
 
         return {
             "optimized": True,
@@ -366,15 +437,11 @@ def optimize_driver_route_task(self, driver_id: int, trigger: str = "auto"):
         }
 
     except SoftTimeLimitExceeded:
-        # Soft limit hit: abort gracefully so the hard limit never SIGKILLs the
-        # worker mid-commit. A blind retry would just re-run the same slow I/O.
-        db.session.rollback()
-        logger.warning("Route optimization for driver %s exceeded soft time limit; skipping", driver_id)
-        return {"optimized": False, "reason": "time_budget_exceeded"}
+        raise  # handled by the task, which holds the turn
     except Exception as exc:
         db.session.rollback()
         logger.error(f"Route optimization failed for driver {driver_id}: {exc}")
-        raise self.retry(exc=exc)
+        raise task.retry(exc=exc)
 
 
 @shared_task(bind=True, time_limit=60, soft_time_limit=50)
@@ -387,13 +454,26 @@ def refresh_driver_route_card_task(self, driver_id: int, delivery_id: int):
     which leaves cancelled deliveries out. Not `optimize_driver_route_task`: nothing needs
     re-solving, and that task pushes nothing once the last stop is gone.
 
+    It does re-MEASURE the stops that are left, in their order (`remeasure_current_route`): the
+    drop flagged the route's figures stale, so the dispatch panel shows its km/min totals and legs
+    as approximate until a measurement lands, and nothing else would correct them before the
+    driver's next tap. The card's "finish ~HH:MM" does not depend on it: it is the ETA engine's
+    (`eta_plan.published`, owner decision D13). Best-effort: a failed measurement must not cost
+    the driver the redraw.
+
     The push names the cancelled stop, so the bot can take back a borrowed screen showing it.
     Best-effort, like every route push: `notify_route_updated` never raises, and answers False
     when the driver has no Telegram link or the bot is unreachable. The event id is the task id,
     stable across a redelivery.
     """
-    from business_app.services.route_optimization_service import ORDER_CANCELLED_TRIGGER
+    from business_app.services.route_optimization_service import ORDER_CANCELLED_TRIGGER, RouteOptimizationService
     from business_app.utils.bot_webhook import notify_route_updated
+
+    try:
+        RouteOptimizationService().remeasure_current_route(driver_id)
+    except Exception as exc:  # noqa: BLE001
+        db.session.rollback()
+        logger.warning("route re-measure after cancel failed driver=%s: %s", driver_id, exc)
 
     return notify_route_updated(
         driver_id,

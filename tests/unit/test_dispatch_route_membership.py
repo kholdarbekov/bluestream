@@ -291,9 +291,7 @@ class TestGeometryUsesTheSameMembership:
     def test_route_stop_points_appends_an_owned_stop_absent_from_the_sequence(
         self, db, sample_user, sample_order, delivery_driver
     ):
-        """`leg_delivery_ids` must describe the same stop set the panel shows,
-        or the per-leg distances are attributed to the wrong rows.
-        """
+        """The polyline must run through the same stop set the panel shows."""
         sequenced = _delivery(db, sample_user, sample_order, driver_id=delivery_driver.id, lat=41.31)
         unsequenced = _delivery(db, sample_user, sample_order, driver_id=delivery_driver.id, lat=41.32)
         route = _route(db, delivery_driver.id, [sequenced.id])

@@ -26,10 +26,10 @@ tests/integration/test_delivery_promise_pg_constraints.py.
   `stale_position` (no position from the last 30 minutes, or our own engine had no real answer), `not_driver_tap`
   (someone other than the delivery's driver made the tap) or `no_destination` (the address has no
   coordinates). `google_traffic` and `stale_estimate` come with minutes (`window_end`), and only
-  `google_traffic` has `expected_at`, which is Google's time. A HIDDEN shadow row: the distance matrix's own tier label
-  (`osrm_selfhosted`, `cache`, ...), the straight-line label (`distance_matrix.STRAIGHT_LINE_SOURCE`,
-  recorded with no time), or `error` (the matrix lookup failed). Free text, not a CHECKed vocabulary: the
-  matrix owns its labels.
+  `google_traffic` has `expected_at`, which is Google's time. A HIDDEN shadow row: the distance matrix's own provider
+  label (`osrm_selfhosted`, ...; rows written before 2026-12-13 may say `cache`), the straight-line label
+  (`distance_matrix.STRAIGHT_LINE_SOURCE`, recorded with no time), or `error` (the matrix lookup failed). Free text,
+  not a CHECKed vocabulary: the matrix owns its labels.
 - Both foreign keys are plain. A promise leaves only with its order, when OrderDeletionService walks the
   foreign keys and deletes children first; nothing else deletes a delivery or a status-history row.
 - The rows hold Google-derived times, which Google's terms may not allow us to store. That is an open

@@ -92,6 +92,27 @@ export const isDirty = (draftIds, draftPinned, serverIds, serverPinned) => {
   return !samePins(draftPinned, serverPinned);
 };
 
+/**
+ * How many leading positions two orders share: the index of the first position
+ * where they hold different stops, or the shorter length when one list is a
+ * prefix of the other (so identical lists give their full length, and an empty
+ * list gives 0).
+ *
+ * A planned arrival describes the order the plan was made for. In a draft, a
+ * stop at an index below this still has the same stops in front of it, so its
+ * time stands; from the first moved position on, it no longer does.
+ */
+export const unchangedPrefixLength = (savedIds, ids) => {
+  const saved = savedIds || [];
+  const draft = ids || [];
+  const shorter = Math.min(saved.length, draft.length);
+  let index = 0;
+  // Both reads are below `shorter`, the smaller of the two lengths.
+  // eslint-disable-next-line security/detect-object-injection
+  while (index < shorter && saved[index] === draft[index]) index += 1;
+  return index;
+};
+
 // Categorical hues for route lines. Replace with the project's validated
 // categorical palette (see the `dataviz` skill's references/palette.md) rather
 // than extending this list ad hoc — these are placeholders chosen for
@@ -148,16 +169,38 @@ export const formatLeg = (leg) => {
 };
 
 /**
- * The identity of the path a route draws: its stop sequence and where each stop is.
+ * Which measured leg each stop of an order may show, for the saved order or a draft of it.
  *
- * Used as the trailing element of the `dispatchRouteGeometry` query key so the
- * cached polyline is bound to the stops it was measured over. Keyed by driver
- * alone, geometry only ever refreshed when THIS page mutated something — a
- * reassignment made on the Delivery page, by a bulk action, by a driver
- * claiming in the staff bot, or in another admin's browser left the old road
- * path drawn while the 30s snapshot poll quietly corrected the panels beneath
- * it. Sequence is included, not just membership: a pure reorder changes the
- * path the driver actually drives. So are the coordinates: an admin moving a
- * stop to another address changes the road without changing the sequence.
+ * A leg is one measured hop with both ends named by the backend: `delivery_id`
+ * (the stop it arrives at) and `from_delivery_id` (the stop it leaves, null for
+ * the route's start). It describes a stop only while the stop before it in
+ * THIS order is that leg's origin. "Before it" skips stops without
+ * coordinates, which no measurement can include; any other stop counts, even
+ * one that joined after the last measurement. Once a draft puts another stop
+ * in front, the hop the admin sees was never measured.
+ *
+ * Returns `{ [deliveryId]: { leg, current } }` for every stop that has a leg:
+ * `current` is true when the hop is the measured one, false when it is not,
+ * and null when the leg predates `from_delivery_id` and cannot be checked.
  */
-export const routeStopSignature = (stops) => (stops || []).map((s) => `${s.delivery_id}@${s.lat ?? ''},${s.lng ?? ''}`).join('-');
+export const legsForStops = (stops, legs) => {
+  if (!Array.isArray(legs)) return {};
+  const arriving = new Map(
+    legs
+      .filter((leg) => leg != null && leg.delivery_id != null)
+      .map((leg) => [String(leg.delivery_id), leg]),
+  );
+  const shown = new Map();
+  let previous = null;
+  (stops || []).forEach((stop) => {
+    const key = String(stop.delivery_id);
+    const leg = arriving.get(key);
+    if (leg) {
+      const checkable = Object.prototype.hasOwnProperty.call(leg, 'from_delivery_id');
+      const origin = leg.from_delivery_id == null ? null : String(leg.from_delivery_id);
+      shown.set(key, { leg, current: checkable ? origin === previous : null });
+    }
+    if (stop.lat != null && stop.lng != null) previous = key;
+  });
+  return Object.fromEntries(shown);
+};

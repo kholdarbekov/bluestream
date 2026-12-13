@@ -425,6 +425,7 @@ class AdminBulkActionService:
         success_count = 0
         failed_count = 0
         errors = []
+        gained = set()  # drivers handed a stop by an assign_driver action
 
         for delivery_id in delivery_ids:
             try:
@@ -444,13 +445,15 @@ class AdminBulkActionService:
                     from business_app.services.delivery_assignment_service import DeliveryAssignmentService
                     from shared.enums import AssignmentSource
 
-                    DeliveryAssignmentService.assign_driver(
+                    result = DeliveryAssignmentService.assign_driver(
                         delivery_id,
                         driver_user_id=driver_user_id,
                         actor_id=admin_id,
                         source=AssignmentSource.ADMIN_BULK,
                         note=reason or "Bulk-assigned by admin",
                     )
+                    if result.changed:
+                        gained.add(result.delivery.delivery_person_id)
                     success_count += 1
                     continue
 
@@ -497,6 +500,15 @@ class AdminBulkActionService:
                 failed_count += 1
                 errors.append({"delivery_id": delivery_id, "error": str(e)})
                 current_app.logger.exception("Bulk delivery action '%s' failed for delivery_id=%s", action, delivery_id)
+
+        # Each driver who gained a stop gets his route card redrawn, silently and once, as an admin's
+        # single assign does (`AdminDeliveryService.assign_delivery`): the re-plan `assign_driver` queued
+        # pushes nothing for a driver who has never shared a location.
+        if gained:
+            from business_app.services.route_edit_service import RouteEditService
+
+            for driver_user_id in sorted(gained):
+                RouteEditService.refresh_route_card(driver_user_id)
 
         return {
             "success_count": success_count,

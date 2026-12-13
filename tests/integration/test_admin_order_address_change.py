@@ -952,7 +952,10 @@ def test_the_driver_on_the_stop_is_told_once_and_the_route_resorts_quietly(
             "delivery_id": None,
         }
     ]
-    assert address_fanout.calls["optimize"] == [{"driver_id": rostered_driver.id, "trigger": "address_change"}]
+    # No stop left the route: the re-plan names none.
+    assert address_fanout.calls["optimize"] == [
+        {"driver_id": rostered_driver.id, "trigger": "address_change", "left_delivery_ids": None}
+    ]
 
 
 @pytest.mark.parametrize("pre", NO_DRIVER_PRE, ids=_ids)

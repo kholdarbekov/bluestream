@@ -19,7 +19,7 @@ const STOP = {
 };
 
 const routeProps = {
-  route: { driver_id: 5, manual_override: false },
+  route: { route_id: 3, driver_id: 5, manual_override: false },
   drivers: [{ driver_id: 5, full_name: 'Ali' }, { driver_id: 6, full_name: 'Bek' }],
   stops: [STOP],
   pinned: {},

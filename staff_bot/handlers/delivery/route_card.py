@@ -112,6 +112,27 @@ def _header_line(payload: Dict[str, Any], language: str, with_seconds: bool = Fa
     return "🚚 " + " · ".join(parts)
 
 
+def _arrival_fragment(item: Dict[str, Any], language: str) -> str:
+    """The all-stops row's arrival: `~HH:MM`, the tomorrow word, the later word, or nothing.
+
+    Formats ONLY the backend's published `planned_arrival_day` / `planned_arrival_at`
+    (D13, eta_plan/published.py decides today/tomorrow/crew/staleness); the bot never
+    compares a plan day with its own clock. The time is the engine's estimate of the
+    arrival at the door, so it is shown with the `~` the legend explains and never as
+    "in N min". UTC over the wire, converted here; an unparseable value shows nothing."""
+    day = item.get("planned_arrival_day")
+    if day == "today":
+        try:
+            return "~" + format_local_time(datetime.fromisoformat(item.get("planned_arrival_at")))
+        except (TypeError, ValueError):
+            return ""
+    if day == "tomorrow":
+        return i18n.get('staff.route.arrival_tomorrow', language)
+    if day == "later":
+        return i18n.get('staff.route.arrival_later', language)
+    return ""
+
+
 def build_multi_stop_nav_url(items: List[Dict[str, Any]], limit: int = NAV_URL_MAX_STOPS) -> Optional[str]:
     """Multi-stop Yandex Maps route from the driver's current position.
 
@@ -231,9 +252,13 @@ def build_all_view(payload: Dict[str, Any], language: str, with_seconds: bool = 
     # rows themselves are never dropped -- a stop missing from the text while
     # its number button still sits on the keyboard is a card that lies.
     rows: List[Tuple[str, List[str]]] = []
+    shows_a_time = False
     for pos, item in enumerate(items, start=1):
         marker = "▶️ " if active_row_id(item) == committed_id and committed_id is not None else "  "
         number = escape_html(item.get("order_number") or "")
+        # After the number, before the free-text place: a long address that wraps never pushes the time out of view.
+        arrival = _arrival_fragment(item, language)
+        shows_a_time = shows_a_time or arrival.startswith("~")
         place = escape_html(item.get("district") or item.get("address") or "")
         detail = []
         customer = escape_html(item.get("customer_name") or "")
@@ -245,7 +270,10 @@ def build_all_view(payload: Dict[str, Any], language: str, with_seconds: bool = 
         item_labels = format_delivery_item_labels(item)
         if item_labels:
             detail.append(f"{_STOP_DETAIL_INDENT}📦 {', '.join(item_labels)}")
-        rows.append((f"{marker}{pos}. #{number}  {place}", detail))
+        rows.append((f"{marker}{pos}. #{number}{' · ' + arrival if arrival else ''}  {place}", detail))
+    if shows_a_time:
+        # In the header list, so the budget below counts it; only when a row carries a `~` time.
+        lines.insert(1, i18n.get('staff.route.arrival_estimate_note', language))
 
     # Telegram hard-rejects a message over 4096 chars, and the failure mode is
     # the WHOLE card going stale, not a truncated one -- so a 40-stop route
@@ -256,9 +284,11 @@ def build_all_view(payload: Dict[str, Any], language: str, with_seconds: bool = 
     #
     # This budgets the DETAIL only; the stop rows themselves are always
     # emitted. A route long enough that the bare rows alone exceed the limit
-    # (~90+ stops) would still overflow, exactly as it did before this view
-    # carried any detail -- bounding that means dropping stops from a list
-    # whose number buttons still promise them, which is a separate call.
+    # would still overflow, exactly as it did before this view carried any
+    # detail -- bounding that means dropping stops from a list whose number
+    # buttons still promise them, which is a separate call. That point was
+    # ~90 stops; the arrival on each row (" · ~14:30", about 9 UTF-16 units,
+    # a little more for the tomorrow word) moves it to roughly 75-80 stops.
     #
     # `chars_used` / `detail_chars`, NOT `used` / `cost`: this counts
     # CHARACTERS, and `cost` is a money word that trips the show-vs-settle

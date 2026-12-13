@@ -453,7 +453,10 @@ def test_the_website_put_that_moves_a_pin_tells_the_driver_and_records_history(
             "delivery_id": None,
         }
     ]
-    assert address_fanout.calls["optimize"] == [{"driver_id": rostered_driver.id, "trigger": "address_change"}]
+    # No stop left the route: the re-plan names none.
+    assert address_fanout.calls["optimize"] == [
+        {"driver_id": rostered_driver.id, "trigger": "address_change", "left_delivery_ids": None}
+    ]
     rows = OrderEditHistory.query.filter_by(order_id=seeded.order_id).all()
     assert [(row.reason, row.edited_by_user_id, row.diff) for row in rows] == [
         (
@@ -764,7 +767,10 @@ def test_an_assigned_order_is_redirected_by_a_move(
             "delivery_id": None,
         }
     ]
-    assert address_fanout.calls["optimize"] == [{"driver_id": rostered_driver.id, "trigger": "address_change"}]
+    # No stop left the route: the re-plan names none.
+    assert address_fanout.calls["optimize"] == [
+        {"driver_id": rostered_driver.id, "trigger": "address_change", "left_delivery_ids": None}
+    ]
 
     db.session.expire_all()
     recomputed = db.session.get(Delivery, seeded.delivery_id).distance_km

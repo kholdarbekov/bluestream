@@ -7,7 +7,7 @@ NOTE on TestGeometry (deviation from the task-7 brief, documented per its own
 "if the brief's code and tests disagree, STOP and tell me" instruction):
 the brief's two geometry tests built their `DeliveryRoute` fixture with
 `optimized_order=[]`. The brief's OWN implementation (Step 4) short-circuits
-before ever calling `MapsService.get_route` or touching the cache whenever
+before ever calling `MapsService.get_road_route` or touching the cache whenever
 `not route.optimized_order` — by design ("Do not build the snapshot to get
 geometry coordinates" / degrade only when there is something to degrade).
 With an empty `optimized_order`, both tests would hit that early return on
@@ -448,20 +448,20 @@ class TestGeometry:
         )
         db.session.commit()
 
-        # `MapsService.get_route()`'s real, normalised contract (see
+        # `MapsService.get_road_route()`'s real, normalised contract (see
         # `business_app/services/maps_service.py`) is `"geometry":
         # [[lat, lng], ...] | None` — never a `"polyline"` key, never an
         # encoded string. Mocking a plain coordinate array under "geometry"
         # is realistic here because MapsService itself is responsible for
         # decoding provider-specific shapes (Google/OSRM encoded strings,
         # Yandex's nested legs/steps/polyline.points) into exactly this
-        # shape before `get_route()` ever returns — that decoding is covered
+        # shape before `get_road_route()` ever returns — that decoding is covered
         # separately, with real encoded-polyline fixtures, in
         # tests/unit/test_maps_service_geometry.py and
         # tests/unit/test_polyline_decoder.py. This test's job is only to
         # prove the HANDLER relays what the service gives it unchanged.
         with patch(
-            "business_app.api.admin_dispatch.MapsService.get_route",
+            "business_app.api.admin_dispatch.MapsService.get_road_route",
             return_value={"geometry": [[41.3, 69.2], [41.31, 69.25]], "distance_km": 4.0, "duration_minutes": 9.0},
         ) as get_route:
             first = client.get(
@@ -507,7 +507,7 @@ class TestGeometry:
         db.session.commit()
 
         with patch(
-            "business_app.api.admin_dispatch.MapsService.get_route",
+            "business_app.api.admin_dispatch.MapsService.get_road_route",
             return_value={"geometry": None, "distance_km": 3.0, "duration_minutes": 8.0},
         ):
             resp = client.get(
@@ -536,7 +536,7 @@ class TestGeometry:
         db.session.commit()
 
         with patch(
-            "business_app.api.admin_dispatch.MapsService.get_route",
+            "business_app.api.admin_dispatch.MapsService.get_road_route",
             side_effect=ExternalServiceError("provider down"),
         ):
             resp = client.get(

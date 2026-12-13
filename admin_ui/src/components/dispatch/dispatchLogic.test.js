@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  reorder, moveBy, togglePin, clampPins, buildSavePayload, isDirty, driverColor, routeStopSignature,
+  reorder, moveBy, togglePin, clampPins, buildSavePayload, isDirty, driverColor, legsForStops, unchangedPrefixLength,
 } from './dispatchLogic';
 
 describe('reorder', () => {
@@ -114,17 +114,72 @@ describe('driverColor', () => {
   });
 });
 
-describe('routeStopSignature', () => {
-  it('changes when a stop moves without reordering', () => {
-    const a = [{ delivery_id: 1, lat: 41.3, lng: 69.2 }];
-    expect(routeStopSignature(a)).not.toBe(routeStopSignature([{ ...a[0], lat: 41.33 }]));
-    expect(routeStopSignature(a)).toBe(routeStopSignature([{ ...a[0] }]));
+describe('legsForStops', () => {
+  const at = (id, lat = 41.3, lng = 69.2) => ({ delivery_id: id, lat, lng });
+  const legs = [
+    { delivery_id: 1, from_delivery_id: null, distance_km: 1, duration_minutes: 2 },
+    { delivery_id: 2, from_delivery_id: 1, distance_km: 3, duration_minutes: 4 },
+  ];
+
+  it('marks every leg current in the order it was measured in', () => {
+    const shown = legsForStops([at(1), at(2)], legs);
+    expect(shown['1']).toEqual({ leg: legs[0], current: true });
+    expect(shown['2']).toEqual({ leg: legs[1], current: true });
   });
 
-  it('still changes on a pure reorder and tolerates stops with no coordinates', () => {
-    const a = { delivery_id: 1, lat: 41.3, lng: 69.2 };
-    const b = { delivery_id: 2 };
-    expect(routeStopSignature([a, b])).not.toBe(routeStopSignature([b, a]));
-    expect(routeStopSignature(null)).toBe('');
+  it('marks a leg not current once another stop comes before its stop', () => {
+    const shown = legsForStops([at(2), at(1)], legs);
+    expect(shown['2'].current).toBe(false);
+    expect(shown['1'].current).toBe(false);
+  });
+
+  it('skips stops without coordinates when finding the stop before', () => {
+    expect(legsForStops([at(1), at(99, null, null), at(2)], legs)['2'].current).toBe(true);
+  });
+
+  it('counts a located stop with no leg of its own as the stop before', () => {
+    // A stop that joined since the last measurement, or the committed stop measured only as an origin.
+    expect(legsForStops([at(1), at(3), at(2)], legs)['2'].current).toBe(false);
+    const tail = [{ delivery_id: 2, from_delivery_id: 1, distance_km: 3, duration_minutes: 4 }];
+    expect(legsForStops([at(1), at(2)], tail)['2'].current).toBe(true);
+  });
+
+  it('cannot check a leg that predates from_delivery_id', () => {
+    expect(legsForStops([at(1)], [{ delivery_id: 1, distance_km: 1, duration_minutes: 2 }])['1'].current).toBeNull();
+  });
+
+  it('returns nothing without legs', () => {
+    expect(legsForStops([at(1), at(2)], null)).toEqual({});
+  });
+});
+
+describe('unchangedPrefixLength', () => {
+  it('is the full length for identical orders', () => {
+    expect(unchangedPrefixLength([11, 22, 33], [11, 22, 33])).toBe(3);
+  });
+
+  it('is 0 when either order is empty or missing', () => {
+    expect(unchangedPrefixLength([], [])).toBe(0);
+    expect(unchangedPrefixLength([11, 22], [])).toBe(0);
+    expect(unchangedPrefixLength([], [11, 22])).toBe(0);
+    expect(unchangedPrefixLength(null, undefined)).toBe(0);
+  });
+
+  it('is 0 when the first stop moved', () => {
+    expect(unchangedPrefixLength([11, 22, 33], [22, 11, 33])).toBe(0);
+  });
+
+  it('is the index of the first position that differs', () => {
+    expect(unchangedPrefixLength([11, 22, 33], [11, 33, 22])).toBe(1);
+    expect(unchangedPrefixLength([11, 22, 33, 44], [11, 22, 44, 33])).toBe(2);
+  });
+
+  it('is the shorter length when one order is a prefix of the other', () => {
+    expect(unchangedPrefixLength([11, 22, 33], [11, 22])).toBe(2);
+    expect(unchangedPrefixLength([11, 22], [11, 22, 33])).toBe(2);
+  });
+
+  it('compares ids strictly, as the panel holds them', () => {
+    expect(unchangedPrefixLength([11, 22], ['11', 22])).toBe(0);
   });
 });

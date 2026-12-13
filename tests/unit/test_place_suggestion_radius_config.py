@@ -451,7 +451,7 @@ def test_the_clusterer_stays_within_its_wall_clock_budget(app, db):
 
 
 @pytest.mark.unit
-def test_a_crowd_of_identical_coordinates_does_not_blow_up_the_clusterer(app, db):
+def test_a_crowd_of_identical_coordinates_does_not_blow_up_the_clusterer(app, db, monkeypatch):
     """🔴 THE DEGENERATE-COORDINATE ALARM. Do not delete it.
 
     A geocoder falling back to a building/district/city centroid is the standard
@@ -469,7 +469,9 @@ def test_a_crowd_of_identical_coordinates_does_not_blow_up_the_clusterer(app, db
     test asserts the FULL component, not just the clock.
 
     Measured on this exact fixture: 0.003 s with the collapse, 1.85 s without --
-    so the 1.0 s budget below is RED without it and ~300x clear with it.
+    so the 1.0 s budget below is RED without it and ~300x clear with it. The
+    clock times the clusterer itself (`_cluster_addresses_by_radius`), never
+    the database read feeding it, which a loaded run slows on its own.
     """
     owners = _bulk_customers(db, "dupe", 30, "9003")
     addresses = [
@@ -485,10 +487,22 @@ def test_a_crowd_of_identical_coordinates_does_not_blow_up_the_clusterer(app, db
     db.session.add_all(addresses)
     db.session.commit()
 
-    started = time.perf_counter()
-    results = CustomerLinkService().get_place_group_suggestions(limit=20)
-    elapsed = time.perf_counter() - started
+    # The clock covers the clusterer alone, not the 3000-row read around it: under a loaded full-suite run that
+    # read alone took 1.86 s, while the clusterer's own cost is what the collapse removes.
+    clustering = []
+    real = CustomerLinkService._cluster_addresses_by_radius
 
+    def timed(rows, radius_km):
+        started = time.perf_counter()
+        components = real(rows, radius_km)
+        clustering.append(time.perf_counter() - started)
+        return components
+
+    monkeypatch.setattr(CustomerLinkService, "_cluster_addresses_by_radius", staticmethod(timed))
+    results = CustomerLinkService().get_place_group_suggestions(limit=20)
+    elapsed = sum(clustering)
+
+    assert clustering, "the suggestions must go through the clusterer"
     assert elapsed < 1.0, f"clusterer took {elapsed:.2f}s over 3000 identical pins"
     assert len(results) == 1, "one coordinate is one place"
     assert len(results[0]["address_ids"]) == 3000, "the collapse must not drop members"

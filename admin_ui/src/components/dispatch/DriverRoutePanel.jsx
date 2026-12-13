@@ -1,15 +1,16 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useRef } from 'react';
 import {
   Button, Card, Dropdown, Popconfirm, Space, Tag, Tooltip, Typography,
 } from 'antd';
 import {
-  ArrowDownOutlined, ArrowUpOutlined, HolderOutlined, PushpinFilled, PushpinOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, HolderOutlined, LockOutlined, PushpinFilled, PushpinOutlined,
   RollbackOutlined, SwapOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import {
-  moveBy, reorder, driverColor, formatStopItems, formatLeg,
+  moveBy, reorder, driverColor, formatStopItems, formatLeg, legsForStops, unchangedPrefixLength,
 } from './dispatchLogic';
+import { formatLocalTime } from '../../utils/dateUtils';
 import VanShortfallLines from '../vanStock/VanShortfallLines';
 
 const { Text } = Typography;
@@ -30,7 +31,6 @@ const DriverRoutePanel = ({
   dirty = false,
   saving = false,
   legs = null,
-  legDeliveryIds = null,
   onFocusStop,
   onReorder,
   onTogglePin,
@@ -43,29 +43,87 @@ const DriverRoutePanel = ({
   const { t } = useTranslation('delivery');
   const dragFrom = useRef(null);
   const ids = stops.map((s) => s.delivery_id);
+  // The first stop is the one the driver is already driving to, and it stays
+  // first (`head_locked`, published by DispatchService; owner decision D3): its
+  // row cannot move and nothing can move above it. Only while this list still
+  // starts with the server's first stop: a draft begun before the driver set
+  // off is put right by the server when it is saved.
+  const lockedCount = route.head_locked && stops.length > 0
+    && route.stops?.[0]?.delivery_id === stops[0].delivery_id ? 1 : 0;
+  // A driver with live work but no route row yet (`route_id` null): there is
+  // nothing to save an order onto until the optimiser has built the route, so
+  // nothing can start an edit either (a draft pauses the board's refresh
+  // behind a Save that could never enable).
+  const canSave = route.route_id != null;
 
-  // Per-stop travel figures, keyed by the delivery the API says each leg
-  // ARRIVES at. Deliberately not `legs[index]` against this component's own
-  // stop list: the backend drops stops with no coordinates before measuring,
-  // so on a route with one ungeocoded stop the two sequences diverge and
-  // every subsequent leg would be captioned with the wrong stop — silently,
-  // and looking entirely plausible.
-  //
-  // A length mismatch means the pairing is unknowable, so nothing is shown at
-  // all. Showing some stops a number that might belong to a neighbour is the
-  // failure this guard exists to prevent.
-  const legByDeliveryId = useMemo(() => {
-    if (!Array.isArray(legs) || !Array.isArray(legDeliveryIds)) return {};
-    if (legs.length !== legDeliveryIds.length) return {};
-    return Object.fromEntries(
-      legDeliveryIds
-        .map((deliveryId, index) => [String(deliveryId), legs.at(index)])
-        .filter(([, leg]) => leg != null),
-    );
-  }, [legs, legDeliveryIds]);
+  // Per-stop travel figures, matched by the stops each leg joins — the
+  // backend names both ends on every leg (`routes[].legs`). Never
+  // `legs[index]` against this component's own stop list: a stop with no
+  // coordinates is not measured, so position is not a valid join key. A leg
+  // shows only while this list (a draft included) still has that hop.
+  const legsByStop = legsForStops(stops, legs);
+  // The header's km/min describe the saved order. While a draft's ORDER
+  // differs from it (a pin alone changes no figure) they are kept, marked as
+  // the saved order's, until Save measures again.
+  const savedIds = (route.stops || []).map((s) => s.delivery_id);
+  const orderChanged = dirty && savedIds.join(',') !== ids.join(',');
+  const showsSavedFigures = orderChanged && Boolean(route.total_distance_km || route.estimated_duration_minutes);
+  // "≈" on every figure that is not a fresh road measurement: stale (the stops
+  // changed since) or approximate (a straight-line estimate, decided by the
+  // backend as `metrics_approximate`).
+  const approx = Boolean(route.metrics_stale || route.metrics_approximate);
+  // The delivery plan's estimates (owner decision D13): `planned_arrival_at` /
+  // `planned_arrival_day` per stop and `planned_finish_at` per route, all
+  // decided by the backend (eta_plan/published.py); this only formats them.
+  // They are the plan's expected arrival at the door, a different model from
+  // the road measurement above, so `approx` and its "≈" never apply to them.
+  // A draft that changes the order keeps a stop's estimate only while every
+  // stop in front of it is unchanged; the finish describes the whole saved
+  // order, so it hides. A pins-only draft changes no order and keeps them all.
+  const plannedPrefix = orderChanged ? unchangedPrefixLength(savedIds, ids) : ids.length;
+  const plannedHint = t(
+    'ui.dispatch.planned_estimate_hint',
+    'Estimate from the delivery plan (updated {{time}}), not a road measurement',
+    { time: formatLocalTime(route.planned_at) },
+  );
+  const rolledHint = t(
+    'ui.dispatch.arrival_rolled_hint',
+    "The delivery plan moves this stop to a later work day: it does not fit in today's shift",
+  );
+  const plannedArrival = (stop) => {
+    const id = stop.delivery_id;
+    if (stop.planned_arrival_day === 'today' && stop.planned_arrival_at) {
+      return (
+        <Tooltip title={plannedHint}>
+          <Text type="secondary" data-testid={`stop-arrival-${id}`} style={{ marginInlineEnd: 6 }}>
+            ~{formatLocalTime(stop.planned_arrival_at)}
+          </Text>
+        </Tooltip>
+      );
+    }
+    if (stop.planned_arrival_day === 'tomorrow') {
+      return (
+        <Tooltip title={rolledHint}>
+          <Tag data-testid={`stop-arrival-tomorrow-${id}`} style={{ marginInlineEnd: 6 }}>
+            {t('ui.dispatch.arrival_tomorrow', 'tomorrow')}
+          </Tag>
+        </Tooltip>
+      );
+    }
+    if (stop.planned_arrival_day === 'later') {
+      return (
+        <Tooltip title={rolledHint}>
+          <Tag data-testid={`stop-arrival-later-${id}`} style={{ marginInlineEnd: 6 }}>
+            {t('ui.dispatch.arrival_later', 'later')}
+          </Tag>
+        </Tooltip>
+      );
+    }
+    return null;
+  };
 
   const handleDrop = (index) => {
-    if (dragFrom.current === null || dragFrom.current === index) return;
+    if (!canSave || dragFrom.current === null || dragFrom.current === index || index < lockedCount) return;
     onReorder(reorder(ids, dragFrom.current, index));
     dragFrom.current = null;
   };
@@ -94,8 +152,9 @@ const DriverRoutePanel = ({
           />
           <Text strong>{route.driver_name || `#${route.driver_id}`}</Text>
           {/* `metrics_stale` (DispatchService._routes(), set by
-              RouteEditService whenever a stop moves on/off this route or a
-              hand-authored sequence saves without a fresh matrix figure)
+              RouteOptimizationService whenever a stop moves on/off this route
+              or a re-measure of the sequence fails; cleared by every fresh
+              measurement)
               means total_distance_km/estimated_duration_minutes can describe
               a route that no longer matches the stops below. Qualify with
               "≈" + a tooltip rather than showing a confidently wrong number —
@@ -115,23 +174,50 @@ const DriverRoutePanel = ({
               'ui.dispatch.metrics_stale_hint',
               'This route changed since these figures were last measured — they may not match the current stops',
             )
-            : (route.estimated_duration_minutes
+            : route.metrics_approximate
+              ? t(
+                'ui.dispatch.metrics_approximate_hint',
+                'Straight-line estimate: road distances were unavailable when this route was measured',
+              )
+              : (route.estimated_duration_minutes
               ? t(
                 'ui.dispatch.duration_includes_service_time_hint',
                 'Includes stop time (loading/handoff) at each delivery, not travel alone',
               )
               : undefined)}
           >
-            <Text type="secondary" data-testid={route.metrics_stale ? 'route-metrics-stale' : undefined}>
+            <Text
+              type="secondary"
+              data-testid={route.metrics_stale ? 'route-metrics-stale' : (route.metrics_approximate ? 'route-metrics-approximate' : undefined)}
+            >
               {stops.length} {t('ui.dispatch.stops', 'stops')}
               {route.total_distance_km
-                ? ` · ${route.metrics_stale ? '≈' : ''}${route.total_distance_km.toFixed(1)} km`
+                ? ` · ${approx ? '≈' : ''}${route.total_distance_km.toFixed(1)} km`
                 : ''}
               {route.estimated_duration_minutes
-                ? ` · ${route.metrics_stale ? '≈' : ''}${route.estimated_duration_minutes} min`
+                ? ` · ${approx ? '≈' : ''}${route.estimated_duration_minutes} min`
                 : ''}
             </Text>
           </Tooltip>
+          {/* The plan's finish: its own element and tooltip, never inside the
+              measured figures above (their "≈" and hint describe the road
+              measurement, not the plan). */}
+          {route.planned_finish_at && !orderChanged && (
+            <Tooltip title={plannedHint}>
+              <Text type="secondary" data-testid="route-finish">
+                {t('ui.dispatch.finish_at', 'finish ~{{time}}', { time: formatLocalTime(route.planned_finish_at) })}
+              </Text>
+            </Tooltip>
+          )}
+          {showsSavedFigures && (
+            <Tooltip title={t(
+              'ui.dispatch.saved_figures_hint',
+              'These figures are for the saved order. Save the route to measure the new one.',
+            )}
+            >
+              <Tag data-testid="route-metrics-saved">{t('ui.dispatch.saved_figures', 'saved order')}</Tag>
+            </Tooltip>
+          )}
           {route.manual_override && (
             <Tag color="gold" data-testid="route-locked-badge">
               {t('ui.dispatch.locked_by', 'Set by')} {route.overridden_by_name || t('ui.dispatch.dispatch', 'dispatch')}
@@ -141,16 +227,26 @@ const DriverRoutePanel = ({
       )}
       extra={(
         <Space size={4}>
-          <Button
-            data-testid="route-save"
-            type="primary"
-            size="small"
-            disabled={!dirty}
-            loading={saving}
-            onClick={onSave}
+          <Tooltip
+            title={canSave ? undefined : t(
+              'ui.dispatch.no_route_yet_hint',
+              'This driver has no route yet. It is created once they share their location.',
+            )}
           >
-            {t('ui.dispatch.save_route', 'Save route')}
-          </Button>
+            {/* A disabled antd Button fires no hover events: the span carries the tooltip. */}
+            <span data-testid="route-save-wrapper">
+              <Button
+                data-testid="route-save"
+                type="primary"
+                size="small"
+                disabled={!dirty || !canSave}
+                loading={saving}
+                onClick={onSave}
+              >
+                {t('ui.dispatch.save_route', 'Save route')}
+              </Button>
+            </span>
+          </Tooltip>
           <Button size="small" disabled={!dirty} onClick={onDiscard}>
             {t('ui.dispatch.discard', 'Discard')}
           </Button>
@@ -168,13 +264,27 @@ const DriverRoutePanel = ({
       {stops.map((stop, index) => {
         const isPinned = String(stop.delivery_id) in (pinned || {});
         const itemsLine = formatStopItems(stop);
-        const legLine = formatLeg(legByDeliveryId[String(stop.delivery_id)]);
+        const measuredLeg = legsByStop[String(stop.delivery_id)];
+        // A leg from before `from_delivery_id` (current === null) cannot be
+        // checked, so it shows as before only while there is no draft.
+        const legIsThisHop = measuredLeg
+          && (measuredLeg.current === true || (measuredLeg.current === null && !dirty));
+        const leg = legIsThisHop ? formatLeg(measuredLeg.leg) : null;
+        // Same qualifier as the header: a stale route's legs may no longer match
+        // these stops, and an approximate route's are straight-line estimates.
+        const legLine = leg && approx ? `≈${leg}` : leg;
+        // The draft put another stop in front of this one: that hop has not
+        // been measured, and Save measures it. Without a draft the list is the
+        // saved order, and a hop the backend has yet to re-measure shows nothing.
+        const legNeedsSave = Boolean(measuredLeg) && !legIsThisHop && dirty;
+        const locked = index < lockedCount;
         return (
           <div
             key={stop.delivery_id}
             data-testid={`stop-row-${stop.delivery_id}`}
             data-delivery-id={String(stop.delivery_id)}
-            draggable
+            data-locked={locked ? 'true' : undefined}
+            draggable={canSave && !locked}
             onDragStart={() => { dragFrom.current = index; }}
             onDragOver={(e) => e.preventDefault()}
             onDrop={() => handleDrop(index)}
@@ -185,10 +295,16 @@ const DriverRoutePanel = ({
             onClick={() => onFocusStop && onFocusStop(stop)}
             style={{
               display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 4px',
-              borderBottom: '1px solid rgba(0,0,0,.06)', cursor: 'grab',
+              borderBottom: '1px solid rgba(0,0,0,.06)', cursor: locked ? 'default' : 'grab',
             }}
           >
-            <HolderOutlined style={{ opacity: 0.4, marginTop: 4 }} />
+            {locked ? (
+              <Tooltip title={t('ui.dispatch.head_locked_hint', 'The driver is on the way to this stop, so it stays first')}>
+                <LockOutlined data-testid={`stop-locked-${stop.delivery_id}`} style={{ opacity: 0.6, marginTop: 4 }} />
+              </Tooltip>
+            ) : (
+              <HolderOutlined style={{ opacity: 0.4, marginTop: 4 }} />
+            )}
             <Text strong style={{ minWidth: 18 }}>{index + 1}</Text>
             {/* `overflow: hidden` gives the ellipsis span something bounded to
                 clip against; `flex: 1, minWidth: 0` alone lets the flex
@@ -214,6 +330,16 @@ const DriverRoutePanel = ({
                   ↳ {legLine}
                 </Text>
               )}
+              {legNeedsSave && (
+                <Text
+                  type="secondary"
+                  italic
+                  data-testid={`stop-leg-unmeasured-${stop.delivery_id}`}
+                  style={{ display: 'block', fontSize: 11, opacity: 0.75 }}
+                >
+                  ↳ {t('ui.dispatch.leg_save_to_measure', 'save to measure')}
+                </Text>
+              )}
               {/* antd's `ellipsis` boolean only switches on CSS ellipsis
                   after a layout effect measures `text-overflow` support; it
                   does nothing without `white-space: nowrap` actually applied,
@@ -224,6 +350,12 @@ const DriverRoutePanel = ({
                 ellipsis
                 style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
               >
+                {stop.in_progress && (
+                  <Tag color="processing" data-testid={`stop-in-progress-${stop.delivery_id}`} style={{ marginInlineEnd: 6 }}>
+                    {t('ui.dispatch.in_progress', 'In progress')}
+                  </Tag>
+                )}
+                {index < plannedPrefix && plannedArrival(stop)}
                 {stop.order_number} · {stop.customer_name}
               </Text>
               <Text
@@ -267,13 +399,13 @@ const DriverRoutePanel = ({
               <Button
                 data-testid={`stop-up-${stop.delivery_id}`}
                 size="small" type="text" icon={<ArrowUpOutlined />}
-                disabled={index === 0}
+                disabled={!canSave || index <= lockedCount}
                 onClick={() => onReorder(moveBy(ids, index, -1))}
               />
               <Button
                 data-testid={`stop-down-${stop.delivery_id}`}
                 size="small" type="text" icon={<ArrowDownOutlined />}
-                disabled={index === stops.length - 1}
+                disabled={!canSave || locked || index === stops.length - 1}
                 onClick={() => onReorder(moveBy(ids, index, 1))}
               />
               <Tooltip title={t('ui.dispatch.pin_hint', 'Keep this stop at this position when re-optimising')}>
@@ -281,6 +413,7 @@ const DriverRoutePanel = ({
                   data-testid={`stop-pin-${stop.delivery_id}`}
                   size="small" type="text"
                   icon={isPinned ? <PushpinFilled style={{ color: '#faad14' }} /> : <PushpinOutlined />}
+                  disabled={!canSave}
                   onClick={() => onTogglePin(stop.delivery_id)}
                 />
               </Tooltip>

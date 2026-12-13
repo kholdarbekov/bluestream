@@ -103,8 +103,8 @@ class TestOSRMRouteGeometry:
                 }
             ],
         }
-        mock_get = MagicMock(return_value=_fake_response(payload))
-        monkeypatch.setattr(maps_module.requests, "get", mock_get)
+        mock_request = MagicMock(return_value=_fake_response(payload))
+        monkeypatch.setattr(http_client_module.requests, "request", mock_request)
 
         with app.app_context():
             svc = MapsService()

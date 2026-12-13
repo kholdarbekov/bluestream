@@ -521,7 +521,10 @@ class OrderAddressChangeService:
         db.session.flush()
         if driver_id is not None:
             routes = RouteOptimizationService()
-            route = routes.current_route(driver_id)
+            # Locked and re-read, as every writer of the row in a transaction
+            # reads it: marking an old copy stale would write its old figures
+            # back over a re-plan that committed since.
+            route = routes.current_route(driver_id, lock=True)
             if route is not None:
                 routes.mark_metrics_stale(route)
         driver_payload = (

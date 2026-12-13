@@ -14,7 +14,9 @@ const DRIVERS = [
 ];
 
 const baseProps = {
-  route: { driver_id: 5, manual_override: false, total_distance_km: 18.2, estimated_duration_minutes: 62 },
+  route: {
+    route_id: 3, driver_id: 5, manual_override: false, total_distance_km: 18.2, estimated_duration_minutes: 62,
+  },
   drivers: DRIVERS,
   stops: STOPS,
   pinned: { 33: 2 },
@@ -86,14 +88,96 @@ describe('DriverRoutePanel', () => {
     expect(screen.getByTestId('route-save')).not.toBeDisabled();
   });
 
+  // Owner decision D11 (2026-12-12): a driver with live work but no route row
+  // yet (`route_id` null) has nothing to save an order onto; the server would
+  // answer 404. Save stays disabled and says why.
+  it('keeps Save disabled for a driver with no route yet and explains why', async () => {
+    render(<DriverRoutePanel {...baseProps} dirty route={{ ...baseProps.route, route_id: null }} />);
+    expect(screen.getByTestId('route-save')).toBeDisabled();
+    fireEvent.mouseEnter(screen.getByTestId('route-save-wrapper'));
+    expect(await screen.findByText(/no route yet/i)).toBeInTheDocument();
+  });
+
+  // Nor can an edit start there: a draft would pause the board's refresh
+  // behind that Save (route audit 2026-12-12, batch 3 review).
+  it('offers no reorder, drag or pin for a driver with no route yet', () => {
+    const onReorder = vi.fn();
+    const onTogglePin = vi.fn();
+    render(
+      <DriverRoutePanel
+        {...baseProps}
+        onReorder={onReorder}
+        onTogglePin={onTogglePin}
+        route={{ ...baseProps.route, route_id: null }}
+      />,
+    );
+    expect(screen.getByTestId('stop-up-22')).toBeDisabled();
+    expect(screen.getByTestId('stop-down-11')).toBeDisabled();
+    expect(screen.getByTestId('stop-pin-22')).toBeDisabled();
+    expect(screen.getByTestId('stop-row-11')).toHaveAttribute('draggable', 'false');
+    fireEvent.dragStart(screen.getByTestId('stop-row-33'));
+    fireEvent.drop(screen.getByTestId('stop-row-11'));
+    expect(onReorder).not.toHaveBeenCalled();
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  describe('the stop the driver is driving to (owner decision D3)', () => {
+    const SERVER_STOPS = [
+      { ...STOPS[0], delivery_status: 'in_transit', in_progress: true },
+      STOPS[1],
+      STOPS[2],
+    ];
+    const lockedProps = {
+      ...baseProps,
+      stops: SERVER_STOPS,
+      route: { ...baseProps.route, head_locked: true, stops: SERVER_STOPS },
+    };
+
+    it('tags it In progress, from the published field', () => {
+      render(<DriverRoutePanel {...lockedProps} />);
+      expect(screen.getByTestId('stop-in-progress-11')).toHaveTextContent('In progress');
+      expect(screen.queryByTestId('stop-in-progress-22')).not.toBeInTheDocument();
+    });
+
+    it('keeps it first: its row cannot move and nothing moves above it', () => {
+      const onReorder = vi.fn();
+      render(<DriverRoutePanel {...lockedProps} onReorder={onReorder} />);
+      expect(screen.getByTestId('stop-locked-11')).toBeInTheDocument();
+      expect(screen.getByTestId('stop-row-11')).toHaveAttribute('draggable', 'false');
+      expect(screen.getByTestId('stop-down-11')).toBeDisabled();
+      expect(screen.getByTestId('stop-up-22')).toBeDisabled();
+      fireEvent.dragStart(screen.getByTestId('stop-row-33'));
+      fireEvent.dragOver(screen.getByTestId('stop-row-11'));
+      fireEvent.drop(screen.getByTestId('stop-row-11'));
+      expect(onReorder).not.toHaveBeenCalled();
+      // Below it, stops still move freely.
+      fireEvent.click(screen.getByTestId('stop-down-22'));
+      expect(onReorder).toHaveBeenCalledWith([11, 33, 22]);
+    });
+
+    it('locks nothing when the route has no stop under way at its head', () => {
+      render(<DriverRoutePanel {...lockedProps} route={{ ...lockedProps.route, head_locked: false }} />);
+      expect(screen.queryByTestId('stop-locked-11')).not.toBeInTheDocument();
+      expect(screen.getByTestId('stop-row-11')).toHaveAttribute('draggable', 'true');
+      expect(screen.getByTestId('stop-in-progress-11')).toBeInTheDocument();
+    });
+
+    it('locks nothing in a draft that no longer starts with that stop (the server puts it first on Save)', () => {
+      render(<DriverRoutePanel {...lockedProps} stops={[SERVER_STOPS[1], SERVER_STOPS[0], SERVER_STOPS[2]]} dirty />);
+      expect(screen.queryByTestId('stop-locked-11')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('stop-locked-22')).not.toBeInTheDocument();
+      expect(screen.getByTestId('route-save')).not.toBeDisabled();
+    });
+  });
+
   it('shows the dispatch-locked badge when the route is overridden', () => {
     render(<DriverRoutePanel {...baseProps} route={{ ...baseProps.route, manual_override: true, overridden_by_name: 'Umar' }} />);
     expect(screen.getByTestId('route-locked-badge')).toBeInTheDocument();
   });
 
-  // `metrics_stale` is set server-side (route_edit_service.py) whenever a
-  // stop moves on/off this route, or a hand-authored sequence is saved
-  // without a fresh matrix figure — the distance/duration below can
+  // `metrics_stale` is set server-side (RouteOptimizationService) whenever a
+  // stop moves on/off this route or a re-measure of the sequence fails, and
+  // cleared by every fresh measurement — the distance/duration below can
   // describe a route that no longer matches the stop list. It must be
   // visibly qualified, not shown as a plain confident number.
   it('marks distance and duration as approximate when metrics_stale is set', () => {

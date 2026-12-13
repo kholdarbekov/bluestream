@@ -190,6 +190,9 @@ class DeliveryRoute(db.Model, TimestampMixin):
     """Optimized delivery routes"""
 
     __tablename__ = "delivery_routes"
+    # One row per driver and day (route audit 2026-12-12, B24): the optimiser's
+    # select-then-insert could otherwise create two (`_upsert_route`).
+    __table_args__ = (Index("uq_delivery_routes_driver_route_date", "delivery_person_id", "route_date", unique=True),)
 
     id = Column(Integer, primary_key=True)
     name = Column(String(200), nullable=False)

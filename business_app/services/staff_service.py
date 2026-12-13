@@ -1427,6 +1427,11 @@ class StaffService:
                 entity_id=delivery.id,
                 metadata_={"order_id": delivery.order_id},
             )
+            # His route card redraws with the stop, silently, as on every other assign path: the
+            # re-plan `assign_driver` queued pushes nothing while he has never shared a location.
+            from business_app.services.route_edit_service import RouteEditService
+
+            RouteEditService.refresh_route_card(delivery_person_id)
         current_app.logger.info(f"Delivery {delivery_id} accepted by delivery person {delivery_person_id}")
         return delivery
 
@@ -1610,10 +1615,20 @@ class StaffService:
         # like a duplicate rather than a move. Same transaction as the rest of
         # the pull-back, and the same SSOT `DeliveryAssignmentService` uses.
         if old_driver_id:
-            from business_app.services.route_optimization_service import RouteOptimizationService
+            from business_app.services.route_optimization_service import (
+                PULLED_BACK_TRIGGER,
+                RouteOptimizationService,
+            )
 
             StaffService.sync_active_delivery_counters([old_driver_id])
-            RouteOptimizationService.drop_from_route(old_driver_id, delivery.id)
+            # Re-planned only when the stop was still on his live route. A Failed
+            # stop already left it at the Failed tap, which re-planned then, and
+            # its redispatch must not touch that driver (R16).
+            RouteOptimizationService.drop_from_route(
+                old_driver_id,
+                delivery.id,
+                replan=PULLED_BACK_TRIGGER if old_status in StaffService.ACTIVE_DELIVERY_STATUSES else None,
+            )
 
         return old_status, old_driver_id
 
@@ -2327,10 +2342,20 @@ class StaffService:
             # and `optimize_for_driver` bails without writing anything when the
             # driver has no shared location. Membership is not something to
             # leave to an optimiser that is allowed to decline.
+            #
+            # The drop also queues the re-plan of the stops that are left, for
+            # after the commit, Failed included and an admin's tap included
+            # (route audit 2026-12-12, B7).
             if delivery.delivery_person_id and delivery.status not in StaffService.ACTIVE_DELIVERY_STATUSES:
                 from business_app.services.route_optimization_service import RouteOptimizationService
 
-                RouteOptimizationService.drop_from_route(delivery.delivery_person_id, delivery.id)
+                by_driver = str(staff_user_id) == str(delivery.delivery_person_id)
+                RouteOptimizationService.drop_from_route(
+                    delivery.delivery_person_id,
+                    delivery.id,
+                    replan=RouteOptimizationService.exit_replan_trigger(delivery.status, by_driver=by_driver),
+                    name_stop=not by_driver,
+                )
 
             db.session.commit()
         except Exception:
@@ -2377,14 +2402,14 @@ class StaffService:
         # Re-optimize on the transitions that MOVE the anchor:
         #  - picked_up / in_transit: the driver just committed to a stop —
         #    the tail re-anchors on it (silent: driver-initiated, spec §5.2).
-        #  - delivered: the next leg starts from the drop point (silent).
+        #  - delivered / failed: the stop left the route above, and that drop
+        #    queued the re-plan for after the commit (`route_replan_dispatch`).
         #  - arrived stays deliberately trigger-free (Task 2, spec §5.3).
-        if new_status in ("picked_up", "in_transit", "delivered") and delivery.delivery_person_id:
+        if new_status in ("picked_up", "in_transit") and delivery.delivery_person_id:
             try:
                 from business_app.tasks.delivery_tasks import optimize_driver_route_task
 
-                trigger = "delivery" if new_status == "delivered" else new_status
-                optimize_driver_route_task.delay(delivery.delivery_person_id, trigger)
+                optimize_driver_route_task.delay(delivery.delivery_person_id, new_status)
             except Exception as exc:  # noqa: BLE001 — non-critical
                 current_app.logger.warning(
                     "post-%s route optimization enqueue failed for driver=%s: %s",

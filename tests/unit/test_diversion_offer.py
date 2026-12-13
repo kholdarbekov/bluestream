@@ -339,3 +339,206 @@ class TestDiversionTask:
         # ...but the push failed (bot returned non-2xx), so the driver must
         # NOT be excluded -- they still need the full broadcast.
         broadcast.assert_called_once_with(pool.order_id, exclude_driver_user_id=None)
+
+
+# ---------------------------------------------------------------------------
+# The gain against brute force (route audit B10, owner decision D12)
+# ---------------------------------------------------------------------------
+
+
+def _leg(p, q):
+    """Minutes from p to q: haversine at 2.4 min/km, with a direction factor so p->q and q->p differ."""
+    from business_app.utils.helpers import calculate_distance
+
+    if p == q:
+        return 0.0
+    factor = 1.0 + ((int(round(p[0] * 1e4)) * 31 + int(round(q[1] * 1e4)) * 17) % 7) / 10
+    return calculate_distance(p[0], p[1], q[0], q[1]) * 2.4 * factor
+
+
+def _asymmetric_matrix(self, points, traffic=True, use_cache=True):
+    matrix = {(i, j): {"distance_km": _leg(a, b) / 2.4, "duration_minutes": _leg(a, b)}
+              for i, a in enumerate(points) for j, b in enumerate(points)}
+    return matrix, "haversine"
+
+
+def _drive(points):
+    return sum(_leg(points[k], points[k + 1]) for k in range(len(points) - 1))
+
+
+def _cheapest_route(origin, head, rest, fixed=None):
+    """Brute force: the cheapest sequence head, then every point of `rest`, driven from `origin`, with `fixed`
+    {point: slot} (slots count from the head's, 0). Returns (minutes, sequence)."""
+    import itertools
+
+    fixed = fixed or {}
+    best = None
+    for perm in itertools.permutations(rest):
+        sequence = (head,) + perm
+        if any(sequence[slot] != point for point, slot in fixed.items()):
+            continue
+        cost = _drive((origin,) + sequence)
+        if best is None or cost < best[0]:
+            best = (cost, sequence)
+    return best
+
+
+def _cheapest(origin, head, rest, fixed=None):
+    return _cheapest_route(origin, head, rest, fixed)[0]
+
+
+DRIVER_AT = (41.3000, 69.2500)  # `_make_driver`'s position
+COMMITTED_AT = (41.312, 69.300)
+TAIL_AT = [(41.290, 69.260), (41.325, 69.275), (41.305, 69.320), (41.285, 69.295), (41.318, 69.240)]
+NEW_AT = (41.296, 69.282)
+
+
+def _committed_route(db, customer, driver):
+    committed = _make_delivery(db, customer.id, driver.id, "ORD-BF-C", *COMMITTED_AT, DeliveryStatus.IN_TRANSIT)
+    _commit_to(db, committed)
+    tail = [
+        _make_delivery(db, customer.id, driver.id, f"ORD-BF-{k}", lat, lng, DeliveryStatus.ASSIGNED)
+        for k, (lat, lng) in enumerate(TAIL_AT)
+    ]
+    pool = _make_delivery(db, customer.id, None, "POOL-BF", *NEW_AT, DeliveryStatus.SCHEDULED)
+    return committed, tail, pool
+
+
+def _lock(db, driver, order, pins, *, manual_override=True):
+    from business_app.models.delivery import DeliveryRoute
+
+    db.session.add(
+        DeliveryRoute(
+            name="r",
+            delivery_person_id=driver.id,
+            start_location_lat=DRIVER_AT[0],
+            start_location_lng=DRIVER_AT[1],
+            route_date=datetime.now(UTC),
+            optimized_order=[d.id for d in order],
+            manual_override=manual_override,
+            pinned_stops={str(d.id): slot for d, slot in pins.items()},
+        )
+    )
+    db.session.commit()
+
+
+def _with_cheapest(order, point):
+    """`order` (head first) with `point` at its cheapest slot after the head."""
+    return min(
+        (order[:slot] + [point] + order[slot:] for slot in range(1, len(order) + 1)),
+        key=lambda sequence: _drive(sequence),
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.delivery
+class TestDiversionGainIsExact:
+    @pytest.fixture(autouse=True)
+    def _asymmetric(self, monkeypatch):
+        monkeypatch.setattr(
+            "business_app.services.maps_service.MapsService.get_distance_matrix", _asymmetric_matrix
+        )
+
+    def test_unlocked_route_each_option_is_the_cheapest_drive_through_its_head(self, app, db, driver, customer):
+        """B10: the stops after the head used to be sequenced from the driver's position, not from the head."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        rest = tuple(TAIL_AT)
+        committed_first = _cheapest(DRIVER_AT, COMMITTED_AT, rest + (NEW_AT,))
+        new_first = _cheapest(DRIVER_AT, NEW_AT, rest + (COMMITTED_AT,))
+        assert gain["gain_minutes"] == pytest.approx(committed_first - new_first, abs=1e-6)
+        assert gain["committed_delivery_id"] == committed.id
+
+    def test_unlocked_route_committed_first_is_the_order_the_accept_replan_keeps(self, app, db, driver, customer):
+        """D7. The route he has, with the new stop at its cheapest slot, is only 1.3 min longer than a fresh solve,
+        so the Accept's re-plan keeps it: that, not the fresh solve, is "committed first". The re-plan itself is
+        run afterwards to prove the offer modelled what the driver is really given."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        published = [committed] + [tail[k] for k in (2, 3, 0, 1, 4)]
+        _lock(db, driver, published, {}, manual_override=False)
+        point = {committed.id: COMMITTED_AT, pool.id: NEW_AT, **{d.id: TAIL_AT[k] for k, d in enumerate(tail)}}
+        kept = _with_cheapest([point[d.id] for d in published], NEW_AT)
+        fresh_cost, fresh = _cheapest_route(COMMITTED_AT, COMMITTED_AT, tuple(TAIL_AT) + (NEW_AT,))
+        assert list(fresh) != kept and 0 < _drive(kept) - fresh_cost < 4  # the case D7 decides
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        new_first = _cheapest(DRIVER_AT, NEW_AT, tuple(TAIL_AT) + (COMMITTED_AT,))
+        assert gain["gain_minutes"] == pytest.approx(_drive([DRIVER_AT] + kept) - new_first, abs=1e-6)
+
+        joined = Delivery.query.get(pool.id)
+        joined.delivery_person_id = driver.id
+        joined.status = DeliveryStatus.ASSIGNED
+        db.session.commit()
+        with app.app_context():
+            route = RouteOptimizationService().optimize_for_driver(driver.id, trigger="accept")
+            published_after = list(route.optimized_order)
+        assert [point[did] for did in published_after] == kept
+
+    def test_locked_route_with_pins_costs_the_route_the_driver_will_be_given(self, app, db, driver, customer):
+        """D12. After the Accept the locked route is re-solved around the admin's pin with the committed stop first;
+        when the driver then sets off to the new stop it moves to the front of THAT route (D3), nothing re-solved
+        (review of batch 5: re-solving 'new first' afresh promised savings the driver never got)."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        _lock(db, driver, [committed, tail[0], tail[3], tail[1], tail[2], tail[4]], {tail[3]: 2})
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        cost, sequence = _cheapest_route(DRIVER_AT, COMMITTED_AT, tuple(TAIL_AT) + (NEW_AT,), {TAIL_AT[3]: 2})
+        hoisted = _drive([DRIVER_AT, NEW_AT] + [point for point in sequence if point != NEW_AT])
+        assert gain["gain_minutes"] == pytest.approx(cost - hoisted, abs=1e-6)
+
+    def test_an_admin_slot_zero_pin_on_the_committed_stop_means_no_saving(self, app, db, driver, customer):
+        """The admin pinned the committed stop first: the new stop can never lead that route (D3), so the offer
+        has nothing to gain."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        _lock(db, driver, [committed] + tail, {committed: 0})
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        assert gain["gain_minutes"] == pytest.approx(0.0)
+
+    def test_a_departed_stops_pin_is_not_read(self, app, db, driver, customer):
+        """The admin pinned a stop that has since been delivered to slot 0: its pin went with it (`admin_pins`), so
+        the route is still anchored on the stop the driver is driving to and the offer is made."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        gone = _make_delivery(db, customer.id, driver.id, "ORD-BF-GONE", 41.33, 69.31, DeliveryStatus.DELIVERED)
+        _lock(db, driver, [gone, committed] + tail, {gone: 0})
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        assert gain is not None
+        point = {committed.id: COMMITTED_AT, **{d.id: TAIL_AT[k] for k, d in enumerate(tail)}}
+        order = [COMMITTED_AT] + [point[d.id] for d in tail]
+        committed_first = min(
+            _drive([DRIVER_AT] + order[:slot] + [NEW_AT] + order[slot:]) for slot in range(1, len(order) + 1)
+        )
+        assert gain["gain_minutes"] == pytest.approx(committed_first - _drive([DRIVER_AT, NEW_AT] + order), abs=1e-6)
+
+    def test_locked_route_without_pins_keeps_the_admin_order(self, app, db, driver, customer):
+        """D12 with D5: the admin's order stands; the new stop goes in at its cheapest slot after the committed
+        stop, or in front of the whole order."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        admin_order = [tail[2], committed, tail[0], tail[4], tail[1], tail[3]]
+        _lock(db, driver, admin_order, {})
+        with app.app_context():
+            gain = RouteOptimizationService().compute_diversion_gain(driver.id, pool.id)
+        point = {committed.id: COMMITTED_AT, **{d.id: TAIL_AT[k] for k, d in enumerate(tail)}}
+        hoisted = [COMMITTED_AT] + [point[d.id] for d in admin_order if d.id != committed.id]
+        committed_first = min(
+            _drive([DRIVER_AT] + hoisted[:slot] + [NEW_AT] + hoisted[slot:]) for slot in range(1, len(hoisted) + 1)
+        )
+        new_first = _drive([DRIVER_AT, NEW_AT] + hoisted)
+        assert gain["gain_minutes"] == pytest.approx(committed_first - new_first, abs=1e-6)
+
+    def test_admin_pin_on_another_stop_first_means_no_offer(self, app, db, driver, customer):
+        """The committed stop does not lead a route whose admin pinned another stop first (B9), so there is no
+        'go here before your current stop' to offer, and the task falls back to the broadcast."""
+        committed, tail, pool = _committed_route(db, customer, driver)
+        _lock(db, driver, [tail[0], committed] + tail[1:], {tail[0]: 0})
+        with app.app_context():
+            assert RouteOptimizationService().compute_diversion_gain(driver.id, pool.id) is None
+            with patch(
+                "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
+            ) as hook, patch("business_app.tasks.staff_tasks.notify_staff_new_order.delay") as broadcast:
+                result = evaluate_pool_insertion_suggestions_task.run(pool.id)
+        assert result["suggested"] is False
+        assert not [c for c in hook.call_args_list if c.args[0] == "/internal/pool-insertion-suggestion"]
+        broadcast.assert_called_once_with(pool.order_id, exclude_driver_user_id=None)

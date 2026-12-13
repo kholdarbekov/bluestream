@@ -123,6 +123,7 @@ class TestMoveStop:
         assert assign.call_args.kwargs["actor_id"] == admin_user.id
         assert assign.call_args.kwargs["source"] is AssignmentSource.ADMIN_DISPATCH
         assert assign.call_args.kwargs["allow_in_progress"] is True
+        assert assign.call_args.kwargs["route_position"] is None
 
     def test_removes_the_stop_and_its_pin_from_the_source_route(
         self, db, assigned_delivery, admin_user, second_delivery_driver
@@ -178,13 +179,10 @@ class TestMoveStop:
     def test_inserts_the_moved_stop_at_the_requested_position(
         self, db, assigned_delivery, admin_user, second_delivery_driver, target_route_with_two_stops
     ):
-        from business_app.services.delivery_assignment_service import AssignmentResult
-
         target_route, target_ids = target_route_with_two_stops
-        with patch(
-            "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
-            return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"):
+        # The real assignment: the slot travels through `assign_driver`, which
+        # writes it in the same transaction as the ownership change.
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -195,10 +193,16 @@ class TestMoveStop:
         updated = DeliveryRoute.query.get(target_route.id)
         assert updated.optimized_order == [target_ids[0], assigned_delivery.id, target_ids[1]]
 
-    def test_appends_when_no_position_is_given(
-        self, db, assigned_delivery, admin_user, second_delivery_driver, target_route_with_two_stops
+    def test_without_a_position_the_stop_joins_unsequenced_for_the_replan_to_place(
+        self, db, enqueued, assigned_delivery, admin_user, second_delivery_driver, target_route_with_two_stops
     ):
+        """Owner decision D4 (2026-12-12): the stored sequence is left alone and
+        the re-plan queued for after the commit places the stop. Until then the
+        board lists it after the sequenced stops, and the figures are stale."""
+        from business_app.services.dispatch_service import DispatchService
+
         target_route, target_ids = target_route_with_two_stops
+        source_driver_id = assigned_delivery.delivery_person_id
         # The assignment SSOT is NOT mocked here: `assign_driver` is what moves
         # a stop between route rows now, so a stub would leave this asserting
         # that the mock did nothing. Only the outbound notifications are patched.
@@ -210,18 +214,22 @@ class TestMoveStop:
             )
 
         updated = DeliveryRoute.query.get(target_route.id)
-        assert updated.optimized_order == [target_ids[0], target_ids[1], assigned_delivery.id]
+        assert updated.optimized_order == [target_ids[0], target_ids[1]]
+        assert updated.extra_data["metrics_stale"] is True
+        board = DispatchService.sequence_active_stops(
+            Delivery.query.filter_by(delivery_person_id=second_delivery_driver.id).all(), updated.optimized_order
+        )
+        assert [d.id for d in board] == [target_ids[0], target_ids[1], assigned_delivery.id]
+        replans = [args for name, args, _ in enqueued if name.endswith("optimize_driver_route_task")]
+        assert replans == [(source_driver_id, "reassigned"), (second_delivery_driver.id, "admin_dispatch")]
 
     def test_an_out_of_range_position_clamps_instead_of_raising_or_corrupting(
         self, db, assigned_delivery, admin_user, second_delivery_driver, target_route_with_two_stops
     ):
-        from business_app.services.delivery_assignment_service import AssignmentResult
-
         target_route, target_ids = target_route_with_two_stops
-        with patch(
-            "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
-            return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"):
+        # The real assignment: the slot travels through `assign_driver`, which
+        # writes it in the same transaction as the ownership change.
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,
@@ -243,15 +251,10 @@ class TestMoveStop:
         the moved stop ahead of it at position 0 must shift that pin to index 2
         — the delivery's new actual position — not leave it pointing at index 1,
         which after the insert belongs to a different stop."""
-        from business_app.services.delivery_assignment_service import AssignmentResult
-
         target_route, target_ids = target_route_with_two_stops
         assert target_route.pinned_stops == {str(target_ids[1]): 1}
 
-        with patch(
-            "business_app.services.route_edit_service.DeliveryAssignmentService.assign_driver",
-            return_value=AssignmentResult(delivery=assigned_delivery, history_id=1, changed=True),
-        ), patch("business_app.services.route_edit_service.notify_route_updated"):
+        with patch("business_app.services.route_edit_service.notify_route_updated"):
             RouteEditService.move_stop(
                 delivery_id=assigned_delivery.id,
                 to_driver_id=second_delivery_driver.id,

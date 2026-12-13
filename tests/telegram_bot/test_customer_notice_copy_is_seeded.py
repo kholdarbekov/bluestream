@@ -144,14 +144,26 @@ def _value_source_spans(key: str, language: str) -> str:
     raise AssertionError(f"{key} [{language}] not found in the seed")
 
 
-@pytest.mark.parametrize("key", PRICE_CHANGE_KEYS)
+# The owner read and rewrote these (2026-12-13); that wording is the copy. Every other price-change value is
+# still machine-written.
+OWNER_REVIEWED_PRICE_CHANGE_KEYS = (
+    "telegram.customer_notice.price_change_announcement",
+    "telegram.customer_notice.price_change_reminder",
+)
+_REVIEW_MARKERS = ("NATIVE-READ", "OWNER-APPROVE")
+
+
+@pytest.mark.parametrize("key", [k for k in PRICE_CHANGE_KEYS if k not in OWNER_REVIEWED_PRICE_CHANGE_KEYS])
 @pytest.mark.parametrize("language", ("uz", "ru"))
-def test_uz_and_ru_price_change_values_are_marked_native_read(key, language):
+def test_unreviewed_uz_and_ru_price_change_values_are_marked_native_read(key, language):
     """Machine-written uz/ru customer copy stays visibly unreviewed until a native speaker reads it."""
     assert "NATIVE-READ" in _value_source_spans(key, language), f"{key} [{language}]"
 
 
+@pytest.mark.parametrize("key", OWNER_REVIEWED_PRICE_CHANGE_KEYS)
 @pytest.mark.parametrize("language", LANGUAGES)
-def test_the_reason_sentence_is_marked_for_owner_approval(language):
-    span = _value_source_spans("telegram.customer_notice.price_change_announcement", language)
-    assert "OWNER-APPROVE" in span
+def test_the_owner_reviewed_price_change_copy_carries_no_review_marker(key, language):
+    """The announcement and its reminder were reviewed by the owner in all three languages: a review marker on them
+    would send the next reader to re-review (and perhaps rewrite) approved copy."""
+    span = _value_source_spans(key, language)
+    assert not any(marker in span for marker in _REVIEW_MARKERS), f"{key} [{language}]"

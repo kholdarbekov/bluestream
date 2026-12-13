@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from business_app import db
 from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.services.delivery_assignment_service import DeliveryAssignmentService
-from business_app.services.route_optimization_service import RouteOptimizationService
+from business_app.services.route_optimization_service import RouteOptimizationService, RouteVersion
 from business_app.services.staff_service import StaffService
 from business_app.utils.bot_webhook import notify_route_updated
 from business_app.utils.exceptions import NotFoundError, ValidationError
@@ -54,10 +54,14 @@ class RouteEditService:
 
         `expected_delivery_ids` is what the admin's screen was showing. If the
         driver's live active set has moved on since, this raises rather than
-        writing a sequence that could resurrect a completed stop.
+        writing a sequence that could resurrect a completed stop. Checked twice:
+        before the measurement, and again under the route row's lock just before
+        the write (route audit B13), because a Delivered can commit while the
+        provider measures.
         """
         service = RouteOptimizationService()
-        live_ids = [d.id for d in service.active_deliveries(driver_id)]
+        active = service.active_deliveries(driver_id)
+        live_ids = [d.id for d in active]
         live_set = set(live_ids)
 
         if set(expected_delivery_ids or []) != live_set:
@@ -77,14 +81,58 @@ class RouteEditService:
         if route is None:
             raise NotFoundError("This driver has no route for today", error_code="DISPATCH_ROUTE_NOT_FOUND")
 
-        changed = list(route.optimized_order or []) != list(ordered_delivery_ids)
+        # The stop the driver is already driving to stays first unless the admin
+        # pinned another stop to slot 0 (owner decision D3, 2026-12-12): the
+        # same rule a locked route follows after every trigger. The panel keeps
+        # that row first; this covers a screen that was open before he set off.
+        # A pin the admin left on that stop further down is released with it
+        # (`admin_pins`), so it never reads later as an admin's slot-0 pin.
+        committed = service.get_committed_stop(driver_id)
+        committed_id = committed.id if committed is not None else None
+        pins = service.admin_pins(pinned, ordered_delivery_ids, committed_id)
+        ordered_delivery_ids = service.hoist_committed(ordered_delivery_ids, pins, committed_id)
+        stale_seq = RouteVersion.of(route, live_set).stale_seq
 
+        # Measured BEFORE the row is touched: once an attribute is dirty, any
+        # query inside the measurement autoflushes the UPDATE and holds the
+        # row lock across the provider call, blocking the driver's own
+        # Delivered tap on this route for as long as the matrix takes.
+        #
+        # Measured from where the driver is NOW (`measure_sequence`), never
+        # from the start of the last solve: that point is wherever the driver
+        # was when the route was last optimised, possibly hours and many stops
+        # ago. Best-effort: without a measurement the save still stands and
+        # the previous figures are flagged stale; the UI reads
+        # `extra_data.metrics_stale`.
+        measurement = service.measure_sequence(driver_id, list(ordered_delivery_ids), active)
+
+        # Then the row, locked and re-read, and what the save was based on as it
+        # is now. The lock is held for this write only, never across the
+        # provider call. Refused, as a stale screen is, when the stops changed,
+        # when something flagged the figures stale meanwhile (an address or pin
+        # change: the measurement drove to the old door), or when the driver set
+        # off to another stop (D3 would lead with that one).
+        route = service.current_route(driver_id, lock=True)
+        if route is None:
+            db.session.rollback()
+            raise NotFoundError("This driver has no route for today", error_code="DISPATCH_ROUTE_NOT_FOUND")
+        live_now = service.active_delivery_ids(driver_id)
+        committed_now = service.get_committed_stop(driver_id)
+        if (
+            live_now != live_set
+            or RouteVersion.of(route, live_now).stale_seq != stale_seq
+            or (committed_now.id if committed_now is not None else None) != committed_id
+        ):
+            db.session.rollback()
+            raise RouteStaleError("This route changed while you were editing it", current_delivery_ids=sorted(live_now))
+
+        changed = list(route.optimized_order or []) != list(ordered_delivery_ids)
         route.optimized_order = list(ordered_delivery_ids)
-        route.pinned_stops = service.clamp_pins(pinned, ordered_delivery_ids)
+        route.pinned_stops = service.clamp_pins(pins, ordered_delivery_ids)
         route.manual_override = True
         route.overridden_by = actor_id
         route.overridden_at = datetime.now(timezone.utc)
-        cls._refresh_metrics(route, ordered_delivery_ids)
+        service.apply_measurement(route, measurement)
         db.session.commit()
 
         logger.info(
@@ -125,44 +173,7 @@ class RouteEditService:
         cls.refresh_route_card(driver_id, materiality=materiality)
         return route
 
-    # ----- internals --------------------------------------------------------
-
-    @classmethod
-    def _refresh_metrics(cls, route: DeliveryRoute, ordered_delivery_ids: List[int]) -> None:
-        """Re-measure the hand-made sequence.
-
-        Without this the panel shows the OLD optimal route's km/min next to a
-        different order — a number that is not merely stale but describes a
-        route nobody is driving.
-
-        Best-effort by design: if the matrix provider is down we keep the
-        previous figures and flag them, rather than failing a save the admin
-        has already committed to. The UI reads `extra_data.metrics_stale`.
-        """
-        service = RouteOptimizationService()
-        try:
-            by_id = {d.id: d for d in service.active_deliveries(route.delivery_person_id)}
-            points = []
-            for delivery_id in ordered_delivery_ids:
-                point = service.delivery_point(by_id[delivery_id]) if delivery_id in by_id else None
-                if point is None:
-                    raise ValueError(f"delivery {delivery_id} has no usable coordinates")
-                points.append(point)
-
-            start = (route.start_location_lat, route.start_location_lng)
-            matrix, _source = service.maps.get_distance_matrix([start] + points, traffic=True)
-            km, minutes = service._sum_route_metrics(matrix, list(range(len(points) + 1)))
-            route.total_distance_km = km
-            route.estimated_duration_minutes = int(round(minutes))
-            route.extra_data = {**(route.extra_data or {}), "metrics_stale": False}
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "dispatch metrics refresh failed driver=%s route=%s: %s",
-                route.delivery_person_id,
-                route.id,
-                exc,
-            )
-            route.extra_data = {**(route.extra_data or {}), "metrics_stale": True}
+    # ----- driver push ------------------------------------------------------
 
     @staticmethod
     def refresh_route_card(
@@ -233,15 +244,11 @@ class RouteEditService:
             source=AssignmentSource.ADMIN_DISPATCH,
             note=f"Moved via dispatch map by admin {actor_id}",
             allow_in_progress=True,
+            # The slot the dispatcher dropped the stop at, written in the same
+            # transaction as the ownership change; without one the stop joins
+            # unsequenced and the re-plan `assign_driver` queues places it.
+            route_position=position,
         )
-
-        # `assign_driver` now performs the route bookkeeping itself — it takes
-        # the stop off the losing driver's sequence and appends it to the
-        # target's — so there is nothing to repeat here. A dispatcher who
-        # dropped the stop at a specific slot is asking for one thing more than
-        # "it is on this route now", and only that difference is applied.
-        if position is not None:
-            cls._insert_into_route(to_driver_id, delivery_id, position)
 
         logger.info(
             "dispatch_stop_moved delivery=%s from=%s to=%s actor=%s position=%s",
@@ -297,24 +304,3 @@ class RouteEditService:
             reason,
         )
         return delivery
-
-    # ----- route bookkeeping ------------------------------------------------
-
-    # Route membership itself is `RouteOptimizationService.drop_from_route` /
-    # `splice_into_route` — the same methods `DeliveryAssignmentService` and
-    # `StaffService` call, so a stop moved from the dispatch map and one moved
-    # from the Delivery page take the identical path through the route rows.
-    # This service keeps only the one thing those SSOTs cannot do for it:
-    # honour an explicit drop position, and commit it (every other caller is
-    # already inside somebody else's transaction).
-
-    @classmethod
-    def _insert_into_route(cls, driver_id: int, delivery_id: int, position: Optional[int]) -> None:
-        """Splice a stop into the target route at an admin-chosen slot.
-
-        No route row yet means the driver has never been optimised today; the
-        next optimisation run will build one from their active set, so there is
-        nothing to splice into and nothing to fix.
-        """
-        RouteOptimizationService.splice_into_route(driver_id, delivery_id, position)
-        db.session.commit()

@@ -21,6 +21,12 @@ from business_app.utils.state_validators import assert_delivery_person_for_statu
 from shared.enums import AssignmentSource, DeliveryStatus, PaymentMethod
 
 
+# Re-plan trigger labels (`route_replan_dispatch`) for the two drivers an assignment touches.
+REPLAN_LOST = "reassigned"  # the driver who lost the stop
+REPLAN_ACCEPTED = "accept"  # the driver took it: the bot's accept, or auto-assign on his behalf
+_DRIVER_SOURCES = frozenset({AssignmentSource.BOT_SELF_ACCEPT, AssignmentSource.AUTO})
+
+
 @dataclass
 class AssignmentResult:
     delivery: Delivery
@@ -51,6 +57,12 @@ class DriverAcceptState:
 
 class DeliveryAssignmentService:
     """The canonical assign-driver primitive. All paths delegate here."""
+
+    @staticmethod
+    def replan_trigger(source: AssignmentSource) -> str:
+        """The re-plan label for the driver who gains a stop: `accept` when he took it (or auto-assign did for
+        him), else the admin path's own name (`admin_assign`, `admin_bulk`, `admin_dispatch`, `reassign`)."""
+        return REPLAN_ACCEPTED if source in _DRIVER_SOURCES else source.value
 
     @staticmethod
     def is_assignable(status: DeliveryStatus, *, allow_in_progress: bool) -> bool:
@@ -119,7 +131,14 @@ class DeliveryAssignmentService:
         note: Optional[str] = None,
         require_session: bool = False,
         allow_in_progress: bool = False,
+        route_position: Optional[int] = None,
     ) -> AssignmentResult:
+        """Give `delivery_id` to `driver_user_id`. THE assignment every path goes through.
+
+        `route_position`: the slot a dispatcher dropped the stop at on the dispatch
+        map. Without one the stop joins the driver's route unsequenced and the
+        re-plan queued for after the commit places it (`splice_into_route`).
+        """
         from business_app.services.staff_service import StaffService
         from business_app.services.bottle_tracking_service import BottleTrackingService
 
@@ -286,8 +305,19 @@ class DeliveryAssignmentService:
         # produced the divergence — only one of them ever did.
         from business_app.services.route_optimization_service import RouteOptimizationService
 
-        RouteOptimizationService.drop_from_route(old_person_id, delivery.id)
-        RouteOptimizationService.splice_into_route(driver_user_id, delivery.id)
+        #
+        # Both drivers' routes are re-planned once this commits
+        # (`route_replan_dispatch`): the losing one without the stop, the
+        # gaining one with it placed. Every assign path gets that here, where
+        # before only auto-assign asked for it (route audit 2026-12-12, B6).
+        # Both drivers' route rows, in driver-id order, before either is written
+        # (`lock_routes`): a reverse reassignment or a pin move then queues
+        # behind this one instead of deadlocking with it.
+        RouteOptimizationService.lock_routes([old_person_id, driver_user_id])
+        RouteOptimizationService.drop_from_route(old_person_id, delivery.id, replan=REPLAN_LOST)
+        RouteOptimizationService.splice_into_route(
+            driver_user_id, delivery.id, route_position, replan=DeliveryAssignmentService.replan_trigger(source)
+        )
 
         # 12. Commit.
         db.session.commit()

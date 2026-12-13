@@ -111,16 +111,18 @@ def _haversine_matrix_counting(calls):
 
 
 def _age_last_solve(db, driver_id, *, seconds):
-    """Backdate extra_data['last_optimized_at'] so the debounce window lapses."""
+    """Backdate the last solve AND the last measurement so the debounce window
+    lapses. The window counts from `metrics_measured_at` (a locked route is
+    re-measured without being re-solved); `last_optimized_at` is its fallback."""
     route = (
         DeliveryRoute.query.filter_by(delivery_person_id=driver_id)
         .order_by(DeliveryRoute.created_at.desc())
         .first()
     )
     extra = dict(route.extra_data or {})
-    extra["last_optimized_at"] = (
-        datetime.now(UTC) - timedelta(seconds=seconds)
-    ).isoformat()
+    aged = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+    extra["last_optimized_at"] = aged
+    extra["metrics_measured_at"] = aged
     route.extra_data = extra
     db.session.commit()
 

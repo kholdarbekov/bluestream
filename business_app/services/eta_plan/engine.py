@@ -4,9 +4,10 @@ R12 and R15).
 `EtaEngine().recompute(now)` reads the clock once. It reads the cars of today's plan day and of the next
 ETA_UNCONFIRMED_HORIZON_DAYS (`supply.cars_for_day`), every stop waiting (`demand.plannable_stops`) and the parameters
 of the latest fit (`params.current_params`). It runs the pure planner (`planner.build_plan`) and hands the plan to the
-recorder, the one writer of `engine_s1_v1` rows, then commits those inserts and nothing else. It writes no
-`deliveries` column, takes no row lock and calls no routing provider, geocoder or Google: straight-line km come from
-`calculate_distance`, each pair measured once per run, and the depot from `get_warehouse_coordinates()`.
+recorder, the one writer of `engine_s1_v1` rows, then commits those inserts and nothing else. It then keeps the whole
+plan in Redis for the staff surfaces (`published.save`, owner decision D13). It writes no `deliveries` column, takes no
+row lock and calls no routing provider, geocoder or Google: straight-line km come from `calculate_distance`, each pair
+measured once per run, and the depot from `get_warehouse_coordinates()`.
 
 One run at a time (R15). A run first clears the "recompute queued" marker, so a commit from then on queues another run.
 It then takes the run lock: an owner token in Redis that expires after ETA_RECOMPUTE_LOCK_SECONDS, the task's own time
@@ -25,6 +26,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from flask import current_app
 
 from business_app import db, redis_client
+from business_app.services.eta_plan import published
 from business_app.services.eta_plan.demand import plannable_stops
 from business_app.services.eta_plan.params import current_params
 from business_app.services.eta_plan.planner import build_plan
@@ -88,6 +90,8 @@ class EtaEngine:
         drivers_working = sum(car.working for car in cars_by_day[today])
         recorded = record(planned, params, now, drivers_working)
         db.session.commit()
+        # Owner decision D13: the whole plan, committed stops included, for the staff surfaces' per-stop times.
+        published.save(planned, cars_by_day[today], now, today)
         summary = {
             "stops": len(stops),
             "recorded": recorded,

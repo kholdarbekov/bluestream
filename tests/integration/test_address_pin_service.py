@@ -159,7 +159,10 @@ def test_every_open_order_of_the_address_is_redirected_once_and_a_delivered_one_
             "delivery_id": None,
         }
     ]
-    assert address_fanout.calls["optimize"] == [{"driver_id": rostered_driver.id, "trigger": "address_change"}]
+    # No stop left the route: the re-plan names none.
+    assert address_fanout.calls["optimize"] == [
+        {"driver_id": rostered_driver.id, "trigger": "address_change", "left_delivery_ids": None}
+    ]
 
     order_events = [e for e in audit_events if e["action"] == "order_address_changed"]
     assert [(e["resource_id"], e["additional_data"]) for e in order_events] == [

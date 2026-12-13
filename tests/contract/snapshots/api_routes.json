@@ -553,13 +553,6 @@
     "rule": "/api/v1/admin/delivery-personnel"
   },
   {
-    "endpoint": "admin.create_delivery_route",
-    "methods": [
-      "POST"
-    ],
-    "rule": "/api/v1/admin/delivery-routes"
-  },
-  {
     "endpoint": "admin.get_delivery_routes",
     "methods": [
       "GET"
@@ -567,32 +560,11 @@
     "rule": "/api/v1/admin/delivery-routes"
   },
   {
-    "endpoint": "admin.delete_delivery_route",
-    "methods": [
-      "DELETE"
-    ],
-    "rule": "/api/v1/admin/delivery-routes/<int:route_id>"
-  },
-  {
     "endpoint": "admin.get_delivery_route",
     "methods": [
       "GET"
     ],
     "rule": "/api/v1/admin/delivery-routes/<int:route_id>"
-  },
-  {
-    "endpoint": "admin.update_delivery_route",
-    "methods": [
-      "PUT"
-    ],
-    "rule": "/api/v1/admin/delivery-routes/<int:route_id>"
-  },
-  {
-    "endpoint": "admin.update_route_status",
-    "methods": [
-      "PUT"
-    ],
-    "rule": "/api/v1/admin/delivery-routes/<int:route_id>/status"
   },
   {
     "endpoint": "admin.get_delivery_routes_analytics",

@@ -19,7 +19,7 @@ from business_app.utils.helpers import generate_otp, format_phone_number, genera
 from business_app.utils.timezone_utils import ensure_utc
 from business_app.utils.password_security import hash_password, verify_password, needs_password_rehash
 from shared.enums import UserRole, UserStatus, UserType
-from shared import business_config
+from shared.settings import get_setting
 from shared.user_names import GENERATED_TELEGRAM_NAME
 from shared.redis_keyspace import RedisKeyspace
 from shared.validators import (
@@ -32,6 +32,7 @@ from shared.validators import (
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
 from business_app.services.driver_expense.permissions import DRIVER_EXPENSE_REVIEW_PERMISSIONS
 from business_app.services.stock_permissions import STOCK_MANAGE_PERMISSIONS, STOCK_WRITE_OFF_PERMISSIONS
+from business_app.services.settings_permissions import SETTINGS_MANAGE_PERMISSIONS
 from business_app.services.price_change.permissions import (
     PRICE_CHANGE_CANCEL_ANNOUNCED_PERMISSIONS,
     PRICE_CHANGE_MANAGE_PERMISSIONS,
@@ -152,9 +153,22 @@ class AuthService:
             redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 
         self.redis_client = redis.from_url(redis_url)
-        self.otp_expiry = current_app.config["OTP_EXPIRY_SECONDS"]  # generic OTP (5 min)
-        self.max_login_attempts = current_app.config["MAX_LOGIN_ATTEMPTS"]
-        self.lockout_duration = current_app.config["LOCKOUT_DURATION"]  # 30 minutes
+
+    # Security policy: the admin's Settings values, read on every use (never copied at construction).
+    @property
+    def otp_expiry(self) -> int:
+        """Seconds a generic SMS/email code lives (OTP_EXPIRY_SECONDS)."""
+        return get_setting("OTP_EXPIRY_SECONDS")
+
+    @property
+    def max_login_attempts(self) -> int:
+        """Wrong passwords that lock an account (MAX_LOGIN_ATTEMPTS; per environment, production 5)."""
+        return current_app.config["MAX_LOGIN_ATTEMPTS"]
+
+    @property
+    def lockout_duration(self) -> int:
+        """Seconds an account lock lasts, and the wrong-password count's window (LOCKOUT_DURATION)."""
+        return current_app.config["LOCKOUT_DURATION"]
 
     def register_user(
         self, email: str, password: str, phone: str = None, first_name: str = None, last_name: str = None, **kwargs
@@ -469,6 +483,13 @@ class AuthService:
         target = self._sms_code_target(user_id, phone)
         return bool(target) and self._send_sms_code(*target)
 
+    def hold_pending_phone(self, user_id: int, phone: str) -> int:
+        """Remember the number `user_id` is adding or changing to until its code is entered (/auth/send-otp and
+        /auth/change-phone). Returns the seconds it is held: the admin's PENDING_PHONE_TTL_SECONDS."""
+        ttl = get_setting("PENDING_PHONE_TTL_SECONDS")
+        self.redis_client.setex(f"pending_phone:{user_id}", ttl, phone)
+        return ttl
+
     def send_phone_verification_code(self, user_id: int, phone: str = None) -> bool:
         """
         The code that confirms a number for the user's own account: POST /auth/send-otp, /auth/change-phone and
@@ -703,12 +724,27 @@ class AuthService:
     # Phone Registration Methods (Uzbekistan +998 only)
     # =============================================================================
 
-    # Phone-OTP policy — single source of truth in shared.business_config
-    # (env-driven). Distinct from the generic self.otp_expiry above.
-    PHONE_OTP_EXPIRY = business_config.PHONE_OTP_EXPIRY  # seconds (3 min)
-    PHONE_OTP_RESEND_COOLDOWN = business_config.PHONE_OTP_RESEND_COOLDOWN  # seconds
-    PHONE_OTP_MAX_ATTEMPTS = business_config.PHONE_OTP_MAX_ATTEMPTS
-    PHONE_OTP_LOCKOUT_DURATION = business_config.PHONE_OTP_LOCKOUT_DURATION  # seconds (10 min)
+    # Phone sign-up code policy: the admin's Settings values, read on every use. Distinct from the generic
+    # `otp_expiry` above.
+    @property
+    def phone_otp_expiry(self) -> int:
+        """Seconds a phone sign-up code lives (PHONE_OTP_EXPIRY)."""
+        return get_setting("PHONE_OTP_EXPIRY")
+
+    @property
+    def phone_otp_resend_cooldown(self) -> int:
+        """Seconds before another phone sign-up code may be sent (PHONE_OTP_RESEND_COOLDOWN)."""
+        return get_setting("PHONE_OTP_RESEND_COOLDOWN")
+
+    @property
+    def phone_otp_max_attempts(self) -> int:
+        """Wrong phone sign-up codes that lock the number (PHONE_OTP_MAX_ATTEMPTS)."""
+        return get_setting("PHONE_OTP_MAX_ATTEMPTS")
+
+    @property
+    def phone_otp_lockout_duration(self) -> int:
+        """Seconds that lock lasts, and the wrong-code count's window (PHONE_OTP_LOCKOUT_DURATION)."""
+        return get_setting("PHONE_OTP_LOCKOUT_DURATION")
 
     def initiate_phone_registration(self, phone: str, language: str = "uz") -> Dict[str, Any]:
         """
@@ -779,18 +815,18 @@ class AuthService:
 
         # Store OTP in Redis (3 min expiry)
         otp_key = f"phone_reg_otp:{phone_hash}"
-        self.redis_client.setex(otp_key, self.PHONE_OTP_EXPIRY, otp_code)
+        self.redis_client.setex(otp_key, self.phone_otp_expiry, otp_code)
 
         # Store phone-to-hash mapping for verification step
         phone_mapping_key = f"phone_reg_mapping:{phone_hash}"
-        self.redis_client.setex(phone_mapping_key, self.PHONE_OTP_EXPIRY, phone)
+        self.redis_client.setex(phone_mapping_key, self.phone_otp_expiry, phone)
 
         # Store language preference
         lang_key = f"phone_reg_lang:{phone_hash}"
-        self.redis_client.setex(lang_key, self.PHONE_OTP_EXPIRY, language)
+        self.redis_client.setex(lang_key, self.phone_otp_expiry, language)
 
         # Set cooldown to prevent immediate resend
-        self.redis_client.setex(cooldown_key, self.PHONE_OTP_RESEND_COOLDOWN, "1")
+        self.redis_client.setex(cooldown_key, self.phone_otp_resend_cooldown, "1")
 
         # Send SMS via Celery task. This used to carry its own
         # `sms.registration.otp` text, which never passed Eskiz moderation —
@@ -808,8 +844,8 @@ class AuthService:
 
         return {
             "phone_masked": mask_phone_number(phone),
-            "expires_in": self.PHONE_OTP_EXPIRY,
-            "resend_available_in": self.PHONE_OTP_RESEND_COOLDOWN,
+            "expires_in": self.phone_otp_expiry,
+            "resend_available_in": self.phone_otp_resend_cooldown,
         }
 
     def complete_phone_registration(
@@ -889,12 +925,12 @@ class AuthService:
         if stored_otp.decode() != otp_code:
             # Count the wrong code; the count runs out PHONE_OTP_LOCKOUT_DURATION after the last one
             attempts, _ = count_in_window(
-                self.redis_client, attempts_key, self.PHONE_OTP_LOCKOUT_DURATION, sliding=True
+                self.redis_client, attempts_key, self.phone_otp_lockout_duration, sliding=True
             )
 
-            if attempts >= self.PHONE_OTP_MAX_ATTEMPTS:
+            if attempts >= self.phone_otp_max_attempts:
                 # Lock out
-                self.redis_client.setex(lockout_key, self.PHONE_OTP_LOCKOUT_DURATION, "1")
+                self.redis_client.setex(lockout_key, self.phone_otp_lockout_duration, "1")
                 # Clear OTP
                 self.redis_client.delete(otp_key)
                 raise ValidationError(
@@ -903,7 +939,7 @@ class AuthService:
                     error_code="OTP_MAX_ATTEMPTS",
                 )
 
-            remaining = self.PHONE_OTP_MAX_ATTEMPTS - attempts
+            remaining = self.phone_otp_max_attempts - attempts
             raise ValidationError(
                 f"Invalid verification code. {remaining} attempts remaining.",
                 {"otp_code": ["Invalid OTP"]},
@@ -1040,17 +1076,17 @@ class AuthService:
 
         # Store OTP
         otp_key = f"phone_reg_otp:{phone_hash}"
-        self.redis_client.setex(otp_key, self.PHONE_OTP_EXPIRY, otp_code)
+        self.redis_client.setex(otp_key, self.phone_otp_expiry, otp_code)
 
         # Update phone mapping expiry
         phone_mapping_key = f"phone_reg_mapping:{phone_hash}"
-        self.redis_client.setex(phone_mapping_key, self.PHONE_OTP_EXPIRY, phone)
+        self.redis_client.setex(phone_mapping_key, self.phone_otp_expiry, phone)
 
         # Update language expiry
-        self.redis_client.setex(lang_key, self.PHONE_OTP_EXPIRY, language)
+        self.redis_client.setex(lang_key, self.phone_otp_expiry, language)
 
         # Set cooldown
-        self.redis_client.setex(cooldown_key, self.PHONE_OTP_RESEND_COOLDOWN, "1")
+        self.redis_client.setex(cooldown_key, self.phone_otp_resend_cooldown, "1")
 
         # Clear previous attempts on resend
         attempts_key = f"phone_otp_attempts:{phone_hash}"
@@ -1067,8 +1103,8 @@ class AuthService:
 
         return {
             "phone_masked": mask_phone_number(phone),
-            "expires_in": self.PHONE_OTP_EXPIRY,
-            "resend_available_in": self.PHONE_OTP_RESEND_COOLDOWN,
+            "expires_in": self.phone_otp_expiry,
+            "resend_available_in": self.phone_otp_resend_cooldown,
         }
 
     def _grant_welcome_bonus(self, user_id: int):
@@ -1639,6 +1675,7 @@ class AuthService:
             "can_manage_orders": False,
             "can_manage_delivery": False,
             "can_view_admin_panel": False,
+            # The admin Settings page (spec 2026-12-13 §6): derived below from the route guards' own tuple.
             "can_manage_settings": False,
             "can_manage_translations": False,
             # Sales-agent pay (spec §5.6): the admin UI's Compensation nav, route and queries read this;
@@ -1681,7 +1718,6 @@ class AuthService:
                     "can_manage_orders": True,
                     "can_manage_delivery": True,
                     "can_view_admin_panel": True,
-                    "can_manage_settings": role_value == UserRole.ADMIN.value,
                     "can_manage_translations": role_value == UserRole.ADMIN.value,
                     "can_manage_sales_pay": role_value == UserRole.ADMIN.value,
                     "can_review_agent_orders": True,
@@ -1729,6 +1765,9 @@ class AuthService:
         #   Write-off is admin-only: no role is granted "write_off_stock" by name, only the "all" wildcard.
         permissions["can_manage_van_stock"] = has_admin_permission(user, STOCK_MANAGE_PERMISSIONS)
         permissions["can_write_off_stock"] = has_admin_permission(user, STOCK_WRITE_OFF_PERMISSIONS)
+        # - can_manage_settings: the Settings menu item and page read it; `validate_admin_action` over the same tuple
+        #   guards every /admin/settings route. Admin-only: no role is granted "manage_settings" by name.
+        permissions["can_manage_settings"] = has_admin_permission(user, SETTINGS_MANAGE_PERMISSIONS)
 
         return permissions
 
@@ -2088,7 +2127,7 @@ class AuthService:
             "web_user_id": web_user.id,
             "telegram_user_id": telegram_user.id,
         }
-        self.redis_client.setex(link_key, 600, json.dumps(link_data))
+        self.redis_client.setex(link_key, get_setting("PHONE_LINK_TTL_SECONDS"), json.dumps(link_data))
 
         success = self.send_verification_sms(telegram_user.id, normalized_phone)
         if not success:
@@ -2340,8 +2379,8 @@ class AuthService:
         token = generate_random_string(32)
         key = f"verification:{token_type}:{token}"
 
-        # Store token with 24 hour expiry
-        self.redis_client.setex(key, 86400, user_id)
+        # The link works for the admin's VERIFICATION_LINK_TTL_HOURS (the email states the same number)
+        self.redis_client.setex(key, get_setting("VERIFICATION_LINK_TTL_HOURS") * 3600, user_id)
 
         return token
 
@@ -2430,7 +2469,7 @@ class AuthService:
             session_token=self._get_token_jti(access_token),
             ip_address=request.remote_addr if request else None,
             user_agent=request.headers.get("User-Agent") if request else None,
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=get_setting("SESSION_RECORD_ACTIVE_HOURS")),
         )
 
         db.session.add(session)

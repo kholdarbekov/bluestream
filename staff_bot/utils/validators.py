@@ -35,19 +35,3 @@ def validate_name(name: str) -> Tuple[bool, str]:
     if len(name.strip()) > 100:
         return False, "Name must be less than 100 characters"
     return True, ""
-
-
-def validate_quantity(quantity_str: str, max_qty: int = 100) -> Tuple[bool, int]:
-    """
-    Validate order quantity.
-    Returns (is_valid, quantity_or_zero).
-    """
-    try:
-        qty = int(quantity_str)
-        if qty < 1:
-            return False, 0
-        if qty > max_qty:
-            return False, 0
-        return True, qty
-    except (ValueError, TypeError):
-        return False, 0

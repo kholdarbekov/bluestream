@@ -56,8 +56,8 @@ KNOWN_DEAD_BOT_CALLS: Set[Tuple[str, str, str]] = {
     # handler imports it. Cleanup: rename URL or delete the method.
     ('customer_bot', 'GET', '/api/v1/payments/<var>'),
     # telegram_bot/api_client.py::get_delivery_slots — calls
-    # /api/v1/delivery/slots/<address_id>. Backend has /api/v1/orders/delivery-slots
-    # (no path param) and /api/v1/delivery/time-slots. Method is unused.
+    # /api/v1/delivery/slots/<address_id>. Backend has /api/v1/delivery/time-slots.
+    # Method is unused.
     ('customer_bot', 'GET', '/api/v1/delivery/slots/<var>'),
     # telegram_bot/api_client.py::get_analytics_overview — calls
     # /api/v1/analytics/overview. Backend has /analytics/dashboard and others.

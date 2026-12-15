@@ -13,17 +13,24 @@
     #checkoutPaymentState, #place-order-btn[data-action=place-order], #loading-overlay.
   - "Add address" opens the shared address wizard (partials/address_wizard.html); a saved address joins the list
     selected.
+  - A saved address the delivery zone refuses (`UserAddress.in_delivery_zone`, the backend's answer; owner
+    2026-12-14) is drawn disabled (.is-disabled, aria-disabled, radio disabled) with the .ae-co-addr__zone line, and is
+    never the pre-selected one: the first address the zone accepts is.
 -#}
 
 {%- macro address_card(address, selected=false) -%}
-<label class="ae-radio-card address-card{% if selected %} selected{% endif %}" data-action="select-address" data-address-id="{{ address.id if address else '' }}">
-    <input class="ae-co-radio" type="radio" name="delivery_address" value="{{ address.id if address else '' }}"{% if selected %} checked{% endif %}>
+{#- The zone's answer is the model's (`in_delivery_zone`); the <template> card (no address) is drawn open and checkout.js
+    applies the answer the wizard's row carries. -#}
+{%- set refused = address is not none and not address.in_delivery_zone -%}
+<label class="ae-radio-card address-card{% if selected %} selected{% endif %}{% if refused %} is-disabled{% endif %}" data-action="select-address" data-address-id="{{ address.id if address else '' }}"{% if refused %} aria-disabled="true"{% endif %}>
+    <input class="ae-co-radio" type="radio" name="delivery_address" value="{{ address.id if address else '' }}"{% if selected %} checked{% endif %}{% if refused %} disabled{% endif %}>
     <span class="ae-radio-card__title ae-co-addr__title">
         <span class="ae-co-addr__name">{% if address %}{{ address.title or address.full_address }}{% endif %}</span>
         <span class="ae-badge ae-co-addr__main"{% if not (address and address.is_default) %} hidden{% endif %}>{{ 'web.checkout.addr.default_badge'|t }}</span>
     </span>
     <span class="ae-radio-card__text ae-co-addr__line"{% if not (address and address.title) %} hidden{% endif %}>{% if address and address.title %}{{ address.full_address }}{% endif %}</span>
     <span class="ae-co-addr__note"{% if not (address and address.delivery_instructions) %} hidden{% endif %}><i class="far fa-comment-alt" aria-hidden="true"></i><span>{% if address %}{{ address.delivery_instructions or '' }}{% endif %}</span></span>
+    <span class="ae-radio-card__text ae-co-addr__zone"{% if not refused %} hidden{% endif %}>{{ 'web.checkout.co.address_outside_zone'|t }}</span>
 </label>
 {%- endmacro -%}
 
@@ -55,8 +62,10 @@
                         <legend class="ae-co__step-title"><span class="ae-co__num" aria-hidden="true">1</span>{{ 'web.checkout.co.address_title'|t }}</legend>
 
                         <div class="ae-co__addresses" id="address-grid"{% if not addresses %} hidden{% endif %}>
+                            {#- Pre-selected: the first address an order may go to (the main one leads the list). -#}
+                            {%- set orderable = addresses | selectattr('in_delivery_zone') | list %}
                             {%- for address in addresses %}
-                            {{ address_card(address, selected=loop.first) }}
+                            {{ address_card(address, selected=(orderable | length > 0 and address.id == orderable[0].id)) }}
                             {%- endfor %}
                             <button type="button" class="ae-co-add" data-action="show-add-address">
                                 <span class="ae-co-add__icon" aria-hidden="true"><i class="far fa-plus"></i></span>
@@ -253,6 +262,7 @@
         'courtesy_part': 'web.shop.cart.courtesy_part' | t,
         'courtesy_thanks': 'web.shop.cart.courtesy_thanks' | t,
         'untitled_address': 'web.checkout.co.untitled_address' | t,
+        'address_outside_zone': 'web.checkout.co.address_outside_zone' | t,
         'min_amount_title': 'web.checkout.co.min_amount_title' | t,
         'min_amount_text': 'web.checkout.co.min_amount_text' | t,
         'min_qty_title': 'web.checkout.co.min_qty_title' | t,

@@ -7,9 +7,12 @@ import dayjs from 'dayjs';
 import Visits from '../../pages/Visits';
 import salesService from '../../services/salesService';
 import staffService from '../../services/staffService';
+import settingsService from '../../services/settingsService';
 
 vi.mock('../../services/salesService');
 vi.mock('../../services/staffService');
+// GET /admin/settings/client: nothing published unless a case says so, so the page keeps its fallback window.
+vi.mock('../../services/settingsService');
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key, opts) => {
@@ -126,6 +129,7 @@ beforeEach(() => {
   // VisitPhotoThumb (Task 8) fetches its bytes through the same authed-blob hook the support
   // inbox uses — jsdom has no real blob: URL machinery, so both sides of it are stubbed here.
   salesService.getVisitPhotoBlob.mockResolvedValue(new Blob(['x']));
+  settingsService.client.mockResolvedValue({});
   global.URL.createObjectURL = vi.fn(() => 'blob:fake-url');
   global.URL.revokeObjectURL = vi.fn();
 });
@@ -152,6 +156,17 @@ it('lists the period\'s visits with the check-in verdict the backend published',
     in_radius: undefined, page: 1, per_page: 20,
   }));
   expect(salesService.getPlanVsFact).toHaveBeenCalledWith({ start_date: day(6), end_date: day(0), agent_id: undefined });
+});
+
+it('opens on the window the admin setting SALES_REPORT_DEFAULT_DAYS publishes', async () => {
+  settingsService.client.mockResolvedValue({ SALES_REPORT_DEFAULT_DAYS: 14 });
+  render(<Visits />, { wrapper: createWrapper() });
+
+  await waitFor(() => expect(salesService.getVisits).toHaveBeenCalledWith({
+    start_date: day(13), end_date: day(0), agent_id: undefined, outcome: undefined,
+    in_radius: undefined, page: 1, per_page: 20,
+  }));
+  expect(salesService.getPlanVsFact).toHaveBeenCalledWith({ start_date: day(13), end_date: day(0), agent_id: undefined });
 });
 
 it('shows a day with no plan snapshot as "No plan", never as a zero due count', async () => {

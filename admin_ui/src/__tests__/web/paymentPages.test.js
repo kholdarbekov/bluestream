@@ -16,6 +16,8 @@ const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
 const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+// base.html's `settings` (the Settings page's website values, at their defaults; tests/fixtures/website_settings.json).
+const WEBSITE_SETTINGS = JSON.parse(read('tests/fixtures/website_settings.json'));
 const SCRIPTS = [
   'business_app/static/js/jquery.js',
   'business_app/static/js/pages/_page-data.js',
@@ -42,7 +44,7 @@ async function settle(window, rounds = 30) {
 // A page over `html` and `island`, its fetch answering `answers` ({ 'METHOD /url': {status, body} }), timers run by
 // hand (`advance(ms)`), native dialogs forbidden and `OrderActions.navigate` a spy.
 async function boot({ html = '', island = {}, answers = {}, script = null, user = null, cart = null }) {
-  const base = { api_base_url: '/api/v1', current_user: user, is_authenticated: !!user, login_url: '/login', i18n: {} };
+  const base = { api_base_url: '/api/v1', current_user: user, is_authenticated: !!user, login_url: '/login', settings: WEBSITE_SETTINGS, i18n: {} };
   const virtualConsole = new VirtualConsole();
   const dom = new JSDOM(
     `<!doctype html><html lang="en"><body>` +

@@ -19,6 +19,7 @@ from flask_jwt_extended import create_access_token
 from business_app.models.order import Order
 from business_app.models.payment import Payment
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus
+from tests.zone_address_builders import in_zone_address
 
 ROOT = Path(__file__).resolve().parents[2]
 # `estimated_time_remaining` went with honest-ETA Phase 1 (spec 2026-11-03 §4.8): Track publishes the five `eta_*`
@@ -66,6 +67,8 @@ def _click_order(db, user, *, order_number, status=OrderStatus.PENDING):
         total_amount=Decimal("18000.00"),
         payment_method=PaymentMethod.CLICK,
         is_paid=False,
+        # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.flush()

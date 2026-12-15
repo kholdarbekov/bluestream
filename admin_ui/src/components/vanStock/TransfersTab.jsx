@@ -11,11 +11,11 @@ import FilterSelect from './FilterSelect';
 import { listParams } from './filterOptions';
 import { TRANSFER_STATUSES, stockWord, stockWordOptions } from './stockWords';
 import { vanLabel } from './vanLabel';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
 export const TRANSFERS_KEY = ['vanStock', 'transfers'];
-const PER_PAGE = 20;
 const LINKED_BORDER = '#1677ff';
 
 // How long a pending transfer has waited for the receiver's answer, the backend's `age_hours` (the one clock, never the
@@ -96,10 +96,11 @@ const LinkedTransfer = ({ id }) => {
  * shown first and its row in the list is marked.
  */
 const TransfersTab = ({ linkedId }) => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const [status, setStatus] = useState('pending');
   const [page, setPage] = useState(1);
-  const params = listParams(page, PER_PAGE, { status });
+  const params = listParams(page, perPage, { status });
   const list = useQuery({
     queryKey: [...TRANSFERS_KEY, 'page', params],
     queryFn: () => vanStockService.transfers(params),
@@ -142,7 +143,7 @@ const TransfersTab = ({ linkedId }) => {
           : {})}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: list.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

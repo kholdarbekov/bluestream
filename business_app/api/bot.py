@@ -271,7 +271,7 @@ def report_reminder_ladder():
 
 @bot_bp.route("/web-link/preview", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(30, 3600)
+@rate_limit_by_telegram_id("BOT_WEB_LINK_RATE_LIMIT", 3600)  # per hour per telegram user
 @handle_exceptions
 def preview_web_link():
     """
@@ -336,7 +336,7 @@ def preview_web_link():
 
 @bot_bp.route("/web-link/confirm", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(30, 3600)
+@rate_limit_by_telegram_id("BOT_WEB_LINK_RATE_LIMIT", 3600)  # per hour per telegram user
 @handle_exceptions
 def confirm_web_link():
     """

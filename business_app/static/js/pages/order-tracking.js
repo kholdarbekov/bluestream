@@ -41,7 +41,7 @@
         setInterval(function () {
             if (window.OrderActions && window.OrderActions.isBusy()) return;
             window.location.reload();
-        }, 30000);
+        }, window.AE.settings.WEB_ORDER_TRACKING_REFRESH_SECONDS * 1000);
     }
 
     document.addEventListener('DOMContentLoaded', function () {

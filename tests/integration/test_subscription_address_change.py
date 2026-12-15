@@ -28,6 +28,7 @@ from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.tasks.subscription_tasks import process_daily_subscription_billing
 from business_app.utils import display_labels
 from business_app.utils.exceptions import ValidationError
+from business_app.utils.geo_validation import ORDER_ADDRESS_OUTSIDE_ZONE_CODE, order_address_outside_zone_message
 from shared.business_config import COD_ACTIVE_DEBT_LIMIT
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod
 from tests.integration.test_admin_order_address_change import address_fanout  # noqa: F401  (fixture)
@@ -393,28 +394,30 @@ def test_a_pickup_after_the_preview_makes_the_save_stale(db, web, build, office,
     assert _edits(db, order.id) == []
 
 
-def test_an_address_without_a_pin_keeps_the_order_and_says_so(db, web, build, sample_user, user_address, monday):
+def test_an_address_without_a_pin_is_refused_and_nothing_moves(db, web, build, sample_user, user_address, monday):
+    """Zone refusal (owner decision 2026-12-14, plan §4.9): an address with no map pin is outside the delivery zone
+    (`address_in_delivery_zone`), so a subscription can no longer move to it. Before the owner decision the change was
+    saved and the order stayed behind with NO_PIN; now the preview and the save both answer the coded 400 and neither
+    the subscription nor its order moves."""
     unpinned = UserAddress(user_id=sample_user.id, full_address="3 No Pin St", city="Tashkent")
     db.session.add(unpinned)
     db.session.commit()
     sub_id = build()
     [order] = _orders(db, sub_id)
-    kept = [{**_order_ref(order), "reason_code": "NO_PIN"}]
 
-    preview = _preview(web, sub_id, delivery_address_id=unpinned.id)
+    preview = web.post(f"{BASE}/{sub_id}/preview", {"delivery_address_id": unpinned.id})
+    saved = _save(web, sub_id, delivery_address_id=unpinned.id)
 
-    assert (preview["address_change"]["moves"], _ids(preview["address_change"]["stays"])) == ([], kept)
-    assert preview["consequences"] == [
-        "From now on, your deliveries go to 3 No Pin St.",
-        f"Your delivery on {_long(monday + timedelta(days=3))} still goes to {HOME_LABEL}.",
-    ]
-    saved = _save(web, sub_id, delivery_address_id=unpinned.id, expected_state=preview["expected_state"])
-    assert saved.status_code == 200, saved.get_json()
-    assert _ids(saved.get_json()["data"]["orders_at_old_address"]) == kept
+    for refused in (preview, saved):
+        body = refused.get_json()
+        assert refused.status_code == 400, body
+        assert body["data"]["error_code"] == ORDER_ADDRESS_OUTSIDE_ZONE_CODE
+        assert body["message"] == order_address_outside_zone_message()
     assert (_row(db, sub_id).delivery_address_id, _orders(db, sub_id)[0].delivery_address_id) == (
-        unpinned.id,
+        user_address.id,
         user_address.id,
     )
+    assert _orders(db, sub_id)[0].id == order.id
 
 
 def test_a_move_that_fails_without_a_refusal_keeps_that_order_and_still_moves_the_next(

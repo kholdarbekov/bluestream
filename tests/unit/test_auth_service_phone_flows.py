@@ -123,11 +123,11 @@ class TestAuthServicePhoneFlows:
         cooldown_key = f"phone_otp_cooldown:{phone_hash}"
 
         assert result["phone_masked"] == "+998***2233"
-        assert result["expires_in"] == auth_service_with_stateful_redis.PHONE_OTP_EXPIRY
-        assert result["resend_available_in"] == auth_service_with_stateful_redis.PHONE_OTP_RESEND_COOLDOWN
+        assert result["expires_in"] == auth_service_with_stateful_redis.phone_otp_expiry
+        assert result["resend_available_in"] == auth_service_with_stateful_redis.phone_otp_resend_cooldown
         assert stateful_redis.get(otp_key) is not None
         assert stateful_redis.get(mapping_key) == phone.encode()
-        assert stateful_redis.ttl(cooldown_key) == auth_service_with_stateful_redis.PHONE_OTP_RESEND_COOLDOWN
+        assert stateful_redis.ttl(cooldown_key) == auth_service_with_stateful_redis.phone_otp_resend_cooldown
         # The stored OTP is the one dispatched — a mismatch here would mean
         # customers typing a code the backend will reject.
         mock_delay.assert_called_once_with(phone, stateful_redis.get(otp_key).decode(), "uz")

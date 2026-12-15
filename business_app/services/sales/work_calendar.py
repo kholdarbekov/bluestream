@@ -1,8 +1,8 @@
 """The working-day calendar sales-agent pay and plan compliance read (spec 2026-09-28 §4.2, C2).
 
-Read-only. Every day of the week is a working day (`WORKING_WEEKDAYS`, the one home of that default,
-read only through `is_working_weekday`) minus the company holidays an admin put on the month's pay
-period. An agent's day then narrows: outside their employment dates it is `not_employed`, and a
+Read-only. The working week is the Settings page's `WORKING_WEEKDAYS` (every day of the week by
+default, read only through `is_working_weekday`) minus the company holidays an admin put on the
+month's pay period. An agent's day then narrows: outside their employment dates it is `not_employed`, and a
 working day an admin marked unpaid is `unpaid`. The base's worked-days fraction, the compliance day
 set and a statement's frozen calendar all come from here, so they cannot count a different month.
 
@@ -17,11 +17,8 @@ from business_app import db
 from business_app.models.sales import SalesAgentProfile
 from business_app.models.sales_pay import SalesAgentUnpaidDay, SalesPayPeriod
 from business_app.utils.local_windows import month_start
+from shared.settings import get_setting
 from shared.staff_constants import SALES_PAY_DAY_STATUSES
-
-# C2 (v5, D-DAYS): every day, Monday 0 ... Sunday 6 (`date.weekday()`). The one home of this
-# default; `is_working_weekday` is its only reader.
-WORKING_WEEKDAYS = frozenset(range(7))
 
 DAY_WORKED, DAY_NON_WORKING, DAY_HOLIDAY, DAY_UNPAID, DAY_NOT_EMPLOYED = SALES_PAY_DAY_STATUSES
 
@@ -30,10 +27,11 @@ _UNBOUNDED: Employment = (None, None)
 
 
 def is_working_weekday(day: date) -> bool:
-    """Whether `day`'s weekday is in the working week: always, under the seven-day default.
-    `_calendar_status` and `SalesPayPeriodService.set_holidays` ask here, through this module at
-    call time, so narrowing the week again (or a test doing so) is one change that both follow."""
-    return day.weekday() in WORKING_WEEKDAYS
+    """Whether `day`'s weekday (`date.weekday()`, Monday 0 ... Sunday 6) is in the working week, the
+    setting `WORKING_WEEKDAYS` (C2 v5, D-DAYS: all seven by default) read at call time. Its only
+    reader: `_calendar_status` and `SalesPayPeriodService.set_holidays` ask here, through this module,
+    so narrowing the week on the Settings page (or a test doing so) is one change that both follow."""
+    return day.weekday() in get_setting("WORKING_WEEKDAYS")
 
 
 def _dates(start: date, end: date) -> Iterator[date]:

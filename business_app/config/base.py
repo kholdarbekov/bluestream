@@ -4,11 +4,11 @@ Base configuration settings for the Water Business Platform
 
 import json
 import os
-from datetime import timedelta
 from decimal import Decimal
 
 from shared.constants import DISPLAY_TIMEZONE as _DISPLAY_TIMEZONE
 from shared import business_config
+from shared.i18n_rendering import env_default_language
 
 # Import secrets manager for secure secret retrieval
 # Temporarily use fallback for development/testing
@@ -196,8 +196,10 @@ class BaseConfig:
     def JWT_SECRET_KEY(self):
         return get_secret("secret_key", "JWT_SECRET_KEY", default=self.SECRET_KEY, required=True)
 
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
+    # Whole seconds (Flask-JWT-Extended takes an int), so they are the Settings page's values too (security group):
+    # every token reads them per call. Read them as a timedelta through token_service.token_lifetime().
+    JWT_ACCESS_TOKEN_EXPIRES = 3600  # 1 hour
+    JWT_REFRESH_TOKEN_EXPIRES = 30 * 24 * 3600  # 30 days
     JWT_ALGORITHM = "HS256"
     JWT_CSRF_METHODS = ["POST", "PUT", "PATCH", "DELETE"]  # Enable CSRF for state-changing methods
     JWT_COOKIE_CSRF_PROTECT = True
@@ -214,8 +216,9 @@ class BaseConfig:
     # File Storage Configuration
     STORAGE_TYPE = os.environ.get("STORAGE_TYPE", "local")  # 'local' or 's3'
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "uploads/")
+    # Both are Settings-page values (security group); Flask reads MAX_CONTENT_LENGTH on every request.
     MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_SIZE", 16 * 1024 * 1024))  # 16MB
-    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "pdf", "doc", "docx"}
+    ALLOWED_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "pdf", "doc", "docx")  # a tuple: the setting default is JSON
 
     # AWS S3 Configuration
     AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID")
@@ -228,14 +231,15 @@ class BaseConfig:
     def TELEGRAM_BOT_TOKEN(self):
         return get_secret("telegram_bot_token", "TELEGRAM_BOT_TOKEN", required=True)
 
+    # Only the env input of COMPANY_TELEGRAM_BOT_URL's default below: every reader takes the link (Payme's return
+    # link, the contact page's @handle), never the username, so the two cannot drift apart.
     TELEGRAM_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "aqua_element_bot")
     # The customer bot's public link: where every customer surface (emails, web pages,
     # the public feeds) sends someone with a question, instead of the phone. `or`, not
     # a get() default: .env.example ships the key empty, and an empty link would render
-    # as href="".
+    # as href="". The value with no admin Settings row (Company > Links overrides it).
     COMPANY_TELEGRAM_BOT_URL = os.environ.get("COMPANY_TELEGRAM_BOT_URL") or f"https://t.me/{TELEGRAM_BOT_USERNAME}"
     WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
-    TELEGRAM_ADMIN_CHAT_ID = os.environ.get("TELEGRAM_ADMIN_CHAT_ID")
 
     # Bot Webhook Configuration (for backend -> bot communication)
     BOT_WEBHOOK_URL = os.environ.get("BOT_WEBHOOK_URL", "http://telegram_bot:8080")
@@ -376,14 +380,8 @@ class BaseConfig:
     # MATRIX_CACHE_TTL_STATIC_SECONDS above.
     MATRIX_LIVE_ORIGIN_TTL_SECONDS = int(os.environ.get("MATRIX_LIVE_ORIGIN_TTL_SECONDS", 120))
 
-    # Email Configuration (Legacy - SendGrid)
+    # Email Configuration (Legacy - SendGrid). Brevo sends every email; no SMTP/Flask-Mail transport is configured.
     SENDGRID_API_KEY = get_secret("sendgrid_api_key", "SENDGRID_API_KEY", required=False)
-    MAIL_SERVER = os.environ.get("MAIL_SERVER", "smtp.sendgrid.net")
-    MAIL_PORT = int(os.environ.get("MAIL_PORT", 587))
-    MAIL_USE_TLS = os.environ.get("MAIL_USE_TLS", "True").lower() == "true"
-    MAIL_USERNAME = os.environ.get("MAIL_USERNAME", "apikey")
-    MAIL_PASSWORD = get_secret("sendgrid_api_key", "SENDGRID_API_KEY", required=False)
-    MAIL_DEFAULT_SENDER = os.environ.get("MAIL_DEFAULT_SENDER", "noreply@aqua-element.uz")
     MAIL_SUPPORT_EMAIL = os.environ.get("MAIL_SUPPORT_EMAIL", "support@aqua-element.uz")
 
     # Email Configuration (Brevo - Primary)
@@ -464,23 +462,27 @@ class BaseConfig:
     CLICK_MERCHANT_API_FISCALIZATION_PATH = os.environ.get("CLICK_MERCHANT_API_FISCALIZATION_PATH")
     CLICK_MERCHANT_API_OFD_DATA_PATH = os.environ.get("CLICK_MERCHANT_API_OFD_DATA_PATH")
     CLICK_MERCHANT_API_SUBMIT_QRCODE_PATH = os.environ.get("CLICK_MERCHANT_API_SUBMIT_QRCODE_PATH")
+    # Admin-editable (Settings > Payments). CLICK_TIMEOUT_SECONDS is the legacy env name, still honoured here.
     CLICK_MERCHANT_API_TIMEOUT_SECONDS = int(
         os.environ.get("CLICK_MERCHANT_API_TIMEOUT_SECONDS", os.environ.get("CLICK_TIMEOUT_SECONDS", 30)) or 30
     )
-    CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS = int(
-        os.environ.get("CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS", 300) or 300
+    # Fiscal receipt (OFD QR) re-fetch: admin-editable (Settings > Payments > Fiscalization). An env 0 means the
+    # default, as the readers' `or 300` / `or 5` did before these became settings.
+    CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS = (
+        int(os.environ.get("CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS", 300) or 300) or 300
     )
-    CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS = int(
-        os.environ.get("CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS", 5) or 5
+    CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS = (
+        int(os.environ.get("CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS", 5) or 5) or 5
     )
     CLICK_CALLBACK_ALLOWLIST = [
         ip.strip() for ip in os.environ.get("CLICK_CALLBACK_ALLOWLIST", "").split(",") if ip.strip()
     ]
+    # Settings > Payments > Callbacks: may a save leave the Click/Payme callback address lists empty (no address
+    # check)? Only production refuses it (ProductionConfig; `payment_callback_address_list`, shared/settings).
+    PAYMENT_CALLBACK_ADDRESS_LISTS_REQUIRED = False
     CLICK_TEST_MODE = os.environ.get("CLICK_TEST_MODE", os.environ.get("TESTING", "false")).lower() == "true"
-    CLICK_TIMEOUT_SECONDS = int(os.environ.get("CLICK_TIMEOUT_SECONDS", 30) or 30)
-    PAYMENT_TIMEOUT_MINUTES = int(os.environ.get("PAYMENT_TIMEOUT_MINUTES", 60) or 60)
     # Minimum age before PAY-007 reconciliation polls the gateway (avoids racing
-    # webhooks for very fresh payments). Must be < PAYMENT_TIMEOUT_MINUTES.
+    # webhooks for very fresh payments). Admin-editable (Settings > Payments).
     PAYMENT_RECONCILE_AFTER_MINUTES = int(os.environ.get("PAYMENT_RECONCILE_AFTER_MINUTES", 10) or 10)
 
     # Two-phase webhook idempotency claim: short provisional TTL taken at
@@ -501,7 +503,6 @@ class BaseConfig:
     COMPANY_LEGAL_NAME = os.environ.get("COMPANY_LEGAL_NAME", "")  # e.g. "OOO Blue Stream Group"
     COMPANY_PHONE = os.environ.get("COMPANY_PHONE", "+998901234567")
     COMPANY_EMAIL = os.environ.get("COMPANY_EMAIL", "info@aqua-element.uz")
-    COMPANY_ADDRESS = os.environ.get("COMPANY_ADDRESS", "Tashkent, Uzbekistan")
     COMPANY_WEBSITE = os.environ.get("COMPANY_WEBSITE", "https://aqua-element.uz")
     COMPANY_TIN = os.environ.get("COMPANY_TIN", "")
 
@@ -539,7 +540,8 @@ class BaseConfig:
 
     # ---- Web Analytics ----
     # GA4 and Yandex Metrica snippets in base.html only render when these are
-    # set, so leaving them empty in dev/test keeps pages clean.
+    # set, so leaving them empty in dev/test keeps pages clean. These five and
+    # INDEXNOW_ENABLED are the defaults of the admin Settings page (Company > Search).
     GA4_MEASUREMENT_ID = os.environ.get("GA4_MEASUREMENT_ID", "")  # e.g. "G-XXXXXXXXXX"
     YANDEX_METRICA_ID = os.environ.get("YANDEX_METRICA_ID", "")  # numeric counter id
     # Search-console verification meta tags (set when verifying ownership).
@@ -555,21 +557,21 @@ class BaseConfig:
     TAX_COMMITTEE_PRODUCT_GROUP = os.environ.get("TAX_COMMITTEE_PRODUCT_GROUP", "water")
     TAX_COMMITTEE_RELEASE_TYPE = os.environ.get("TAX_COMMITTEE_RELEASE_TYPE", "PRODUCTION")
     TAX_COMMITTEE_MANUFACTURER_COUNTRY = os.environ.get("TAX_COMMITTEE_MANUFACTURER_COUNTRY", "UZ")
+    # Admin-editable (Settings > Payments > Fiscalization).
     TAX_COMMITTEE_API_TIMEOUT_SECONDS = int(os.environ.get("TAX_COMMITTEE_API_TIMEOUT_SECONDS", 30) or 30)
     TAX_COMMITTEE_API_TOKEN = get_secret("tax_committee_api_token", "TAX_COMMITTEE_API_TOKEN", required=False)
+    # Payment-time utilisation with the Tax Committee (on/off, and the wait after it before the receipt goes to
+    # Click) as before: env, read by PaymentFiscalizationService. The Marking codes page's row of the same name is
+    # seeded from these and drives only the proactive pool task. Whether the row should rule both is an owner
+    # decision (settings spec, payments review PAY-V3).
     TAX_COMMITTEE_UTILISATION_ENABLED = os.environ.get("TAX_COMMITTEE_UTILISATION_ENABLED", "true").lower() == "true"
     TAX_COMMITTEE_UTILISATION_DELAY_SECONDS = int(os.environ.get("TAX_COMMITTEE_UTILISATION_DELAY_SECONDS", 120) or 120)
+    # Admin-editable (Settings > Payments > Fiscalization); this is its zero-rows default.
     PRE_PAYMENT_UTILISATION_WAIT_SECONDS = int(os.environ.get("PRE_PAYMENT_UTILISATION_WAIT_SECONDS", 45) or 45)
 
-    # Proactive marking-code pre-registration (daily Celery task) — sizes the
-    # per-product pool so card/click orders skip the synchronous TC call.
-    MARKING_CODE_TREND_WINDOW_DAYS = int(os.environ.get("MARKING_CODE_TREND_WINDOW_DAYS", 7) or 7)
-    MARKING_CODE_RUNWAY_DAYS = int(os.environ.get("MARKING_CODE_RUNWAY_DAYS", 1) or 1)
-    MARKING_CODE_SAFETY_MULTIPLIER = float(os.environ.get("MARKING_CODE_SAFETY_MULTIPLIER", 1.5) or 1.5)
-    MARKING_CODE_TARGET_MIN = int(os.environ.get("MARKING_CODE_TARGET_MIN", 5) or 5)
-    MARKING_CODE_TARGET_MAX = int(os.environ.get("MARKING_CODE_TARGET_MAX", 500) or 500)
-    MARKING_CODE_LOW_WATER_RATIO = float(os.environ.get("MARKING_CODE_LOW_WATER_RATIO", 0.25) or 0.25)
-    MARKING_CODE_UTILISATION_BATCH_SIZE = int(os.environ.get("MARKING_CODE_UTILISATION_BATCH_SIZE", 200) or 200)
+    # Proactive marking-code pre-registration (daily Celery task): the pool sizing (targets, trend window, runway,
+    # safety, low-water ratio, utilisation chunk size) is the MarkingCodeTaskConfig row (Marking codes page). These
+    # two are internal Redis lock/de-dup windows of the replenish run.
     MARKING_CODE_REPLENISH_LOCK_TTL = int(os.environ.get("MARKING_CODE_REPLENISH_LOCK_TTL", 1800) or 1800)
     MARKING_CODE_REPLENISH_DEDUP_TTL = int(os.environ.get("MARKING_CODE_REPLENISH_DEDUP_TTL", 300) or 300)
 
@@ -578,12 +580,12 @@ class BaseConfig:
     # truth, env-driven). Delivery is currently always free (DEFAULT_DELIVERY_FEE=0);
     # there is no amount-based free-delivery threshold.
     DEFAULT_DELIVERY_FEE = business_config.DEFAULT_DELIVERY_FEE  # UZS (0 = free)
-    EMERGENCY_DELIVERY_FEE = business_config.EMERGENCY_DELIVERY_FEE  # UZS
     MAX_SCHEDULE_HORIZON_DAYS = business_config.MAX_SCHEDULE_HORIZON_DAYS
     DEFAULT_DISPATCH_OPEN_TIME = business_config.DEFAULT_DISPATCH_OPEN_TIME
     SCHEDULED_RELEASE_SWEEP_MINUTES = business_config.SCHEDULED_RELEASE_SWEEP_MINUTES
-    DELIVERY_RADIUS_KM = int(os.environ.get("DELIVERY_RADIUS_KM", 50))
-    MAX_DELIVERY_TIME_HOURS = int(os.environ.get("MAX_DELIVERY_TIME_HOURS", 24))
+    # DEFAULT_DISPATCH_OPEN_TIME above and the CUSTOMER_LINK_* keys below are the zero-rows defaults of Settings-page
+    # values (group delivery). The delivery zone is TASHKENT_POLYGON alone (business_app/utils/geo_validation.py);
+    # there is no delivery-range setting.
     MIN_ORDER_AMOUNT = business_config.MIN_ORDER_AMOUNT  # UZS
     MAX_ORDER_ITEMS = business_config.MAX_ORDER_ITEMS
     MAX_CART_ITEMS = business_config.MAX_CART_ITEMS
@@ -649,21 +651,8 @@ class BaseConfig:
     NUDGE_HOLDOUT_PERCENT = business_config.NUDGE_HOLDOUT_PERCENT
     NUDGE_HOLDOUT_UNTIL = business_config.NUDGE_HOLDOUT_UNTIL
 
-    # Loyalty Program Configuration
-    # Earning is DB-driven (LoyaltyProgram.uzs_per_point); this is the legacy
-    # fallback ratio. Points redeem only via rewards — no points→UZS conversion.
-    LOYALTY_POINTS_RATIO = business_config.LOYALTY_POINTS_RATIO  # UZS per earned point
-    # Bonus amounts (signup/referral/birthday) are DB-driven via LoyaltyProgram —
-    # the former REFERRAL_BONUS_POINTS config was removed (loyalty SSOT, Unit E).
-
-    # Subscription Configuration
-    SUBSCRIPTION_BILLING_DAY = int(os.environ.get("SUBSCRIPTION_BILLING_DAY", 1))
+    # Subscription Configuration (admin-editable: Settings > Orders; this is the zero-rows default)
     MAX_SUBSCRIPTION_ITEMS = int(os.environ.get("MAX_SUBSCRIPTION_ITEMS", 10))
-    SUBSCRIPTION_FAILED_PAYMENT_MAX_ATTEMPTS = business_config.SUBSCRIPTION_FAILED_PAYMENT_MAX_ATTEMPTS
-
-    # Customer segmentation thresholds (monthly UZS spend)
-    CUSTOMER_SEGMENT_HIGH_VALUE_UZS = business_config.CUSTOMER_SEGMENT_HIGH_VALUE_UZS
-    CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS = business_config.CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS
 
     # Multi-phone customer link suggestions (Phase 1C)
     CUSTOMER_LINK_SUGGESTION_RADIUS_KM = business_config.CUSTOMER_LINK_SUGGESTION_RADIUS_KM
@@ -678,21 +667,18 @@ class BaseConfig:
     SHARED_PLACE_CANDIDATE_RADIUS_M = business_config.SHARED_PLACE_CANDIDATE_RADIUS_M
     SHARED_PLACE_DRIVER_ANSWER_WINDOW_S = business_config.SHARED_PLACE_DRIVER_ANSWER_WINDOW_S
 
-    # Duplicate-address guard radii, metres (see business_config).
+    # Duplicate-address guard radii, metres (see business_config). These and the place radii above are
+    # admin-editable on Settings > Delivery (shared/settings/defs/delivery.py); these are the zero-rows defaults.
     ADDRESS_DUPLICATE_RADIUS_M = business_config.ADDRESS_DUPLICATE_RADIUS_M
     ADDRESS_MOVE_MAX_M = business_config.ADDRESS_MOVE_MAX_M
 
-    # Security Configuration
-    PASSWORD_MIN_LENGTH = business_config.PASSWORD_MIN_LENGTH
+    # Security Configuration. Sign-in lock policy, per environment (each class may set its own); the admin
+    # Settings page overrides it. PASSWORD_MIN_LENGTH and the code lives are business_config's (the Settings defs).
     MAX_LOGIN_ATTEMPTS = business_config.MAX_LOGIN_ATTEMPTS
     LOCKOUT_DURATION = int(os.environ.get("LOCKOUT_DURATION", 1800))  # 30 minutes
 
-    # Phone/OTP policy (single source of truth in shared.business_config)
-    OTP_EXPIRY_SECONDS = business_config.OTP_EXPIRY_SECONDS
-    PHONE_OTP_EXPIRY = business_config.PHONE_OTP_EXPIRY
-    PHONE_OTP_RESEND_COOLDOWN = business_config.PHONE_OTP_RESEND_COOLDOWN
-    PHONE_OTP_MAX_ATTEMPTS = business_config.PHONE_OTP_MAX_ATTEMPTS
-    PHONE_OTP_LOCKOUT_DURATION = business_config.PHONE_OTP_LOCKOUT_DURATION
+    # OTP code length (structural: the bots' code regex and the serializers bind it). The code lives are admin
+    # settings read through shared.settings.get_setting (shared/settings/defs/security.py).
     OTP_CODE_LENGTH = business_config.OTP_CODE_LENGTH
 
     # Post-delivery admin edit windows (hours)
@@ -764,7 +750,10 @@ For complete documentation, examples, and SDKs visit: [API Documentation](/docs/
 
     # Caching Configuration
     CACHE_TYPE = "redis"
-    CACHE_DEFAULT_TIMEOUT = 300
+
+    # Flask-Limiter counts in Redis (each environment's RATELIMIT_STORAGE_URI). A Redis it cannot reach lets the request
+    # through rather than answering 500, as the custom `rate_limit` counters do (fail open).
+    RATELIMIT_SWALLOW_ERRORS = True
 
     # Redis Configuration
     @property
@@ -791,9 +780,8 @@ For complete documentation, examples, and SDKs visit: [API Documentation](/docs/
 
     # Language Configuration
     LANGUAGES = {"en": "English", "uz": "O'zbek", "ru": "Русский"}
-    DEFAULT_LANGUAGE = "uz"
-    BABEL_DEFAULT_LOCALE = "uz"
-    BABEL_DEFAULT_TIMEZONE = _DISPLAY_TIMEZONE
+    # The env value (else uz); the admin's Settings-page override is served on top by SettingsAwareConfig.
+    DEFAULT_LANGUAGE = env_default_language()
 
     # Timezone Configuration
     # All internal operations use UTC, display uses local timezone
@@ -819,27 +807,27 @@ For complete documentation, examples, and SDKs visit: [API Documentation](/docs/
     # COD reconciliation and custody controls
     COD_CASH_WARNING_THRESHOLD_UZS = business_config.COD_CASH_WARNING_THRESHOLD_UZS
     COD_CASH_ESCALATION_THRESHOLD_UZS = business_config.COD_CASH_ESCALATION_THRESHOLD_UZS
-    # Plan E: place COD attribution. Ships ON; see shared/business_config.py.
+    # Plan E: place COD attribution. Ships ON; see shared/business_config.py. Admin-editable on Settings > Delivery
+    # (shared/settings/defs/delivery.py), which the staff bot reads too; this is the zero-rows default.
     PLACE_COD_COLLECTION_ENABLED = business_config.PLACE_COD_COLLECTION_ENABLED
-    COD_RECONCILIATION_CUTOFF_LOCAL = os.environ.get("COD_RECONCILIATION_CUTOFF_LOCAL", "23:00")
-    COD_REMINDER_INTERVAL_MINUTES = int(os.environ.get("COD_REMINDER_INTERVAL_MINUTES", 60))
-    COD_RECONCILIATION_WARNING_DAYS = int(os.environ.get("COD_RECONCILIATION_WARNING_DAYS", 7))
-
-    # Health Check Configuration
-    HEALTH_CHECK_ENABLED = True
-    HEALTH_CHECK_ENDPOINT = "/health"
-
-    # Monitoring Configuration
-    METRICS_ENABLED = os.environ.get("METRICS_ENABLED", "False").lower() == "true"
-    METRICS_ENDPOINT = "/metrics"
+    # Admin-editable on Settings > Payments (shared/settings/defs/payments.py); these are the zero-rows defaults.
+    # Kept inside the settings' bounds the way their readers did before: an env 0 or below meant 60 min for the
+    # reminder beat (a `*/0` crontab would stop beat), and 0 meant 7 days, below 0 one day, for the due date.
+    COD_REMINDER_INTERVAL_MINUTES = int(os.environ.get("COD_REMINDER_INTERVAL_MINUTES", 60) or 60)
+    if COD_REMINDER_INTERVAL_MINUTES <= 0:
+        COD_REMINDER_INTERVAL_MINUTES = 60
+    COD_RECONCILIATION_WARNING_DAYS = max(int(os.environ.get("COD_RECONCILIATION_WARNING_DAYS", 7) or 7) or 7, 1)
 
     # Audit Trail Configuration
-    AUDIT_LOG_ENABLED = os.environ.get("AUDIT_LOG_ENABLED", "True").lower() == "true"
     AUDIT_LOG_RETENTION_DAYS = int(os.environ.get("AUDIT_LOG_RETENTION_DAYS", 90))
     AUDIT_LOG_PRESERVE_CRITICAL = os.environ.get("AUDIT_LOG_PRESERVE_CRITICAL", "True").lower() == "true"
     AUDIT_LOG_BATCH_SIZE = int(os.environ.get("AUDIT_LOG_BATCH_SIZE", 1000))
-    AUDIT_LOG_ARCHIVE_ENABLED = os.environ.get("AUDIT_LOG_ARCHIVE_ENABLED", "False").lower() == "true"
-    AUDIT_LOG_ARCHIVE_FORMAT = os.environ.get("AUDIT_LOG_ARCHIVE_FORMAT", "json")  # 'json' or 'csv'
+
+    # Backup retention (backup_tasks). Today's values: what compose passes the worker (docker-compose.yml) or the
+    # Pi's .env; the Settings page overrides them (group `system`, section `backups`).
+    BACKUP_LOCAL_RETENTION_DAYS = int(os.environ.get("BACKUP_LOCAL_RETENTION_DAYS", 14))
+    BACKUP_OFFSITE_RETENTION_DAYS_DB = int(os.environ.get("BACKUP_OFFSITE_RETENTION_DAYS_DB", 90))
+    BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS = int(os.environ.get("BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS", 365))
 
     # Content Security Policy settings
     CSP_REPORT_ONLY = os.environ.get("CSP_REPORT_ONLY", "False").lower() == "true"

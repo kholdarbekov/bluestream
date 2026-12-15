@@ -14,6 +14,7 @@ import pytest
 import reminder_ladder
 from address_reminders import ADDRESS_SPEC
 from reminder_ladder import fresh_activity, next_action
+from shared.settings import get_setting
 from shared.business_config import ADDRESS_FORM_CLOSE_HOURS, ADDRESS_REMINDER_OFFSETS_HOURS
 
 from tests.telegram_bot import test_manual_address_entry_journey as address_form
@@ -115,7 +116,7 @@ async def test_production_bot_schedules_the_address_sweep(monkeypatch, caplog):
 
     (job,) = application.job_queue.get_jobs_by_name(ADDRESS_SPEC.job_name)
     assert job.data is ADDRESS_SPEC
-    assert job.job.trigger.interval == timedelta(seconds=reminder_ladder.SWEEP_INTERVAL_SECONDS)
+    assert job.job.trigger.interval == timedelta(seconds=get_setting("REMINDER_LADDER_SWEEP_INTERVAL_SECONDS"))
     # The line the deploy runbook (docs/customer_bot_flow_persistence_deploy_runbook.md) tells the operator to look for.
     assert "Address-form sweep address_form_sweep scheduled: every 600 s, first run in 60 s" in [
         record.getMessage() for record in caplog.records

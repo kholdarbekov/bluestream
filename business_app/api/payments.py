@@ -21,12 +21,14 @@ except ImportError:
 from business_app.utils.service_factory import get_payment_service, get_order_service
 from business_app.utils.translations import get_translation
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.serializers.payment_serializers import (
     serialize_payment,
     serialize_credit_card,
 )
 from business_app.utils.decorators import validate_json, rate_limit, count_in_window
+from business_app.utils.rate_limiting import exempt_from_default_limit
 from business_app.utils.constants import PaymeErrors, PaymentMethodType
 from shared.enums import PaymentStatus, OrderStatus
 from shared.secret_scrub import hide_named
@@ -85,46 +87,60 @@ def _get_webhook_idempotency_guard(payment_service):
     return build_default_guard(client)
 
 
-# PAY-006: per-provider global cap. 600/min lets Click/Payme retry aggressively
-# during a reconnect storm without swamping the app; crosses into 503 only on
-# a clear abuse pattern.
-_PROVIDER_WEBHOOK_GLOBAL_LIMIT = 600  # requests per provider
-_PROVIDER_WEBHOOK_WINDOW_SECONDS = 60
+def _refuse_webhook_past_limit(redis_client, key: str, limit: int, window_seconds: int, scope: str, provider_lc: str):
+    """Count one payment webhook on `key`; past `limit` in its window, the refusal to answer, else ``None``.
 
+    The refusal is 503 + Retry-After, never 429: some payment providers (Click, Payme) treat a 429 as a permanent
+    failure and stop retrying, so a real payment confirmation would be lost; a 503 they send again after the wait.
+    `scope` names the limit in the log line and the body ("Address", "Provider").
 
-def _check_provider_webhook_rate_limit(provider_lc: str, redis_client):
-    """Enforce a per-provider global webhook rate ceiling.
-
-    Returns a Flask response when the limit is exceeded, otherwise ``None``.
-    We use 503 + Retry-After because some payment providers treat 429 as
-    permanent failure and stop retrying (losing real webhooks).
-
-    ``redis_client`` is the pooled client owned by ``PaymentService`` (db 3,
-    same DB as nonce / idempotency state). Pass ``None`` to skip rate limiting
-    when Redis is unavailable — availability of payment callbacks wins over
-    strict limiting.
+    ``redis_client`` is the pooled client owned by ``PaymentService`` (db 3, same DB as nonce / idempotency state).
+    ``None`` or any Redis failure lets the webhook through: availability of payment callbacks wins over strict
+    limiting.
     """
-    if not provider_lc or redis_client is None:
+    if redis_client is None:
         return None
     try:
-        key = RedisKeyspace.webhook_provider_rate(provider_lc)
-        # Fixed one-minute window; a counter found without an expiry gets one, so it can never refuse for good.
-        count, ttl = count_in_window(redis_client, key, _PROVIDER_WEBHOOK_WINDOW_SECONDS)
-        if count > _PROVIDER_WEBHOOK_GLOBAL_LIMIT:
-            retry_after = ttl if ttl > 0 else _PROVIDER_WEBHOOK_WINDOW_SECONDS
-            current_app.logger.warning(f"Provider webhook rate limit hit (provider={provider_lc}, count={count})")
-            response = jsonify(
-                {
-                    "error": "Provider webhook rate limit exceeded",
-                    "provider": provider_lc,
-                }
-            )
+        # Fixed window; a counter found without an expiry gets one, so it can never refuse for good.
+        count, ttl = count_in_window(redis_client, key, window_seconds)
+        if count > limit:
+            retry_after = ttl if ttl > 0 else window_seconds
+            current_app.logger.warning(f"{scope} webhook rate limit hit (provider={provider_lc}, count={count})")
+            response = jsonify({"error": f"{scope} webhook rate limit exceeded", "provider": provider_lc})
             response.status_code = 503
             response.headers["Retry-After"] = str(retry_after)
             return response
     except Exception as exc:  # availability > strict limiting
-        current_app.logger.warning(f"Provider webhook rate-limit check failed (provider={provider_lc}): {exc}")
+        current_app.logger.warning(f"{scope} webhook rate-limit check failed (provider={provider_lc}): {exc}")
     return None
+
+
+def _check_address_webhook_rate_limit(provider_lc: str, redis_client):
+    """PAY-006: the per-sending-address limit (Settings > Security > Payment request limits; 60 a minute by default),
+    Payme and Click counted together. Answered like the per-provider limit (503 + Retry-After)."""
+    return _refuse_webhook_past_limit(
+        redis_client,
+        RedisKeyspace.webhook_address_rate(request.remote_addr or "unknown"),
+        get_setting("PAYMENT_WEBHOOK_RATE_LIMIT"),
+        60,
+        "Address",
+        provider_lc,
+    )
+
+
+def _check_provider_webhook_rate_limit(provider_lc: str, redis_client):
+    """PAY-006: the per-provider global cap (Settings > Payments > Callbacks; 600 a minute by default) lets Click/Payme
+    retry aggressively during a reconnect storm without swamping the app; 503 only on a clear abuse pattern."""
+    if not provider_lc:
+        return None
+    return _refuse_webhook_past_limit(
+        redis_client,
+        RedisKeyspace.webhook_provider_rate(provider_lc),
+        get_setting("PROVIDER_WEBHOOK_GLOBAL_LIMIT"),
+        get_setting("PROVIDER_WEBHOOK_WINDOW_SECONDS"),
+        "Provider",
+        provider_lc,
+    )
 
 
 @payments_bp.route("/methods", methods=["GET"])
@@ -528,7 +544,7 @@ def get_saved_cards():
 @payments_bp.route("/tokenize", methods=["POST"])
 @jwt_required()
 @validate_json(["card_number", "expiry"])
-@rate_limit(10, 60)
+@rate_limit("CARD_TOKENIZE_RATE_LIMIT", 60)
 def tokenize_card():
     """
     Tokenize card via Payme and trigger SMS verification if needed.
@@ -586,7 +602,7 @@ def tokenize_card():
 @payments_bp.route("/cards", methods=["POST"])
 @jwt_required()
 @validate_json(["cardholder_name"])  # Removed card_number requirement here as we might use token
-@rate_limit(5, 60)  # Limit card saves to 5 per minute per user
+@rate_limit("CARD_SAVE_RATE_LIMIT", 60)
 def save_card():
     """Save a new credit card with comprehensive validation"""
     try:
@@ -704,7 +720,7 @@ def get_payment_statistics():
 
 
 @payments_bp.route("/webhook/<provider>", methods=["POST"])
-@rate_limit(60, 60)  # PAY-006: 60 webhook requests per minute per IP
+@exempt_from_default_limit  # its two limits below answer 503, never the general limit's 429
 def payment_webhook(provider):
     """Handle payment webhooks from providers with replay protection"""
     # Note: This endpoint must use jsonify() directly for provider-specific response formats
@@ -716,14 +732,14 @@ def payment_webhook(provider):
 
     payment_service = get_payment_service()
 
-    # PAY-006: per-provider global rate limit. Protects against a single
-    # gateway retry storm exhausting worker capacity. We prefer 503 with
-    # Retry-After over 429 because some gateways (Click, Payme) interpret
-    # 429 as permanent failure and stop retrying legitimate webhooks.
-    provider_limit_rejection = _check_provider_webhook_rate_limit(provider_lc, payment_service.redis_client)
-    if provider_limit_rejection is not None:
-        record_webhook_failure(provider_lc, "rate_limited")
-        return provider_limit_rejection
+    # PAY-006: the per-sending-address limit, then the per-provider global one. Both protect against a gateway
+    # retry storm exhausting worker capacity, and both answer 503 with Retry-After rather than 429, because some
+    # gateways (Click, Payme) interpret 429 as permanent failure and stop retrying legitimate webhooks.
+    for check in (_check_address_webhook_rate_limit, _check_provider_webhook_rate_limit):
+        limit_rejection = check(provider_lc, payment_service.redis_client)
+        if limit_rejection is not None:
+            record_webhook_failure(provider_lc, "rate_limited")
+            return limit_rejection
 
     try:
         # Comprehensive webhook validation with replay protection
@@ -1041,7 +1057,7 @@ def get_exchange_rates():
 @payments_bp.route("/cards/create-token", methods=["POST"])
 @jwt_required()
 @validate_json(["card_number", "expiry"])
-@rate_limit(5, 60)  # 5 requests per minute
+@rate_limit("CARD_SAVE_RATE_LIMIT", 60)
 def create_card_token():
     """
     Create card token via Payme and trigger SMS verification.
@@ -1100,7 +1116,7 @@ def create_card_token():
 @payments_bp.route("/cards/send-verification", methods=["POST"])
 @jwt_required()
 @validate_json(["token", "order_id"])
-@rate_limit(3, 60)  # 3 requests per minute (prevent SMS spam)
+@rate_limit("CARD_CODE_SEND_RATE_LIMIT", 60)
 def send_verification_code():
     """
     Send SMS verification code for a card token after order creation.
@@ -1162,13 +1178,13 @@ def send_verification_code():
 @payments_bp.route("/cards/resend-code", methods=["POST"])
 @jwt_required()
 @validate_json(["token"])
-@rate_limit(3, 60)  # 3 requests per minute (prevent SMS spam)
+@rate_limit("CARD_CODE_SEND_RATE_LIMIT", 60)
 def resend_verification_code():
     """
     Resend SMS verification code for a card token.
 
     Use this when the original code expires or user didn't receive it.
-    Rate limited to 3 requests per minute to prevent SMS spam.
+    Rate limited (CARD_CODE_SEND_RATE_LIMIT a minute, a Settings-page value) to prevent SMS spam.
 
     Request body:
         token: Card token from create-token endpoint
@@ -1206,7 +1222,7 @@ def resend_verification_code():
 @payments_bp.route("/cards/verify", methods=["POST"])
 @jwt_required()
 @validate_json(["token", "code"])
-@rate_limit(10, 60)  # 10 requests per minute
+@rate_limit("CARD_CODE_VERIFY_RATE_LIMIT", 60)
 def verify_card_code():
     """
     Verify card with SMS code.

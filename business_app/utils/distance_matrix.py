@@ -48,6 +48,7 @@ from flask import current_app
 from business_app.utils.exceptions import ProviderUnavailableError
 from business_app.utils.helpers import calculate_distance
 from business_app.utils.http_client import RetryConfig, get_circuit_breaker, request_with_retry
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -126,10 +127,9 @@ def _log_osrm_selfhosted_unavailable(detail: str) -> None:
         logger.debug("Self-hosted OSRM unavailable (%s) — falling back (suppressed)", detail)
 
 
-_STATIC_TTL_DEFAULT = 86400  # 24 h — the static stop↔stop tier when free-flow (spec 8.3)
-_TRAFFIC_TTL_DEFAULT = 1800  # 30 min — static tier TTL when the payload IS traffic-aware
-_LIVE_ORIGIN_TTL_DEFAULT = 120  # live origin row: repeat calls within one optimize cycle
-_AVG_CITY_SPEED_KMH = 25.0  # Tashkent baseline for Haversine fallback
+# The cache tiers' lifetimes (MATRIX_CACHE_TTL_STATIC_SECONDS, MATRIX_CACHE_TTL_TRAFFIC_SECONDS,
+# MATRIX_LIVE_ORIGIN_TTL_SECONDS) are config keys the admin Settings page can override; the straight-line speed is the
+# AVG_CITY_SPEED_KMH setting. All are read per call, never copied here.
 
 # Sources whose durations actually vary with live/predicted traffic. Self-hosted
 # and public-demo OSRM are free-flow ALWAYS (no traffic model at all, regardless
@@ -244,11 +244,21 @@ def _cache_set_json(key: str, payload: dict, ttl: int) -> None:
         logger.warning("Redis SETEX failed for %s: %s", key, exc)
 
 
-def _cell_or_haversine(d_m, t_s, a: Point, b: Point) -> Dict[str, float]:
+def _city_speed_kmh() -> float:
+    """The straight-line estimate's speed (AVG_CITY_SPEED_KMH): read once per matrix build, not per cell."""
+    return float(get_setting("AVG_CITY_SPEED_KMH"))
+
+
+def _straight_line_cell(a: Point, b: Point, speed_kmh: float) -> Dict[str, float]:
+    """The Haversine guess for one pair: the straight-line km, driven at `speed_kmh`."""
+    km = calculate_distance(a[0], a[1], b[0], b[1])
+    return {"distance_km": km, "duration_minutes": (km / speed_kmh) * 60.0}
+
+
+def _cell_or_haversine(d_m, t_s, a: Point, b: Point, speed_kmh: float) -> Dict[str, float]:
     """Provider cell → our cell shape, Haversine-backfilling null cells."""
     if d_m is None or t_s is None:
-        km = calculate_distance(a[0], a[1], b[0], b[1])
-        return {"distance_km": km, "duration_minutes": (km / _AVG_CITY_SPEED_KMH) * 60.0}
+        return _straight_line_cell(a, b, speed_kmh)
     return {"distance_km": d_m / 1000.0, "duration_minutes": t_s / 60.0}
 
 
@@ -297,11 +307,11 @@ def _store_split_cache(
     col = {sa: matrix[(a + 1, 0)] for a, sa in enumerate(skeys)}
     is_traffic_aware = traffic and source in _TRAFFIC_AWARE_SOURCES
     static_ttl = int(
-        current_app.config.get("MATRIX_CACHE_TTL_TRAFFIC_SECONDS", _TRAFFIC_TTL_DEFAULT)
+        current_app.config["MATRIX_CACHE_TTL_TRAFFIC_SECONDS"]
         if is_traffic_aware
-        else current_app.config.get("MATRIX_CACHE_TTL_STATIC_SECONDS", _STATIC_TTL_DEFAULT)
+        else current_app.config["MATRIX_CACHE_TTL_STATIC_SECONDS"]
     )
-    live_ttl = int(current_app.config.get("MATRIX_LIVE_ORIGIN_TTL_SECONDS", _LIVE_ORIGIN_TTL_DEFAULT))
+    live_ttl = int(current_app.config["MATRIX_LIVE_ORIGIN_TTL_SECONDS"])
     # `"source"` alongside `cells` is what a later cache HIT reports as its
     # source: the provider that measured the data, never a tier name.
     if not any(i != 0 and j != 0 for i, j in estimated):
@@ -432,12 +442,13 @@ def _fetch_origin_row_col(points: List[Point], base_url: str) -> Optional[Tuple[
             return None
         row: Dict[str, Dict[str, float]] = {}
         estimated = 0
+        speed_kmh = _city_speed_kmh()
         for j in range(1, n):
             d_m = distances[0][j] if j < len(distances[0]) else None
             t_s = durations[0][j] if j < len(durations[0]) else None
             if d_m is None or t_s is None:
                 estimated += 1
-            row[skeys[j - 1]] = _cell_or_haversine(d_m, t_s, points[0], points[j])
+            row[skeys[j - 1]] = _cell_or_haversine(d_m, t_s, points[0], points[j], speed_kmh)
         if not _mostly_measured(estimated, n - 1):
             _log_osrm_selfhosted_unavailable(f"origin-row fetch mostly unmeasured ({estimated}/{n - 1} null)")
             return None
@@ -512,6 +523,7 @@ def _osrm_matrix(
         )
     matrix: Matrix = {}
     estimated = set()
+    speed_kmh = _city_speed_kmh()
     for i in range(n):
         for j in range(n):
             if i == j:
@@ -522,7 +534,7 @@ def _osrm_matrix(
             if d_m is None or t_s is None:
                 estimated.add((i, j))
             # Unreachable cell falls back to Haversine for this pair.
-            matrix[(i, j)] = _cell_or_haversine(d_m, t_s, points[i], points[j])
+            matrix[(i, j)] = _cell_or_haversine(d_m, t_s, points[i], points[j], speed_kmh)
     return matrix, frozenset(estimated)
 
 
@@ -603,14 +615,13 @@ def yandex_route_totals(route: Dict) -> Tuple[float, float]:
 def _haversine_matrix(points: List[Point]) -> Matrix:
     matrix: Matrix = {}
     n = len(points)
+    speed_kmh = _city_speed_kmh()
     for i in range(n):
         for j in range(n):
             if i == j:
                 matrix[(i, j)] = {"distance_km": 0.0, "duration_minutes": 0.0}
                 continue
-            km = calculate_distance(points[i][0], points[i][1], points[j][0], points[j][1])
-            minutes = (km / _AVG_CITY_SPEED_KMH) * 60.0
-            matrix[(i, j)] = {"distance_km": km, "duration_minutes": minutes}
+            matrix[(i, j)] = _straight_line_cell(points[i], points[j], speed_kmh)
     return matrix
 
 
@@ -653,6 +664,7 @@ def _yandex_matrix(points: List[Point], api_key: str, traffic: bool) -> Matrix:
         raise ProviderUnavailableError("Yandex matrix response missing rows", provider="yandex_matrix")
 
     matrix: Matrix = {}
+    speed_kmh = _city_speed_kmh()
     for i, row in enumerate(rows):
         elements = row.get("elements") or row
         for j, el in enumerate(elements):
@@ -662,11 +674,7 @@ def _yandex_matrix(points: List[Point], api_key: str, traffic: bool) -> Matrix:
                 duration_s = el["duration_in_traffic"].get("value", duration_s)
             if distance_m is None or duration_s is None:
                 # Element unreachable — substitute Haversine for this pair.
-                km = calculate_distance(points[i][0], points[i][1], points[j][0], points[j][1])
-                matrix[(i, j)] = {
-                    "distance_km": km,
-                    "duration_minutes": (km / _AVG_CITY_SPEED_KMH) * 60.0,
-                }
+                matrix[(i, j)] = _straight_line_cell(points[i], points[j], speed_kmh)
                 continue
             matrix[(i, j)] = {
                 "distance_km": distance_m / 1000.0,
@@ -688,6 +696,7 @@ def _yandex_pairwise(points: List[Point], api_key: str, traffic: bool) -> Tuple[
     n = len(points)
     success = 0
     total_pairs = 0
+    speed_kmh = _city_speed_kmh()
     for i in range(n):
         for j in range(n):
             if i == j:
@@ -733,11 +742,7 @@ def _yandex_pairwise(points: List[Point], api_key: str, traffic: bool) -> Tuple[
                 success += 1
             except Exception as exc:
                 logger.warning("Yandex pairwise route failed for (%d,%d): %s", i, j, exc)
-                km = calculate_distance(points[i][0], points[i][1], points[j][0], points[j][1])
-                matrix[(i, j)] = {
-                    "distance_km": km,
-                    "duration_minutes": (km / _AVG_CITY_SPEED_KMH) * 60.0,
-                }
+                matrix[(i, j)] = _straight_line_cell(points[i], points[j], speed_kmh)
     return matrix, success, total_pairs
 
 
@@ -818,9 +823,7 @@ def get_distance_matrix(
                     live_payload, fully_measured = origin_fetch
                     assembled = _assemble_from_tiers(points, static_payload, live_payload)
                     if assembled is not None:
-                        live_ttl = int(
-                            current_app.config.get("MATRIX_LIVE_ORIGIN_TTL_SECONDS", _LIVE_ORIGIN_TTL_DEFAULT)
-                        )
+                        live_ttl = int(current_app.config["MATRIX_LIVE_ORIGIN_TTL_SECONDS"])
                         if fully_measured:
                             _cache_set_json(_live_key(points[0], points[1:], traffic), live_payload, live_ttl)
                         logger.info(
@@ -831,10 +834,10 @@ def get_distance_matrix(
                         )
                         return assembled, "osrm_selfhosted"
 
-    provider = (provider or current_app.config.get("MAPS_PROVIDER", "google")).lower()
+    provider = (provider or current_app.config["MAPS_PROVIDER"]).lower()
     yandex_key = current_app.config.get("YANDEX_MAPS_API_KEY")
-    legacy_enabled = bool(current_app.config.get("LEGACY_MATRIX_PROVIDERS_ENABLED", False))
-    demo_enabled = bool(current_app.config.get("OSRM_PUBLIC_FALLBACK_ENABLED", False))
+    legacy_enabled = bool(current_app.config["LEGACY_MATRIX_PROVIDERS_ENABLED"])
+    demo_enabled = bool(current_app.config["OSRM_PUBLIC_FALLBACK_ENABLED"])
 
     matrix: Optional[Matrix] = None
     source = STRAIGHT_LINE_SOURCE

@@ -23,14 +23,21 @@ class FileStorageService:
     def __init__(self):
         self.storage_type = current_app.config.get("STORAGE_TYPE", "local")
         self.upload_folder = current_app.config.get("UPLOAD_FOLDER", "uploads/")
-        self.max_file_size = current_app.config.get("MAX_CONTENT_LENGTH", 16 * 1024 * 1024)
-        self.allowed_extensions = current_app.config.get("ALLOWED_EXTENSIONS", set())
 
         # Initialize storage backend
         if self.storage_type == "s3":
             self._init_s3_client()
         else:
             self._init_local_storage()
+
+    # Settings-page values (security group), read at each upload rather than copied once.
+    @property
+    def max_file_size(self) -> int:
+        return current_app.config["MAX_CONTENT_LENGTH"]
+
+    @property
+    def allowed_extensions(self):
+        return current_app.config["ALLOWED_EXTENSIONS"]
 
     def _init_s3_client(self):
         """Initialize S3 client"""

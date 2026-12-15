@@ -19,10 +19,13 @@ import pytest
 from business_app.models.order import OrderItem
 from business_app.models.product import Product
 from business_app.serializers.order_serializers import (
-    ORDER_ITEMS_SUMMARY_LIMIT,
     format_order_items_summary,
     summarize_order_items,
 )
+from shared.settings import REGISTRY
+
+# Zero rows: the summary shows the Settings page default of ORDER_ITEMS_SUMMARY_LIMIT.
+ORDER_ITEMS_SUMMARY_LIMIT = REGISTRY["ORDER_ITEMS_SUMMARY_LIMIT"].default()
 
 
 def add_item(db, order, product, *, quantity, unit_price=Decimal("15000.00")):

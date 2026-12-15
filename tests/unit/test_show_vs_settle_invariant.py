@@ -164,13 +164,14 @@ _LEDGER: Dict[Tuple[str, str, str], str] = {
     (
         "telegram_bot/handlers/products.py",
         "min_order_shortfall",
-        "float(MIN_ORDER_AMOUNT) - float(subtotal)",
+        "minimum - float(subtotal)",
     ): (
         "ONE-DECISION (gate shortfall). Sweep #7, post-fix. The cart screen's "
         "minimum-order gate and its 'add N UZS more' copy are now the SAME "
         "expression -- this one -- and its input is the SERVER's "
-        "`cart['subtotal']`, not a client sum. `MIN_ORDER_AMOUNT` is a shared "
-        "constant, not a server-published figure, so there is nothing to read "
+        "`cart['subtotal']`, not a client sum. `minimum` is the "
+        "`MIN_ORDER_AMOUNT` setting (`get_setting`, the value the backend "
+        "enforces), not a server-published figure, so there is nothing to read "
         "instead; nothing is posted from the result. "
         "`OrderHandlers._show_order_confirmation` calls this same helper (its "
         "own `MIN_ORDER_AMOUNT - cart_total_amount` copy is gone), fed the "

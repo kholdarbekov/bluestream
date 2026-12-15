@@ -42,6 +42,7 @@ from business_app.models.payment import Payment
 from business_app.utils.exceptions import ValidationError
 from business_app.utils.payment_projection import open_receivable_amount
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus
+from tests.zone_address_builders import in_zone_address
 
 LEFT_DELIVERY = "Payment method cannot be changed once the order has left delivery"
 DEAD_STATUSES = [OrderStatus.CANCELLED, OrderStatus.RETURNED]
@@ -92,6 +93,8 @@ def _delivered_unpaid(db, user, *, order_number, order_method, payment_method):
         total_amount=Decimal("18000.00"),
         payment_method=order_method,
         is_paid=False,
+        # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.flush()

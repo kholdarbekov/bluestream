@@ -13,7 +13,6 @@ from datetime import timedelta
 
 import pytest
 
-import reminder_ladder
 from i18n import i18n
 from nudge_copy import reason_reply_key, stopped_text
 from handlers.profile import (
@@ -24,8 +23,8 @@ from handlers.profile import (
     WEB_LINK_GREETING_KEY,
 )
 from registration_reminders import REGISTRATION_ACTIVITY_KEY, REGISTRATION_SPEC
-from shared.business_config import REMINDER_LATER_FLOOR_HOURS
 
+from tests.settings_overrides import push_settings
 from tests.bot_dispatcher_harness import reject
 from tests.telegram_bot.ladder_helpers import LADDER, NOON, frozen_ladder_clock, run_sweep
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, backend_failure
@@ -52,7 +51,7 @@ HOUR, MINUTE = timedelta(hours=1), timedelta(minutes=1)
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
 
 
 @pytest.fixture
@@ -94,7 +93,7 @@ async def test_later_delays_the_48h_reminder_by_a_day_from_the_tap(bot, user, cl
     clock.now = NOON + 25 * HOUR
     await bot.send(user.tap("nudge_why_reg_later"))
     record = user_data(bot)[REGISTRATION_ACTIVITY_KEY]
-    assert record["not_before"] == (NOON + 25 * HOUR + REMINDER_LATER_FLOOR_HOURS * HOUR).isoformat()
+    assert record["not_before"] == (NOON + 25 * HOUR + 24 * HOUR).isoformat()  # REMINDER_LATER_FLOOR_HOURS, unsaved
     assert record["reminders_sent"] == 2 and record["last_answer_at"] == NOON.isoformat()   # no restart
     assert state(bot) == PHONE and has_contact_button(bot)
     shown = texts(bot)                                       # the reason's answer, then the phone prompt under it
@@ -104,6 +103,28 @@ async def test_later_delays_the_48h_reminder_by_a_day_from_the_tap(bot, user, cl
                          {"action": "later", "ladder": "registration"}]
     assert await sweep_at(bot, clock, NOON + 48 * HOUR) == []
     assert await sweep_at(bot, clock, NOON + 49 * HOUR + 10 * MINUTE)       # reminder 3, after the floor
+
+
+async def test_later_waits_the_admins_floor_and_the_ladder_follows_the_admins_times(bot, user, clock, monkeypatch):
+    """The bot's Settings-page values, as its sync job pushes them (no pull loader in a bot process): the Later tap
+    holds the next reminder REMINDER_LATER_FLOOR_HOURS after the tap, and the sweep uses the admin's reminder times."""
+    push_settings(
+        monkeypatch,
+        REMINDER_LATER_FLOOR_HOURS=36,
+        ADDRESS_REMINDER_OFFSETS_HOURS=[2, 30],
+        REMINDER_LADDER_REPORT_RETRY_DELAY_S=0,
+    )
+
+    await reach_phone_step(bot, user)                                       # last answer at NOON
+    assert await sweep_at(bot, clock, NOON + 2 * HOUR)                      # reminder 1 at the admin's 2 h, not 3 h
+    clock.now = NOON + 3 * HOUR
+    await bot.send(user.tap("nudge_why_reg_later"))
+    record = user_data(bot)[REGISTRATION_ACTIVITY_KEY]
+    assert record["not_before"] == (NOON + 3 * HOUR + 36 * HOUR).isoformat()
+    assert await sweep_at(bot, clock, NOON + 30 * HOUR) == []              # 30 h is due, but Later holds it
+    # The floor ends at 03:00, outside the reminder hours: the reminder goes at the next 10:00 (NOON + 46 h).
+    assert await sweep_at(bot, clock, NOON + 45 * HOUR) == []
+    assert await sweep_at(bot, clock, NOON + 46 * HOUR + 10 * MINUTE)       # reminder 2 (the last)
 
 
 async def test_just_looking_stops_the_reminders_but_the_quiet_close_still_runs(bot, user, clock):

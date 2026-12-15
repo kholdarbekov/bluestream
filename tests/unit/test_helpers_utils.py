@@ -32,17 +32,14 @@ class TestHelpersCore:
         assert helpers.validate_phone_number("+998901234567") is True
         assert helpers.format_phone_number("90 123 45 67") == "+998901234567"
 
-    def test_distance_radius_and_time(self, app):
-        # ARCH-003: delivery-fee calculation moved to DeliveryService.
-        with app.app_context():
-            app.config["DELIVERY_RADIUS_KM"] = 20
-
-            distance = helpers.calculate_distance(41.2995, 69.2401, 41.3111, 69.2797)
-            within = helpers.is_within_delivery_radius(41.2995, 69.2401, 41.3111, 69.2797)
-            eta = helpers.estimate_delivery_time(distance_km=5, traffic_factor=1.2)
+    def test_distance_and_time(self):
+        # ARCH-003: delivery-fee calculation moved to DeliveryService. There is no delivery radius: the zone is
+        # TASHKENT_POLYGON alone (owner decision 2026-12-14).
+        distance = helpers.calculate_distance(41.2995, 69.2401, 41.3111, 69.2797)
+        eta = helpers.estimate_delivery_time(distance_km=5, traffic_factor=1.2)
 
         assert distance > 0
-        assert within is True
+        assert not hasattr(helpers, "is_within_delivery_radius")
         assert eta == int(30 + (5 * 2 * 1.2))
 
     def test_currency_text_and_slug_helpers(self):
@@ -52,9 +49,10 @@ class TestHelpersCore:
         assert helpers.truncate_text("abcdef", 4) == "a..."
         assert helpers.slugify("Hello, World!") == "hello-world"
 
-    def test_file_and_path_helpers(self, app):
+    def test_file_and_path_helpers(self, app, monkeypatch):
         with app.app_context():
-            app.config["ALLOWED_EXTENSIONS"] = {"jpg", "png", "pdf"}
+            # Restored after the test: a leaked set broke every later GET/PATCH of the Settings page (not JSON).
+            monkeypatch.setitem(app.config, "ALLOWED_EXTENSIONS", {"jpg", "png", "pdf"})
 
             safe_name = helpers.sanitize_filename("a/b:c?.jpg")
             ext = helpers.get_file_extension("photo.JPG")
@@ -88,19 +86,9 @@ class TestHelpersI18nAndTime:
             assert helpers.format_datetime(dt, "datetime", "en") == "01/15/2026 14:30"
             assert "January" in helpers.format_datetime(dt, "full", "en")
 
-    def test_time_slots_and_business_window(self):
+    def test_time_slots(self):
         slots = helpers.get_time_slots(start_hour=9, end_hour=12, interval_minutes=60)
         assert slots == ["09:00-10:00", "10:00-11:00", "11:00-12:00"]
-
-        assert helpers.is_business_hours(datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc)) is True
-        assert helpers.is_business_hours(datetime(2026, 1, 1, 22, 0, tzinfo=timezone.utc)) is False
-
-        after_hours = datetime(2026, 1, 1, 22, 15, tzinfo=timezone.utc)
-        before_hours = datetime(2026, 1, 1, 7, 30, tzinfo=timezone.utc)
-        assert helpers.get_next_business_day(after_hours).hour == 9
-        assert helpers.get_next_business_day(after_hours).day == 2
-        assert helpers.get_next_business_day(before_hours).hour == 9
-        assert helpers.get_next_business_day(before_hours).day == 1
 
     def test_size_phone_mask_and_timestamp_helpers(self, app):
         assert helpers.format_file_size(0) == "0 B"

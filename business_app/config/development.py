@@ -3,7 +3,6 @@ Development environment configuration
 """
 
 import os
-from datetime import timedelta
 from .base import BaseConfig
 from shared.constants import DISPLAY_TIMEZONE
 
@@ -33,7 +32,7 @@ class DevelopmentConfig(BaseConfig):
     REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
 
     # Rate Limiting Configuration - More lenient for development
-    RATELIMIT_STORAGE_URL = REDIS_URL
+    RATELIMIT_STORAGE_URI = REDIS_URL  # Flask-Limiter's name (not *_URL): every worker counts in one Redis
     RATELIMIT_DEFAULT = os.environ.get("RATE_LIMIT_REQUESTS", "1000/hour")
     RATELIMIT_ENABLED = True
 
@@ -72,8 +71,8 @@ class DevelopmentConfig(BaseConfig):
     CACHE_REDIS_URL = REDIS_URL
 
     # JWT Configuration - Longer tokens for development convenience
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
+    JWT_ACCESS_TOKEN_EXPIRES = 24 * 3600  # seconds
+    JWT_REFRESH_TOKEN_EXPIRES = 30 * 24 * 3600
     JWT_COOKIE_SECURE = False  # Allow HTTP in development
 
     # Session Configuration
@@ -86,10 +85,6 @@ class DevelopmentConfig(BaseConfig):
     PAYME_ENDPOINT_URL = "https://checkout.paycom.uz/api"
     CLICK_TEST_MODE = True
     CLICK_ENDPOINT_URL = "https://api.click.uz/v2/merchant"
-
-    # Email Configuration - Use file backend for development
-    MAIL_BACKEND = "file"
-    MAIL_FILE_PATH = "logs/emails"
 
     # File Storage - Local storage for development
     STORAGE_TYPE = "local"
@@ -165,10 +160,6 @@ class DevelopmentConfig(BaseConfig):
 
         pathlib.Path("logs").mkdir(exist_ok=True)
         pathlib.Path(app.config.get("UPLOAD_FOLDER", cls.UPLOAD_FOLDER)).mkdir(parents=True, exist_ok=True)
-        pathlib.Path("logs/emails").mkdir(parents=True, exist_ok=True)
-
-        if cls.MAIL_BACKEND == "file":
-            pathlib.Path(cls.MAIL_FILE_PATH).mkdir(parents=True, exist_ok=True)
 
         # Initialize Flask-DebugToolbar if enabled
         if cls.DEBUG_TB_ENABLED:

@@ -350,7 +350,10 @@ applies to every lever below that recreates `business_app` (all but lever 3).
    restores the pre-change EFFECTIVE behaviour (public demo server), since
    the legacy tier was already dead (Yandex 401). Optionally
    `docker compose stop osrm` and remove `COMPOSE_PROFILES=routing` from
-   `.env`.
+   `.env`. `OSRM_PUBLIC_FALLBACK_ENABLED` (and `LEGACY_MATRIX_PROVIDERS_ENABLED`,
+   `MAPS_PROVIDER` below) can instead be switched on the admin Settings page
+   (Delivery > Maps and road engine) with no restart; a value saved there wins
+   over `.env`, so check the page before relying on an `.env` edit.
 
    **Note the second consumer (added 2026-08-13).** `OSRM_BASE_URL` no
    longer feeds only the distance matrix: `MapsService._osm_get_route` now
@@ -409,9 +412,11 @@ applies to every lever below that recreates `business_app` (all but lever 3).
 
 The `distance_matrix:static:v2:*` / `distance_matrix:live:v2:*` Redis keys
 are self-expiring — no cleanup needed either way. Static-tier TTL is 24 h
-(`MATRIX_CACHE_TTL_STATIC_SECONDS`, default `_STATIC_TTL_DEFAULT = 86400`)
+(`MATRIX_CACHE_TTL_STATIC_SECONDS`, config default 86400)
 for free-flow (non-traffic) entries, or 30 min
-(`MATRIX_CACHE_TTL_TRAFFIC_SECONDS`, default `_TRAFFIC_TTL_DEFAULT = 1800`)
+(`MATRIX_CACHE_TTL_TRAFFIC_SECONDS`, config default 1800)
 for traffic-aware ones; the live-origin tier is always
-`MATRIX_LIVE_ORIGIN_TTL_SECONDS` (120 s here). Old `distance_matrix:v1:*`
+`MATRIX_LIVE_ORIGIN_TTL_SECONDS` (120 s here). All three, and the two OSRM/legacy
+switches above, can also be overridden on the admin Settings page (Delivery);
+a saved value there wins over `.env`. Old `distance_matrix:v1:*`
 keys from before the cache split simply expire unread.

@@ -10,8 +10,8 @@ import pytest
 from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.services.payment_service import PaymentService
 from business_app.utils.exceptions import ValidationError
-from shared.business_config import BASKET_ITEMS_MAX
 from shared.payment_methods import is_cod_rail
+from shared.settings import get_setting
 from tests.integration._van_stock_helpers import pump  # noqa: F401  (`pump` is a fixture)
 from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, approved_outlet, fund_business_account
 
@@ -82,8 +82,10 @@ def test_the_items_query_parses_merges_and_refuses(app, client, auth_headers, sa
         assert parse_basket_items_query("") is None
         assert parse_basket_items_query("   ") is None
 
-    too_many = ",".join(f"{sample_product.id}:1" for _ in range(BASKET_ITEMS_MAX + 1))
-    exactly_max = ",".join(f"{sample_product.id}:1" for _ in range(BASKET_ITEMS_MAX))
+    with app.app_context():
+        max_lines = get_setting("MAX_ORDER_ITEMS")
+    too_many = ",".join(f"{sample_product.id}:1" for _ in range(max_lines + 1))
+    exactly_max = ",".join(f"{sample_product.id}:1" for _ in range(max_lines))
     for bad in (
         f"{sample_product.id}:x",
         f"{sample_product.id}:0",

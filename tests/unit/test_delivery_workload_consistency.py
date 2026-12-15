@@ -16,6 +16,7 @@ from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, UserRole, U
 from business_app.utils.exceptions import ConflictError, InvalidStateTransition, ValidationError
 from business_app.utils.password_security import hash_password
 from business_app.utils.state_validators import assert_unassigned_for_pool_status
+from tests.zone_address_builders import in_zone_address
 
 
 def _create_order(db, user_id: int, order_number: str) -> Order:
@@ -28,6 +29,9 @@ def _create_order(db, user_id: int, order_number: str) -> Order:
         total_amount=Decimal("18000.00"),
         payment_method=PaymentMethod.CASH,
         created_at=datetime.now(UTC),
+        # In the zone: a FAILED delivery at an address the zone refuses is never re-dispatched (zone refusal plan
+        # 2026-12-14 §4.8, owner decision 5); these tests ask the workload rules.
+        delivery_address_id=in_zone_address(db, user_id).id,
     )
     db.session.add(order)
     db.session.commit()

@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from business_app.models.delivery import Delivery
@@ -11,7 +10,6 @@ from business_app.models.subscription import Subscription, SubscriptionItem
 from business_app.services.subscription_service import SubscriptionService
 from business_app.tasks.subscription_tasks import (
     create_subscription_delivery_task,
-    generate_subscription_churn_prediction,
     process_daily_subscription_billing,
 )
 from business_app.utils.local_windows import local_date
@@ -206,59 +204,3 @@ class TestCancelTouchesOnlyItsOwnOrders:
 
             assert Order.query.get(order_b.id).status is OrderStatus.PENDING
             assert outcome["cancelled_orders"] == []
-
-
-class TestPhantomTotalAmountReads:
-    """Task 20 (descoped): ``Subscription`` has no ``total_amount`` column —
-    only ``billing_amount`` (last/estimated charge) and ``total_amount_billed``
-    (running total). Several call sites read ``subscription.total_amount``
-    anyway; each raises ``AttributeError`` the instant its branch runs against
-    a real Subscription row. Every occurrence below is wrapped by a
-    try/except that swallows the error and ``continue``s, so the bug never
-    surfaced as a crash — it silently dropped the affected subscription /
-    zeroed out the counter instead.
-    """
-
-    def test_generate_subscription_churn_prediction_uses_billing_amount_not_phantom_total_amount(
-        self, app, db, sample_user
-    ):
-        """Pre-fix: "monthly_value": subscription.total_amount raises
-        AttributeError while building the at-risk-customer dict, swallowed by
-        the per-subscription try/except — so the at-risk subscription never
-        made it into ``predictions``.
-
-        Two other, pre-existing bugs live in this same task body —
-        ``subscription.plan`` (Subscription has no ``plan`` relationship at
-        all, business_app/models/subscription.py) and
-        ``AnalyticsService.store_subscription_churn_predictions`` (method does
-        not exist on AnalyticsService) — both unrelated to the total_amount
-        fix and explicitly out of scope for Task 20. They are stubbed/patched
-        out below purely to isolate the total_amount -> billing_amount
-        regression under test; see the Task 20 report for the discovered-bug
-        writeup.
-        """
-        stub_subscription = SimpleNamespace(
-            id=1,
-            user_id=sample_user.id,
-            failed_payment_count=3,
-            last_delivery_date=(datetime.now(timezone.utc) - timedelta(days=40)).date(),
-            plan=None,
-            billing_amount=Decimal("20000.00"),
-            user=sample_user,
-        )
-
-        with (
-            patch("business_app.tasks.subscription_tasks.Subscription") as subscription_model,
-            patch(
-                "business_app.services.analytics_service.AnalyticsService.store_subscription_churn_predictions",
-                return_value=None,
-                create=True,
-            ),
-        ):
-            subscription_model.query.filter_by.return_value.all.return_value = [stub_subscription]
-
-            result = generate_subscription_churn_prediction()
-
-        assert "error" not in result
-        assert len(result["predictions"]) == 1
-        assert result["predictions"][0]["monthly_value"] == 20000.0

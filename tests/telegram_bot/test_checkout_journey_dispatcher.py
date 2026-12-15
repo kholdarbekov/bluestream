@@ -1905,6 +1905,9 @@ async def test_your_usual_card_with_several_addresses_keeps_change_address_on_it
 
     card = bot.telegram.last_shown()
     assert _rows(card) == [["address_900"], ["checkout_change_address"], ["add_new_address_checkout", "menu_products"]]
+    # One suggestion, over the backend's own history window (Settings: REORDER_SUGGESTION_HISTORY_DAYS).
+    queries = backend_calls(bot, "GET", "/api/v1/orders/quick-reorder")
+    assert queries and all(query.params == {"limit": 1} for query in queries)
 
 
 async def test_the_quantity_screens_checkout_button_reaches_checkout_too(

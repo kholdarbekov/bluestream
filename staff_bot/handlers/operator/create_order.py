@@ -407,6 +407,18 @@ class CreateOrderHandler(BaseHandler):
 
     @require_auth
     @require_operator
+    async def address_outside_zone(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """`staff_op_addr_out`: a saved address the delivery zone refuses, tagged in the order's address picker and
+        on the add-address duplicate screen (`OperatorKeyboards.address_button`). An alert saying why, and nothing
+        else: the order stays at its address step, so the operator picks another address or adds one."""
+        language = await self._get_language(update, context)
+        await self._notify_user(
+            update, i18n.get('staff.error.api.order_address_outside_zone', language), show_alert=True
+        )
+        return SELECT_ADDRESS
+
+    @require_auth
+    @require_operator
     async def select_product(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle product selection - show quantity picker"""
         query = update.callback_query

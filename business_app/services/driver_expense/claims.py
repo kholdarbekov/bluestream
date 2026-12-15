@@ -27,7 +27,7 @@ from business_app.utils.exceptions import ConflictError, NotFoundError, Validati
 from business_app.utils.timezone_utils import ensure_utc_or_none
 from business_app.utils.transactions import atomic_transaction
 from business_app.utils.validation_helpers import parse_money_amount, strip_reason
-from shared.business_config import DRIVER_EXPENSE_DECIDED_SHOWN
+from shared.settings import get_setting
 from shared.staff_constants import DRIVER_EXPENSE_CATEGORIES, DRIVER_EXPENSE_NOTE_REQUIRED_CATEGORIES
 
 ZERO = Decimal("0.00")
@@ -305,9 +305,10 @@ class DriverExpenseClaims:
 
     @staticmethod
     def list_for_driver(driver_user_id: int) -> Dict[str, Any]:
-        """The driver's My expenses screen: every waiting claim, the last ``DRIVER_EXPENSE_DECIDED_SHOWN`` finished
-        ones (approved, rejected and withdrawn, newest first; a withdrawn claim has no ``decided_at``, so it sorts by
-        ``withdrawn_at``) and the active trip's figures, read like ``options`` without a lock (0.0 without a trip)."""
+        """The driver's My expenses screen: every waiting claim, the last ``DRIVER_EXPENSE_DECIDED_SHOWN`` (setting)
+        finished ones (approved, rejected and withdrawn, newest first; a withdrawn claim has no ``decided_at``, so it
+        sorts by ``withdrawn_at``) and the active trip's figures, read like ``options`` without a lock (0.0 without a
+        trip)."""
         waiting_rows = (
             DriverCashExpense.query.filter_by(driver_user_id=driver_user_id, status=DriverCashExpense.PENDING)
             .order_by(DriverCashExpense.submitted_at.desc(), DriverCashExpense.id.desc())
@@ -320,7 +321,7 @@ class DriverExpenseClaims:
                 DriverCashExpense.status != DriverCashExpense.PENDING,
             )
             .order_by(finished_at.desc(), DriverCashExpense.id.desc())
-            .limit(DRIVER_EXPENSE_DECIDED_SHOWN)
+            .limit(get_setting("DRIVER_EXPENSE_DECIDED_SHOWN"))
             .all()
         )
         figures = DriverExpenseClaims.options(driver_user_id)

@@ -16,10 +16,6 @@ from business_app.utils.error_handlers import handle_api_exception
 
 onboarding_bp = Blueprint("onboarding", __name__)
 
-# Taps per customer per hour. A nudge shows a handful of buttons and a person has a few nudges, so this is
-# every real use; it only stops a runaway client. Per LOGIN (`per="user"`): the bot calls from one address.
-MAX_NUDGE_TAPS_PER_HOUR = 30
-
 
 @onboarding_bp.route("/next-step", methods=["GET"])
 @handle_api_exception
@@ -36,7 +32,10 @@ def get_next_step():
 @onboarding_bp.route("/nudge-taps", methods=["POST"])
 @handle_api_exception
 @jwt_required()
-@rate_limit(max_requests=MAX_NUDGE_TAPS_PER_HOUR, window_seconds=3600, per="user")
+# Taps per customer per hour: the Settings-page value ONBOARDING_NUDGE_TAPS_PER_HOUR, read per request. A nudge shows a
+# handful of buttons and a person has a few nudges, so it is every real use; it only stops a runaway client. Per LOGIN
+# (`per="user"`): the bot calls from one address.
+@rate_limit(max_requests="ONBOARDING_NUDGE_TAPS_PER_HOUR", window_seconds=3600, per="user")
 def record_nudge_tap():
     """Record a button the customer pressed on an unfinished sign-up / address / checkout nudge.
 

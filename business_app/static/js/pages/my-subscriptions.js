@@ -34,7 +34,8 @@
     // The product picker: every product a subscription can take, at its subscription price (unpaged).
     var PRODUCTS_URL = '/subscriptions/products';
     var SLOTS_URL = '/delivery/time-slots';       // the slots a weekday (and frequency) offers, and the delivery days
-    var HISTORY_PAGE_SIZE = 5;   // rows shown first (UX brief: 5, then "Show more" appends 10)
+    // Rows shown first (Settings page, system > Website; UX brief: 5, then "Show more" appends twice as many).
+    var HISTORY_PAGE_SIZE = window.AE.settings.WEB_SUBSCRIPTION_HISTORY_PAGE_SIZE;
     var HISTORY_MORE_PAGES = 2;  // pages of HISTORY_PAGE_SIZE that "Show more orders" appends
     var SKELETON_DELAY_MS = 300; // the skeleton appears only on a slow load (UX brief "SWITCH LOADING")
     var PREVIEW_DELAY_MS = 300;  // a drafted change is previewed once the customer pauses (UX brief)
@@ -777,12 +778,15 @@
             '<div id="subs-edit-totals">' + itemsTotals(sub) + '</div>';
     }
 
-    function radioTile(group, value, checked, label, hint, focusKey, extraClass) {
-        return '<label class="subs-tile' + (extraClass ? ' ' + extraClass : '') + (checked ? ' is-checked' : '') + '">' +
+    // `refusedNote`: the tile cannot be chosen (disabled radio, aria-disabled), and this line says why.
+    function radioTile(group, value, checked, label, hint, focusKey, extraClass, refusedNote) {
+        return '<label class="subs-tile' + (extraClass ? ' ' + extraClass : '') + (checked ? ' is-checked' : '') +
+            (refusedNote ? ' is-disabled' : '') + '"' + (refusedNote ? ' aria-disabled="true"' : '') + '>' +
             '<input type="radio" class="subs-tile__input" name="' + group + '" value="' + esc(value) + '" data-focus="' + focusKey + '"' +
-            (checked ? ' checked' : '') + '>' +
+            (checked ? ' checked' : '') + (refusedNote ? ' disabled' : '') + '>' +
             '<span class="subs-tile__name">' + (checked ? icon('fa-check') : '') + esc(label) + '</span>' +
-            (hint ? '<small>' + esc(hint) + '</small>' : '') + '</label>';
+            (hint ? '<small>' + esc(hint) + '</small>' : '') +
+            (refusedNote ? '<small class="subs-tile__refused">' + esc(refusedNote) + '</small>' : '') + '</label>';
     }
 
     // One payment-method tile rule for the Address editor's menu and the Payment editor: label, note and card styling.
@@ -868,7 +872,9 @@
             '<div id="subs-edit-preview">' + schedulePreview() + '</div>';
     }
 
-    // The saved addresses as tiles, the current one checked, then the way to add one (spec 2026-10-27 §7).
+    // The saved addresses as tiles, the current one checked, then the way to add one (spec 2026-10-27 §7). An address
+    // the delivery zone refuses (the backend's `in_delivery_zone`, owner 2026-12-14) is a disabled tile with the zone
+    // line: the subscription is never moved to it.
     function addressFieldset() {
         var saved = state.addresses;
         if (!saved || saved.loading) return '<p class="subs-hint">' + esc(text('busy.loading')) + '</p>';
@@ -877,7 +883,8 @@
         return '<fieldset class="subs-fieldset"><legend>' + esc(text('address.legend')) + '</legend>' +
             '<div class="subs-tiles subs-tiles--addresses">' + saved.list.map(function (address) {
                 return radioTile('subs-address', address.id, draft.delivery_address_id === address.id,
-                    address.title || address.full_address, address.title ? address.full_address : '', 'address-' + address.id);
+                    address.title || address.full_address, address.title ? address.full_address : '', 'address-' + address.id,
+                    '', address.in_delivery_zone === false ? text('address.outside_zone') : '');
             }).join('') + '</div>' +
             '<a class="subs-add" href="' + esc(PAGE.addresses_url) + '">' + icon('fa-plus') + esc(text('address.add')) + '</a></fieldset>';
     }
@@ -2140,6 +2147,7 @@
     });
     // A new address starts over: no method asked for yet, until its own preview says one is needed.
     $(document).on('change', '#subscription input[name="subs-address"]', function () {
+        if (this.disabled) return;   // an address the zone refuses is never the draft
         var edit = state.edit;
         edit.draft.delivery_address_id = parseInt(this.value, 10);
         edit.draft.payment_method = null;

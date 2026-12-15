@@ -14,6 +14,7 @@ from functools import wraps
 from flask import g, request, jsonify
 
 from business_app.utils.logging_config import performance_logger
+from shared.settings import get_setting
 
 
 @dataclass
@@ -383,21 +384,23 @@ def check_redis_health() -> HealthStatus:
         )
 
 
+def _resource_status(resource: str, percentage: float) -> tuple:
+    """`(status, message)` of a disk/memory usage percentage, by the Settings page's health levels
+    (HEALTH_RESOURCE_WARNING_PERCENT / HEALTH_RESOURCE_CRITICAL_PERCENT), read on every check."""
+    if percentage < get_setting("HEALTH_RESOURCE_WARNING_PERCENT"):
+        return "healthy", f"{resource} usage at {percentage:.1f}%"
+    if percentage < get_setting("HEALTH_RESOURCE_CRITICAL_PERCENT"):
+        return "degraded", f"{resource} usage high at {percentage:.1f}%"
+    return "unhealthy", f"{resource} usage critical at {percentage:.1f}%"
+
+
 def check_disk_space_health() -> HealthStatus:
     """Check disk space availability"""
     try:
         disk_usage = psutil.disk_usage("/")
         percentage = (disk_usage.used / disk_usage.total) * 100
 
-        if percentage < 80:
-            status = "healthy"
-            message = f"Disk usage at {percentage:.1f}%"
-        elif percentage < 90:
-            status = "degraded"
-            message = f"Disk usage high at {percentage:.1f}%"
-        else:
-            status = "unhealthy"
-            message = f"Disk usage critical at {percentage:.1f}%"
+        status, message = _resource_status("Disk", percentage)
 
         return HealthStatus(
             service="disk_space",
@@ -428,15 +431,7 @@ def check_memory_health() -> HealthStatus:
         memory = psutil.virtual_memory()
         percentage = memory.percent
 
-        if percentage < 80:
-            status = "healthy"
-            message = f"Memory usage at {percentage:.1f}%"
-        elif percentage < 90:
-            status = "degraded"
-            message = f"Memory usage high at {percentage:.1f}%"
-        else:
-            status = "unhealthy"
-            message = f"Memory usage critical at {percentage:.1f}%"
+        status, message = _resource_status("Memory", percentage)
 
         return HealthStatus(
             service="memory",

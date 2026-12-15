@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Table,
   Card,
@@ -44,6 +44,7 @@ const { TextArea } = Input;
 const CATEGORY_KINDS = ['water', 'accessory'];
 
 const ProductCategories = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('product_categories');
   const kindLabel = (kind) => (kind === 'accessory'
     ? t('category_kind_accessory', { defaultValue: 'Accessory' })
@@ -54,7 +55,7 @@ const ProductCategories = () => {
   const [isDetailModalVisible, setIsDetailModalVisible] = useState(false);
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [isEditModalVisible, setIsEditModalVisible] = useState(false);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
 

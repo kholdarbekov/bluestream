@@ -505,7 +505,7 @@ def alert_driver_expense_claimed(expense_id: int) -> bool:
 
 @shared_task(name="staff.driver_expense_digest")
 def driver_expense_digest() -> int:
-    """Once a day, list the claims still waiting after ``DRIVER_EXPENSE_DIGEST_AFTER_HOURS``, oldest first.
+    """Once a day, list the claims still waiting after ``DRIVER_EXPENSE_DIGEST_AFTER_HOURS`` (setting), oldest first.
 
     Posts nothing and returns 0 when none wait. Returns the number of claims listed."""
     from datetime import timedelta
@@ -513,18 +513,19 @@ def driver_expense_digest() -> int:
     from business_app.models.driver_expense import DriverCashExpense
     from business_app.services.driver_expense.alerts import DriverExpenseAlerts
     from business_app.utils import slack_alerts
-    from shared.business_config import DRIVER_EXPENSE_DIGEST_AFTER_HOURS
+    from shared.settings import get_setting
 
     now = datetime.now(timezone.utc)
+    after_hours = get_setting("DRIVER_EXPENSE_DIGEST_AFTER_HOURS")
     waiting = (
         DriverCashExpense.query.filter(
             DriverCashExpense.status == DriverCashExpense.PENDING,
-            DriverCashExpense.submitted_at <= now - timedelta(hours=DRIVER_EXPENSE_DIGEST_AFTER_HOURS),
+            DriverCashExpense.submitted_at <= now - timedelta(hours=after_hours),
         )
         .order_by(DriverCashExpense.submitted_at, DriverCashExpense.id)
         .all()
     )
     if not waiting:
         return 0
-    slack_alerts.send_slack_alert(DriverExpenseAlerts.digest_text(waiting, now=now))
+    slack_alerts.send_slack_alert(DriverExpenseAlerts.digest_text(waiting, now=now, after_hours=after_hours))
     return len(waiting)

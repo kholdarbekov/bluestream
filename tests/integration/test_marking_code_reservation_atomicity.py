@@ -38,6 +38,7 @@ from tests.integration.fake_gateways import (
     apply_test_provider_secrets,
     make_click_webhook_form,
 )
+from tests.zone_address_builders import in_zone_address
 
 
 def _seed_click_order_with_codes(pg_db, *, code_count=1, quantity=1):
@@ -79,6 +80,8 @@ def _seed_click_order_with_codes(pg_db, *, code_count=1, quantity=1):
         loyalty_discount=Decimal("0.00"),
         total_amount=Decimal("18000.00"),
         payment_method=PaymentMethod.CLICK,
+        # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+        delivery_address_id=in_zone_address(pg_db, user.id).id,
     )
     pg_db.session.add(order)
     pg_db.session.flush()

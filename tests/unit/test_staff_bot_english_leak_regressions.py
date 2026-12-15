@@ -201,7 +201,7 @@ class TestLanguageArgumentIsNeverHardcodedEnglish:
 
         assert offenders == [], (
             "These call sites hardcode 'en' instead of the user's language or "
-            "config.localization.default_language (which is 'uz' in production):\n  "
+            "the DEFAULT_LANGUAGE setting (which is 'uz' in production):\n  "
             + "\n  ".join(offenders)
         )
 
@@ -215,7 +215,7 @@ class TestLanguageArgumentIsNeverHardcodedEnglish:
                     offenders.append(f"{path.relative_to(ROOT)}:{lineno}")
 
         assert offenders == [], (
-            "These fall back to English rather than config.localization.default_language:\n  "
+            "These fall back to English rather than the DEFAULT_LANGUAGE setting:\n  "
             + "\n  ".join(offenders)
         )
 

@@ -11,8 +11,12 @@ from flask import current_app
 
 from business_app.models.payment import Payment, PaymentTransaction, PaymentFiscalization
 from business_app.models.audit import AuditEventType, AuditSeverity
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.payment_service import PaymentService
-from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
+from business_app.services.payment_fiscalization_service import (
+    CLICK_FISCALIZATION_TASK_RETRY_DELAY_SECONDS,
+    PaymentFiscalizationService,
+)
 from business_app.tasks.secret_arguments import hidden, personal, secret_arguments
 from business_app.utils.audit_logger import audit_logger
 from business_app.utils.exceptions import ProviderUnavailableError, PaymentError
@@ -20,6 +24,7 @@ from business_app.utils.payment_projection import FISCALIZED_RAILS, order_is_dea
 from business_app.utils.task_retry import retries_exhausted
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from shared.enums import PaymentMethod, PaymentStatus, OrderStatus
+from shared.settings import get_setting
 from business_app import db
 
 logger = get_task_logger(__name__)
@@ -30,60 +35,6 @@ logger = get_task_logger(__name__)
 # is one webhook request (gunicorn's timeout is 30 s); the sweep runs every 15 minutes, so a confirmation that was
 # really lost goes out one run later at most.
 CONFIRMATION_REDISPATCH_FLOOR = timedelta(minutes=5)
-
-
-@shared_task(
-    bind=True,
-    max_retries=3,
-    default_retry_delay=60,
-    time_limit=300,
-    soft_time_limit=270,
-    **secret_arguments(webhook_data=hidden),  # Click's payload carries its sign_string
-)
-def process_payment_webhook(self, payment_id: int, webhook_data: Dict[str, Any]):
-    """Process payment webhook from external gateway"""
-    try:
-        logger.info(f"Processing payment webhook for payment {payment_id}")
-
-        payment_service = PaymentService()
-
-        # Acquire row-level lock for idempotent processing, in THE lock order: the Orders the webhook may write (the
-        # order's own, and the customer's debts a late Click debit is credited onto), then the Payment.
-        from business_app.services.cash_collection_service import CashCollectionService
-
-        identity = db.session.query(Payment.order_id, Payment.user_id).filter(Payment.id == payment_id).first()
-        if identity is not None:
-            CashCollectionService().lock_gateway_orders(identity.order_id, debts_of_customer_id=identity.user_id)
-        payment = Payment.query.filter_by(id=payment_id).with_for_update().first()
-
-        if not payment:
-            logger.error(f"Payment {payment_id} not found")
-            return {"success": False, "error": "Payment not found"}
-
-        # Idempotency check: skip if already completed (now race-safe with row lock)
-        if payment.status == PaymentStatus.COMPLETED:
-            logger.info(f"Payment {payment_id} already completed, skipping webhook")
-            db.session.commit()  # Release the row lock
-            return {"success": True, "skipped": True, "reason": "already_completed"}
-
-        # Process webhook based on payment method
-        if payment.payment_method.value == "payme":
-            result = payment_service.handle_payme_webhook(webhook_data)
-        elif payment.payment_method.value == "click":
-            result = payment_service.handle_click_webhook(webhook_data)
-        else:
-            logger.error(f"Unsupported payment method for webhook: {payment.payment_method.value}")
-            db.session.commit()  # Release the row lock
-            return {"success": False, "error": "Unsupported payment method"}
-
-        db.session.commit()  # Release the row lock
-        logger.info(f"Payment webhook processed successfully for payment {payment_id}")
-        return result
-
-    except Exception as exc:
-        db.session.rollback()
-        logger.error(f"Payment webhook processing failed: {exc}")
-        raise self.retry(exc=exc)
 
 
 @shared_task(bind=True, max_retries=3, time_limit=300, soft_time_limit=270)
@@ -110,9 +61,12 @@ def process_payment_confirmation(self, payment_id: int):
             from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
 
             awaiting = order is not None and AgentOrderApprovalService.is_awaiting(order.id)
+            # Zone refusal (owner 2026-12-14): the money is recorded, but an order the delivery zone holds is never
+            # confirmed; the auto-confirm sweep flags it to an admin. Asked first, so no retry follows a refusal.
+            zone_held = order is not None and OrderZoneService.zone_hold(order)
 
             # Update order status
-            if order and order.status == OrderStatus.PENDING and not awaiting:
+            if order and order.status == OrderStatus.PENDING and not awaiting and not zone_held:
                 from business_app.services.order_service import OrderService
 
                 order_service = OrderService()
@@ -129,6 +83,9 @@ def process_payment_confirmation(self, payment_id: int):
             if awaiting:
                 logger.info(f"Order for payment {payment_id} awaits staff approval; left pending")
                 return {"success": True, "skipped": True, "reason": "awaiting_staff_approval"}
+            if zone_held:
+                logger.info(f"Order for payment {payment_id} is outside the delivery zone; left pending")
+                return {"success": True, "skipped": True, "reason": "outside_delivery_zone"}
             logger.info(f"Payment confirmation processed for payment {payment_id}")
             return {"success": True, "payment_id": payment_id}
 
@@ -161,7 +118,7 @@ def reconcile_pending_payments():
     from business_app.utils.audit_logger import audit_logger
     from business_app.models.audit import AuditEventType, AuditSeverity
 
-    reconcile_after_minutes = int(current_app.config.get("PAYMENT_RECONCILE_AFTER_MINUTES", 10) or 10)
+    reconcile_after_minutes = current_app.config["PAYMENT_RECONCILE_AFTER_MINUTES"]  # Settings > Payments
     now = datetime.now(timezone.utc)
     reconcile_threshold = now - timedelta(minutes=reconcile_after_minutes)
 
@@ -277,7 +234,7 @@ def reconcile_completed_payment_side_effects():
     Spec 2026-07-08 defects #5/#10: fiscalization and customer confirmation run
     after the money commit and can be lost to a crash or broker hiccup with no
     Click-retry recovery (the -4 short-circuit never re-runs them). This sweep
-    re-drives both for CLICK/CARD payments completed in the last 7 days; each
+    re-drives both for CLICK/CARD payments completed in the last PAYMENT_SIDE_EFFECT_SWEEP_DAYS; each
     target is idempotent. Terminal fiscalization states (COMPLETED — done;
     NOT_REQUIRED — no fiscalizable items on the order) and ones already flagged
     ``retries_exhausted_at`` (admin review pending) are left alone. A confirmation
@@ -287,8 +244,9 @@ def reconcile_completed_payment_side_effects():
     from shared.enums import FiscalizationStatus
 
     now = get_utc_now()
-    window_start = now - timedelta(days=7)
-    stale_before = now - timedelta(minutes=30)
+    # Settings > Payments > Recovery.
+    window_start = now - timedelta(days=get_setting("PAYMENT_SIDE_EFFECT_SWEEP_DAYS"))
+    stale_before = now - timedelta(minutes=get_setting("PAYMENT_FISCALIZATION_STALE_MINUTES"))
     completed_before = now - CONFIRMATION_REDISPATCH_FLOOR
     settled_fiscalization_statuses = {FiscalizationStatus.COMPLETED.value, FiscalizationStatus.NOT_REQUIRED.value}
 
@@ -306,7 +264,7 @@ def reconcile_completed_payment_side_effects():
             # A DEAD order is out of scope for BOTH repairs. Under the owner's
             # 2026-08-24 rule a cancelled card/Click order keeps its COMPLETED
             # payment (the money was really taken and the receipt cannot be
-            # un-filed), so it stays in this sweep's population for seven days.
+            # un-filed), so it stays in this sweep's population for its whole window.
             # Re-driving it would file a tax receipt for goods that are not
             # going out and send the customer a "payment confirmed" message for
             # an order that no longer exists. The money is settled as customer
@@ -442,6 +400,8 @@ def _mark_fiscalization_retries_exhausted(payment_id: int, exc: Exception) -> No
         # would otherwise trigger lazy reloads when read after commit, which
         # would fail under the same DB pressure that caused this exhaustion.
         fiscalization.retries_exhausted_at = datetime.now(timezone.utc)
+        # No retry follows, so admins must not be shown one (the failed run stamped `next_retry_at`).
+        fiscalization.next_retry_at = None
         payment = getattr(fiscalization, "payment", None)
         order = getattr(payment, "order", None) if payment is not None else None
         fiscalization_id = fiscalization.id
@@ -498,13 +458,25 @@ def _run_click_fiscalization(task, payment_id: int, force: bool, *, label: str) 
         return {"success": False, "payment_id": payment_id, "retries_exhausted": True}
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=300, soft_time_limit=270)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=CLICK_FISCALIZATION_TASK_RETRY_DELAY_SECONDS,
+    time_limit=300,
+    soft_time_limit=270,
+)
 def process_payment_fiscalization(self, payment_id: int, force: bool = False):
     """Process Click fiscalization asynchronously after payment success."""
     return _run_click_fiscalization(self, payment_id, force, label="Payment fiscalization")
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=300, soft_time_limit=270)
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=CLICK_FISCALIZATION_TASK_RETRY_DELAY_SECONDS,
+    time_limit=300,
+    soft_time_limit=270,
+)
 def process_click_fiscalization_task(self, payment_id: int, force: bool = False):
     """Compatibility alias for Click fiscalization task name: messages queued under either name still run."""
     return _run_click_fiscalization(self, payment_id, force, label="Click fiscalization task")
@@ -565,8 +537,8 @@ def cleanup_old_payment_records():
     try:
         logger.info("Cleaning up old payment records")
 
-        # Delete transaction records older than 1 year
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=365)
+        # The retention the Settings page holds (PAYMENT_TRANSACTION_RETENTION_DAYS), read at each run
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=get_setting("PAYMENT_TRANSACTION_RETENTION_DAYS"))
 
         deleted_count = PaymentTransaction.query.filter(PaymentTransaction.created_at < cutoff_date).delete()
 

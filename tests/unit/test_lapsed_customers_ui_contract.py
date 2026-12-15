@@ -900,7 +900,17 @@ def test_the_cards_the_page_and_the_nav_badge_read_one_summary_entry_and_only_th
         assert "queryKey: LAPSED_CUSTOMERS_SUMMARY_KEY" in text, source.name
         assert "adminService.getReorderReminderSummary()" in text, source.name
     assert "refetchInterval" not in ANALYTICS_PAGE.read_text(encoding="utf-8")
-    assert "refetchInterval: 60_000" in LAYOUT.read_text(encoding="utf-8")
+    assert "refetchInterval" not in LAPSED_PAGE.read_text(encoding="utf-8")
+
+    # The badge polls on the admin panel's own setting (Settings > System > Admin panel), whose default is the
+    # minute it always polled on; the hook's fallback equals that default (test_admin_ui_client_setting_fallbacks).
+    from shared.settings import REGISTRY
+
+    layout = LAYOUT.read_text(encoding="utf-8")
+    assert "const navBadgePollMs = usePollInterval('ADMIN_NAV_BADGE_POLL_SECONDS');" in layout
+    badge_query = _block(layout, "queryKey: LAPSED_CUSTOMERS_SUMMARY_KEY", "});")
+    assert "refetchInterval: navBadgePollMs," in badge_query
+    assert REGISTRY["ADMIN_NAV_BADGE_POLL_SECONDS"].default() == 60
 
 
 def test_the_cards_link_to_the_guarded_route_and_show_to_the_permission_that_guards_it():

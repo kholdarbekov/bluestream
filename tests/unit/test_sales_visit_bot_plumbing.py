@@ -34,19 +34,19 @@ from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.sales import (
     CLOSE_OUTCOMES,
-    EMPTIES_CHOICES,
     NEXT_VISIT_CHOICES,
     NO_ORDER_REASONS,
-    ORDER_QTY_CHOICES,
     PAY_METHODS,
     PHOTO_KINDS,
-    STOCK_QTY_CHOICES,
     VISITABLE_STAGES,
     VISIT_OUTCOMES,
     SalesKeyboards,
+    empties_choices,
+    stock_qty_choices,
 )
 from staff_bot.utils.flow_state import PENDING_FLOW_USER_DATA_KEYS
 from shared.staff_constants import SALES_EVENTS
+from tests.settings_overrides import push_settings
 
 pytestmark = pytest.mark.unit
 
@@ -353,7 +353,7 @@ class TestTheQuantityScreens:
     def test_the_on_hand_grid_marks_the_current_value_and_offers_every_step(self):
         markup = SalesKeyboards.stock_quantity("en", 11, 3, True, 2, False, True)
         assert [d for d in _callbacks(markup) if d.startswith("staff_sales_v_qty_")] == [
-            f"staff_sales_v_qty_11_{step}" for step in STOCK_QTY_CHOICES
+            f"staff_sales_v_qty_11_{step}" for step in stock_qty_choices()
         ]
         assert "• 3" in _labels(markup)
         assert "5" in _labels(markup)
@@ -371,7 +371,7 @@ class TestTheQuantityScreens:
     def test_a_returnable_product_gets_the_empties_grid_and_a_plain_one_does_not(self):
         returnable = SalesKeyboards.stock_quantity("en", 11, 3, True, 2, False, True)
         assert [d for d in _callbacks(returnable) if d.startswith("staff_sales_v_empt_")] == [
-            f"staff_sales_v_empt_11_{step}" for step in EMPTIES_CHOICES
+            f"staff_sales_v_empt_11_{step}" for step in empties_choices()
         ]
         assert "♻️ • 2" in _labels(returnable)
         plain = SalesKeyboards.stock_quantity("en", 12, 0, False, None, True, False)
@@ -405,10 +405,28 @@ class TestTheQuantityScreens:
     def test_the_order_quantity_grid_targets_one_line(self):
         markup = SalesKeyboards.order_quantity("en", 11, 8, 1)
         assert _callbacks(markup) == [
-            *(f"staff_sales_v_oqtyset_11_{step}" for step in ORDER_QTY_CHOICES),
+            *(f"staff_sales_v_oqtyset_11_{step}" for step in stock_qty_choices()),
             "staff_sales_v_orderedit", "staff_sales_v_abandon",
         ]
         assert "• 8" in _labels(markup)
+
+
+    def test_the_grids_are_the_admin_settings_the_bot_snapshot_holds(self, monkeypatch):
+        """SALES_STOCK_QTY_CHOICES and SALES_EMPTIES_QTY_CHOICES (Settings page): with no override they are the grids
+        the bot always drew; a saved value redraws both on the next screen, the order grid included."""
+        assert stock_qty_choices() == (0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50)
+        assert empties_choices() == (0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20)
+        push_settings(monkeypatch, SALES_STOCK_QTY_CHOICES=[0, 6, 12, 24], SALES_EMPTIES_QTY_CHOICES=[0, 5])
+
+        markup = SalesKeyboards.stock_quantity("en", 11, 12, True, 5, False, True)
+        assert [d for d in _callbacks(markup) if d.startswith("staff_sales_v_qty_")] == [
+            "staff_sales_v_qty_11_0", "staff_sales_v_qty_11_6", "staff_sales_v_qty_11_12", "staff_sales_v_qty_11_24",
+        ]
+        assert [d for d in _callbacks(markup) if d.startswith("staff_sales_v_empt_")] == [
+            "staff_sales_v_empt_11_0", "staff_sales_v_empt_11_5",
+        ]
+        assert "• 12" in _labels(markup) and "♻️ • 5" in _labels(markup)
+        assert SalesKeyboards.order_quantity_steps(1) == (0, 1, 6, 12, 24)
 
 
 class TestTheOrderAndCloseScreens:

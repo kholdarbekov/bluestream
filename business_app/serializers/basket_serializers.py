@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 
 from business_app.models.product import Product
 from business_app.utils.exceptions import ValidationError
-from shared.business_config import BASKET_ITEMS_MAX
+from shared.settings import get_setting
 
 _PAIR = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
 
@@ -19,13 +19,14 @@ def _invalid(reason: str, raw: str) -> ValidationError:
 
 def parse_basket_items_query(raw: Optional[str]) -> Optional[List[Dict[str, int]]]:
     """`[{product_id, quantity}]`, a product named twice merged by sum, in first-seen order; None (today's menu)
-    for an empty or missing query. More than `BASKET_ITEMS_MAX` pairs, a pair that is not two whole numbers, a
-    quantity of 0 or an unknown product is refused (`BASKET_ITEMS_INVALID`, a 400)."""
+    for an empty or missing query. More pairs than `BASKET_ITEMS_MAX` (Settings page, group Sales and staff), a pair
+    that is not two whole numbers, a quantity of 0 or an unknown product is refused (`BASKET_ITEMS_INVALID`, a 400)."""
     if raw is None or not raw.strip():
         return None
     pairs = raw.split(",")
-    if len(pairs) > BASKET_ITEMS_MAX:
-        raise _invalid(f"at most {BASKET_ITEMS_MAX} lines", raw)
+    max_lines = get_setting("BASKET_ITEMS_MAX")
+    if len(pairs) > max_lines:
+        raise _invalid(f"at most {max_lines} lines", raw)
 
     merged: Dict[int, int] = {}
     for pair in pairs:

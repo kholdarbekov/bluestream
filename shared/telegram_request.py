@@ -16,11 +16,13 @@ class ResilientHTTPXRequest(HTTPXRequest):
     def __init__(
         self,
         *args,
-        max_retries: int = 3,
-        retry_backoff_seconds: float = 0.75,
-        retry_max_backoff_seconds: float = 5.0,
+        max_retries: int,
+        retry_backoff_seconds: float,
+        retry_max_backoff_seconds: float,
         **kwargs,
     ):
+        # No defaults here: each bot passes its TELEGRAM_*_RETRIES / *_BACKOFF_SECONDS transport config (bot config.py
+        # owns the values; transport is bootstrap, so it is not a Settings-page key).
         # Retry count includes the initial attempt, so clamp to at least one try.
         self.max_retries = max(1, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))

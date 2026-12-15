@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Button,
   Card,
@@ -48,6 +48,7 @@ const rewardTypeOptions = [
 ];
 
 const LoyaltyRewards = () => {
+  const defaultPageSize = usePageSize();
   const { t, i18n } = useTranslation('loyalty');
   // The admin reads product names in the language picked in the UI, so the list is asked for it (and re-fetched on a switch).
   const lang = i18n?.language;
@@ -56,7 +57,7 @@ const LoyaltyRewards = () => {
   const [programId, setProgramId] = useState();
   const [rewardType, setRewardType] = useState();
   const [statusFilter, setStatusFilter] = useState();
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [drawerRewardId, setDrawerRewardId] = useState(null);
   const [rewardModal, setRewardModal] = useState({ open: false, reward: null });
   const [rewardForm] = Form.useForm();

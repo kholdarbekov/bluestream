@@ -13,14 +13,15 @@ import {
 } from '../components/driverExpenses/expenseCopy';
 import { formatDateTime } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title } = Typography;
 const { RangePicker } = DatePicker;
-const PER_PAGE = 20;
 
 // Driver cash expenses (spec 2026-11-17 §6.8): the claims drivers send from the staff bot, waiting for a decision. The
 // backend publishes every flag, limit and reason on each row, so the page only draws them.
 const DriverExpenses = () => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useState('pending');
@@ -39,7 +40,7 @@ const DriverExpenses = () => {
   };
   const list = useQuery({
     queryKey: ['driverExpenses', 'list', filters, page],
-    queryFn: () => driverExpenseService.list({ ...filters, page, perPage: PER_PAGE }),
+    queryFn: () => driverExpenseService.list({ ...filters, page, perPage }),
     placeholderData: keepPreviousData,
   });
   const drivers = useQuery({
@@ -153,7 +154,7 @@ const DriverExpenses = () => {
         scroll={{ x: true }}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: list.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

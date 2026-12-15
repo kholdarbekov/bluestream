@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.settings_overrides import push_settings
 from tests.staff_bot.conftest import button_fixture
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
@@ -152,6 +153,20 @@ async def test_the_approvals_list_says_when_it_is_cut(monkeypatch):
         f"⏳ <b>{uz('staff.sales.approvals.title')}</b>",
         uz("staff.sales.approvals.showing_n_of_total", shown=20, total=23),
     ))
+
+
+async def test_the_approvals_list_draws_the_saved_number_of_rows(monkeypatch):
+    """SALES_APPROVALS_SHOWN (Settings page), as the bot's settings snapshot holds it after a save: the screen draws
+    that many rows and its trailer names the same number."""
+    harness, ops = await _staff(monkeypatch, roles=("operator",))
+    push_settings(monkeypatch, SALES_APPROVALS_SHOWN=5)
+    harness.backend.route("GET", APPROVALS, lambda _call: {"items": [_approval_row(i) for i in range(1, 8)]})
+
+    await harness.send(ops.tap("staff_sales_approvals"))
+
+    screen = harness.telegram.last_shown()
+    assert screen.callback_data() == [f"staff_sales_review_{i}" for i in range(1, 6)] + ["staff_back_to_main"]
+    assert screen.text.endswith(uz("staff.sales.approvals.showing_n_of_total", shown=5, total=7))
 
 
 async def test_a_short_approvals_list_says_nothing_about_a_cut(monkeypatch):

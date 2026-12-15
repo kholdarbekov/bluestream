@@ -6575,10 +6575,35 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Jami yig\'ilgan',
         'ru': 'Всего заработано'
     },
-    'telegram.loyalty.qualifying_12m': {
-        'en': 'Last 12 months',
-        'uz': "So'nggi 12 oy",
-        'ru': 'За последние 12 месяцев'
+    # The loyalty screen's "<period>: N AquaCoins" label: the tier window the backend publishes as
+    # `qualifying_window` on GET /api/v1/loyalty/points (`tier_window_period`: 12 months for 365 days, else days).
+    # The tier-downgrade message renders the same rows for its "{tier_window_label}" line
+    # (NotificationService._loyalty_tier_window_label), so both say the same words.
+    # CLDR plural forms picked by shared.i18n_rendering.plural_key (ru one/few/many, en and uz one/other); all four
+    # are seeded in every language.
+    'telegram.loyalty.qualifying_window.months.one': {
+        'en': 'Last {count} month', 'uz': "So'nggi {count} oy", 'ru': 'За последний {count} месяц',
+    },
+    'telegram.loyalty.qualifying_window.months.few': {
+        'en': 'Last {count} months', 'uz': "So'nggi {count} oy", 'ru': 'За последние {count} месяца',
+    },
+    'telegram.loyalty.qualifying_window.months.many': {
+        'en': 'Last {count} months', 'uz': "So'nggi {count} oy", 'ru': 'За последние {count} месяцев',
+    },
+    'telegram.loyalty.qualifying_window.months.other': {
+        'en': 'Last {count} months', 'uz': "So'nggi {count} oy", 'ru': 'За последние {count} месяца',
+    },
+    'telegram.loyalty.qualifying_window.days.one': {
+        'en': 'Last {count} day', 'uz': "So'nggi {count} kun", 'ru': 'За последний {count} день',
+    },
+    'telegram.loyalty.qualifying_window.days.few': {
+        'en': 'Last {count} days', 'uz': "So'nggi {count} kun", 'ru': 'За последние {count} дня',
+    },
+    'telegram.loyalty.qualifying_window.days.many': {
+        'en': 'Last {count} days', 'uz': "So'nggi {count} kun", 'ru': 'За последние {count} дней',
+    },
+    'telegram.loyalty.qualifying_window.days.other': {
+        'en': 'Last {count} days', 'uz': "So'nggi {count} kun", 'ru': 'За последние {count} дня',
     },
     'telegram.loyalty.tier_line': {
         'en': 'Level: {tier}',
@@ -7800,6 +7825,16 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         "Bu buyurtma Buyurtmalarni tasdiqlash sahifasida menejer tasdig'ini kutmoqda; ungacha to'lov usulini o'zgartirib bo'lmaydi.",  # NATIVE-READ
         'Этот заказ ждёт подтверждения менеджера на странице «Подтверждение заказов»; до этого способ оплаты изменить нельзя.',  # NATIVE-READ
     ),
+    # A move onto a card rail or a business account refused for the order's address (zone refusal, owner
+    # 2026-12-14): `OrderPaymentMethodEditService.preview`'s `order_address_outside_delivery_zone`.
+    'ui.orders.edit_reason.order_address_outside_delivery_zone': _ui_tr(
+        "This order's address is outside the delivery zone, so it cannot move to a card payment or a business "
+        "account. Change the order's address first.",
+        "Bu buyurtma manzili yetkazib berish hududidan tashqarida, shuning uchun uni karta to‘loviga yoki biznes "
+        "hisobiga o‘tkazib bo‘lmaydi. Avval manzilni o‘zgartiring.",
+        'Адрес этого заказа вне зоны доставки, поэтому его нельзя перевести на оплату картой или на бизнес-счёт. '
+        'Сначала измените адрес заказа.',
+    ),
     # Create Order: the payment menu for these lines is empty because of the lines (`basket_restricted`, spec
     # 2026-11-18 §6.4, the bots' no_rails_basket).
     'ui.orders.no_rails_basket': _ui_tr(
@@ -8105,6 +8140,12 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         "Bu yetkazib berishga kimdir allaqachon yangi sana belgilagan. Ko'rish uchun oynani yopib, qayta oching.",
         'Кто-то уже назначил этой доставке новую дату. Закройте окно и откройте снова, чтобы её увидеть.',
     ),
+    # Zone refusal (owner 2026-12-14, decision 5): an out-of-zone order is never rescheduled.
+    'ui.orders.reschedule_error.ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE': _ui_tr(
+        "This order's address is outside the delivery zone. Change the order's address first, then reschedule.",
+        'Bu buyurtma manzili hududdan tashqarida. Avval manzilni o‘zgartiring, keyin sanani ko‘chiring.',
+        'Адрес заказа вне зоны доставки. Сначала измените адрес, затем переносите.',
+    ),
     # Admin order address change (docs/superpowers/specs/2026-10-18-admin-order-address-change-design.md).
     'ui.orders.delivery_address': _ui_tr(
         'Delivery address',
@@ -8175,6 +8216,27 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
         'Outside the delivery area',
         'Yetkazib berish hududidan tashqarida',
         'Вне зоны доставки',
+    ),
+    # The admin flag of a zone-held order (`delivery_zone_hold`, `?zone_hold=true`; zone refusal, owner 2026-12-14):
+    # the status-cell tag, the list toggle, and the order drawer's alert.
+    'ui.orders.zone_hold_tag': _ui_tr(
+        'Outside delivery zone',
+        'Yetkazib berish hududidan tashqarida',
+        'Вне зоны доставки',
+    ),
+    'ui.orders.zone_hold_only': _ui_tr(
+        'Outside delivery zone',
+        'Hududdan tashqarida',
+        'Вне зоны доставки',
+    ),
+    'ui.orders.zone_hold_alert': _ui_tr(
+        "This order's address is outside the delivery zone or has no map pin, so it will not be confirmed or sent "
+        "to drivers. Change the order's address to one inside the zone, or cancel the order.",
+        'Bu buyurtma manzili yetkazib berish hududidan tashqarida yoki xaritada belgilanmagan, shuning uchun u '
+        'tasdiqlanmaydi va haydovchilarga yuborilmaydi. Manzilni hudud ichidagisiga o‘zgartiring yoki buyurtmani '
+        'bekor qiling.',
+        'Адрес этого заказа вне зоны доставки или без метки на карте, поэтому заказ не будет подтверждён и передан '
+        'водителям. Измените адрес на адрес в зоне или отмените заказ.',
     ),
     'ui.orders.change_address_reason_cod_capped': _ui_tr(
         'Cash limit reached at this place',
@@ -15143,6 +15205,73 @@ ADMIN_UI_PRICE_CHANGE_TRANSLATIONS = {
     ),
 }
 BACKEND_TRANSLATIONS.update(ADMIN_UI_PRICE_CHANGE_TRANSLATIONS)
+
+
+# ============================================================================
+# Zone refusal (owner decisions 2026-12-14; plan docs/superpowers/plans/2026-12-14-zone-refusal-build-plan.md §2.1):
+# an order is never placed, confirmed, released, rescheduled or paid by card for an address outside the delivery
+# area (`geo_validation.address_in_delivery_zone`). The customer copy points to another address or the bot chat,
+# never to a phone call. The admin UI's `ui.orders.*` rows are in ADMIN_UI_ORDER_TRANSLATIONS.
+# ============================================================================
+ZONE_REFUSAL_TRANSLATIONS = {
+    # `geo_validation.order_address_outside_zone_message`: every creator's refusal (code
+    # ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE) and create_delivery's final guard.
+    'api.orders.error.address_outside_delivery_zone': {
+        'en': "We don't deliver to this address: it is outside our delivery area (Tashkent). "
+              'Choose another address or add a new one.',
+        'uz': 'Bu manzilga yetkazib bermaymiz: u yetkazib berish hududimizdan (Toshkent) tashqarida. '
+              'Boshqa manzilni tanlang yoki yangisini qo‘shing.',
+        'ru': 'Мы не доставляем по этому адресу: он вне зоны доставки (Ташкент). '
+              'Выберите другой адрес или добавьте новый.',
+    },
+    # The reschedule's refusal (`OrderScheduleService._apply_reschedule`, decision 5).
+    'api.orders.error.reschedule_outside_delivery_zone': {
+        'en': "This order's address is outside the delivery area. Change the order's address first, then reschedule.",
+        'uz': 'Bu buyurtma manzili yetkazib berish hududidan tashqarida. '
+              'Avval buyurtma manzilini o‘zgartiring, keyin sanani ko‘chiring.',
+        'ru': 'Адрес этого заказа вне зоны доставки. Сначала измените адрес заказа, затем переносите дату.',
+    },
+    # Pay's refusal `outside_delivery_zone` (`payment_projection.pay_refusal`, the CARD rule).
+    'api.orders.actions.pay.refusal.outside_delivery_zone': {
+        'en': "This order's address is outside our delivery area, so it can't be paid online. "
+              "Write to us in the bot chat and we'll sort it out.",
+        'uz': 'Bu buyurtma manzili yetkazib berish hududimizdan tashqarida, shuning uchun uni onlayn to‘lab '
+              'bo‘lmaydi. Bot chatida bizga yozing, hal qilamiz.',
+        'ru': 'Адрес этого заказа вне зоны доставки, поэтому его нельзя оплатить онлайн. '
+              'Напишите нам в чат бота — мы поможем.',
+    },
+    # A subscription delivery skipped by billing (`subscription_notices.SKIP_OUTSIDE_DELIVERY_ZONE`); completes
+    # "... because {reason}", lower-case like every other skip reason.
+    'api.subscriptions.skip_reason.outside_delivery_zone': {
+        'en': 'the delivery address is outside our delivery area: choose another address for this subscription',
+        'uz': 'yetkazib berish manzili hududimizdan tashqarida: bu obuna uchun boshqa manzil tanlang',
+        'ru': 'адрес доставки вне зоны доставки: выберите для подписки другой адрес',
+    },
+    # The customer bot: the alert of a refused address tap or order, and the tag of an out-of-zone picker button.
+    'telegram.orders.address_outside_delivery_zone': {
+        'en': '📍 This address is outside our delivery area (Tashkent). Choose another address or add a new one.',
+        'uz': '📍 Bu manzil yetkazib berish hududimizdan (Toshkent) tashqarida. '
+              'Boshqa manzilni tanlang yoki yangisini qo‘shing.',
+        'ru': '📍 Этот адрес вне зоны доставки (Ташкент). Выберите другой адрес или добавьте новый.',
+    },
+    'telegram.orders.address_outside_zone_tag': {
+        'en': 'outside delivery area',
+        'uz': 'yetkazib berish hududidan tashqarida',
+        'ru': 'вне зоны доставки',
+    },
+    # The website's subscription address tiles (My subscriptions editor, the subscription constructor).
+    'cabinet.subs.address.outside_zone': {
+        'en': 'Outside our delivery area',
+        'uz': 'Yetkazib berish hududimizdan tashqarida',
+        'ru': 'Вне зоны доставки',
+    },
+    'landing.custom_subscription.address.outside_zone': {
+        'en': 'Outside our delivery area',
+        'uz': 'Yetkazib berish hududimizdan tashqarida',
+        'ru': 'Вне зоны доставки',
+    },
+}
+BACKEND_TRANSLATIONS.update(ZONE_REFUSAL_TRANSLATIONS)
 
 
 def main():

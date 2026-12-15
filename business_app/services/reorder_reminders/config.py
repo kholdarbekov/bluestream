@@ -7,6 +7,12 @@ reads the same everywhere. A bad value is logged and replaced by its default (an
 reads as `off`). Nothing raises: a typo in one knob must not stop the run, the worker or the beat
 schedule (spec §11, review R18).
 
+The knobs are admin-editable on the Settings page (shared/settings/defs/engagement.py), which refuses
+on save what `knob_error` refuses here: one rule per knob, read leniently by the run and strictly by
+the page. The page alone also caps the two step waits (`_PAGE_ONLY_RULES`): an .env value above the
+cap is still honoured by the run, as it always was. `current_app.config` serves the admin's value
+(business_app/config/settings_overlay.py).
+
 The send window, 09:00 to 18:00 local (PP-265, spec §17), is a rule rather than a tunable: it lives in
 `shared/send_windows.py` (`OUTBOUND`), which every sender asks.
 """
@@ -15,16 +21,17 @@ import datetime
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from flask import current_app
 
-from shared.business_config import REORDER_REMINDER_DEFAULTS
+from shared.business_config import REMINDER_MODES, REORDER_REMINDER_DEFAULTS
+from shared.redis_keyspace import REORDER_REMINDER_CLAIM_TTL_SECONDS
 
 logger = logging.getLogger(__name__)
 
-MODE_OFF, MODE_DRY_RUN, MODE_ON = "off", "dry_run", "on"
-MODES = (MODE_OFF, MODE_DRY_RUN, MODE_ON)
+MODES = REMINDER_MODES
+MODE_OFF, MODE_DRY_RUN, MODE_ON = MODES
 
 # At most two reminders per lapse: the copy (R1, then a silent R2) and the *Later* button (R1 only)
 # are written for no more (spec §11).
@@ -34,6 +41,12 @@ MAX_REMINDERS_CEILING = 2
 # Telegram retries still finish before 18:00.
 RUN_TIME_EARLIEST = datetime.time(9, 0)
 RUN_TIME_LATEST = datetime.time(15, 59)
+
+# An episode can sit on one step for GAP_DAYS (or SNOOZE_DAYS after a Later tap), and the step's
+# send claim must outlive that wait, or the daily re-publish could send the same reminder twice
+# (shared/redis_keyspace.py). So the Settings page keeps both waits below the claim's lifetime in days
+# (`_PAGE_ONLY_RULES`); the run itself still honours a longer .env value, as it always did.
+_MAX_STEP_WAIT_DAYS = REORDER_REMINDER_CLAIM_TTL_SECONDS // (24 * 60 * 60) - 1
 
 
 @dataclass(frozen=True)
@@ -60,17 +73,15 @@ class ReminderConfig:
         """
         return cls(
             mode=_mode(cfg),
-            fallback_days=_number(cfg, "REORDER_REMINDER_FALLBACK_DAYS", _as_int, lambda value: value >= 1),
-            ratio=_number(cfg, "REORDER_REMINDER_RATIO", _as_decimal, lambda value: value > 1),
-            min_deliveries=_number(cfg, "REORDER_REMINDER_MIN_DELIVERIES", _as_int, lambda value: value >= 2),
+            fallback_days=_number(cfg, "REORDER_REMINDER_FALLBACK_DAYS"),
+            ratio=_number(cfg, "REORDER_REMINDER_RATIO"),
+            min_deliveries=_number(cfg, "REORDER_REMINDER_MIN_DELIVERIES"),
             max_per_episode=_max_per_episode(cfg),
-            gap_days=_number(cfg, "REORDER_REMINDER_GAP_DAYS", _as_int, lambda value: value >= 1),
-            snooze_days=_number(cfg, "REORDER_REMINDER_SNOOZE_DAYS", _as_int, lambda value: value >= 1),
-            escalate_after_days=_number(cfg, "REORDER_REMINDER_ESCALATE_AFTER_DAYS", _as_int, lambda value: value >= 0),
-            fresh_days=_number(cfg, "REORDER_REMINDER_FRESH_DAYS", _as_int, lambda value: value >= 0),
-            live_order_grace_days=_number(
-                cfg, "REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS", _as_int, lambda value: value >= 1
-            ),
+            gap_days=_number(cfg, "REORDER_REMINDER_GAP_DAYS"),
+            snooze_days=_number(cfg, "REORDER_REMINDER_SNOOZE_DAYS"),
+            escalate_after_days=_number(cfg, "REORDER_REMINDER_ESCALATE_AFTER_DAYS"),
+            fresh_days=_number(cfg, "REORDER_REMINDER_FRESH_DAYS"),
+            live_order_grace_days=_number(cfg, "REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS"),
             local_time=_run_time(cfg),
             admin_ui_base_url=_base_url(cfg),
         )
@@ -106,14 +117,43 @@ def _invalid(key: str, raw: Any, used: Any) -> Any:
     return used
 
 
-def _number(cfg: Mapping[str, Any], key: str, convert: Callable[[Any], Any], valid: Callable[[Any], bool]) -> Any:
-    raw = _raw(cfg, key)
+def knob_error(key: str, raw: Any) -> Optional[str]:
+    """Why `raw` is not a valid value of the reorder knob `key`, as the sentence the Settings page shows, or None.
+
+    The ONE statement of each knob's range rule: `from_mapping` logs and replaces a value the run rule (`_run_error`)
+    refuses (leniently, so a typo never stops the run), and the Settings page refuses it on save
+    (shared/settings/defs/engagement.py), together with the page-only caps of `_PAGE_ONLY_RULES`.
+    """
+    error = _run_error(key, raw)
+    if error is None and key in _PAGE_ONLY_RULES:
+        valid, message = _PAGE_ONLY_RULES[key]
+        return None if valid(_NUMBER_RULES[key][0](raw)) else message
+    return error
+
+
+def _run_error(key: str, raw: Any) -> Optional[str]:
+    """The run's own rule for `key` (what `from_mapping` replaces with the default), as the page's sentence, or None."""
+    if key == "REORDER_REMINDERS_MODE":
+        mode = raw.strip().lower() if isinstance(raw, str) else None
+        return None if mode in MODES else f"Must be one of {', '.join(MODES)}"
+    if key == "REORDER_REMINDER_LOCAL_TIME":
+        run_time = _parse_hhmm(raw)
+        if run_time is not None and RUN_TIME_EARLIEST <= run_time <= RUN_TIME_LATEST:
+            return None
+        return f"Must be a time from {RUN_TIME_EARLIEST:%H:%M} to {RUN_TIME_LATEST:%H:%M}"
+    convert, valid, message = _NUMBER_RULES[key]
     try:
         value = convert(raw)
     except (TypeError, ValueError, ArithmeticError):
-        value = None
-    if value is not None and valid(value):
-        return value
+        return message
+    return None if valid(value) else message
+
+
+def _number(cfg: Mapping[str, Any], key: str) -> Any:
+    raw = _raw(cfg, key)
+    convert = _NUMBER_RULES[key][0]
+    if _run_error(key, raw) is None:
+        return convert(raw)
     return _invalid(key, raw, convert(REORDER_REMINDER_DEFAULTS[key]))
 
 
@@ -136,18 +176,57 @@ def _as_decimal(raw: Any) -> Decimal:
     return value
 
 
+# key -> (convert, valid, the sentence for a value `valid` refuses): the run rule. Read by `_run_error` and `knob_error`
+_NUMBER_RULES = {
+    "REORDER_REMINDER_FALLBACK_DAYS": (_as_int, lambda value: value >= 1, "Must be at least 1 day"),
+    "REORDER_REMINDER_RATIO": (_as_decimal, lambda value: value > 1, "Must be greater than 1"),
+    "REORDER_REMINDER_MIN_DELIVERIES": (_as_int, lambda value: value >= 2, "Must be at least 2 deliveries"),
+    "REORDER_REMINDER_MAX_PER_EPISODE": (
+        _as_int,
+        lambda value: 1 <= value <= MAX_REMINDERS_CEILING,
+        f"Must be from 1 to {MAX_REMINDERS_CEILING} reminders",
+    ),
+    "REORDER_REMINDER_GAP_DAYS": (_as_int, lambda value: value >= 1, f"Must be from 1 to {_MAX_STEP_WAIT_DAYS} days"),
+    "REORDER_REMINDER_SNOOZE_DAYS": (
+        _as_int,
+        lambda value: value >= 1,
+        f"Must be from 1 to {_MAX_STEP_WAIT_DAYS} days",
+    ),
+    "REORDER_REMINDER_ESCALATE_AFTER_DAYS": (_as_int, lambda value: value >= 0, "Must be 0 days or more"),
+    "REORDER_REMINDER_FRESH_DAYS": (_as_int, lambda value: value >= 0, "Must be 0 days or more"),
+    "REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS": (_as_int, lambda value: value >= 1, "Must be at least 1 day"),
+}
+
+# key -> (valid, sentence): what the Settings page refuses on save beyond the run rule above. The run keeps honouring
+# such a value from .env (it always did); only a page save is held to it. Owner question: cap the run too?
+_PAGE_ONLY_RULES = {
+    "REORDER_REMINDER_GAP_DAYS": (
+        lambda value: value <= _MAX_STEP_WAIT_DAYS,
+        f"Must be from 1 to {_MAX_STEP_WAIT_DAYS} days",
+    ),
+    "REORDER_REMINDER_SNOOZE_DAYS": (
+        lambda value: value <= _MAX_STEP_WAIT_DAYS,
+        f"Must be from 1 to {_MAX_STEP_WAIT_DAYS} days",
+    ),
+}
+
+
 def _mode(cfg: Mapping[str, Any]) -> str:
     key = "REORDER_REMINDERS_MODE"
     raw = _raw(cfg, key)
-    mode = raw.strip().lower() if isinstance(raw, str) else None
-    if mode in MODES:
-        return mode
+    if _run_error(key, raw) is None:
+        return raw.strip().lower()
     return _invalid(key, raw, MODE_OFF)
 
 
 def _max_per_episode(cfg: Mapping[str, Any]) -> int:
+    """Leniently CLAMPED to 1..MAX_REMINDERS_CEILING (the Settings page refuses instead, via `knob_error`)."""
     key = "REORDER_REMINDER_MAX_PER_EPISODE"
-    value = _number(cfg, key, _as_int, lambda _value: True)
+    raw = _raw(cfg, key)
+    try:
+        value = _as_int(raw)
+    except (TypeError, ValueError):
+        return _invalid(key, raw, REORDER_REMINDER_DEFAULTS[key])
     clamped = min(max(value, 1), MAX_REMINDERS_CEILING)
     if clamped != value:
         _invalid(key, value, clamped)
@@ -156,11 +235,12 @@ def _max_per_episode(cfg: Mapping[str, Any]) -> int:
 
 def _run_time(cfg: Mapping[str, Any]) -> datetime.time:
     key = "REORDER_REMINDER_LOCAL_TIME"
-    default = REORDER_REMINDER_DEFAULTS[key]
     raw = _raw(cfg, key)
-    run_time = parse_local_time(raw, default)
-    if RUN_TIME_EARLIEST <= run_time <= RUN_TIME_LATEST:
-        return run_time
+    default = REORDER_REMINDER_DEFAULTS[key]
+    if _parse_hhmm(raw) is None:
+        return parse_local_time(raw, default)  # logs the malformed value, then the default
+    if _run_error(key, raw) is None:
+        return _parse_hhmm(raw)
     return _invalid(key, raw, parse_local_time(default))
 
 

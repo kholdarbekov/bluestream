@@ -10,6 +10,7 @@ from business_app.serializers.types import ExpectedTotal
 from business_app.utils.constants import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from business_app.utils.local_windows import parse_date_range
 from business_app.utils.timezone_utils import ensure_utc
+from shared.settings import get_setting
 
 
 class _Payload(BaseModel):
@@ -283,7 +284,10 @@ class DateRangeQuery(_Payload):
         call it, and `AdminVisitsQuery`/`AdminExceptionsQuery` inherit it rather than
         each growing a resolver of their own under a name of their own.
         """
-        return parse_date_range(self.start_date, self.end_date, now=now)
+        # No dates: the last SALES_REPORT_DEFAULT_DAYS (a setting; the Visits page opens on the same days).
+        return parse_date_range(
+            self.start_date, self.end_date, now=now, default_days=get_setting("SALES_REPORT_DEFAULT_DAYS")
+        )
 
 
 class PageQuery(_Payload):

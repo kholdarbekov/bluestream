@@ -375,7 +375,7 @@ class DeliveryPerson(db.Model, TimestampMixin):
     # Uncertainty radius in metres for the fix above, as reported by the client
     # (Telegram's Location.horizontal_accuracy). NULL when the client did not
     # report one — that is accepted, not punished. A fix coarser than
-    # LOCATION_MAX_ACCURACY_DEFAULT_METERS is refused before it is ever stored,
+    # DRIVER_LOCATION_MAX_ACCURACY_METERS (admin Settings) is refused before it is ever stored,
     # so this column only ever holds accuracies we were willing to route from.
     location_accuracy_m = Column(Float, nullable=True)
 
@@ -384,7 +384,9 @@ class DeliveryPerson(db.Model, TimestampMixin):
     is_available = Column(Boolean, default=True, index=True)  # Available for new deliveries
 
     # Capacity and workload
-    max_concurrent_deliveries = Column(Integer, default=3)
+    # Unused: no path caps a driver's deliveries since owner decision 16 (2026-12-14: self-claim and admin reassign
+    # follow one rule). Kept so existing rows keep their value; nothing writes or enforces it.
+    max_concurrent_deliveries = Column(Integer, nullable=True)
     current_active_deliveries = Column(Integer, default=0)
 
     # Performance metrics

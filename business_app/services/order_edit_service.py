@@ -76,8 +76,12 @@ EDITABLE_STATUSES = {
 
 POST_DELIVERY_STATUSES = {OrderStatus.DELIVERED}
 
-# Default 72h window for editing delivered orders, overridable via env.
-DEFAULT_EDIT_WINDOW_HOURS = 72
+
+def edit_window_hours() -> int:
+    """How many hours after delivery an order's items may still be edited: the admin Settings value
+    `ORDER_EDIT_WINDOW_HOURS` (read per call through the config overlay)."""
+    return int(current_app.config["ORDER_EDIT_WINDOW_HOURS"])
+
 
 # W5 (spec 2026-11-18 §6.5): the remedy published beside `cash_only_needs_cash_order`. Moving an unpaid Click order
 # onto cash is out of scope (spec §8, [C23]), so the office sells the accessory on its own cash order.
@@ -334,16 +338,14 @@ class OrderEditService:
         ``edit_window_remaining_hours`` is None for non-delivered orders
         (no window) and a float for delivered orders inside the window.
         """
-        edit_window_hours = int(
-            current_app.config.get("ORDER_EDIT_WINDOW_HOURS", DEFAULT_EDIT_WINDOW_HOURS) or DEFAULT_EDIT_WINDOW_HOURS
-        )
+        window_hours = edit_window_hours()
         is_editable = order.status in EDITABLE_STATUSES
         remaining_hours: Optional[float] = None
         if is_editable and order.status == OrderStatus.DELIVERED:
             delivered_at = self._delivered_at(order)
             if delivered_at is not None:
                 age_hours = (datetime.now(timezone.utc) - delivered_at).total_seconds() / 3600.0
-                remaining_hours = max(0.0, edit_window_hours - age_hours)
+                remaining_hours = max(0.0, window_hours - age_hours)
                 if remaining_hours <= 0:
                     is_editable = False
         return {
@@ -555,10 +557,7 @@ class OrderEditService:
 
         # ---- Time-window gate (delivered only) ----
         if plan.is_post_delivery:
-            window_hours = int(
-                current_app.config.get("ORDER_EDIT_WINDOW_HOURS", DEFAULT_EDIT_WINDOW_HOURS)
-                or DEFAULT_EDIT_WINDOW_HOURS
-            )
+            window_hours = edit_window_hours()
             delivered_at = self._delivered_at(order)
             if delivered_at is None:
                 plan.warnings.append("delivery_timestamp_missing — treating window as unlimited")

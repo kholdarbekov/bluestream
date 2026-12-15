@@ -41,7 +41,7 @@ from handlers.profile import (
 )
 from handlers.conversation_states import HELP_CAPTURE
 
-from flow_timeouts import REGISTRATION_BACKSTOP_S
+from shared.settings import get_setting
 from tests.telegram_bot.ptb_harness import (
     DEFAULT_USER_ID,
     FakeDatabase,
@@ -1322,7 +1322,7 @@ async def test_a_registration_backstop_ends_quietly_and_clears_the_flow(bot, use
     """
     handler = bot.conversation("registration")
 
-    assert handler.conversation_timeout == REGISTRATION_BACKSTOP_S, (
+    assert handler.conversation_timeout == get_setting("REGISTRATION_BACKSTOP_S"), (
         "if the timeout is gone this test has nothing to guard"
     )
     timeout_handlers = handler.states.get(ConversationHandler.TIMEOUT)

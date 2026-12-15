@@ -6,17 +6,18 @@ before any bot module is imported, and strips the DSN from every Sentry client t
 """
 
 import importlib
+import os
 
 import sentry_sdk
 
 # The customer bot runs with telegram_bot/ as its workdir, so it is imported by its bare name; tests/telegram_bot/
 # conftest.py ranks that directory first. The import is the act under test: it runs the module-level Sentry init.
 importlib.import_module("bot")
-from config import config  # noqa: E402 - the customer bot's config, resolvable only after the bot path is ranked
 
 
 def test_importing_the_customer_bot_leaves_no_sentry_client_that_can_send():
     client = sentry_sdk.get_client()
 
     assert (client.dsn, client.transport) == (None, None)
-    assert config.sentry.dsn in ("", None)
+    # bot.py initialises Sentry from this variable at import, so a blank one is what keeps the bot silent
+    assert os.environ.get("SENTRY_DSN") in ("", None)

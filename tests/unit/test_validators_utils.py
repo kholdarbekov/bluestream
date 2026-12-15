@@ -10,7 +10,6 @@ from business_app.utils.validators import (
     DateValidator,
     EmailValidator,
     NumericValidator,
-    OrderValidator,
     PasswordValidator,
     PaymentValidator,
     PhoneValidator,
@@ -83,31 +82,6 @@ class TestBaseValidators:
 
 @pytest.mark.unit
 class TestDomainValidators:
-    def test_order_validator_errors(self):
-        errors = OrderValidator.validate_order_data({"items": "bad", "delivery_address": {}})
-        assert "items must be a list" in errors
-        assert any("delivery_address is required" in err for err in errors)
-
-        nested_errors = OrderValidator.validate_order_data(
-            {"items": [], "delivery_address": {"street": "Main"}}
-        )
-        assert any("delivery_address.city is required" in err for err in nested_errors)
-
-        item_errors = OrderValidator.validate_order_data(
-            {
-                "items": [{"product_id": 1, "quantity": 0}, {"quantity": "x"}, "bad"],
-                "delivery_address": {
-                    "street": "Main",
-                    "city": "Tashkent",
-                    "latitude": 41.3,
-                    "longitude": 69.2,
-                },
-            }
-        )
-        assert any("quantity must be positive" in err for err in item_errors)
-        assert any("must have product_id" in err for err in item_errors)
-        assert any("must be an object" in err for err in item_errors)
-
     def test_payment_validator(self):
         missing = PaymentValidator.validate_payment_data({})
         assert "amount is required" in missing

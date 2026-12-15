@@ -83,6 +83,7 @@ from staff_bot.utils import formatters as staff_formatters  # noqa: E402
 
 from business_app.models.translation import Translation  # noqa: E402
 from business_app.models.user import User, UserAddress  # noqa: E402
+from shared.settings import get_setting  # noqa: E402
 from business_app.services.admin_ui_translation_service import AdminUiTranslationService  # noqa: E402
 from business_app.services.bottle_tracking_service import BottleTrackingService  # noqa: E402
 from business_app.services.customer_link_service import (  # noqa: E402
@@ -1430,11 +1431,11 @@ def test_a_missing_row_makes_the_customer_bot_render_the_fallback_not_the_key(pl
     if uz_expected != en_expected:
         assert rendered != en_expected
 
-    # SHIPPED fallback ('en', hardcoded at telegram_bot/config.py:179 and never
-    # read from the environment): an Uzbek customer whose uz row went missing
+    # SHIPPED fallback ('en': the FALLBACK_LANGUAGE Settings-page default with no
+    # override and no env var): an Uzbek customer whose uz row went missing
     # silently reads ENGLISH, and an English customer whose en row went missing
     # gets the humanised key instead — the two halves of the same knob.
-    shipped = tg_i18n_module.config.localization.fallback_language
+    shipped = get_setting("FALLBACK_LANGUAGE")
     assert shipped == "en", shipped
     uz_customer = _tg_i18n(fallback=shipped, drop=((key, "uz"),)).get(key, "uz", **kwargs)
     assert uz_customer == en_expected
@@ -1469,7 +1470,7 @@ def test_the_staff_bot_normalises_locale_variants_on_every_place_key(staff_i18n)
         # An unknown code must land on the bot's DEFAULT language (uz), not on
         # the fallback and not on the humanised branch. Asserting only "not
         # humanised" would pass for any language at all.
-        default = staff_i18n_module.config.localization.default_language
+        default = get_setting("DEFAULT_LANGUAGE")
         assert default == "uz", default
         unknown = staff_i18n.get(key, "kk", **kwargs)
         expected_default = _row(key, default)
@@ -1518,17 +1519,17 @@ def test_the_shipped_customer_bot_config_serves_each_locale_variant_its_own_lang
 ):
     """THE PRODUCTION IMPACT, under the config that actually ships.
 
-    ``telegram_bot/config.py`` now reads ``FALLBACK_LANGUAGE`` from the
-    environment (default ``en``), and the constructor already read
+    The fallback is the ``FALLBACK_LANGUAGE`` Settings-page value (its
+    default the environment's, else ``en``), and the constructor already read
     ``DEFAULT_LANGUAGE``. Before the fix an Uzbek or Russian speaker whose
     stored code carried a region subtag read the whole place surface in
     ENGLISH; ``en-US`` landed on English only because the fallback happened to
     be English, which is exactly why the defect survived — so that one case is
     asserted here too, alongside the ones that used to be wrong.
     """
-    shipped = tg_i18n_module.config.localization.fallback_language
+    shipped = get_setting("FALLBACK_LANGUAGE")
     assert shipped == "en", shipped
-    assert tg_i18n_module.config.localization.default_language == "uz"
+    assert get_setting("DEFAULT_LANGUAGE") == "uz"
 
     key = "telegram.bottles.place_total"
     instance = _tg_i18n(fallback=shipped)
@@ -1626,7 +1627,7 @@ def test_a_locale_variant_preference_is_writable_through_a_real_http_route(
     assert fence.get_json()["message"] == _row(FENCE_KEY, "uz")
     assert fence.get_json()["message"] != _row(FENCE_KEY, "ru")
 
-    shipped = tg_i18n_module.config.localization.fallback_language
+    shipped = get_setting("FALLBACK_LANGUAGE")
     assert shipped == "en", shipped
     bot_render = _tg_i18n(fallback=shipped).get(key, "ru-RU", total="7")
     assert bot_render == _row(key, "ru").format(total="7")

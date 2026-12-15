@@ -345,7 +345,7 @@ def main():
                     writer.writeheader()
                     writer.writerows(legs)
                 else:
-                    service = float(app.config.get("ROUTE_SERVICE_TIME_MINUTES", 0))
+                    service = float(app.config["ROUTE_SERVICE_TIME_MINUTES"])
                     summary = summarise(since, until, legs, excluded, service)
                     print(json.dumps(summary, indent=2, default=str), file=result_out)
             finally:

@@ -121,9 +121,8 @@ def test_publishing_for_real_for_one_test_leaves_nothing_on_the_tasks(monkeypatc
     [
         (notification_tasks.send_verification_sms_task, (7, "482913", PHONE)),
         (payment_tasks.handle_payment_webhook, ({"provider": "payme", "headers": {}}, "payme")),
-        (payment_tasks.process_payment_webhook, (4242, {"sign_string": "5d41402abc4b2a76"})),
     ],
-    ids=["verification sms", "payme webhook", "click webhook"],
+    ids=["verification sms", "payme webhook"],
 )
 def test_publishing_for_real_sees_past_a_delay_another_test_left_on_the_task(monkeypatch, proxy, args):
     task = proxy._get_current_object()

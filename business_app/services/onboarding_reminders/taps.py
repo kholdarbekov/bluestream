@@ -21,8 +21,8 @@ from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.onboarding_reminders.episodes import close_nudge
 from business_app.services.reorder_reminders.events import record_event_at
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
-from shared.business_config import REMINDER_LATER_FLOOR_HOURS
 from shared.send_windows import OUTBOUND, into_window
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ class NudgeTapService:
 
         `declined` closes an open backend-kind row; a bot ladder is never closed here (its own
         closed/declined report does, spec 10.6). `later` pushes a backend row's next touch to at least
-        a day after the tap, never earlier than it was. Commits."""
+        REMINDER_LATER_FLOOR_HOURS (Settings page) after the tap, never earlier than it was. Commits."""
         at = ensure_utc(now) if now is not None else get_utc_now()
         nudge = own_nudge(user_id, nudge_id=payload.nudge_id, ladder=payload.ladder)
         is_open_backend = nudge is not None and nudge.status == "open" and nudge.kind in BACKEND_NUDGE_KINDS
@@ -81,7 +81,8 @@ class NudgeTapService:
                 actor_user_id=user_id,
             )
             if payload.action == "later" and is_open_backend and nudge.next_due_at is not None:
-                floor = into_window(OUTBOUND, at + timedelta(hours=REMINDER_LATER_FLOOR_HOURS)).astimezone(timezone.utc)
+                later_floor = timedelta(hours=get_setting("REMINDER_LATER_FLOOR_HOURS"))
+                floor = into_window(OUTBOUND, at + later_floor).astimezone(timezone.utc)
                 nudge.next_due_at = max(ensure_utc(nudge.next_due_at), floor)
         db.session.commit()
         return {

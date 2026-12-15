@@ -310,11 +310,8 @@
        "display_name": "Cash on Delivery",
        "icon_url": "/static/images/payment/cash.png",
        "is_active": true,
-       "max_amount": 5000000,
        "method": "cash",
-       "min_amount": 0,
        "name": "cash",
-       "processing_fee": 0.0,
        "supported_currencies": [
         "UZS"
        ],
@@ -326,11 +323,8 @@
        "display_name": "Click",
        "icon_url": "/static/images/payment/click.png",
        "is_active": true,
-       "max_amount": 50000000,
        "method": "click",
-       "min_amount": 1000,
        "name": "click",
-       "processing_fee": 0.0,
        "supported_currencies": [
         "UZS"
        ],
@@ -697,11 +691,8 @@
        "display_name": "Cash on Delivery",
        "icon_url": "/static/images/payment/cash.png",
        "is_active": true,
-       "max_amount": 5000000,
        "method": "cash",
-       "min_amount": 0,
        "name": "cash",
-       "processing_fee": 0.0,
        "supported_currencies": [
         "UZS"
        ],
@@ -713,11 +704,8 @@
        "display_name": "Click",
        "icon_url": "/static/images/payment/click.png",
        "is_active": true,
-       "max_amount": 50000000,
        "method": "click",
-       "min_amount": 1000,
        "name": "click",
-       "processing_fee": 0.0,
        "supported_currencies": [
         "UZS"
        ],

@@ -33,7 +33,12 @@ from business_app.utils.exceptions import ValidationError, NotFoundError, Forbid
 from business_app.utils.line_money import line_money
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.order_totals import compute_order_total
-from business_app.utils.geo_validation import ensure_within_delivery_zone
+from business_app.utils.geo_validation import (
+    ORDER_ADDRESS_OUTSIDE_ZONE_CODE,
+    address_in_delivery_zone,
+    ensure_address_in_delivery_zone,
+    ensure_within_delivery_zone,
+)
 from business_app.utils.user_search import build_name_match_clause
 from business_app.utils.payment_projection import (
     is_ledger_receivable,
@@ -63,6 +68,7 @@ from shared.staff_constants import (
 from shared.redis_keyspace import RedisKeyspace
 from shared.status_transitions import DRIVER_DELIVERY_STATUS_TRANSITIONS
 from shared.validators import is_deliverable_email
+from shared.settings import get_setting
 from business_app import db
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -569,7 +575,6 @@ class StaffService:
             working_hours_end=(staff_data.get("working_hours_end") or "18:00"),
             working_days=staff_data.get("working_days")
             or ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"],
-            max_concurrent_deliveries=int(staff_data.get("max_concurrent_deliveries") or 3),
             is_active=bool(staff_data.get("is_active", True)),
             is_available=bool(staff_data.get("is_available", True)),
             notifications_muted=bool(staff_data.get("notifications_muted", False)),
@@ -669,8 +674,6 @@ class StaffService:
             delivery_person.working_hours_end = str(updates.get("working_hours_end"))
         if "working_days" in updates and isinstance(updates.get("working_days"), list):
             delivery_person.working_days = updates.get("working_days")
-        if "max_concurrent_deliveries" in updates and updates.get("max_concurrent_deliveries") is not None:
-            delivery_person.max_concurrent_deliveries = int(updates.get("max_concurrent_deliveries"))
         if "is_active" in updates:
             delivery_person.is_active = bool(updates.get("is_active"))
         if "is_available" in updates:
@@ -1688,15 +1691,23 @@ class StaffService:
 
         The ONE statement of the re-dispatch rule (R18): its order awaits a new
         date (`OrderScheduleService.awaiting_new_date`, F1 of
-        docs/superpowers/specs/2026-09-25-failed-delivery-awaits-new-date-design.md).
-        `get_failed_deliveries` lists by that predicate's SQL twin, so the operator
-        is offered exactly the rows this accepts. A refusal keeps its code: a row
-        that is not FAILED names the delivery, and a FAILED row whose order left the
-        active lifecycle gets `reschedule_block_code`'s answer.
-        `redispatch_failed_delivery` refuses with this code, and the admin
-        Delivery page publishes `can_redispatch` from it, which offers the row's
-        Reschedule (the Orders page's modal, F13) exactly on these rows.
-        `reschedule` re-checks both halves on the locked row.
+        docs/superpowers/specs/2026-09-25-failed-delivery-awaits-new-date-design.md)
+        and its address is inside the delivery zone (`address_in_delivery_zone`, owner
+        2026-12-14 decision 5: a re-dispatch is a reschedule, refused until the order's
+        address is changed). A refusal keeps its code: a row that is not FAILED names
+        the delivery, a FAILED row awaiting a new date at an address the zone refuses gets
+        ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE (asked inside the awaiting-new-date answer,
+        which would otherwise accept it), and a FAILED row whose order left the active
+        lifecycle gets `reschedule_block_code`'s answer (ORDER_NOT_RESCHEDULABLE: the
+        order's own status is the reason an admin can act on, as `reschedule_block_code`
+        orders it).
+
+        `get_failed_deliveries` lists by the awaiting-new-date SQL twin, which cannot test
+        the polygon: it is None-iff-listed for in-zone rows only. Out-of-zone rows stay
+        listed and every card publishes this code (`failed_delivery_card`), so the bot,
+        the one-row read (`get_failed_delivery`), `redispatch_failed_delivery` and the
+        admin Delivery page's `can_redispatch` give one answer. `reschedule` re-checks
+        everything on the locked row.
         """
         if delivery.status != DeliveryStatus.FAILED:
             return "STAFF_DELIVERY_NOT_REDISPATCHABLE"
@@ -1704,7 +1715,7 @@ class StaffService:
 
         order = delivery.order
         if OrderScheduleService.awaiting_new_date(order):
-            return None
+            return None if address_in_delivery_zone(order.delivery_address) else ORDER_ADDRESS_OUTSIDE_ZONE_CODE
         return OrderScheduleService.reschedule_block_code(order)
 
     @staticmethod
@@ -1722,11 +1733,17 @@ class StaffService:
             ValidationError: ``redispatch_block_code``'s code. STAFF_DELIVERY_NOT_REDISPATCHABLE
                 means the delivery is no longer FAILED (a colleague re-dated it first).
                 ORDER_NOT_RESCHEDULABLE means its order left the active lifecycle.
+                ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE means its address is outside the
+                delivery zone (change the order's address first).
         """
         delivery = Delivery.query.get(delivery_id)
         if not delivery:
             raise NotFoundError("Delivery not found", error_code="STAFF_DELIVERY_NOT_FOUND")
         block_code = StaffService.redispatch_block_code(delivery)
+        if block_code == ORDER_ADDRESS_OUTSIDE_ZONE_CODE:
+            from business_app.services.order_schedule_service import reschedule_outside_zone_error
+
+            raise reschedule_outside_zone_error()
         if block_code == "STAFF_DELIVERY_NOT_REDISPATCHABLE":
             raise ValidationError(
                 f"Only failed deliveries can be re-dispatched (current status: {delivery.status.value})",
@@ -1789,7 +1806,8 @@ class StaffService:
             NotFoundError: If the delivery is not found.
             ValidationError: STAFF_DELIVERY_NOT_REDISPATCHABLE (not FAILED, here or
                 under the lock), ORDER_NOT_RESCHEDULABLE (the order left the active
-                lifecycle, here or under the lock), a date ``reschedule`` refuses
+                lifecycle, here or under the lock), ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE
+                (the order's address is outside the delivery zone), a date ``reschedule`` refuses
                 (ORDER_RESCHEDULE_DATE_IN_PAST, ORDER_RESCHEDULE_BEYOND_HORIZON,
                 ORDER_RESCHEDULE_PAST_CONTRACT_END), or any other ``reschedule`` refusal.
         """
@@ -1832,8 +1850,12 @@ class StaffService:
         """Deliveries whose order awaits a new date, joined the way the SQL twin requires.
 
         `awaiting_new_date_filter` is the SQL form of `redispatch_block_code(delivery)
-        is None`, so the operator list and its count offer exactly the rows the
-        re-dispatch accepts. Pinned by tests/unit/test_awaiting_new_date_predicate.py.
+        is None` for an order whose address the delivery zone accepts, so the operator list
+        and its count offer exactly those rows. It cannot test the polygon: a FAILED row at
+        an address the zone refuses is still listed (it still awaits a new date, and an
+        admin must act on it), and each card carries `redispatch_block_code` (the zone code,
+        `failed_delivery_card`), so the bot draws it with the reason and no date button.
+        Pinned by tests/unit/test_awaiting_new_date_predicate.py.
         """
         from business_app.services.order_schedule_service import OrderScheduleService
 
@@ -1887,6 +1909,10 @@ class StaffService:
           when the Delivery page did it. `""` when the row has no driver.
         - `customer_name` is `User.full_name`, so a customer with one name on file reads
           as that name, not "None".
+        - `redispatch_block_code` is `redispatch_block_code(delivery)`, the backend's answer
+          to "may this row be re-dispatched now". The operator list cannot filter out a row
+          whose address the delivery zone refuses (the SQL twin cannot test the polygon), so
+          the bot draws such a card with the reason and no date button from this field.
 
         A delivery always has its order (`deliveries.order_id` is NOT NULL).
         """
@@ -1901,6 +1927,7 @@ class StaffService:
             "customer_phone": customer.phone if customer else "",
             "address": get_address_line(order.delivery_address),
             "driver_name": driver.full_name if driver else "",
+            "redispatch_block_code": StaffService.redispatch_block_code(delivery),
         }
 
     @staticmethod
@@ -2452,10 +2479,9 @@ class StaffService:
             from business_app.services.notification_service import NotificationService
             from business_app.utils.constants import NotificationChannel, NotificationType
             from business_app.utils.translations import get_translation
-            from shared.business_config import COD_DEBT_AMOUNT_THRESHOLD
 
-            # The cap is configuration, not copy — read it from the SSOT so the
-            # message can never claim a threshold the engine does not enforce.
+            # The cap is configuration, not copy — read the Settings value the
+            # engine enforces (cod_cap.py) so the message can never claim another.
             # The caller only tracked the COUNT crossing the cluster-wide limit
             # (a single delivery can take the whole cluster past it), but the
             # cap has a second arm: the NET total must also clear
@@ -2473,7 +2499,7 @@ class StaffService:
             # read the bot in.
             params = {
                 "net_debt_total": f"{context['cluster_net_open_cod_debt_total']:,.0f}",
-                "threshold": f"{COD_DEBT_AMOUNT_THRESHOLD:,.0f}",
+                "threshold": f"{get_setting('COD_DEBT_AMOUNT_THRESHOLD'):,.0f}",
             }
             template = SimpleNamespace(
                 subject=get_translation("telegram.orders.cod_restricted_subject", "en"),
@@ -2509,7 +2535,7 @@ class StaffService:
         """
         from business_app.utils import timezone_utils
 
-        interval = int(current_app.config.get("DRIVER_LOCATION_NUDGE_SECONDS", 1200))
+        interval = int(current_app.config["DRIVER_LOCATION_NUDGE_SECONDS"])
         now = now or timezone_utils.get_utc_now()
 
         def verdict(due: bool, reason: str) -> Dict[str, Any]:
@@ -2566,10 +2592,6 @@ class StaffService:
 
         Returns the updated DeliveryPerson.
         """
-        from business_app.services.route_optimization_service import (
-            LOCATION_MAX_ACCURACY_DEFAULT_METERS,
-        )
-
         if not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
             raise ValidationError("Invalid coordinates", error_code="STAFF_INVALID_COORDINATES")
 
@@ -2584,10 +2606,9 @@ class StaffService:
                     "horizontal_accuracy must not be negative",
                     error_code="STAFF_INVALID_ACCURACY",
                 )
-            max_accuracy = current_app.config.get(
-                "DRIVER_LOCATION_MAX_ACCURACY_METERS",
-                LOCATION_MAX_ACCURACY_DEFAULT_METERS,
-            )
+            # A fix this uncertain would re-sort the route around a point that may be far from the driver, which
+            # is worse than keeping the older precise fix: refused, so the previous position survives.
+            max_accuracy = get_setting("DRIVER_LOCATION_MAX_ACCURACY_METERS")
             if accuracy_m > max_accuracy:
                 raise ValidationError(
                     f"Location accuracy {accuracy_m}m exceeds the {max_accuracy}m " "maximum for route optimization",
@@ -3504,6 +3525,9 @@ class StaffService:
                     "Delivery address does not belong to this client",
                     error_code="STAFF_INVALID_DELIVERY_ADDRESS",
                 )
+            # The delivery zone (owner 2026-12-14, decisions 1 and 6): a phone order is never placed for an address
+            # the zone refuses. Before the COD cap, pricing, the courtesy claim and any row, so nothing is written.
+            ensure_address_in_delivery_zone(owned_address)
 
         from business_app.services.corporate_contract_service import CorporateContractService
 

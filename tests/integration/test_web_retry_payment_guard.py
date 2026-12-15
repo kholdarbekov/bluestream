@@ -42,6 +42,7 @@ from tests.integration.fake_gateways import (
     make_click_webhook_form,
 )
 from tests.integration.tier_discount_factory import post_order, verify_phone
+from tests.zone_address_builders import in_zone_address
 
 pytestmark = pytest.mark.integration
 
@@ -388,6 +389,8 @@ def _order_with_payment(
         total_amount=amount,
         payment_method=PaymentMethod.CLICK,
         is_paid=is_paid,
+        # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.flush()
@@ -516,6 +519,8 @@ class TestThePaymeCellThatJustifiedThePartialPredicate:
             total_amount=Decimal("30000.00"),
             payment_method=PaymentMethod.PAYME,
             is_paid=False,
+            # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+            delivery_address_id=in_zone_address(db, user.id).id,
         )
         db.session.add(order)
         db.session.flush()

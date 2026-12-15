@@ -146,6 +146,6 @@ def test_an_aged_order_without_a_payment_is_left_alone_and_nobody_is_messaged(ap
         result = auto_confirm_pending_orders()
 
         assert sent == []
-        assert result == {"confirmed_count": 0, "failed_count": 0}
+        assert result == {"confirmed_count": 0, "failed_count": 0, "zone_held_count": 0}
         db.session.refresh(order)
         assert order.status is OrderStatus.PENDING

@@ -12,9 +12,10 @@ from sqlalchemy import and_, or_, desc, func, text
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime, UTC, timedelta
 from decimal import Decimal
-from shared.constants import DISPLAY_TIMEZONE, STAFF_INVITE_START_PREFIX
+from shared.constants import STAFF_INVITE_START_PREFIX
 from shared.redis_keyspace import RedisKeyspace
 from shared.secret_scrub import hide_named
+from shared.settings import get_setting
 from shared.validators import mask_phone_number
 
 from business_app.models.user import User, UserAddress
@@ -33,7 +34,7 @@ from business_app.models.delivery import (
     DeliveryTimeSlot,
 )
 from business_app.models.subscription import Subscription
-from business_app.models.loyalty import LoyaltyProgram, LoyaltyReward, LoyaltyPoints, LoyaltyTransaction
+from business_app.models.loyalty import LoyaltyPoints, LoyaltyProgram, LoyaltyReward, LoyaltyTransaction
 from business_app.models.notification import NotificationTemplate
 from business_app.models.analytics import PromotionalCampaign
 from business_app.models.review import Review
@@ -57,7 +58,7 @@ from business_app.services.admin_delivery_service import AdminDeliveryService
 from business_app.services.admin_loyalty_service import AdminLoyaltyService
 from business_app.services.loyalty_service import LoyaltyService
 from business_app.services.product_fiscal_service import ProductFiscalService
-from business_app.services.product_service import ProductFieldError, ProductService
+from business_app.services.product_service import ProductFieldError, ProductService, clear_cached_product_lists
 from business_app.services.payment_fiscalization_service import PaymentFiscalizationService
 from business_app.services.customer_map_service import CustomerMapService
 from business_app.services.customer_link_service import _KEEP, CustomerLinkService
@@ -69,6 +70,7 @@ from business_app.serializers.admin_serializers import (
     serialize_order_admin,
     order_address_change_fields,
     order_schedule_fields,
+    order_zone_fields,
     serialize_product_admin,
     serialize_delivery_person_admin,
     serialize_category_admin,
@@ -146,6 +148,7 @@ from business_app.utils.api_responses import (
 from business_app.utils.bot_webhook import trigger_translation_reload
 from business_app.utils.pydantic_helpers import dump_changes, validate_json_with_model
 from business_app.utils.request_helpers import json_body_as_sent, parse_bool_arg
+from business_app.utils.rate_limiting import exempt_from_default_limit
 from business_app.serializers.subscription_serializers import (
     CLEARABLE_SUBSCRIPTION_FIELDS,
     AdminCreateSubscriptionRequest,
@@ -662,6 +665,7 @@ def get_corporate_contract_ledger(contract_id):
 
 
 @admin_bp.route("/dashboard", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_DASHBOARD_POLL_SECONDS (Dashboard)
 @jwt_required()
 @staff_or_higher_required
 def get_admin_dashboard():
@@ -1964,6 +1968,15 @@ def get_orders():
                 OrderScheduleService.awaiting_new_date_filter()
             )
 
+        if request.args.get("zone_hold", "").lower() in ("1", "true", "yes"):
+            from business_app.services.order_zone_service import OrderZoneService
+
+            # The "Outside delivery zone" toggle (zone refusal, owner 2026-12-14): the orders
+            # `OrderZoneService.zone_hold` holds, each row publishing it as `delivery_zone_hold`.
+            # The polygon cannot be tested in SQL, so the service answers the ids (open orders
+            # with no delivery row, filtered by the one zone rule) and the page filters by them.
+            query = query.filter(Order.id.in_(OrderZoneService.zone_hold_order_ids()))
+
         # Apply sorting
         if sort_by == "total_amount":
             order_field = Order.total_amount
@@ -3146,6 +3159,9 @@ def get_order_details(order_id):
         # the row and another in the modal (see `order_schedule_fields`).
         order_data.update(order_schedule_fields(order, detail=True))
         order_data.update(order_address_change_fields(order, actor=g.current_user))
+        # Zone refusal: the same flag as the list row (`order_zone_fields`), so the drawer's alert
+        # and the row's tag never disagree.
+        order_data.update(order_zone_fields(order))
 
         # F19: the latest admin cancel or return and its internal reason. Admin
         # only; the customer's order reads never carry a history `reason`.
@@ -3378,6 +3394,7 @@ def delete_product(product_id):
         product.is_active = False
         product.updated_at = datetime.now(UTC)
         db.session.commit()
+        clear_cached_product_lists()
 
         return success_response(message="Product deleted successfully")
 
@@ -3570,6 +3587,7 @@ def update_product_stock(product_id):
         # )
 
         db.session.commit()
+        clear_cached_product_lists()
 
         return success_response(
             data={"product": serialize_product_admin(product)}, message="Product stock updated successfully"
@@ -4263,9 +4281,9 @@ def get_delivery_routes_analytics():
         date_from = request.args.get("date_from")
         date_to = request.args.get("date_to")
 
-        # Default to last 30 days
+        # Default: the dashboard period (ADMIN_DASHBOARD_DEFAULT_DAYS) up to now
         now = datetime.now(UTC)
-        start_date = now - timedelta(days=30)
+        start_date = get_analytics_service().default_period_start(now)
         end_date = now
 
         if date_from:
@@ -5211,9 +5229,6 @@ def get_payment(payment_id):
             "provider_transaction_id": payment.provider_transaction_id,
             "provider_data": payment.provider_data,
             "payment_link": payment.payment_link,
-            "payment_link_expires_at": (
-                payment.payment_link_expires_at.isoformat() if payment.payment_link_expires_at else None
-            ),
             "webhook_processed": payment.webhook_processed,
             "webhook_attempts": payment.webhook_attempts,
             "description": payment.description,
@@ -5314,9 +5329,9 @@ def get_payment_analytics():
         start_date_str = request.args.get("start_date")
         end_date_str = request.args.get("end_date")
 
-        # Default to last 30 days if no dates provided
+        # Default (no dates): the dashboard period (ADMIN_DASHBOARD_DEFAULT_DAYS) up to now
         end_date = datetime.now(UTC)
-        start_date = end_date - timedelta(days=30)
+        start_date = get_analytics_service().default_period_start(end_date)
 
         if start_date_str:
             try:
@@ -5821,9 +5836,9 @@ def get_review_analytics():
         start_date_str = request.args.get("start_date")
         end_date_str = request.args.get("end_date")
 
-        # Default to last 30 days if no dates provided
+        # Default (no dates): the dashboard period (ADMIN_DASHBOARD_DEFAULT_DAYS) up to now
         end_date = datetime.now(UTC)
-        start_date = end_date - timedelta(days=30)
+        start_date = get_analytics_service().default_period_start(end_date)
 
         if start_date_str:
             try:
@@ -6736,7 +6751,7 @@ def _get_rule_type_description(rule_type):
 
 @admin_bp.route("/reports/generate", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=5, window_seconds=1800, per="user")  # 5 reports per 30 minutes per user
+@rate_limit("REPORT_EXPORT_RATE_LIMIT", 1800, per="user")
 @validate_admin_action(["view_reports", "generate_reports"])
 @validate_json(["report_type"])
 def generate_report():
@@ -6773,7 +6788,7 @@ def generate_report():
         if start_date:
             start_dt = datetime.fromisoformat(start_date.replace("Z", "+00:00"))
         else:
-            start_dt = datetime.now(UTC) - timedelta(days=30)
+            start_dt = get_analytics_service().default_period_start(datetime.now(UTC))
 
         if end_date:
             end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
@@ -6807,7 +6822,7 @@ def generate_report():
 @admin_bp.route("/bulk-actions", methods=["POST"])
 @handle_api_exception
 @jwt_required()
-@rate_limit(max_requests=10, window_seconds=600, per="user")  # 10 bulk actions per 10 minutes per user
+@rate_limit("ADMIN_BULK_ACTION_RATE_LIMIT", 600, per="user")
 @validate_admin_action(["manage_users", "manage_orders", "manage_products"])
 @validate_json(["action", "target_type", "target_ids"])
 def perform_bulk_action():
@@ -6817,7 +6832,7 @@ def perform_bulk_action():
     Request Body:
         - action: Action to perform
         - target_type: Type of entities (user, order, product, review, subscription)
-        - target_ids: List of entity IDs (max 1000)
+        - target_ids: List of entity IDs (at most the Settings-page value ADMIN_BULK_ACTION_MAX_ITEMS)
         - parameters: Additional parameters for the action
         - reason: Reason for the action (required for some actions)
     """
@@ -6835,8 +6850,9 @@ def perform_bulk_action():
         if not isinstance(target_ids, list) or len(target_ids) == 0:
             return validation_error_response("target_ids must be a non-empty list")
 
-        if len(target_ids) > 1000:
-            return validation_error_response("Maximum 1000 items allowed per bulk action")
+        max_items = get_setting("ADMIN_BULK_ACTION_MAX_ITEMS")
+        if len(target_ids) > max_items:
+            return validation_error_response(f"Maximum {max_items} items allowed per bulk action")
 
         valid_actions = AdminBulkActionService.get_valid_actions()
 
@@ -7277,6 +7293,8 @@ def get_loyalty_programs():
             total=result["total"],
             page=result["page"],
             per_page=result["per_page"],
+            # The "Create Program" form starts from these (the model's column defaults), not a copy of its own.
+            additional_meta={"new_program_defaults": LoyaltyProgram.new_program_defaults()},
         )
     except Exception as e:
         current_app.logger.error(f"Get loyalty programs error: {e}")
@@ -7295,23 +7313,11 @@ def create_loyalty_program():
         if not data.get("name"):
             return validation_error_response("Program name is required")
 
-        # Create new program
+        # Create new program: a setting the request leaves out takes its column default.
         program = LoyaltyProgram(
             name=data["name"],
             description=data.get("description"),
-            is_active=data.get("is_active", True),
-            is_default=data.get("is_default", False),
-            uzs_per_point=data.get("uzs_per_point", 250),
-            signup_bonus=data.get("signup_bonus", 100),
-            referral_bonus=data.get("referral_bonus", 50),
-            birthday_bonus=data.get("birthday_bonus", 25),
-            points_expiry_days=data.get("points_expiry_days", 365),
-            min_redemption_points=data.get("min_redemption_points", 100),
-            surprise_enabled=data.get("surprise_enabled", True),
-            surprise_chance_percent=data.get("surprise_chance_percent", 5),
-            surprise_amounts=data.get("surprise_amounts", "50,100,200"),
-            surprise_cooldown_days=data.get("surprise_cooldown_days", 7),
-            surprise_daily_cap=data.get("surprise_daily_cap", 5),
+            **{field: data.get(field, default) for field, default in LoyaltyProgram.new_program_defaults().items()},
             # tier_thresholds / tier_multipliers intentionally NOT set: tiers are
             # owned by LoyaltyTierConfig (single source of truth), not program JSON.
             terms_and_conditions=data.get("terms_and_conditions"),
@@ -8812,367 +8818,6 @@ def get_notification_campaign_segments():
         return internal_error_response("Failed to get notification campaign segments")
 
 
-@admin_bp.route("/system-settings", methods=["GET"])
-@jwt_required()
-@super_admin_required
-def get_system_settings():
-    """Get system settings"""
-    try:
-        # Get current system settings from app config and database
-        settings = {
-            "general": {
-                "app_name": current_app.config.get("APP_NAME", "BlueStream Water Delivery"),
-                "timezone": current_app.config.get("TIMEZONE", DISPLAY_TIMEZONE),
-                "default_language": current_app.config.get("DEFAULT_LANGUAGE", "uz"),
-                "supported_languages": current_app.config.get("SUPPORTED_LANGUAGES", ["uz", "ru", "en"]),
-                "maintenance_mode": current_app.config.get("MAINTENANCE_MODE", False),
-            },
-            "business": {
-                "currency": current_app.config.get("CURRENCY", "UZS"),
-                "currency_symbol": current_app.config.get("CURRENCY_SYMBOL", "сум"),
-                "tax_rate": current_app.config.get("TAX_RATE", 0),
-                "min_order_amount": current_app.config["MIN_ORDER_AMOUNT"],
-                "default_delivery_fee": current_app.config["DEFAULT_DELIVERY_FEE"],
-            },
-            "orders": {
-                "auto_cancel_pending_orders_hours": current_app.config.get("AUTO_CANCEL_PENDING_ORDERS_HOURS", 24),
-                "allow_order_cancellation_minutes": current_app.config.get("ALLOW_ORDER_CANCELLATION_MINUTES", 30),
-                "max_order_items": current_app.config.get("MAX_ORDER_ITEMS", 50),
-                "order_number_prefix": current_app.config.get("ORDER_NUMBER_PREFIX", "ORD"),
-            },
-            "delivery": {
-                "delivery_radius_km": current_app.config.get("DELIVERY_RADIUS_KM", 50),
-                "delivery_slots_enabled": current_app.config.get("DELIVERY_SLOTS_ENABLED", True),
-                "avg_delivery_time_minutes": current_app.config.get("AVG_DELIVERY_TIME_MINUTES", 60),
-            },
-            # Loyalty config is NOT exposed here: it lives in LoyaltyProgram rows
-            # (single source of truth) and is managed via the dedicated admin
-            # loyalty programs/rewards/tiers endpoints. The former System-Settings
-            # loyalty category was a phantom surface reading undefined config keys
-            # (always 1/100/50/365) with no UI consumer — removed (loyalty SSOT, Phase 2).
-            # SMS is OTP-only and not configurable: the provider rejects any
-            # text it has not moderated, so the sendable set is the fixed
-            # allowlist in notification_service.OTP_SMS_TEMPLATES. The former
-            # sms_enabled / order_confirmation_sms / delivery_reminder_sms keys
-            # were phantom surfaces — they read config keys that do not exist,
-            # always reported True, had no UI consumer, and now actively
-            # misrepresent the system. Reported as a fixed fact instead.
-            "notifications": {
-                "sms_scope": "otp_only",
-                "email_enabled": current_app.config.get("EMAIL_ENABLED", True),
-                "telegram_enabled": current_app.config.get("TELEGRAM_ENABLED", True),
-                "push_enabled": current_app.config.get("PUSH_ENABLED", False),
-            },
-            "payments": {
-                "payment_methods_enabled": current_app.config.get(
-                    "PAYMENT_METHODS_ENABLED", ["cash", "card", "online"]
-                ),
-                "default_payment_method": current_app.config.get("DEFAULT_PAYMENT_METHOD", "cash"),
-                "payment_timeout_minutes": current_app.config.get("PAYMENT_TIMEOUT_MINUTES", 15),
-                "auto_refund_failed_deliveries": current_app.config.get("AUTO_REFUND_FAILED_DELIVERIES", True),
-            },
-            "security": {
-                "max_login_attempts": current_app.config.get("MAX_LOGIN_ATTEMPTS", 5),
-                "login_lockout_minutes": current_app.config.get("LOGIN_LOCKOUT_MINUTES", 30),
-                "password_min_length": current_app.config.get("PASSWORD_MIN_LENGTH", 8),
-                "session_timeout_minutes": current_app.config.get("SESSION_TIMEOUT_MINUTES", 1440),
-                "require_email_verification": current_app.config.get("REQUIRE_EMAIL_VERIFICATION", False),
-                "require_phone_verification": current_app.config.get("REQUIRE_PHONE_VERIFICATION", True),
-            },
-            "api": {
-                "rate_limit_enabled": current_app.config.get("RATE_LIMIT_ENABLED", True),
-                "rate_limit_per_minute": current_app.config.get("RATE_LIMIT_PER_MINUTE", 60),
-                "api_version": current_app.config.get("API_VERSION", "v1"),
-                "cors_enabled": current_app.config.get("CORS_ENABLED", True),
-            },
-            "files": {
-                "max_upload_size_mb": current_app.config.get("MAX_UPLOAD_SIZE_MB", 10),
-                "allowed_image_extensions": current_app.config.get(
-                    "ALLOWED_IMAGE_EXTENSIONS", ["jpg", "jpeg", "png", "webp"]
-                ),
-                "allowed_document_extensions": current_app.config.get(
-                    "ALLOWED_DOCUMENT_EXTENSIONS", ["pdf", "doc", "docx"]
-                ),
-            },
-        }
-
-        return success_response(data={"settings": settings})
-
-    except Exception as e:
-        current_app.logger.error(f"Get system settings error: {e}")
-        return internal_error_response("Failed to get system settings")
-
-
-@admin_bp.route("/system-settings", methods=["PUT"])
-@jwt_required()
-@super_admin_required
-@validate_json()
-def update_system_settings():
-    """Update system settings"""
-    try:
-        get_jwt_identity()
-        data = request.get_json()
-
-        if not data:
-            return validation_error_response("Settings data is required")
-
-        # Track which settings were updated
-        updated_settings = []
-
-        # Update settings categories
-        categories = [
-            "general",
-            "business",
-            "orders",
-            "delivery",
-            # "loyalty" removed (loyalty SSOT, Phase 2): config lives in LoyaltyProgram.
-            "notifications",
-            "payments",
-            "security",
-            "api",
-            "files",
-        ]
-
-        for category in categories:
-            if category in data:
-                category_settings = data[category]
-
-                # Validate and update each setting in the category
-                for key, value in category_settings.items():
-                    setting_key = f"{category.upper()}_{key.upper()}"
-
-                    # Validate specific settings
-                    if category == "business":
-                        if key == "tax_rate" and (value < 0 or value > 100):
-                            return validation_error_response("Tax rate must be between 0 and 100")
-                        if key in ["min_order_amount", "default_delivery_fee"] and value < 0:
-                            return validation_error_response(f"{key} cannot be negative")
-
-                    if category == "orders":
-                        if (
-                            key
-                            in [
-                                "auto_cancel_pending_orders_hours",
-                                "allow_order_cancellation_minutes",
-                                "max_order_items",
-                            ]
-                            and value < 0
-                        ):
-                            return validation_error_response(f"{key} must be positive")
-
-                    if category == "delivery":
-                        if key == "delivery_radius_km" and value <= 0:
-                            return validation_error_response("Delivery radius must be positive")
-
-                    if category == "security":
-                        if key == "password_min_length" and value < 6:
-                            return validation_error_response("Password minimum length must be at least 6")
-                        if (
-                            key in ["max_login_attempts", "login_lockout_minutes", "session_timeout_minutes"]
-                            and value <= 0
-                        ):
-                            return validation_error_response(f"{key} must be positive")
-
-                    if category == "api":
-                        if key == "rate_limit_per_minute" and value <= 0:
-                            return validation_error_response("Rate limit must be positive")
-
-                    if category == "files":
-                        if key == "max_upload_size_mb" and value <= 0:
-                            return validation_error_response("Max upload size must be positive")
-
-                    # Update config (runtime only - would need env file or database persistence for permanent storage)
-                    current_app.config[setting_key] = value
-                    updated_settings.append(setting_key)
-
-        # Log the settings update for audit
-        from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
-
-        audit_logger.log_event(
-            event_type=AuditEventType.SYSTEM_MAINTENANCE,
-            action="update_system_settings",
-            severity=AuditSeverity.HIGH,
-            resource_type="system_settings",
-            description=f'System settings updated: {", ".join(updated_settings)}',
-            new_values=data,
-            success=True,
-        )
-
-        return success_response(
-            message=f"System settings updated successfully ({len(updated_settings)} settings changed)",
-            data={
-                "updated_settings": updated_settings,
-                "note": "Settings are updated in runtime. For permanent changes, update environment variables or configuration files.",  # noqa: E501
-            },
-        )
-
-    except Exception as e:
-        current_app.logger.error(f"Update system settings error: {e}")
-        return internal_error_response("Failed to update system settings")
-
-
-@admin_bp.route("/system-settings/categories", methods=["GET"])
-@jwt_required()
-@super_admin_required
-def get_system_settings_categories():
-    """Get list of system settings categories with descriptions"""
-    try:
-        categories = [
-            {
-                "key": "general",
-                "name": "General Settings",
-                "description": "Application name, timezone, language, and maintenance mode",
-            },
-            {
-                "key": "business",
-                "name": "Business Settings",
-                "description": "Currency, tax rate, minimum order amount, delivery fees",
-            },
-            {
-                "key": "orders",
-                "name": "Order Settings",
-                "description": "Order cancellation, auto-cancel, maximum items",
-            },
-            {
-                "key": "delivery",
-                "name": "Delivery Settings",
-                "description": "Delivery radius, time slots",
-            },
-            # Loyalty Program Settings removed (loyalty SSOT, Phase 2): managed via
-            # the dedicated admin loyalty programs/tiers/rewards endpoints.
-            {
-                "key": "notifications",
-                "name": "Notification Settings",
-                "description": "SMS, email, Telegram, push notifications configuration",
-            },
-            {"key": "payments", "name": "Payment Settings", "description": "Payment methods, timeouts, auto-refunds"},
-            {
-                "key": "security",
-                "name": "Security Settings",
-                "description": "Login attempts, password rules, verification requirements",
-            },
-            {"key": "api", "name": "API Settings", "description": "Rate limiting, versioning, CORS configuration"},
-            {
-                "key": "files",
-                "name": "File Upload Settings",
-                "description": "Maximum upload size, allowed file extensions",
-            },
-        ]
-
-        return success_response(data={"categories": categories})
-
-    except Exception as e:
-        current_app.logger.error(f"Get system settings categories error: {e}")
-        return internal_error_response("Failed to get system settings categories")
-
-
-@admin_bp.route("/system-settings/reset", methods=["POST"])
-@jwt_required()
-@super_admin_required
-@validate_json()
-def reset_system_settings():
-    """Reset system settings to defaults"""
-    try:
-        get_jwt_identity()
-        data = request.get_json()
-
-        category = data.get("category")
-
-        if category and category not in [
-            "general",
-            "business",
-            "orders",
-            "delivery",
-            "notifications",
-            "payments",
-            "security",
-            "api",
-            "files",
-        ]:
-            return validation_error_response("Invalid category")
-
-        # Define default values
-        defaults = {
-            "GENERAL_APP_NAME": "BlueStream Water Delivery",
-            "GENERAL_TIMEZONE": DISPLAY_TIMEZONE,
-            "GENERAL_DEFAULT_LANGUAGE": "uz",
-            "GENERAL_SUPPORTED_LANGUAGES": ["uz", "ru", "en"],
-            "GENERAL_MAINTENANCE_MODE": False,
-            "BUSINESS_CURRENCY": "UZS",
-            "BUSINESS_CURRENCY_SYMBOL": "сум",
-            "BUSINESS_TAX_RATE": 0,
-            "BUSINESS_MIN_ORDER_AMOUNT": 0,
-            "BUSINESS_DEFAULT_DELIVERY_FEE": 0,
-            "ORDERS_AUTO_CANCEL_PENDING_ORDERS_HOURS": 24,
-            "ORDERS_ALLOW_ORDER_CANCELLATION_MINUTES": 30,
-            "ORDERS_MAX_ORDER_ITEMS": 50,
-            "ORDERS_ORDER_NUMBER_PREFIX": "ORD",
-            "DELIVERY_DELIVERY_RADIUS_KM": 50,
-            "DELIVERY_DELIVERY_SLOTS_ENABLED": True,
-            "DELIVERY_AVG_DELIVERY_TIME_MINUTES": 60,
-            # Loyalty defaults removed (loyalty SSOT, Phase 2) — managed via LoyaltyProgram.
-            "NOTIFICATIONS_SMS_ENABLED": True,
-            "NOTIFICATIONS_EMAIL_ENABLED": True,
-            "NOTIFICATIONS_TELEGRAM_ENABLED": True,
-            "NOTIFICATIONS_PUSH_ENABLED": False,
-            "NOTIFICATIONS_ORDER_CONFIRMATION_SMS": True,
-            "NOTIFICATIONS_DELIVERY_REMINDER_SMS": True,
-            "PAYMENTS_PAYMENT_METHODS_ENABLED": ["cash", "card", "online"],
-            "PAYMENTS_DEFAULT_PAYMENT_METHOD": "cash",
-            "PAYMENTS_PAYMENT_TIMEOUT_MINUTES": 15,
-            "PAYMENTS_AUTO_REFUND_FAILED_DELIVERIES": True,
-            "SECURITY_MAX_LOGIN_ATTEMPTS": 5,
-            "SECURITY_LOGIN_LOCKOUT_MINUTES": 30,
-            "SECURITY_PASSWORD_MIN_LENGTH": 8,
-            "SECURITY_SESSION_TIMEOUT_MINUTES": 1440,
-            "SECURITY_REQUIRE_EMAIL_VERIFICATION": False,
-            "SECURITY_REQUIRE_PHONE_VERIFICATION": True,
-            "API_RATE_LIMIT_ENABLED": True,
-            "API_RATE_LIMIT_PER_MINUTE": 60,
-            "API_API_VERSION": "v1",
-            "API_CORS_ENABLED": True,
-            "FILES_MAX_UPLOAD_SIZE_MB": 10,
-            "FILES_ALLOWED_IMAGE_EXTENSIONS": ["jpg", "jpeg", "png", "webp"],
-            "FILES_ALLOWED_DOCUMENT_EXTENSIONS": ["pdf", "doc", "docx"],
-        }
-
-        reset_settings = []
-
-        # Reset specific category or all settings
-        if category:
-            prefix = f"{category.upper()}_"
-            for key, value in defaults.items():
-                if key.startswith(prefix):
-                    current_app.config[key] = value
-                    reset_settings.append(key)
-        else:
-            # Reset all settings
-            for key, value in defaults.items():
-                current_app.config[key] = value
-                reset_settings.append(key)
-
-        # Log the reset for audit
-        from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
-
-        audit_logger.log_event(
-            event_type=AuditEventType.SYSTEM_MAINTENANCE,
-            action="reset_system_settings",
-            severity=AuditSeverity.HIGH,
-            resource_type="system_settings",
-            description=f'System settings reset to defaults: {category if category else "all categories"}',
-            success=True,
-        )
-
-        return success_response(
-            message=f"System settings reset to defaults ({len(reset_settings)} settings)",
-            data={"reset_settings": reset_settings},
-        )
-
-    except Exception as e:
-        current_app.logger.error(f"Reset system settings error: {e}")
-        return internal_error_response("Failed to reset system settings")
-
-
 @admin_bp.route("/audit-logs", methods=["GET"])
 @jwt_required()
 @validate_admin_action(["view_audit_logs", "super_admin"])
@@ -9726,7 +9371,7 @@ def get_security_alerts():
 
 @admin_bp.route("/send-announcement", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=3, window_seconds=3600, per="user")  # 3 announcements per hour per user
+@rate_limit("ANNOUNCEMENT_RATE_LIMIT", 3600, per="user")
 @manager_or_higher_required
 @validate_json(["title", "message"])
 def send_announcement():
@@ -9811,6 +9456,7 @@ def adjust_inventory(product_id):
         )
 
         if result["success"]:
+            clear_cached_product_lists()
             return success_response(data=result, message="Inventory adjusted successfully")
         else:
             return error_response(message=result.get("reason", "Adjustment failed"), status_code=400)
@@ -9948,7 +9594,7 @@ def release_order_reservations(order_id):
 
 @admin_bp.route("/backup", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=2, window_seconds=3600, per="user")  # 2 backups per hour per user
+@rate_limit("BACKUP_RATE_LIMIT", 3600, per="user")
 @super_admin_required
 def create_backup():
     """Create system backup"""
@@ -10657,6 +10303,7 @@ def import_translations():
 
 
 @admin_bp.route("/translations/completion", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_TRANSLATION_STATS_POLL_SECONDS (Translations)
 @jwt_required()
 @manager_or_higher_required
 def get_translation_completion():
@@ -11929,6 +11576,7 @@ def create_staff_delivery_person():
 
 
 @admin_bp.route("/staff/delivery-persons", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_DELIVERY_MAP_POLL_SECONDS (the delivery map)
 @jwt_required()
 @manager_or_higher_required
 def get_staff_delivery_persons():
@@ -12995,9 +12643,11 @@ def generate_staff_invite_link():
         user_id = data.get("user_id")
         role = data.get("role")
 
-        # Get bot username from config
-        bot_username = current_app.config.get("STAFF_BOT_USERNAME", "blue_stream_group_staff_bot")
-        ttl_seconds = int(data.get("ttl_seconds", 900))
+        # The staff bot's username: the admin setting (Settings page, group Company), read per request.
+        bot_username = get_setting("STAFF_BOT_USERNAME")
+        # The link's life is the Settings-page value STAFF_INVITE_LINK_TTL_SECONDS only; a ttl_seconds in the body is
+        # ignored (owner decision 40i, 2026-12-14), so no caller can mint a longer-lived invite.
+        ttl_seconds = get_setting("STAFF_INVITE_LINK_TTL_SECONDS")
 
         if not user_id:
             return validation_error_response("user_id is required for one-time staff invite link")
@@ -13216,6 +12866,7 @@ def update_marking_code_product_overrides(product_id):
 
 
 @admin_bp.route("/marking-code-task/runs", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_MARKING_CODE_RUNS_POLL_SECONDS (Marking codes)
 @jwt_required()
 @admin_required
 def list_marking_code_task_runs():
@@ -13282,6 +12933,7 @@ def get_marking_code_task_run(run_id):
 
 
 @admin_bp.route("/marking-code-task/stats", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_MARKING_CODE_STATS_POLL_SECONDS (Marking codes)
 @jwt_required()
 @admin_required
 def get_marking_code_task_stats():
@@ -13334,6 +12986,7 @@ def get_marking_code_task_stats():
 
 
 @admin_bp.route("/marking-code-task/pool-status", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_MARKING_CODE_POOL_POLL_SECONDS (Marking codes)
 @jwt_required()
 @admin_required
 def get_marking_code_pool_status():
@@ -13425,6 +13078,7 @@ def trigger_marking_code_task_run():
 
 
 @admin_bp.route("/support/conversations", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_SUPPORT_INBOX_POLL_SECONDS (Support inbox)
 @jwt_required()
 @validate_admin_action(["manage_support"])
 def list_support_conversations():
@@ -13444,6 +13098,7 @@ def list_support_conversations():
 
 
 @admin_bp.route("/support/conversations/<int:conversation_id>/messages", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_SUPPORT_THREAD_POLL_SECONDS (Support inbox)
 @jwt_required()
 @validate_admin_action(["manage_support"])
 def get_support_thread(conversation_id):
@@ -13549,7 +13204,7 @@ def send_support_attachment(conversation_id):
         # Spec §5: reuse the app's extension allowlist rather than accepting
         # any file type. An admin could otherwise push an arbitrary file to a
         # customer via the support bot.
-        allowed_extensions = current_app.config.get("ALLOWED_EXTENSIONS", set())
+        allowed_extensions = current_app.config["ALLOWED_EXTENSIONS"]
         if not is_allowed_file(filename, allowed_extensions):
             return validation_error_response(
                 "File type not allowed. Allowed types: " f"{', '.join(sorted(allowed_extensions))}"

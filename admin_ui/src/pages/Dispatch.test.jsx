@@ -131,6 +131,24 @@ describe('Dispatch page', () => {
     expect(screen.getByTestId('unmapped-reason-8')).toHaveTextContent('Not scheduled');
   });
 
+  // Zone refusal (owner 2026-12-14): the backend's `delivery_zone_hold` on an unmapped row (an order with no map pin
+  // is outside the zone too) draws the same red tag as the map pin and the Orders page; a row without it gets none.
+  it('tags a zone-held unmapped order Outside delivery zone, and only that one', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValueOnce({
+      data: {
+        ...SNAPSHOT.data,
+        unmapped: [
+          { order_id: 4, order_number: 'A-9', customer_name: 'Zed', address_label: '', reason: 'no_coordinates', delivery_zone_hold: true },
+          { order_id: 8, order_number: 'A-11', customer_name: 'Wex', address_label: '', reason: 'not_scheduled', delivery_zone_hold: false },
+        ],
+      },
+    });
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId('zone-hold-4')).toHaveTextContent('Outside delivery zone'));
+    expect(screen.queryByTestId('zone-hold-8')).not.toBeInTheDocument();
+  });
+
   // A reason that is neither of the two the backend currently emits must not
   // be relabelled as one of them with false confidence — that mislabelling
   // IS bug #5 (a row shown under a heading that doesn't describe it). Proves

@@ -10,7 +10,8 @@ import staffService from '../../../services/staffService';
 import { useAuthStore } from '../../../stores/authStore';
 import { extractApiErrorMessage } from '../../../utils/apiError';
 import { fetchAllPages } from '../../../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../../../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../../../utils/constants';
+import { usePageSize } from '../../../hooks/useAdminUiSettings';
 import PenaltyFormModal, { penaltyTypeName } from './PenaltyFormModal';
 import PenaltyNoteModal from './PenaltyNoteModal';
 import { deduction, instant, monthLabel } from './payFormat';
@@ -23,6 +24,7 @@ const { Text } = Typography;
  * `target_month`, so the admin sees where a penalty lands before confirming it.
  */
 const PenaltiesTab = ({ active }) => {
+  const defaultPageSize = usePageSize();
   const { t, i18n } = useTranslation(['sales_agents', 'common']);
   const canManagePay = useAuthStore().hasPermission('can_manage_sales_pay');
   const [status, setStatus] = useState('proposed');
@@ -35,7 +37,7 @@ const PenaltiesTab = ({ active }) => {
 
   const penaltiesQuery = useQuery({
     queryKey: ['salesPay', 'penalties', status, agentId, month, page],
-    queryFn: () => salesPayService.getPenalties({ status, agentId, month, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => salesPayService.getPenalties({ status, agentId, month, page, perPage: defaultPageSize }),
     enabled: canManagePay && Boolean(active),
     placeholderData: keepPreviousData,
   });
@@ -142,7 +144,7 @@ const PenaltiesTab = ({ active }) => {
         dataSource={data?.items || []}
         loading={penaltiesQuery.isLoading}
         scroll={{ x: 1300 }}
-        pagination={{ current: page, pageSize: DEFAULT_PAGE_SIZE, total: data?.meta?.total || 0, showSizeChanger: false, onChange: setPage }}
+        pagination={{ current: page, pageSize: defaultPageSize, total: data?.meta?.total || 0, showSizeChanger: false, onChange: setPage }}
       />
       <PenaltyFormModal open={Boolean(confirming)} mode="confirm" penalty={confirming} onClose={() => setConfirming(null)} />
       <PenaltyFormModal open={createOpen} mode="create" onClose={() => setCreateOpen(false)} />

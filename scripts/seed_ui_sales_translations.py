@@ -229,7 +229,7 @@ UI_SALES_TRANSLATIONS = {
             "Unvisited outlets and duplicate open try-outs are"
             " as of now — the period does not narrow them."
         ),
-        "visits.drawer_window": "The latest 20 visits in the last 90 days.",
+        "visits.drawer_window": "The latest {{shown}} visits in the last {{days}} days.",
         "visits.plan_vs_fact.title": "Plan vs fact",
         "visits.plan_vs_fact.day": "Day",
         "visits.plan_vs_fact.due": "Due",
@@ -478,7 +478,7 @@ UI_SALES_TRANSLATIONS = {
             "Tashrif buyurilmagan nuqtalar va takroriy ochiq sinovlar"
             " hozirgi holat bo'yicha — davr ularni cheklamaydi."
         ),
-        "visits.drawer_window": "So'nggi 90 kundagi oxirgi 20 ta tashrif.",
+        "visits.drawer_window": "So'nggi {{days}} kundagi oxirgi {{shown}} ta tashrif.",
         "visits.plan_vs_fact.title": "Reja va haqiqat",
         "visits.plan_vs_fact.day": "Kun",
         "visits.plan_vs_fact.due": "Rejada",
@@ -725,7 +725,7 @@ UI_SALES_TRANSLATIONS = {
             "Точки без визитов и дубликаты открытых тест-периодов"
             " — по состоянию на сейчас; период их не сужает."
         ),
-        "visits.drawer_window": "Последние 20 визитов за 90 дней.",
+        "visits.drawer_window": "Последние визиты ({{shown}}) за {{days}} дн.",
         "visits.plan_vs_fact.title": "План и факт",
         "visits.plan_vs_fact.day": "День",
         "visits.plan_vs_fact.due": "План",

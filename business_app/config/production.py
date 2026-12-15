@@ -68,7 +68,7 @@ class ProductionConfig(BaseConfig):
     # Note: This is the FALLBACK limit for endpoints without specific rate limits
     # Most endpoints should use the custom rate_limit decorator for fine-grained control
     @property
-    def RATELIMIT_STORAGE_URL(self):
+    def RATELIMIT_STORAGE_URI(self):  # Flask-Limiter's name (not *_URL): every gunicorn worker counts in one Redis
         return self.REDIS_URL
 
     RATELIMIT_DEFAULT = os.environ.get("RATE_LIMIT_REQUESTS", "1000/hour")  # Reasonable default for general endpoints
@@ -111,11 +111,9 @@ class ProductionConfig(BaseConfig):
     def CACHE_REDIS_URL(self):
         return self.REDIS_URL
 
-    CACHE_DEFAULT_TIMEOUT = 600  # Longer cache in production
-
     # JWT Configuration
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=30)  # Shorter tokens in production
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=7)
+    JWT_ACCESS_TOKEN_EXPIRES = 30 * 60  # seconds; shorter tokens in production
+    JWT_REFRESH_TOKEN_EXPIRES = 7 * 24 * 3600  # 7 days
     JWT_COOKIE_SECURE = True  # Force HTTPS
     JWT_COOKIE_DOMAIN = ".aqua-element.uz"  # Allow cookies across subdomains
     JWT_COOKIE_PATH = "/"  # Make cookies available to entire site
@@ -137,17 +135,13 @@ class ProductionConfig(BaseConfig):
     CLICK_TEST_MODE = False
     CLICK_ENDPOINT_URL = "https://api.click.uz/v2/merchant"
 
-    # Email Configuration
-    MAIL_BACKEND = "smtp"
-    MAIL_SUBJECT_PREFIX = ""
-
     # File Storage - S3 production bucket
     STORAGE_TYPE = "local"
     AWS_S3_BUCKET = os.environ.get("AWS_S3_BUCKET", "bluestream-production")
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "uploads/")
 
     # Enhanced security for file uploads
-    ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "pdf"}  # Restricted set
+    ALLOWED_EXTENSIONS = ("png", "jpg", "jpeg", "pdf")  # Restricted set
     MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB limit
 
     # Logging Configuration
@@ -162,16 +156,14 @@ class ProductionConfig(BaseConfig):
     SENTRY_ENVIRONMENT = "production"
     SENTRY_RELEASE = os.environ.get("SENTRY_RELEASE", "unknown")
 
-    # Monitoring Configuration
-    METRICS_ENABLED = True
+    # Settings > Payments > Callbacks: a save may not empty the Click/Payme callback address lists (owner decision 5,
+    # 2026-12-14). Only a save is checked: a list that is empty in the env today never stops the server starting.
+    PAYMENT_CALLBACK_ADDRESS_LISTS_REQUIRED = True
 
     # Security Configuration - Maximum security
-    PASSWORD_MIN_LENGTH = 10  # Longer passwords in production
-    MAX_LOGIN_ATTEMPTS = 3  # Fewer attempts allowed
-    LOCKOUT_DURATION = 3600  # 1 hour lockout
-
-    # Two-factor authentication
-    TWO_FACTOR_REQUIRED = os.environ.get("TWO_FACTOR_REQUIRED", "False").lower() == "true"
+    # Sign-in lock: 5 wrong passwords, 30 minutes (owner decision 10, 2026-12-14); Settings > Security overrides it.
+    MAX_LOGIN_ATTEMPTS = 5
+    LOCKOUT_DURATION = 1800
 
     # Swagger Configuration - Disabled in production
     SWAGGER_UI_ENABLED = False
@@ -225,13 +217,6 @@ class ProductionConfig(BaseConfig):
         "media-src": ["'self'"],
         "object-src": ["'none'"],
         "frame-src": ["'self'", "https://www.youtube.com", "https://www.youtube-nocookie.com"],  # Allow YouTube embeds
-    }
-
-    # Feature flags for production
-    FEATURE_FLAGS = {
-        "maintenance_mode": os.environ.get("MAINTENANCE_MODE", "False").lower() == "true",
-        "new_user_registration": os.environ.get("ALLOW_REGISTRATION", "True").lower() == "true",
-        "payment_processing": os.environ.get("ALLOW_PAYMENTS", "True").lower() == "true",
     }
 
     @classmethod

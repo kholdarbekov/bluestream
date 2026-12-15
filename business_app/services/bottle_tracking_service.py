@@ -5158,7 +5158,7 @@ class BottleTrackingService:
     def _strict_enforcement_enabled() -> bool:
         """Whether session-invariant violations should raise (strict) or warn (legacy)."""
         try:
-            return bool(current_app.config.get("BOTTLE_SESSION_ENFORCEMENT_STRICT", False))
+            return bool(current_app.config["BOTTLE_SESSION_ENFORCEMENT_STRICT"])
         except RuntimeError:
             return False
 

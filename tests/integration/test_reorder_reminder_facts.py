@@ -40,6 +40,7 @@ from tests.integration.reorder_reminder_builders import (
     subscription,
 )
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS as T
+from tests.zone_address_builders import in_zone_address
 
 
 def _by_key(today):
@@ -257,17 +258,28 @@ def test_create_order_refuses_with_the_same_predicate_the_reminder_rule_reads(db
     phoneless = make_customer(db, phone=None)
     shop = make_customer(db, first_name="Rustam", user_type=UserType.ENTITY, company_name="Oqtepa Market")
     regular = make_customer(db, first_name="Vali")
-    payload = {
-        "items": [{"product_id": 1, "quantity": 1}],
-        "delivery_address": {"street": "1 Test St", "latitude": 41.3111, "longitude": 69.2797},
-    }
+
+    def payload(user):
+        # A saved address of `user` inside the delivery zone: create_order refuses an address the zone refuses before
+        # it asks who may order (zone refusal plan 2026-12-14 §4.1), and this test asks the second question.
+        address = in_zone_address(db, user.id, street_address="1 Test St")
+        db.session.commit()
+        return {
+            "items": [{"product_id": 1, "quantity": 1}],
+            "delivery_address": {
+                "delivery_address_id": address.id,
+                "street": "1 Test St",
+                "latitude": address.latitude,
+                "longitude": address.longitude,
+            },
+        }
 
     assert [OrderService.customer_can_order(user) for user in (phoneless, shop, regular)] == [False, False, True]
     with pytest.raises(ValidationError) as phone_refusal:
-        OrderService().create_order(phoneless.id, payload)
+        OrderService().create_order(phoneless.id, payload(phoneless))
     assert phone_refusal.value.message == T["api.orders.phone_required"][phoneless.preferred_language]
     with pytest.raises(ValidationError) as subtype_refusal:
-        OrderService().create_order(shop.id, payload)
+        OrderService().create_order(shop.id, payload(shop))
     assert subtype_refusal.value.message == "Entity subtype must be assigned by admin before placing orders"
 
 

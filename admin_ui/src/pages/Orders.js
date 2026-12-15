@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_PAGE_SIZE, BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { fetchAllPages } from '../utils/pagination';
 import {
   Table,
@@ -62,10 +63,10 @@ import AsyncButton from '../components/common/AsyncButton';
 import EmptyState from '../components/common/EmptyState';
 import { usePermissions } from '../components/common/PermissionGuard';
 import DeliverySchedulePicker from '../components/orders/DeliverySchedulePicker';
-import { buildSchedulePayload, formatDeliveryWindowLabel } from '../components/orders/deliverySchedule';
+import { buildSchedulePayload, formatDeliveryWindowLabel, useWindowPresets } from '../components/orders/deliverySchedule';
 import useScheduleBounds from '../hooks/useScheduleBounds';
 import RescheduleOrderModal from '../components/orders/RescheduleOrderModal';
-import ChangeAddressModal from '../components/orders/ChangeAddressModal';
+import ChangeAddressModal, { ADDRESS_DISABLED_REASONS } from '../components/orders/ChangeAddressModal';
 import { formatAddressLabel } from '../utils/addressLabel';
 import OrderQuotePanel from '../components/orders/OrderQuotePanel';
 import { courtesyLineParts, priceChangedQuote } from '../utils/priceCourtesy';
@@ -157,6 +158,15 @@ const STATUS_ERROR_MESSAGES = new Map([
       "This order's delivery failed and is waiting for a new date. Reschedule it before moving it forward.",
     ],
   ],
+  [
+    // Zone refusal (OrderZoneService.assert_confirmable): a Confirmed sent from a modal opened before the order
+    // became zone-held. The backend's sentence is the customer's, so the admin reads the drawer alert's copy.
+    'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE',
+    [
+      'ui.orders.zone_hold_alert',
+      "This order's address is outside the delivery zone or has no map pin, so it will not be confirmed or sent to drivers. Change the order's address to one inside the zone, or cancel the order.",
+    ],
+  ],
   // F6: the reason refusals, shared with the Delivery page's Returned.
   ...ADMIN_REASON_ERROR_MESSAGES,
 ]);
@@ -201,6 +211,7 @@ export const collectableOutstanding = (order) =>
   );
 
 const Orders = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('orders');
   const queryClient = useQueryClient();
 
@@ -209,13 +220,14 @@ const Orders = () => {
   const [dateRange, setDateRange] = useState(null);
   const [fiscalizationFailedOnly, setFiscalizationFailedOnly] = useState(false);
   const [deliveryFailedOnly, setDeliveryFailedOnly] = useState(false);
+  const [zoneHoldOnly, setZoneHoldOnly] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [isDetailModalVisible, setIsDetailModalVisible] = useState(false);
   const [isStatusModalVisible, setIsStatusModalVisible] = useState(false);
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState(null);
   const [userAddresses, setUserAddresses] = useState([]);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [orderDetailsLoading, setOrderDetailsLoading] = useState(false);
   const [createOrderErrors, setCreateOrderErrors] = useState([]);
   // The create answered 409 and the panel was redrawn from the quote it carried: say so, calmly.
@@ -281,8 +293,17 @@ const Orders = () => {
     </>
   ) : null);
 
+  // Zone refusal: the backend's `delivery_zone_hold`, beside the status in the list. The order
+  // drawer says the same in its alert.
+  const renderZoneHold = (order) => (order?.delivery_zone_hold ? (
+    <Tag color="red" icon={<WarningOutlined />} style={{ marginLeft: 4 }}>
+      {t('ui.orders.zone_hold_tag', 'Outside delivery zone')}
+    </Tag>
+  ) : null);
+
   const [statusForm] = Form.useForm();
   const [createOrderForm] = Form.useForm();
+  const windowPresets = useWindowPresets();
   const [personalCardForm] = Form.useForm();
   const [editItemsForm] = Form.useForm();
   const [cashEditForm] = Form.useForm();
@@ -313,7 +334,7 @@ const Orders = () => {
   }, [selectedOrder, watchedBypassCodCheck]);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['orders', pagination, searchText, statusFilter, dateRange, fiscalizationFailedOnly, deliveryFailedOnly],
+    queryKey: ['orders', pagination, searchText, statusFilter, dateRange, fiscalizationFailedOnly, deliveryFailedOnly, zoneHoldOnly],
 
     queryFn: () =>
       adminService.getOrders({
@@ -325,6 +346,7 @@ const Orders = () => {
         end_date: dateRange?.[1]?.format('YYYY-MM-DD'),
         ...(fiscalizationFailedOnly ? { fiscalization_failed: 'true' } : {}),
         ...(deliveryFailedOnly ? { delivery_failed: 'true' } : {}),
+        ...(zoneHoldOnly ? { zone_hold: 'true' } : {}),
       }),
 
     placeholderData: keepPreviousData,
@@ -466,10 +488,13 @@ const Orders = () => {
   const closesOrder = (status) => reasonRequiredStatuses.includes(status);
   const isClosingStatus = closesOrder(watchedStatusValue);
   // C14: a held order is confirmed only from the approval queue, and PUT /status refuses it
-  // (ORDER_AWAITING_STAFF_APPROVAL), so the form does not offer it. The flag is the backend's.
+  // (ORDER_AWAITING_STAFF_APPROVAL), so the form does not offer it. Likewise an order the delivery
+  // zone holds: PUT /status refuses its confirm (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE). Both flags
+  // are the backend's.
+  const confirmWithheld = Boolean(selectedOrder?.awaiting_staff_approval || selectedOrder?.delivery_zone_hold);
   const allowedNextStatuses = selectedOrder?.status
     ? new Set((statusTransitions[selectedOrder.status] || []).filter(
-      (status) => !(selectedOrder.awaiting_staff_approval && status === 'confirmed'),
+      (status) => !(confirmWithheld && status === 'confirmed'),
     ))
     : null;
 
@@ -1017,7 +1042,7 @@ const Orders = () => {
         date: values.delivery_date ? values.delivery_date.format('YYYY-MM-DD') : null,
         start: values.window_start ? values.window_start.format('HH:mm') : null,
         end: values.window_end ? values.window_end.format('HH:mm') : null,
-      }),
+      }, windowPresets),
     });
   };
 
@@ -1297,6 +1322,7 @@ const Orders = () => {
         <>
           <Tag color={getOrderStatusColor(status)}>{t(`ui.orders.status_${status}`, status)}</Tag>
           {renderStaffApprovalHold(record)}
+          {renderZoneHold(record)}
         </>
       ),
     },
@@ -1528,6 +1554,20 @@ const Orders = () => {
                 }}
               />
             </Space>
+            {/* Zone refusal: the orders the delivery zone holds. The backend selects them with
+                the rule each row publishes as `delivery_zone_hold`. */}
+            <Space size={6}>
+              <EnvironmentOutlined style={{ color: zoneHoldOnly ? '#cf1322' : '#bfbfbf' }} />
+              <span>{t('ui.orders.zone_hold_only', 'Outside delivery zone')}</span>
+              <Switch
+                aria-label={t('ui.orders.zone_hold_only', 'Outside delivery zone')}
+                checked={zoneHoldOnly}
+                onChange={(checked) => {
+                  setZoneHoldOnly(checked);
+                  setPagination((current) => ({ ...current, page: 1 }));
+                }}
+              />
+            </Space>
           </Space>
 
           <Space>
@@ -1576,6 +1616,19 @@ const Orders = () => {
       >
         {selectedOrder ? (
           <div>
+            {/* Zone refusal: the backend's `delivery_zone_hold` (OrderZoneService.zone_hold), the flag the
+                list's tag and the "Outside delivery zone" toggle read too. */}
+            {selectedOrder.delivery_zone_hold ? (
+              <Alert
+                type="error"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={t(
+                  'ui.orders.zone_hold_alert',
+                  "This order's address is outside the delivery zone or has no map pin, so it will not be confirmed or sent to drivers. Change the order's address to one inside the zone, or cancel the order.",
+                )}
+              />
+            ) : null}
             <Descriptions column={2} bordered>
               <Descriptions.Item label={t('ui.orders.order_number', 'Order Number')}>
                 {selectedOrder.order_number}
@@ -2576,9 +2629,13 @@ const Orders = () => {
               }
               disabled={!selectedUserId || userAddresses.length === 0}
             >
+              {/* The backend's `in_delivery_zone` answer: the create refuses an address outside
+                  the zone (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE), so the picker never offers one. */}
               {userAddresses.map((address) => (
-                <Option key={address.id} value={address.id}>
-                  {formatAddressLabel(address, t)}
+                <Option key={address.id} value={address.id} disabled={address.in_delivery_zone === false}>
+                  {address.in_delivery_zone === false
+                    ? `${formatAddressLabel(address, t)} — ${t(...ADDRESS_DISABLED_REASONS.OUTSIDE_ZONE)}`
+                    : formatAddressLabel(address, t)}
                 </Option>
               ))}
             </Select>

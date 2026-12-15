@@ -38,18 +38,14 @@ import redis.asyncio as redis_async
 
 from shared.redis_failure import report_redis_failure
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
-# 30 min: longer than any sane delivery-completion text input, short enough
-# that a forgotten / crashed flow doesn't shadow real notifications forever.
-ACTIVE_FLOW_TTL_SECONDS = 30 * 60
-# 15 min: pool composition shifts as drivers accept/decline; older suggestions
-# point at deliveries someone else may already own.
-QUEUE_TTL_SECONDS = 15 * 60
-# Cap the queue so a chronic mid-flow driver doesn't accumulate dozens of
-# stale suggestions.  The newest 5 are kept (LPUSH + LTRIM 0..4).
-QUEUE_MAX_LENGTH = 5
+# The marker's life (STAFF_BOT_ACTIVE_FLOW_TTL_SECONDS: outlives any open flow, short enough that a crashed flow
+# doesn't shadow real notifications forever), how long a deferred pool suggestion stays valid
+# (STAFF_BOT_POOL_SUGGESTION_TTL_SECONDS: the pool shifts as drivers accept/decline) and how many of the newest are
+# kept (STAFF_BOT_POOL_SUGGESTION_QUEUE_MAX, LPUSH + LTRIM) are admin Settings, read at each write.
 
 _redis: Optional[redis_async.Redis] = None
 
@@ -348,7 +344,7 @@ async def mark_active(telegram_id: int, flow_name: str) -> None:
         return
     try:
         key = RedisKeyspace.staff_bot_active_flow(int(telegram_id))
-        await _redis.set(key, flow_name, ex=ACTIVE_FLOW_TTL_SECONDS)
+        await _redis.set(key, flow_name, ex=get_setting("STAFF_BOT_ACTIVE_FLOW_TTL_SECONDS"))
     except Exception as exc:
         report_redis_failure("staff_bot.flow_state.mark_active", str(exc), tier="cache")
 
@@ -395,8 +391,8 @@ async def queue_pool_suggestion(telegram_id: int, payload: Dict[str, Any]) -> bo
         serialized = json.dumps(payload, separators=(",", ":"), default=str)
         async with _redis.pipeline(transaction=False) as pipe:
             pipe.lpush(key, serialized)
-            pipe.ltrim(key, 0, QUEUE_MAX_LENGTH - 1)
-            pipe.expire(key, QUEUE_TTL_SECONDS)
+            pipe.ltrim(key, 0, get_setting("STAFF_BOT_POOL_SUGGESTION_QUEUE_MAX") - 1)
+            pipe.expire(key, get_setting("STAFF_BOT_POOL_SUGGESTION_TTL_SECONDS"))
             await pipe.execute()
         return True
     except Exception as exc:

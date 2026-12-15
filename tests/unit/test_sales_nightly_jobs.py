@@ -184,7 +184,7 @@ class TestRecomputeAll:
         assert count == 3
         assert ensure_utc(never_visited.next_visit_due_at) == FROZEN_UTC
         assert prospect.next_visit_due_at is None
-        # 2026-10-05 09:00 Tashkent (AGENT_VISIT_LOCAL_HOUR) = 04:00 UTC.
+        # 2026-10-05 09:00 Tashkent (SALES_AGENT_VISIT_LOCAL_HOUR) = 04:00 UTC.
         assert ensure_utc(dated.next_visit_due_at) == datetime(2026, 10, 5, 4, 0, tzinfo=UTC)
         assert ensure_utc(lost.next_visit_due_at) == FROZEN_UTC - timedelta(days=99)
 

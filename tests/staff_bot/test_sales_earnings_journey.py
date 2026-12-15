@@ -35,6 +35,7 @@ from aiohttp import test_utils
 
 from staff_bot.config import config as staff_config
 from staff_bot.webhook_server import StaffWebhookServer
+from tests.settings_overrides import push_settings
 from tests.staff_bot.ptb_harness import (
     DEFAULT_DRIVER_TELEGRAM_ID,
     FakeStaffDatabase,
@@ -262,7 +263,7 @@ AUGUST_STATEMENT = {
 }
 PIPELINE = {
     # The backend's own count and total, which cover every waiting order; the list under them
-    # is capped (`PIPELINE_SIZE`) and trimmed to two rows here. The screen prints the rows it is
+    # is capped (SALES_PAY_LIST_SHOWN) and trimmed to two rows here. The screen prints the rows it is
     # handed and names the other five with "+5 more" (T11-R1, T-PIPE-1).
     "count": 7, "estimated_total": 84000.0,
     "items": [
@@ -1407,7 +1408,7 @@ async def test_the_pipeline_and_penalties_screens_read_the_same_answer(monkeypat
 
 
 async def test_the_pipeline_names_the_orders_the_backend_did_not_list(monkeypatch):
-    """T11-R1 (spec T-PIPE-1): the backend lists the 20 newest waiting orders (`PIPELINE_SIZE`)
+    """T11-R1 (spec T-PIPE-1): the backend lists the 20 newest waiting orders (SALES_PAY_LIST_SHOWN)
     and its `count` covers every one. With 25 waiting, the screen shows the 20 it was handed
     and says the other 5 exist, instead of reading as the whole list."""
     pipeline = {"count": 25, "estimated_total": 300000.0, "items": [
@@ -1461,6 +1462,40 @@ async def test_an_empty_list_says_nothing_here_yet(monkeypatch):
 
     await harness.send(ops.tap("staff_sales_earn_x"))
     assert harness.telegram.last_shown().text == "⚠️ <b>Penalties</b>\n\nNothing here yet."
+
+
+async def test_the_saved_list_sizes_cut_the_adjustments_and_the_pipeline(monkeypatch):
+    """SALES_PAY_ADJUSTMENTS_SHOWN and SALES_PAY_LIST_SHOWN (Settings page), as the bot's settings snapshot holds them
+    after a save: one adjustment reason then "+2 more", and a pipeline of 25 shows 10 and counts the other 15."""
+    adjustments = {"amount": 22000.0, "items": [
+        {"amount": 10000.0, "reason": "Fuel"},
+        {"amount": 5000.0, "reason": "Phone top-up"},
+        {"amount": 7000.0, "reason": "Parking"},
+    ]}
+    pipeline = {"count": 25, "estimated_total": 300000.0, "items": [
+        {"order_number": f"SA_{500 + index:06d}_26", "outlet_name": "Oasis market",
+         "placed_on": "2026-10-29", "waiting_for": "payment", "total": 100000.0,
+         "estimated_commission": 12000.0}
+        for index in range(25)
+    ]}
+    harness, ops = await _staff(monkeypatch)
+    push_settings(monkeypatch, SALES_PAY_ADJUSTMENTS_SHOWN=1, SALES_PAY_LIST_SHOWN=10)
+    harness.backend.route("GET", EARNINGS, lambda _c: _earnings(
+        open_months=[_open_month(estimate=_estimate(adjustments=adjustments))], pipeline=pipeline,
+    ))
+
+    await harness.send(ops.tap("staff_sales_earn"))
+
+    lines = harness.telegram.last_shown().text.split("\n")
+    assert "   · +10,000 UZS — Fuel" in lines
+    assert "   · +2 more" in lines
+    assert "Phone top-up" not in "\n".join(lines)
+
+    await harness.send(ops.tap("staff_sales_earn_p"))
+
+    screen = harness.telegram.last_shown().text.split("\n")
+    assert len([line for line in screen if line.startswith("SA_")]) == 10
+    assert screen[-1] == "+15 more"
 
 
 async def test_backend_text_is_escaped_and_long_lists_are_cut(monkeypatch):

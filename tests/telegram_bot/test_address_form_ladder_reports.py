@@ -17,7 +17,8 @@ import address_reminders
 import reminder_ladder
 from address_reminders import ACTIVITY_KEY, ADDRESS_SPEC
 from handlers.conversation_states import ADDRESS_APARTMENT
-from reminder_ladder import REPORT_ATTEMPTS
+from shared.settings import get_setting
+from tests.settings_overrides import push_settings
 from tests.telegram_bot.ptb_harness import backend_failure, build_bot_harness
 from shared.business_config import ADDRESS_FORM_CLOSE_HOURS
 
@@ -51,7 +52,7 @@ def body(action, last_answer_at, reason=None):
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
 
 
 @pytest.fixture
@@ -221,8 +222,18 @@ async def test_backend_down_the_address_ladder_still_sends_and_logs_the_dropped_
     sent = await run_sweep(bot, ADDRESS_SPEC, clock, NOON + 3 * HOUR)
     await settle_background()
     assert sent[0].text == REMINDER
-    assert [b["action"] for b in ladder.bodies].count("sent") == REPORT_ATTEMPTS
+    assert [b["action"] for b in ladder.bodies].count("sent") == get_setting("REMINDER_LADDER_REPORT_ATTEMPTS")
     assert any("ladder report dropped" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+
+
+async def test_the_report_tries_are_the_admins_settings_value(bot, user, clock, monkeypatch):
+    """REMINDER_LADDER_REPORT_ATTEMPTS is read per report: the admin's 5 tries against a backend that is down."""
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_ATTEMPTS=5, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
+    ladder = LadderBackend(bot, down=True)
+    await walk_to_the_apartment_prompt(bot, user)
+    await run_sweep(bot, ADDRESS_SPEC, clock, NOON + 3 * HOUR)
+    await settle_background()
+    assert [b["action"] for b in ladder.bodies].count("sent") == 5
 
 
 async def test_the_quiet_close_reports_expired(bot, user, clock, ladder):
@@ -377,3 +388,27 @@ async def test_the_zero_address_checkout_prompt_reports_nothing(monkeypatch, har
     assert harness.telegram.last_shown().text == "No address prompt"   # the zero-address prompt is on screen
     assert harness.conversation_state("address_conversation") is None
     assert ladder.bodies == []
+
+
+async def test_address_reminders_switched_off_on_the_settings_page_send_nothing_but_the_form_still_closes(
+    bot, user, clock, ladder, monkeypatch,
+):
+    """ADDRESS_REMINDER_MODE=off (Settings page, pushed to the bot): no reminder and no `may_send` at any reminder
+    time; the form still closes quietly at the form-close time and reports `closed` / `expired`. With nothing saved
+    the switch is on (every other test here)."""
+    assert get_setting("ADDRESS_REMINDER_MODE") == "on"
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0, ADDRESS_REMINDER_MODE="off")
+    await walk_to_the_apartment_prompt(bot, user)
+    await settle_background()
+    ladder.bodies.clear()
+
+    for hours in REMINDER_HOURS:
+        assert await run_sweep(bot, ADDRESS_SPEC, clock, NOON + hours * HOUR) == [], f"sent at +{hours} h"
+        await settle_background()
+        assert address_state(bot) == ADDRESS_APARTMENT, f"closed early at +{hours} h"
+    assert ladder.bodies == []
+
+    assert await run_sweep(bot, ADDRESS_SPEC, clock, NOON + ADDRESS_FORM_CLOSE_HOURS * HOUR) == []
+    await settle_background()
+    assert address_state(bot) is None
+    assert ladder.bodies == [body("closed", NOON, "expired")]

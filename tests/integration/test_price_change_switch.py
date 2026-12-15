@@ -23,6 +23,7 @@ from business_app.models.audit import AuditEventType, AuditLog, AuditSeverity
 from business_app.models.price_change import PriceChange, PriceChangeStatus, PriceCourtesy
 from business_app.models.product import Product
 from business_app.models.subscription import Subscription, SubscriptionItem
+from business_app.services import product_service
 from business_app.services.price_change import switch
 from business_app.services.price_change.switch import _apply_one, apply_due_price_changes
 from business_app.services.subscription_service import SubscriptionService
@@ -357,7 +358,7 @@ def test_the_cached_product_responses_are_cleared(db, monkeypatch):
     def record(pattern: str) -> None:  # `invalidate_cache`'s own signature
         cleared.append(pattern)
 
-    monkeypatch.setattr(switch, "invalidate_cache", record)
+    monkeypatch.setattr(product_service, "invalidate_cache", record)
 
     assert apply_due_price_changes(MIDNIGHT) == [pc_id]
     assert apply_due_price_changes(MIDNIGHT + timedelta(minutes=5)) == []

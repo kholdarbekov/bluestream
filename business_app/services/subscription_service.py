@@ -23,6 +23,7 @@ from business_app.utils.exceptions import (
     StateChangedError,
     ValidationError,
 )
+from business_app.utils.geo_validation import ensure_address_in_delivery_zone
 from business_app.utils.local_windows import local_date
 from business_app.utils.order_totals import compute_order_total
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
@@ -33,7 +34,10 @@ from shared.enums import LIVE_SUBSCRIPTION_STATUSES, SubscriptionStatus, Subscri
 from business_app.utils.service_factory import get_notification_service
 from business_app.utils.translations import get_translation
 from shared.i18n_rendering import plural_key
+from shared.settings import get_setting
 from business_app import db
+from sqlalchemy import func, or_
+from sqlalchemy.orm import joinedload
 
 _CENT = Decimal("0.01")
 # One run creates every delivery that is due, normally one. A bound, so no bug can loop forever.
@@ -78,8 +82,6 @@ PLANNED = "planned"  # scheduled; its order is not created yet
 SKIPPED = "skipped"  # skipped by the customer or the system
 ON_THE_WAY = "on_the_way"  # the driver has its order
 PAID_KEPT = "paid_kept"  # a paused or cancelled subscription's order that is still delivered
-# The waterline: the next deliveries the page draws.
-UPCOMING_DATES_SHOWN = 4
 
 
 def _iso(value: Optional[date]) -> Optional[str]:
@@ -188,6 +190,35 @@ class SubscriptionService:
     _ADMIN_PROTECTED_FIELDS = {"status", "id", "user_id", "subscription_number"}
 
     @staticmethod
+    def live_subscriptions_over_order_limits(
+        *, max_products: Optional[int] = None, max_quantity: Optional[int] = None
+    ) -> List[Subscription]:
+        """The ACTIVE or PAUSED subscriptions (`LIVE_SUBSCRIPTION_STATUSES`: a paused one bills again on resume) whose
+        billing order these order limits would refuse: more product lines than `max_products`, or one line above
+        `max_quantity` (`OrderService` checks both on every order). The Settings page refuses a lowered limit that
+        names any of them (owner decision 7, 2026-12-14; paused added by 2b follow-up 1), oldest first."""
+        breaks = []
+        if max_products is not None:
+            breaks.append(func.count(SubscriptionItem.id) > max_products)
+        if max_quantity is not None:
+            breaks.append(func.max(SubscriptionItem.quantity) > max_quantity)
+        if not breaks:
+            return []
+        over = (
+            db.session.query(SubscriptionItem.subscription_id)
+            .join(Subscription, Subscription.id == SubscriptionItem.subscription_id)
+            .filter(Subscription.status.in_(LIVE_SUBSCRIPTION_STATUSES))
+            .group_by(SubscriptionItem.subscription_id)
+            .having(or_(*breaks))
+        )
+        return (
+            Subscription.query.options(joinedload(Subscription.user))
+            .filter(Subscription.id.in_(over))
+            .order_by(Subscription.id)
+            .all()
+        )
+
+    @staticmethod
     def user_has_subscription_using_address(user_id: int, address_id: int) -> bool:
         """Check whether ``user_id`` has any subscription bound to ``address_id``.
 
@@ -205,13 +236,11 @@ class SubscriptionService:
             is not None
         )
 
-    def __init__(self):
-        self.billing_day = current_app.config.get("SUBSCRIPTION_BILLING_DAY", 1)
-
     @property
     def max_items(self) -> int:
-        """MAX_SUBSCRIPTION_ITEMS, read when it is needed (the instance is cached for the request)."""
-        return current_app.config.get("MAX_SUBSCRIPTION_ITEMS", 10)
+        """MAX_SUBSCRIPTION_ITEMS (admin Settings > Orders), read when it is needed (the instance is cached for the
+        request)."""
+        return current_app.config["MAX_SUBSCRIPTION_ITEMS"]
 
     @staticmethod
     def _validated_payment_method(raw) -> PaymentMethod:
@@ -320,6 +349,12 @@ class SubscriptionService:
         user = User.query.get(user_id)
         if not user:
             raise NotFoundError("User not found")
+
+        # The delivery zone (owner 2026-12-14, decision 1): a subscription would bill orders to this address, and an
+        # order is never placed for an address the zone refuses. Customer and admin creates both come through here.
+        # No address named is refused too. Before anything is written.
+        address_id = subscription_data.get("delivery_address_id")
+        ensure_address_in_delivery_zone(db.session.get(UserAddress, address_id) if address_id is not None else None)
 
         # Note: Users can have multiple subscriptions with the same name
         # This allows flexibility in naming (e.g., "Weekly Water - Home" for different products)
@@ -435,7 +470,7 @@ class SubscriptionService:
 
             create_subscription_delivery_task.delay(subscription.id)
         except Exception:
-            # Celery being down must not fail the action; the 09:00 job still creates the order.
+            # Celery being down must not fail the action; the daily billing job still creates the order.
             current_app.logger.exception("Failed to enqueue the first order of subscription %s", subscription.id)
 
     def create_due_orders(self, today: Optional[date] = None) -> Dict[str, Any]:
@@ -903,7 +938,7 @@ class SubscriptionService:
     def upcoming_dates(
         cls, subscription, *, orders: Optional[Sequence[Order]] = None, today: Optional[date] = None
     ) -> List[Dict[str, Any]]:
-        """The waterline (spec 2026-10-26 §5 B2): the next `UPCOMING_DATES_SHOWN` deliveries of an ACTIVE
+        """The waterline (spec 2026-10-26 §5 B2): the next SUBSCRIPTION_UPCOMING_DATES_SHOWN deliveries of an ACTIVE
         subscription, soonest first, each `placed` or `on_the_way` (its order is coming), `skipped` (a skip the
         clock has moved past, or a date the customer skipped that the clock will step over), or `planned` (from the
         clock, by `subscription_schedule`). A paused one shows the one delivery a resume today would give ("If you
@@ -931,11 +966,10 @@ class SubscriptionService:
                     known[day] = SKIPPED
         for order, state in cls._shown_orders(cls._orders_of(subscription, orders)):
             known.setdefault(order.delivery_date, state)  # what is coming on the date, also on one once skipped
-        for day in subscription_schedule.next_deliveries(subscription, first, UPCOMING_DATES_SHOWN):
+        shown = get_setting("SUBSCRIPTION_UPCOMING_DATES_SHOWN")
+        for day in subscription_schedule.next_deliveries(subscription, first, shown):
             known.setdefault(day, PLANNED)
-        return [
-            subscription_display.date_item(day, state) for day, state in sorted(known.items())[:UPCOMING_DATES_SHOWN]
-        ]
+        return [subscription_display.date_item(day, state) for day, state in sorted(known.items())[:shown]]
 
     @staticmethod
     def _skipped_by_customer(log: SubscriptionLog) -> bool:
@@ -2122,6 +2156,8 @@ class SubscriptionService:
         address = UserAddress.query.filter_by(id=changes["delivery_address_id"], user_id=subscription.user_id).first()
         if address is None:
             raise NotFoundError("api.subscriptions.error.invalid_delivery_address")
+        # The delivery zone (owner 2026-12-14): the PUT and its preview both refuse an address the zone refuses.
+        ensure_address_in_delivery_zone(address)
         if "payment_method" not in changes:
             return address, None
         method = self._validated_payment_method(changes["payment_method"])
@@ -2983,6 +3019,10 @@ class SubscriptionService:
                     raise NotFoundError("Delivery address not found for this user")
                 # The admin form resends the address too: only a real move is re-checked (B8, below).
                 address_changed = address_changed or new_value != old_value
+                # The delivery zone (owner 2026-12-14): a real move to an address the zone refuses is refused. The
+                # unchanged address the form resends is not (a legacy subscription stays editable).
+                if new_value != old_value:
+                    ensure_address_in_delivery_zone(address)
 
             # The admin form resends the stored slot too, and keeps one an admin later deactivated: only a slot
             # being CHOSEN must be active (re-review admin-bot-backend-3), as the address and method checks.

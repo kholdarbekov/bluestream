@@ -49,11 +49,10 @@ from shared.enums import (  # noqa: E402
     DriverBottleSessionStatus,
     PaymentMethod,
     SubscriptionStatus,
-    UserRole,
 )
-from shared.business_config import CLICK_PAYMENT_WINDOW_HOURS  # noqa: E402
 from shared.constants import DISPLAY_TIMEZONE, ORDER_DISPLAY_AWAITING_NEW_DATE  # noqa: E402
 from shared.status_transitions import is_valid_order_transition  # noqa: E402
+from shared.settings import get_setting  # noqa: E402
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now  # noqa: E402
 from business_app.utils.payment_projection import (  # noqa: E402
     FISCALIZED_RAILS,
@@ -69,6 +68,7 @@ from shared.payment_methods import (  # noqa: E402
     resolve_repeatable_payment_method,
 )
 from business_app.utils.translations import get_translation  # noqa: E402
+from business_app.utils.geo_validation import ensure_address_in_delivery_zone  # noqa: E402
 from business_app.utils.validation_helpers import strip_reason  # noqa: E402
 from business_app.models.order import OrderStatusHistory  # noqa: E402
 from business_app.models.delivery import DeliveryStatusHistory  # noqa: E402
@@ -169,9 +169,17 @@ class PricedOrder:
 class OrderService:
     """Service for managing orders"""
 
+    @property
+    def min_order_amount(self):
+        """The minimum order, read at each use: an admin's Settings-page change reaches a long-lived instance."""
+        return current_app.config["MIN_ORDER_AMOUNT"]
+
+    @property
+    def max_order_items(self):
+        """The most lines one order may hold, read at each use (Settings page)."""
+        return current_app.config["MAX_ORDER_ITEMS"]
+
     def __init__(self, inventory_service=None, delivery_service=None):
-        self.min_order_amount = current_app.config["MIN_ORDER_AMOUNT"]
-        self.max_order_items = current_app.config["MAX_ORDER_ITEMS"]
         self._inventory_service = inventory_service
         self._delivery_service = delivery_service
 
@@ -256,15 +264,15 @@ class OrderService:
 
         The ONE rule: `cancel_abandoned_orders` applies it, Pay closes at it where `payment_deadline_applies`
         (`payment_projection.pay_refusal`), and the subscription order notice, the cancellation notice and the
-        published "Pay by" quote it. An ordinary order has CLICK_PAYMENT_WINDOW_HOURS from when it became payable
-        on Click (`Order.payment_window_start`, spec 2026-10-27 §4.4, §17 Q3: its `online_payable_since`, else its
-        creation). A subscription order has the later of that and the end of its delivery window, or the end of its
-        delivery day (local) when it has no window: never less than the full window, never before its delivery is
-        over.
+        published "Pay by" quote it. An ordinary order has CLICK_PAYMENT_WINDOW_HOURS (Settings > Payments) from when
+        it became payable on Click (`Order.payment_window_start`, spec 2026-10-27 §4.4, §17 Q3: its
+        `online_payable_since`, else its creation). A subscription order has the later of that and the end of its
+        delivery window, or the end of its delivery day (local) when it has no window: never less than the full
+        window, never before its delivery is over.
         """
         start = order.payment_window_start
         opened = ensure_utc(start) if start is not None else get_utc_now()
-        deadline = opened + timedelta(hours=CLICK_PAYMENT_WINDOW_HOURS)
+        deadline = opened + timedelta(hours=get_setting("CLICK_PAYMENT_WINDOW_HOURS"))
         if order.is_subscription_order and order.delivery_date is not None:
             end_of_delivery = datetime.combine(
                 order.delivery_date,
@@ -339,6 +347,12 @@ class OrderService:
         user_id = int(user_id) if user_id is not None else None
         # Validate order data
         self._validate_order_data(order_data)
+        # The delivery zone (owner 2026-12-14, decision 1): an order is never placed for an address the zone refuses
+        # (outside TASHKENT_POLYGON, or no map pin). Refused here, before any lock, pricing, courtesy claim, Redis
+        # reservation or row, so nothing is written. Every creator meets it: checkout (bot, web), admin create, repeat,
+        # the cash rescue, subscription billing, the sales visit, the try-out first order, the operator phone order.
+        # A missing id loads nothing and is refused too.
+        ensure_address_in_delivery_zone(self._requested_delivery_address(order_data))
         # The basket's accessory rows, before any row this create takes (spec 2026-11-18 §6.20, lock order step 2;
         # the courtesy entries and the order sequence come after). The availability check `reserve_inventory` makes
         # inside the transaction below, without this order's own lines, then runs under them just before the commit,
@@ -1034,32 +1048,6 @@ class OrderService:
             raise NotFoundError("User not found")
         return user
 
-    def validate_user_emergency_order_access(
-        self,
-        user_id: int,
-        daily_limit: int = 3,
-    ) -> Dict[str, Any]:
-        """Validate emergency-order permissions and per-day rate limit."""
-        user = User.query.get(user_id)
-        if not user:
-            raise NotFoundError("User not found")
-
-        role_value = user.role.value if hasattr(user.role, "value") else user.role
-        staff_roles = {UserRole.ADMIN.value, UserRole.MANAGER.value, UserRole.OPERATOR.value}
-        if not user.is_premium and role_value not in staff_roles:
-            raise ForbiddenError("Emergency orders require premium or staff access")
-
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        today_count = Order.query.filter(
-            Order.user_id == user_id,
-            Order.is_urgent.is_(True),
-            Order.created_at >= today_start,
-        ).count()
-        if today_count >= daily_limit:
-            raise ConflictError("Emergency order daily limit exceeded")
-
-        return {"user": user, "today_count": today_count}
-
     def get_user_order_statistics(self, user_id: int, period: str = "year") -> Dict[str, Any]:
         """Get aggregated order statistics for a user."""
         now = datetime.now(timezone.utc)
@@ -1559,9 +1547,15 @@ class OrderService:
         # written or queued, and an automatic path that forgot to ask `is_awaiting` fails loudly
         # here instead of bypassing the hold (R27).
         if new_status == OrderStatus.CONFIRMED:
+            from business_app.services.order_zone_service import OrderZoneService
             from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
 
             AgentOrderApprovalService.assert_not_awaiting(order)
+            # The delivery zone (owner 2026-12-14, decisions 2-3): an order that would get a NEW delivery at an address
+            # the zone refuses is never confirmed. Refused here, before any lock, the status claim and the inventory
+            # confirmation, so nothing is written (no Redis release, no inventory audit rows). An order that already
+            # has a Delivery row (return-to-pool, a held row) is not held (decision 4).
+            OrderZoneService.assert_confirmable(order)
 
         # Update order
         old_status = current_status
@@ -2112,6 +2106,9 @@ class OrderService:
             raise ValidationError("Cancelled order has no items to retry")
         if not cancelled.delivery_address:
             raise ValidationError("Cancelled order has no delivery address")
+        # The delivery zone (owner 2026-12-14): refused BEFORE the mark below, so the one-time rescue is not used up
+        # and the customer may rescue again once the address is fixed. `create_order`'s own check would come too late.
+        ensure_address_in_delivery_zone(cancelled.delivery_address)
 
         address = cancelled.delivery_address
         order_data = {
@@ -2327,6 +2324,15 @@ class OrderService:
         for field in required_address_fields:
             if field not in address:
                 raise ValidationError(f"Missing required address field: {field}")
+
+    @staticmethod
+    def _requested_delivery_address(order_data: Dict[str, Any]) -> Optional[UserAddress]:
+        """The saved address the payload names (`delivery_address.delivery_address_id`), or None when it names none.
+        Loaded only for the delivery-zone check; ownership is the caller's (`get_user_and_address_for_order`)."""
+        address_id = (order_data.get("delivery_address") or {}).get("delivery_address_id")
+        if address_id is None:
+            return None
+        return db.session.get(UserAddress, address_id)
 
     def _requested_method_is_cash(self, order_data: Dict[str, Any]) -> bool:
         """Is the caller explicitly asking for cash?
@@ -2750,13 +2756,6 @@ class OrderService:
         )
 
         db.session.add(history)
-
-    def _schedule_auto_confirmation(self, order_id: int):
-        """Schedule automatic order confirmation"""
-        from ..tasks.order_tasks import auto_confirm_order_task
-
-        # Confirm order automatically after 10 minutes if not manually confirmed
-        auto_confirm_order_task.apply_async(args=[order_id], countdown=600)
 
     def _handle_status_change_actions(
         self,
@@ -3479,7 +3478,7 @@ class OrderService:
         msg = f"order={order.id} reached DELIVERED but bottle-session binding is " f"unusable: {detail}"
         strict = False
         try:
-            strict = bool(current_app.config.get("BOTTLE_SESSION_ENFORCEMENT_STRICT", False))
+            strict = bool(current_app.config["BOTTLE_SESSION_ENFORCEMENT_STRICT"])
         except RuntimeError:
             strict = False
 

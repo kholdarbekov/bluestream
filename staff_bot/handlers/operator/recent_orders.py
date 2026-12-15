@@ -6,6 +6,7 @@ import logging
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
@@ -65,7 +66,7 @@ class RecentOrdersHandler(BaseHandler):
                 await update.message.reply_text(header, parse_mode='HTML')
 
             # Show each order
-            for order in orders[:15]:
+            for order in orders[:get_setting("STAFF_BOT_RECENT_ORDERS_LIMIT")]:
                 order_num = escape_html(order.get('order_number') or i18n.get('staff.common.not_available', language))
                 status = order.get('status', '')
                 status_label = i18n.get(f'staff.order.status.{status}', language) if status else ''

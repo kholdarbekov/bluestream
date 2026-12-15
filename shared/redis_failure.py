@@ -20,11 +20,14 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict
 
+from shared.settings import get_setting
+
 logger = logging.getLogger(__name__)
 
 # Throttle repeated alerts per (component, tier) pair so a Redis outage
-# doesn't generate thousands of Sentry events.
-_ALERT_COOLDOWN_SECONDS = 300
+# doesn't generate thousands of Sentry events. The interval is the Settings
+# page's REDIS_FAILURE_ALERT_COOLDOWN_SECONDS, read per call from the bot's
+# in-memory settings snapshot (so a Redis outage never affects the read).
 _last_alert_at: Dict[str, datetime] = {}
 
 
@@ -39,7 +42,7 @@ def report_redis_failure(component: str, reason: str, tier: str = "cache") -> No
     now = datetime.now(timezone.utc)
     key = f"{component}:{tier}"
     last = _last_alert_at.get(key)
-    if last is not None and (now - last).total_seconds() < _ALERT_COOLDOWN_SECONDS:
+    if last is not None and (now - last).total_seconds() < get_setting("REDIS_FAILURE_ALERT_COOLDOWN_SECONDS"):
         return
     _last_alert_at[key] = now
 

@@ -19,6 +19,7 @@ from tests.integration.public_page_builders import (  # noqa: F401 -- `offer_sku
     blog_post,
     offer_skus,
 )
+from tests.settings_overrides import push_settings
 
 STATIC = [
     "/",
@@ -55,7 +56,7 @@ def _entries(app, path):
 
 
 def test_the_three_sitemaps_list_what_they_listed_before(app, db, monkeypatch, offer_skus, blog_post):
-    monkeypatch.setitem(app.config, "SEO_STATIC_SITEMAP_LASTMOD", "2026-11-01")
+    push_settings(monkeypatch, SEO_STATIC_SITEMAP_LASTMOD="2026-11-01")  # the admin Settings page's date
     offer_skus.p10.slug = "aqua-element-10l"
     db.session.commit()
     static = _entries(app, "/sitemap-static.xml")

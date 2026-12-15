@@ -3,11 +3,16 @@ import { Button, Input, Popover, Space, Tag, message as antdMessage } from 'antd
 import { EnvironmentOutlined, PaperClipOutlined, SendOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 
+import { useClientSetting } from '../../hooks/useClientSettings';
 import adminService from '../../services/adminService';
 import { extractApiErrorMessages } from '../../utils/apiError';
 import parseCoordinates from '../../utils/parseCoordinates';
 
 const { TextArea } = Input;
+
+// Production's ALLOWED_EXTENSIONS default (business_app/config/production.py): the picker's guide until
+// GET /admin/settings/client answers with the Settings-page value (Security).
+export const DEFAULT_ALLOWED_EXTENSIONS = ['png', 'jpg', 'jpeg', 'pdf'];
 
 const SupportComposer = ({ conversationId, onSent }) => {
   const { t } = useTranslation('common');
@@ -17,6 +22,7 @@ const SupportComposer = ({ conversationId, onSent }) => {
   const [pinOpen, setPinOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const fileInput = useRef();
+  const allowedExtensions = useClientSetting('ALLOWED_EXTENSIONS', DEFAULT_ALLOWED_EXTENSIONS);
 
   // Shared with sendPin below, which must NOT clear text/file: a pin is a
   // side send, not a replacement for a draft reply or a staged attachment.
@@ -128,16 +134,10 @@ const SupportComposer = ({ conversationId, onSent }) => {
         data-testid="support-file-input"
         type="file"
         // Guides the picker toward the app's `ALLOWED_EXTENSIONS` allowlist
-        // (business_app/config/base.py) — a UX hint only. The backend is the
-        // real gate: it 400s a disallowed type regardless of what the picker
-        // let through.
-        //
-        // Narrowed to the intersection valid in every environment:
-        // production.py:150 restricts ALLOWED_EXTENSIONS to
-        // {"png","jpg","jpeg","pdf"} only, dropping gif/doc/docx that
-        // base.py otherwise allows. Offering those wider types here would
-        // let an admin pick a file production immediately 400s.
-        accept=".png,.jpg,.jpeg,.pdf"
+        // (the Settings-page value this environment enforces) — a UX hint only.
+        // The backend is the real gate: it 400s a disallowed type regardless of
+        // what the picker let through.
+        accept={allowedExtensions.map((extension) => `.${extension}`).join(',')}
         style={{ display: 'none' }}
         onChange={(e) => setFile(e.target.files?.[0] || null)}
       />

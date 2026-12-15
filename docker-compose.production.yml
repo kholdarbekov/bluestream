@@ -209,8 +209,6 @@ services:
     # is correct for production (relative, same-origin → routes through the
     # admin.aqua-element.uz nginx server block on the relaxed admin_api_limit
     # zone). Override only if pointing the admin UI at a different host.
-    environment:
-      - REACT_APP_ENVIRONMENT=${ENVIRONMENT:-production}
     deploy:
       resources:
         limits:

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Button,
   Card,
@@ -36,10 +36,11 @@ import EmptyState from '../components/common/EmptyState';
 const { Text } = Typography;
 
 const LoyaltyMembers = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('loyalty');
   const [searchText, setSearchText] = useState('');
   const [programId, setProgramId] = useState();
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [selectedMemberId, setSelectedMemberId] = useState(null);
   const [txPage, setTxPage] = useState(1);
   const TX_PAGE_SIZE = 10;

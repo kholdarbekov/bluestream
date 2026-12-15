@@ -24,7 +24,7 @@ from database import db_manager, BotUserRepository
 from utils import user_middleware, format_price, format_money, get_auth_token
 from price_change_lines import courtesy_thanks, price_line_sub_lines, upcoming_price_line
 from handlers.base import BaseHandler, reply_error
-from shared.business_config import MAX_QUANTITY_PER_ITEM, MIN_ORDER_AMOUNT
+from shared.settings import get_setting
 from shared.enums import ProductCategoryKind
 from handlers.quick_order import quick_order_handlers
 from handlers.quantity_screen import live_quantity_screen
@@ -46,7 +46,8 @@ def min_order_shortfall(subtotal: float) -> float:
     `subtotal` must be the SERVER's `cart['subtotal']` — never a client sum.
     Nothing is posted from the returned figure; it is gate + copy only.
     """
-    return max(0.0, float(MIN_ORDER_AMOUNT) - float(subtotal))
+    minimum = float(get_setting("MIN_ORDER_AMOUNT"))  # the admin's value, read now (Settings page)
+    return max(0.0, minimum - float(subtotal))
 
 
 def is_accessory_category(category: Optional[dict]) -> bool:
@@ -191,10 +192,8 @@ class ProductHandlers(BaseHandler):
         min_order_qty = int(inventory.get('min_order_quantity', 1) or 1)
         stock_quantity = inventory.get('stock_quantity')
 
-        # The backend's own per-item cap, read from the shared SSOT rather than
-        # from the keyboard module (which used to hold an alias of it and no
-        # longer has any use for one).
-        upper = MAX_QUANTITY_PER_ITEM
+        # The backend's own per-item cap: the admin's Settings value, read now.
+        upper = get_setting("MAX_QUANTITY_PER_ITEM")
         if isinstance(stock_quantity, int):
             upper = min(upper, stock_quantity)
         return min_order_qty, upper
@@ -480,7 +479,8 @@ class ProductHandlers(BaseHandler):
                 return
 
             response = await client.get_products(
-                user_token, category=category_id, page=page, per_page=6, language=language,
+                user_token, category=category_id, page=page, per_page=get_setting("TELEGRAM_PRODUCTS_PAGE_SIZE"),
+                language=language,
             )
             if not response.success:
                 await self._handle_api_error(update, response.error, language)
@@ -1435,7 +1435,7 @@ class ProductHandlers(BaseHandler):
                 meets_minimum = False
                 lines.append("")
                 lines.append("⚠️ " + i18n.get('telegram.cart_min_order_warning', language,
-                    min_amount=format_price(MIN_ORDER_AMOUNT),
+                    min_amount=format_price(get_setting("MIN_ORDER_AMOUNT")),
                     remaining=format_price(shortfall)))
 
             # Per-product minimum order quantity warnings.

@@ -8,7 +8,8 @@ import {
   Typography,
   Space,
   Drawer,
-  Badge
+  Badge,
+  Spin
 } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -45,6 +46,8 @@ import salesService from '../../services/salesService';
 import driverExpenseService from '../../services/driverExpenseService';
 import vanStockService from '../../services/vanStockService';
 import useResponsive from '../../hooks/useResponsive';
+import { useClientSettings } from '../../hooks/useClientSettings';
+import { usePollInterval } from '../../hooks/useAdminUiSettings';
 import LanguageSwitcher from '../common/LanguageSwitcher';
 import { useTranslation } from 'react-i18next';
 import { LAPSED_CUSTOMERS_SUMMARY_KEY, SHARED_PLACE_OPEN_COUNT_KEY } from '../../utils/constants';
@@ -62,6 +65,11 @@ const AdminLayout = ({ children }) => {
   const { user, logout, hasPermission } = useAuthStore();
   const responsive = useResponsive();
   const queryClient = useQueryClient();
+  // The admin panel's own settings (GET /admin/settings/client): the page below mounts only once they are in (or
+  // failed), so its `useState(...)` page sizes and periods start from the saved values.
+  const { settled: clientSettingsSettled } = useClientSettings();
+  const navBadgePollMs = usePollInterval('ADMIN_NAV_BADGE_POLL_SECONDS');
+  const backgroundRefreshMs = usePollInterval('ADMIN_BACKGROUND_REFRESH_SECONDS');
   // §6.1: the Compensation child and its badge are an admin's (C13). The badge is A1's
   // `pending_penalty_count`, read through the Months tab's own query key, so the two share one
   // cache entry; a manager never fires it.
@@ -74,18 +82,18 @@ const AdminLayout = ({ children }) => {
   });
   const canReviewAgentOrders = hasPermission('can_review_agent_orders');
   // C14 (§6.1): OA1's `pending_count`. A held order keeps a delivery waiting, so the count
-  // refreshes every minute while the admin UI is open. A decision on the queue page invalidates
+  // refreshes every ADMIN_NAV_BADGE_POLL_SECONDS while the admin UI is open. A decision on the queue page invalidates
   // `['orderApprovals']`, which this key shares.
   const { data: orderApprovalsBadge } = useQuery({
     queryKey: ['orderApprovals', 'pendingCount'],
     queryFn: () => salesService.listOrderApprovals({ status: 'pending', perPage: 1 }),
     enabled: canReviewAgentOrders,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: navBadgePollMs,
   });
   const pendingApprovals = orderApprovalsBadge?.pending_count || 0;
   // Driver expenses (spec 2026-11-17 §6.8): the Delivery child counts the claims waiting for a decision (the list
-  // route's `pending_count`, whatever its filters), polled every minute. The page's writes invalidate the
+  // route's `pending_count`, whatever its filters), polled like every badge (ADMIN_NAV_BADGE_POLL_SECONDS). The page's writes invalidate the
   // `['driverExpenses']` prefix this key sits under.
   const canReviewDriverExpenses = hasPermission('can_review_driver_expenses');
   const { data: driverExpensesBadge } = useQuery({
@@ -93,31 +101,32 @@ const AdminLayout = ({ children }) => {
     queryFn: () => driverExpenseService.list({ status: 'pending', perPage: 1 }),
     enabled: canReviewDriverExpenses,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: navBadgePollMs,
   });
   const pendingDriverExpenses = driverExpensesBadge?.pending_count || 0;
   // Van stock (spec 2026-11-18 §6.23): the Delivery child counts the open stock cases (the Cases list's `total` for
-  // `status=open`), polled every minute. The page's writes invalidate the `['vanStock']` prefix this key sits under.
+  // `status=open`), polled like every badge. The page's writes invalidate the `['vanStock']` prefix this key sits under.
   const canManageVanStock = hasPermission('can_manage_van_stock');
   const { data: openVanStockCases } = useQuery({
     queryKey: ['vanStock', 'openCases'],
     queryFn: () => vanStockService.cases.list({ status: 'open', per_page: 1 }),
     enabled: canManageVanStock,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: navBadgePollMs,
   });
   const openCases = openVanStockCases?.total || 0;
   const canManageLapsedCustomers = hasPermission('can_manage_lapsed_customers');
   const canViewEtaAccuracy = hasPermission('can_view_eta_accuracy');
   const canViewPriceChanges = hasPermission('can_view_price_changes');
+  const canManageSettings = hasPermission('can_manage_settings');
   // Reorder-reminders spec §9.1: the badge is `summary.counts.follow_up`. It shares the page's
-  // summary query key, so an outcome recorded there refreshes the badge too; polled every minute.
+  // summary query key, so an outcome recorded there refreshes the badge too; polled like every badge.
   const { data: lapsedSummary } = useQuery({
     queryKey: LAPSED_CUSTOMERS_SUMMARY_KEY,
     queryFn: () => adminService.getReorderReminderSummary(),
     enabled: canManageLapsedCustomers,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: navBadgePollMs,
   });
   const lapsedFollowUps = lapsedSummary?.counts?.follow_up || 0;
   // Shared-place spec §4.5: the Users item counts the OPEN driver reports (awaiting the driver or an
@@ -128,7 +137,7 @@ const AdminLayout = ({ children }) => {
     queryFn: () => adminService.listSharedPlaceCases({ status: 'open', perPage: 1 }),
     enabled: canReviewSharedPlaces,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: navBadgePollMs,
   });
   const openSharedPlaceCases = sharedPlaceOpen?.open_count || 0;
 
@@ -136,7 +145,7 @@ const AdminLayout = ({ children }) => {
   const { isConnected, connectionType } = useRealTimeWithFallback({
     enableWebSocket: true,
     enablePolling: true,
-    pollingInterval: 30000,
+    pollingInterval: backgroundRefreshMs,
     queries: ['dashboard', 'orders', 'users', 'products', 'deliveries', 'translations', 'loyalty-members', 'loyalty-programs', 'loyalty-rewards', 'analytics-loyalty', 'salesAgents', 'outlets', 'visits', 'salesExceptions', 'salesPlanVsFact', 'agentMetrics', 'agentsMetrics'],
     onConnect: () => console.log('Real-time updates connected'),
     onDisconnect: () => console.log('Real-time updates disconnected'),
@@ -379,11 +388,12 @@ const AdminLayout = ({ children }) => {
         }
       ]
     },
-    {
+    // Settings spec 2026-12-13 §7: admins only (`can_manage_settings`, derived from the backend's manage_settings).
+    ...(canManageSettings ? [{
       key: '/settings',
       icon: <SettingOutlined />,
       label: t('ui.nav.settings')
-    }
+    }] : [])
   ];
 
   // User menu configuration
@@ -393,11 +403,12 @@ const AdminLayout = ({ children }) => {
       icon: <UserOutlined />,
       label: t('ui.user_menu.profile')
     },
-    {
+    ...(canManageSettings ? [{
       key: 'settings',
       icon: <SettingOutlined />,
-      label: t('ui.user_menu.settings')
-    },
+      label: t('ui.user_menu.settings'),
+      onClick: () => navigate('/settings')
+    }] : []),
     {
       type: 'divider'
     },
@@ -715,7 +726,11 @@ const AdminLayout = ({ children }) => {
           }}
         >
           <div className="fade-in">
-            {children}
+            {clientSettingsSettled ? children : (
+              <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }} data-testid="client-settings-loading">
+                <Spin size="large" />
+              </div>
+            )}
           </div>
         </Content>
       </Layout>

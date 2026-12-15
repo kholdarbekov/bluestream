@@ -149,9 +149,6 @@ class PaymentMethodInfoSchema(BaseModel):
     description: str
     is_active: bool
     supported_currencies: List[str]
-    min_amount: MoneyFloat
-    max_amount: MoneyFloat
-    processing_fee: MoneyFloat
     supports_recurring: bool
     supports_refunds: bool
 
@@ -190,18 +187,6 @@ class PaymentWebhookSchema(BaseModel):
     raw_data: Optional[Dict[str, Any]] = None
     processed: bool = Field(default=False)
     error_message: Optional[str] = None
-
-
-class PaymentLinkSchema(BaseModel):
-    """Payment link schema"""
-
-    payment_link: str
-    payment_id: str
-    expires_at: datetime
-    qr_code_url: Optional[str] = None
-    deep_link: Optional[str] = None
-    instructions: List[str] = Field(default_factory=list)
-    supported_methods: List[PaymentMethod] = Field(default_factory=list)
 
 
 class CreatePaymentRequest(BaseModel):
@@ -258,7 +243,6 @@ __all__ = [
     "PaymentMethodInfoSchema",
     "PaymentStatisticsSchema",
     "PaymentWebhookSchema",
-    "PaymentLinkSchema",
     "CreatePaymentRequest",
     "ProcessPaymentRequest",
     "RefundPaymentRequest",

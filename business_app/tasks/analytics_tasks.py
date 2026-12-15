@@ -26,6 +26,7 @@ from business_app.services.notification_service import NotificationService
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
 from business_app.utils.local_windows import local_date, local_day_bounds, previous_local_week, window_bounds
 from shared.enums import DeliveryStatus, OrderStatus, UserRole, UserStatus
+from shared.settings import get_setting
 from business_app import db
 
 logger = get_task_logger(__name__)
@@ -338,16 +339,17 @@ def generate_demand_forecast():
 
         analytics_service = AnalyticsService()
 
-        # Generate 30-day demand forecast
-        forecast = analytics_service.predict_demand(30)
+        # Forecast DEMAND_FORECAST_DAYS ahead (Settings > System)
+        forecast = analytics_service.predict_demand()
 
         if "error" in forecast:
             logger.error(f"Demand forecast failed: {forecast['error']}")
             return forecast
 
         # Store forecast results
+        forecast_days = forecast["forecast_period_days"]
         report_data = {
-            "forecast_period_days": 30,
+            "forecast_period_days": forecast_days,
             "model_accuracy": forecast.get("model_accuracy"),
             "historical_avg": forecast.get("historical_avg"),
             "predictions": forecast["predictions"],
@@ -357,7 +359,7 @@ def generate_demand_forecast():
             report_type="demand_forecast",
             title=f"Demand Forecast {datetime.now(timezone.utc).date().isoformat()}",
             start_date=datetime.now(timezone.utc),
-            end_date=datetime.now(timezone.utc) + timedelta(days=30),
+            end_date=datetime.now(timezone.utc) + timedelta(days=forecast_days),
             report_data=report_data,
         )
 
@@ -379,14 +381,16 @@ def generate_demand_forecast():
                 admin.id,
                 "demand_forecast",
                 template_data={
-                    "forecast_period": "30 days",
+                    "forecast_period": f"{forecast_days} days",
                     "total_predicted_orders": total_predicted_orders,
-                    "daily_average": round(total_predicted_orders / 30, 1),
+                    "daily_average": round(total_predicted_orders / forecast_days, 1),
                     "model_accuracy": forecast.get("model_accuracy", "N/A"),
                 },
             )
 
-        logger.info(f"Demand forecast generated: {total_predicted_orders} orders predicted for next 30 days")
+        logger.info(
+            f"Demand forecast generated: {total_predicted_orders} orders predicted for next {forecast_days} days"
+        )
         return {"success": True, "report_id": report.id, "total_predicted_orders": total_predicted_orders}
 
     except Exception as e:
@@ -394,83 +398,43 @@ def generate_demand_forecast():
         return {"error": str(e)}
 
 
-@shared_task(time_limit=3600, soft_time_limit=3300)
-def cleanup_old_analytics_data():
-    """Clean up old analytics data to manage database size"""
-    try:
-        logger.info("Cleaning up old analytics data")
-
-        # Delete user behavior data older than 6 months
-        behavior_cutoff = datetime.now(timezone.utc) - timedelta(days=180)
-        deleted_behaviors = UserBehavior.query.filter(UserBehavior.timestamp < behavior_cutoff).delete()
-
-        # Delete old analytics reports (keep for 2 years)
-        report_cutoff = datetime.now(timezone.utc) - timedelta(days=730)
-        deleted_reports = AnalyticsReport.query.filter(AnalyticsReport.created_at < report_cutoff).delete()
-
-        # Archive old sales metrics (keep for 3 years)
-        metrics_cutoff = datetime.now(timezone.utc) - timedelta(days=1095)
-        old_metrics = SalesMetric.query.filter(SalesMetric.date < metrics_cutoff.date()).all()
-
-        archived_metrics = 0
-        for metric in old_metrics:
-            metric.is_archived = True
-            archived_metrics += 1
-
-        db.session.commit()
-
-        cleanup_results = {
-            "deleted_behaviors": deleted_behaviors,
-            "deleted_reports": deleted_reports,
-            "archived_metrics": archived_metrics,
-        }
-
-        logger.info(f"Analytics cleanup completed: {cleanup_results}")
-        return cleanup_results
-
-    except Exception as e:
-        logger.error(f"Failed to clean up analytics data: {e}")
-        db.session.rollback()
-        return {"error": str(e)}
-
-
 def generate_business_insights(report_data: Dict[str, Any]) -> List[str]:
-    """Generate business insights from report data"""
+    """Generate business insights from report data (thresholds: the REPORT_* settings, Settings > System)"""
     insights = []
 
     try:
         # Revenue insights
         revenue_growth = report_data["overview"]["revenue"].get("growth_rate", 0)
-        if revenue_growth > 10:
+        if revenue_growth > get_setting("REPORT_REVENUE_GROWTH_STRONG_PERCENT"):
             insights.append(f"Strong revenue growth of {revenue_growth:.1f}% indicates healthy business expansion")
-        elif revenue_growth < -5:
+        elif revenue_growth < -get_setting("REPORT_REVENUE_DECLINE_PERCENT"):
             insights.append(
                 f"Revenue declined by {abs(revenue_growth):.1f}% - investigate market factors and customer satisfaction"
             )
 
         # Order insights
         completion_rate = report_data["overview"]["orders"].get("completion_rate", 0)
-        if completion_rate < 85:
+        if completion_rate < get_setting("REPORT_COMPLETION_TARGET_PERCENT"):
             insights.append(
                 f"Order completion rate of {completion_rate:.1f}% is below target - review fulfillment processes"
             )
 
         # Customer insights
         repeat_rate = report_data["overview"]["customers"].get("repeat_rate", 0)
-        if repeat_rate > 40:
+        if repeat_rate > get_setting("REPORT_REPEAT_HIGH_PERCENT"):
             insights.append(f"High customer retention rate of {repeat_rate:.1f}% shows strong customer loyalty")
-        elif repeat_rate < 20:
+        elif repeat_rate < get_setting("REPORT_REPEAT_LOW_PERCENT"):
             insights.append(f"Low repeat rate of {repeat_rate:.1f}% suggests need for customer retention programs")
 
         # Delivery insights
         delivery_success_rate = report_data["overview"]["delivery"].get("success_rate", 0)
-        if delivery_success_rate < 95:
+        if delivery_success_rate < get_setting("REPORT_DELIVERY_SUCCESS_TARGET_PERCENT"):
             insights.append(
                 f"Delivery success rate of {delivery_success_rate:.1f}% needs improvement - review delivery operations"
             )
 
         avg_delivery_time = report_data["overview"]["delivery"].get("average_delivery_time_hours", 0)
-        if avg_delivery_time > 4:
+        if avg_delivery_time > get_setting("REPORT_AVG_DELIVERY_HOURS_LIMIT"):
             insights.append(
                 f"Average delivery time of {avg_delivery_time:.1f} hours exceeds target - optimize routes and scheduling"  # noqa: E501
             )
@@ -508,11 +472,13 @@ def monitor_business_kpis():
 
         alerts = []
 
-        # Check for significant drops (Decimal throughout: the summed totals are Decimal)
-        if yesterday_orders > 0 and today_orders * 2 < yesterday_orders:
+        # Check for significant drops: today below KPI_DROP_ALERT_PERCENT of yesterday. Integer cross-multiplication
+        # keeps Decimal throughout (the summed totals are Decimal).
+        drop_percent = get_setting("KPI_DROP_ALERT_PERCENT")
+        if yesterday_orders > 0 and today_orders * 100 < yesterday_orders * drop_percent:
             alerts.append(f"Order volume dropped significantly: {today_orders} today vs {yesterday_orders} yesterday")
 
-        if yesterday_revenue > 0 and today_revenue * 2 < yesterday_revenue:
+        if yesterday_revenue > 0 and today_revenue * 100 < yesterday_revenue * drop_percent:
             alerts.append(f"Revenue dropped significantly: {today_revenue} today vs {yesterday_revenue} yesterday")
 
         # Check delivery performance
@@ -523,7 +489,7 @@ def monitor_business_kpis():
 
         if total_deliveries_today > 0:
             failure_rate = (failed_deliveries_today / total_deliveries_today) * 100
-            if failure_rate > 10:  # More than 10% failure rate
+            if failure_rate > get_setting("KPI_DELIVERY_FAILURE_ALERT_PERCENT"):
                 alerts.append(
                     f"High delivery failure rate: {failure_rate:.1f}% ({failed_deliveries_today}/{total_deliveries_today})"  # noqa: E501
                 )
@@ -558,150 +524,4 @@ def monitor_business_kpis():
 
     except Exception as e:
         logger.error(f"Failed to monitor business KPIs: {e}")
-        return {"error": str(e)}
-
-
-@shared_task(time_limit=3600, soft_time_limit=3300)
-def generate_product_performance_analysis():
-    """Analyze product performance and generate recommendations"""
-    try:
-        logger.info("Generating product performance analysis")
-
-        # Analyze last 30 days
-        end_date = datetime.now(timezone.utc)
-        start_date = end_date - timedelta(days=30)
-
-        analytics_service = AnalyticsService()
-        product_performance = analytics_service._get_product_performance(start_date, end_date)
-
-        # Analyze performance
-        total_revenue = sum(p["revenue"] for p in product_performance)
-
-        analysis = {
-            "period": {"start_date": start_date.date().isoformat(), "end_date": end_date.date().isoformat()},
-            "total_products_sold": len(product_performance),
-            "total_revenue": total_revenue,
-            "top_performers": product_performance[:5],  # Top 5 products
-            "poor_performers": [
-                p for p in product_performance if p["revenue"] < total_revenue * 0.01
-            ],  # Products with <1% of total revenue
-            "recommendations": [],
-        }
-
-        # Generate recommendations
-        if analysis["poor_performers"]:
-            analysis["recommendations"].append(
-                f"Consider discontinuing or promoting {len(analysis['poor_performers'])} underperforming products"
-            )
-
-        # Check for inventory needs
-        high_demand_products = [p for p in product_performance if p["quantity_sold"] > 100]
-        if high_demand_products:
-            analysis["recommendations"].append(
-                f"Ensure adequate inventory for {len(high_demand_products)} high-demand products"
-            )
-
-        # Store analysis
-        report = AnalyticsReport(
-            report_type="product_performance",
-            title=f"Product Performance Analysis {start_date.date().isoformat()} – {end_date.date().isoformat()}",
-            start_date=start_date,
-            end_date=end_date,
-            report_data=analysis,
-        )
-
-        db.session.add(report)
-        db.session.commit()
-
-        logger.info(f"Product performance analysis completed: {len(product_performance)} products analyzed")
-        return {
-            "success": True,
-            "report_id": report.id,
-            "products_analyzed": len(product_performance),
-            "recommendations_count": len(analysis["recommendations"]),
-        }
-
-    except Exception as e:
-        logger.error(f"Failed to generate product performance analysis: {e}")
-        return {"error": str(e)}
-
-
-@shared_task(time_limit=3600, soft_time_limit=3300)
-def update_geographic_analytics():
-    """Update geographic analytics for delivery optimization"""
-    try:
-        logger.info("Updating geographic analytics")
-
-        # Analyze delivery patterns by area
-        end_date = datetime.now(timezone.utc)
-        start_date = end_date - timedelta(days=30)
-
-        analytics_service = AnalyticsService()
-        geographic_data = analytics_service._get_geographic_sales_distribution(start_date, end_date)
-
-        # Calculate metrics by area
-        area_metrics = []
-
-        for area in geographic_data:
-            city = area["city"]
-            orders = area["orders"]
-            revenue = area["revenue"]
-
-            # Get delivery metrics for this area
-            avg_delivery_time = (
-                db.session.query(db.func.avg(db.func.extract("epoch", Delivery.delivered_at - Delivery.created_at)))
-                .join(Order)
-                .filter(
-                    Order.delivery_address_city == city,
-                    Delivery.created_at.between(start_date, end_date),
-                    Delivery.status == "delivered",
-                )
-                .scalar()
-            )
-
-            delivery_success_rate = (
-                db.session.query(
-                    db.func.count(db.case([(Delivery.status == "delivered", 1)])) * 100.0 / db.func.count(Delivery.id)
-                )
-                .join(Order)
-                .filter(Order.delivery_address_city == city, Delivery.created_at.between(start_date, end_date))
-                .scalar()
-                or 0
-            )
-
-            area_metrics.append(
-                {
-                    "city": city,
-                    "orders": orders,
-                    "revenue": revenue,
-                    "avg_delivery_time_hours": round((avg_delivery_time / 3600) if avg_delivery_time else 0, 2),
-                    "delivery_success_rate": round(delivery_success_rate, 2),
-                    "revenue_per_order": round(revenue / orders if orders > 0 else 0, 2),
-                }
-            )
-
-        # Store geographic analytics
-        report_data = {
-            "period": {"start_date": start_date.date().isoformat(), "end_date": end_date.date().isoformat()},
-            "area_metrics": area_metrics,
-            "total_areas": len(area_metrics),
-            "top_revenue_areas": sorted(area_metrics, key=lambda x: x["revenue"], reverse=True)[:5],
-        }
-
-        report = AnalyticsReport(
-            report_type="geographic_analytics",
-            title=f"Geographic Analytics {start_date.date().isoformat()} – {end_date.date().isoformat()}",
-            start_date=start_date,
-            end_date=end_date,
-            report_data=report_data,
-        )
-
-        db.session.add(report)
-        db.session.commit()
-
-        logger.info(f"Geographic analytics updated for {len(area_metrics)} areas")
-        return {"success": True, "report_id": report.id, "areas_analyzed": len(area_metrics)}
-
-    except Exception as e:
-        logger.error(f"Failed to update geographic analytics: {e}")
         return {"error": str(e)}

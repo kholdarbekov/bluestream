@@ -20,6 +20,8 @@ const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
 const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+// base.html's `settings` (the Settings page's website values, at their defaults; tests/fixtures/website_settings.json).
+const WEBSITE_SETTINGS = JSON.parse(read('tests/fixtures/website_settings.json'));
 const BASE_SCRIPTS = [
   'business_app/static/js/jquery.js',
   'business_app/static/js/popper.min.js',
@@ -80,7 +82,7 @@ async function boot(name, { search, answers = {}, modal = false, islandPatch = {
   const fixture = loadCase(name);
   const shell = SHELL[fixture.language];
   // base.html's island, with the money and date words the page renders (shell.base, from the real page).
-  const base = { api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', i18n: {}, ...shell.base };
+  const base = { api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', settings: WEBSITE_SETTINGS, i18n: {}, ...shell.base };
   const island = JSON.stringify({ ...shell.island, ...islandPatch }).replace(/</g, '\\u003c');
   const modalMarkup = modal
     ? `${shell.modal.html}<script type="application/json" id="order-detail-modal-data">` +

@@ -23,7 +23,6 @@ from business_app.models.reorder_reminder import ReorderReminderEvent
 from business_app.models.user import User
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.customer_notices import nudge_channel
-from business_app.services.onboarding_reminders.config import ACTIVE_NOW_MINUTES, SPACING_HOURS
 from business_app.services.onboarding_reminders.recipients import addressee_for
 from business_app.services.onboarding_service import OnboardingService
 from business_app.services.reorder_reminders.facts import MemberFacts, users_with_live_subscription
@@ -32,6 +31,7 @@ from business_app.utils.timezone_utils import ensure_utc, ensure_utc_or_none
 from shared.business_config import ladder_open_bound_hours
 from shared.enums import OrderStatus
 from shared.send_windows import OUTBOUND, into_window
+from shared.settings import get_setting
 from shared.validators import is_deliverable_email
 
 
@@ -133,14 +133,14 @@ def between_kinds(
     dry: bool = False,
 ) -> Decision:
     """The rules between reminder kinds: the precedence of earlier rows, then D19's spacing (no reminder within
-    SPACING_HOURS of any other one to the person; the wait lands inside the outbound window). `dry` judges a dry
+    NUDGE_SPACING_HOURS of any other one to the person; the wait lands inside the outbound window). `dry` judges a dry
     row (module docstring); the default judges a live one against live rows and sends only."""
     _require_backend_kind(kind)
     ruled_out = _precedence(cluster_ids, kind, exclude_nudge_id, dry)
     if ruled_out is not None:
         return ruled_out
     sent_at = _newest_sent_at(cluster_ids, dry)
-    spacing = timedelta(hours=SPACING_HOURS)
+    spacing = timedelta(hours=get_setting("NUDGE_SPACING_HOURS"))
     if sent_at is not None and sent_at > ensure_utc(now) - spacing:
         return Defer(into_window(OUTBOUND, sent_at + spacing))
     return Allow()
@@ -208,7 +208,7 @@ def evaluate(
             return Never(CART_ELSEWHERE)
 
     active_at = _newest_bot_interaction(cluster)
-    active_window = timedelta(minutes=ACTIVE_NOW_MINUTES)
+    active_window = timedelta(minutes=get_setting("NUDGE_ACTIVE_NOW_MINUTES"))
     if active_at is not None and active_at > ensure_utc(now) - active_window:
         return Defer(into_window(OUTBOUND, active_at + active_window))
     if kind != "registration_closed" and address_form_open(cluster, now):

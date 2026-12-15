@@ -562,7 +562,7 @@ def make_order(
     - `paid_at`: collect whatever is still owed as one standalone office collection with
       `occurred_at=paid_at`, which becomes `Order.paid_at` (I-2). None collects nothing
       (a business-account order is paid at creation; a prepaid-credit order may be too).
-    - `delivery_fee`: the flat `DEFAULT_DELIVERY_FEE` a fresh DeliveryService reads once
+    - `delivery_fee`: the flat `DEFAULT_DELIVERY_FEE` DeliveryService reads at each use
       (delivery_service.py `calculate_delivery_fee`), set for this call only.
     - `discount`: an absolute order discount, written onto the new order before it is delivered or
       paid. A declared test write, like `backdate_delivered`: `create_order` sets `discount_amount`

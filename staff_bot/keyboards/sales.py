@@ -3,6 +3,7 @@ from typing import Dict, List, Optional, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from shared.settings import get_setting
 from staff_bot.i18n import i18n
 from staff_bot.utils.accessories import OUT_OF_STOCK_KEY, accessory_name
 from staff_bot.utils.formatters import format_pay_amount, format_pay_month, format_pay_status
@@ -18,9 +19,14 @@ STAGE_EMOJI = {
     'prospect': '🆕', 'trial': '🧪', 'activation_requested': '⏳', 'active': '✅',
     'at_risk': '⚠️', 'dormant': '💤', 'lost': '❌',
 }
-# The activation queue is one unpaged answer; its screen draws this many rows and says when it holds more
-# (`SalesApprovalsHandler.show_requests`).
-APPROVALS_SHOWN = 20
+
+
+def approvals_shown() -> int:
+    """How many rows the activation queue (one unpaged answer) draws; its screen says when it holds more
+    (`SalesApprovalsHandler.show_requests`). The admin setting SALES_APPROVALS_SHOWN."""
+    return get_setting("SALES_APPROVALS_SHOWN")
+
+
 # Telegram truncates a long button label, and on the due list the label
 # carries two different things: the shop's name and how late the call is.
 LABEL_MAX = 60
@@ -106,21 +112,31 @@ VISITABLE_STAGES = ('active', 'at_risk', 'dormant', 'trial')
 # Why the visit's order step cannot order (B-43): `VisitService.order_block`'s answers, published on
 # `GET /visits/current` as `order_blocked_reason`. Each is a `staff.sales.order_blocked.<reason>` key
 # (`staff_bot/i18n.py::_add_dynamic_family_keys`); a reason not listed here prints no line.
-ORDER_BLOCKED_REASONS = ('not_active', 'no_payment_method')
+# `outside_delivery_zone`: the shop's address is outside the delivery zone (zone-refusal plan 2026-12-14 §4.6).
+ORDER_BLOCKED_REASONS = ('not_active', 'outside_delivery_zone', 'no_payment_method')
 
-# The quantity grids. Coarse on purpose: an agent standing in a shop taps
-# once, and the long tail (7, 9, 11 ...) is rare enough to be worth re-tapping
-# a nearby number rather than shipping a fifty-button wall.
-STOCK_QTY_CHOICES = (0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50)
-EMPTIES_CHOICES = (0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20)
-# The order screen re-uses the shelf grid: the two questions ("how many are
-# there" / "how many shall we bring") have the same useful answers, and one
-# alias keeps Task 12's re-validation reading the tuple its button came from.
-ORDER_QTY_CHOICES = STOCK_QTY_CHOICES
-# The try-out grid, deliberately shorter than the order grid: a try-out is a
-# SAMPLE, not a delivery, and the shop keeps it for a fortnight. `0` is on it
-# because zeroing a line is how a product comes back off the list.
-TRYOUT_QTY_CHOICES = (0, 1, 2, 3, 4, 5, 6)
+# The quantity grids are admin settings (Settings page, group Sales and staff), read each time a grid is drawn
+# and each time its tap is checked, so the check reads the grid the button came from. Coarse on purpose: an agent
+# standing in a shop taps once, and the long tail is worth re-tapping a nearby number rather than a fifty-button wall.
+
+
+def stock_qty_choices() -> Tuple[int, ...]:
+    """The shelf-count grid (SALES_STOCK_QTY_CHOICES). The order screen re-uses it: the two questions ("how many are
+    there" / "how many shall we bring") have the same useful answers."""
+    return tuple(get_setting("SALES_STOCK_QTY_CHOICES"))
+
+
+def empties_choices() -> Tuple[int, ...]:
+    """The empty-bottle count grid (SALES_EMPTIES_QTY_CHOICES)."""
+    return tuple(get_setting("SALES_EMPTIES_QTY_CHOICES"))
+
+
+def tryout_qty_choices() -> Tuple[int, ...]:
+    """The try-out grid (SALES_TRYOUT_QTY_CHOICES), shorter than the order grid: a try-out is a SAMPLE. It starts
+    at `0` (the setting's rule) because zeroing a line is how a product comes back off the list."""
+    return tuple(get_setting("SALES_TRYOUT_QTY_CHOICES"))
+
+
 GRID_COLUMNS = 3
 
 
@@ -529,7 +545,7 @@ class SalesKeyboards:
     @staticmethod
     def approvals_list(language: str, outlets: List[Dict]) -> InlineKeyboardMarkup:
         rows = []
-        for outlet in outlets[:APPROVALS_SHOWN]:
+        for outlet in outlets[:approvals_shown()]:
             # The id is hoisted out of the f-string so the static literal guard
             # (tests/unit/test_staff_bot_routing_regressions.py) can read this
             # button. Its scraper is
@@ -776,7 +792,7 @@ class SalesKeyboards:
                 f"• {step}" if on_hand is not None and step == on_hand else str(step),
                 callback_data=f"staff_sales_v_qty_{product_id}_{step}",
             )
-            for step in STOCK_QTY_CHOICES
+            for step in stock_qty_choices()
         ]
         rows.extend(SalesKeyboards._grid_rows(quantity_buttons))
         if is_returnable:
@@ -785,7 +801,7 @@ class SalesKeyboards:
                     f"♻️ • {step}" if empties is not None and step == empties else f"♻️ {step}",
                     callback_data=f"staff_sales_v_empt_{product_id}_{step}",
                 )
-                for step in EMPTIES_CHOICES
+                for step in empties_choices()
             ]
             rows.extend(SalesKeyboards._grid_rows(empties_buttons))
         flags = [InlineKeyboardButton(
@@ -897,7 +913,7 @@ class SalesKeyboards:
         `min_order_quantity`, then the grid's steps above it. A minimum above the grid's top extends
         the steps from the minimum, so the grid never shrinks to `0` alone."""
         floor = max(1, int(min_qty or 1))
-        above = [step for step in ORDER_QTY_CHOICES if step > floor] or [floor * k for k in range(2, 6)]
+        above = [step for step in stock_qty_choices() if step > floor] or [floor * k for k in range(2, 6)]
         return (0, floor, *above)
 
     @staticmethod
@@ -1161,7 +1177,7 @@ class SalesKeyboards:
                 f"• {step}" if current is not None and step == current else str(step),
                 callback_data=f"staff_sales_t_qty_{product_id}_{step}",
             )
-            for step in TRYOUT_QTY_CHOICES
+            for step in tryout_qty_choices()
         ]
         rows = SalesKeyboards._grid_rows(buttons)
         rows.append([InlineKeyboardButton(

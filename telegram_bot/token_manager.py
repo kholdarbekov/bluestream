@@ -11,8 +11,8 @@ from typing import Optional, Dict, Any
 
 from shared.redis_keyspace import RedisKeyspace
 from shared.redis_failure import report_redis_failure
-from shared import business_config
-from shared.bot_token_recovery import TokenOwners
+from shared.settings import get_setting
+from shared.bot_token_recovery import REFRESH_LOCK_TTL_SECONDS, TokenOwners
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +27,8 @@ class TokenManager:
     - Falls back to full re-authentication only when necessary
     """
 
-    # Token lifecycle constants — single source of truth in shared.business_config
-    # (shared by telegram_bot + staff_bot). Refresh this long before expiry.
-    REFRESH_BUFFER_SECONDS = business_config.TOKEN_REFRESH_BUFFER_SECONDS
-    REFRESH_TOKEN_LIFETIME_DAYS = business_config.REFRESH_TOKEN_LIFETIME_DAYS
-    DEFAULT_TTL_SECONDS = REFRESH_TOKEN_LIFETIME_DAYS * 24 * 3600
+    # How early a token is refreshed is the Settings-page value TOKEN_REFRESH_BUFFER_SECONDS (read at each check,
+    # `needs_refresh`); how long the cache entry lives is the refresh token's own exp (`store_tokens`).
 
     def __init__(self, redis_url: str):
         """
@@ -182,14 +179,10 @@ class TokenManager:
         try:
             now = int(datetime.now(timezone.utc).timestamp())
 
-            # Try to get expiry from tokens, fall back to provided expires_in
-            access_expires = self._decode_jwt_expiry(access_token)
-            refresh_expires = self._decode_jwt_expiry(refresh_token)
-
-            if not access_expires:
-                access_expires = now + expires_in
-            if not refresh_expires:
-                refresh_expires = now + (30 * 24 * 3600)  # 30 days default
+            # Each token's own exp claim, set by the backend from its JWT lifetimes; an undecodable token is
+            # trusted for expires_in (the API response's access lifetime) only.
+            access_expires = self._decode_jwt_expiry(access_token) or (now + expires_in)
+            refresh_expires = self._decode_jwt_expiry(refresh_token) or (now + expires_in)
 
             token_data = {
                 'access_token': access_token,
@@ -200,11 +193,8 @@ class TokenManager:
             }
 
             key = self._get_cache_key(telegram_id)
-            await self.redis.setex(
-                key,
-                self.DEFAULT_TTL_SECONDS,
-                json.dumps(token_data)
-            )
+            # Cached as long as the refresh token can still renew the login, no longer.
+            await self.redis.setex(key, max(refresh_expires - now, 1), json.dumps(token_data))
             self._token_owners.remember(access_token, telegram_id)
 
             logger.info(f"Cached tokens for user {telegram_id}")
@@ -268,7 +258,7 @@ class TokenManager:
         """
         now = int(datetime.now(timezone.utc).timestamp())
         expires_at = tokens.get('access_expires_at', 0)
-        return now >= (expires_at - self.REFRESH_BUFFER_SECONDS)
+        return now >= (expires_at - get_setting("TOKEN_REFRESH_BUFFER_SECONDS"))
 
     def is_refresh_token_valid(self, tokens: Dict[str, Any]) -> bool:
         """
@@ -321,7 +311,7 @@ class TokenManager:
             # Acquire per-user lock to prevent concurrent refresh
             lock_key = RedisKeyspace.bot_refresh_lock(telegram_id)
             try:
-                lock_acquired = await self.redis.set(lock_key, "1", nx=True, ex=10)
+                lock_acquired = await self.redis.set(lock_key, "1", nx=True, ex=REFRESH_LOCK_TTL_SECONDS)
             except Exception as e:
                 # RED-005: refresh-lock is reliability-tier — without it we risk
                 # duplicate refresh calls, but returning the existing token keeps

@@ -13,6 +13,17 @@ from business_app.services.tax_committee_service import TaxCommitteeService
 from business_app.utils.exceptions import ValidationError
 
 
+@pytest.fixture(autouse=True)
+def _restore_app_config(app):
+    """`_configure_tax_committee_context` writes the session app's config: put it back after each test, so its 5 s
+    timeout never reaches a later test that expects today's value."""
+    before = dict(app.config)
+    yield
+    for key in set(app.config) - set(before):
+        del app.config[key]
+    app.config.update(before)
+
+
 def _configure_tax_committee_context(app):
     app.config['TAX_COMMITTEE_API_URL'] = 'https://xtrace.test.uz'
     app.config['TAX_COMMITTEE_BUSINESS_PLACE_ID'] = '101380'
@@ -21,7 +32,6 @@ def _configure_tax_committee_context(app):
     app.config['TAX_COMMITTEE_MANUFACTURER_COUNTRY'] = 'UZ'
     app.config['TAX_COMMITTEE_API_TIMEOUT_SECONDS'] = 5
     app.config['TAX_COMMITTEE_API_TOKEN'] = 'seed-token-abc'
-    app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
     app.config['COMPANY_TIN'] = '306522134'
 
 

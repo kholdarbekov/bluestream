@@ -277,6 +277,14 @@ ROWS = {
         "Buyurtmani qayerga yetkazishni tanlang.",
     ),
     "web.checkout.co.untitled_address": ("Address", "Адрес", "Manzil"),
+    # A saved address the delivery zone refuses (`UserAddress.in_delivery_zone` false, owner 2026-12-14): its card is
+    # drawn disabled with this line, and the order's own refusal (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE) says the
+    # backend's sentence under the address step.
+    "web.checkout.co.address_outside_zone": (
+        "Outside our delivery area: choose another address or add a new one.",
+        "Вне зоны доставки: выберите другой адрес или добавьте новый.",
+        "Yetkazib berish hududidan tashqarida: boshqa manzilni tanlang yoki yangisini qo‘shing.",
+    ),
     "web.checkout.co.when_title": ("Delivery day and time", "День и время доставки", "Yetkazib berish kuni va vaqti"),
     "web.checkout.co.date_label": ("Delivery day", "День доставки", "Yetkazib berish kuni"),
     "web.checkout.co.date_error": ("Choose a delivery day.", "Выберите день доставки.", "Yetkazib berish kunini tanlang."),

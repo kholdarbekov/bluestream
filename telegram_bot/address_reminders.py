@@ -40,6 +40,7 @@ from i18n import i18n
 from keyboards import NudgeKeyboards, ProfileKeyboards
 from nudge_copy import stopped_text
 from reminder_ladder import LADDER_ADDRESS_FORM, LadderSpec
+from shared.settings import get_setting
 from utils import arm_location_request
 
 logger = logging.getLogger('bot')
@@ -223,7 +224,7 @@ ADDRESS_SPEC = LadderSpec(
     conversation=address_conversation,
     send_reminder=send_address_reminder,
     close=_close_form,
-    enabled=lambda: True,
+    enabled=lambda: get_setting("ADDRESS_REMINDER_MODE") == "on",  # off: no reminders, the form still closes
     reported=lambda state: True,
     job_name="address_form_sweep",
 )

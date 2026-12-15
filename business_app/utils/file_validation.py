@@ -124,16 +124,6 @@ class FileValidator:
         ".wav": ["audio/wav"],
     }
 
-    # Maximum file sizes by category (in bytes)
-    # Note: These are overridden by app.config['MAX_CONTENT_LENGTH'] if set
-    MAX_FILE_SIZES = {
-        "images": 50 * 1024 * 1024,  # 50MB
-        "documents": 25 * 1024 * 1024,  # 25MB
-        "archives": 50 * 1024 * 1024,  # 50MB
-        "media": 100 * 1024 * 1024,  # 100MB
-        "default": 50 * 1024 * 1024,  # 50MB
-    }
-
     def __init__(self):
         self.virus_scanner_enabled = current_app.config.get("ENABLE_VIRUS_SCANNING", False)
 
@@ -251,8 +241,8 @@ class FileValidator:
         file.seek(0)
         validation_results["size"] = file_size
 
-        # Check file size limits
-        max_size = self._get_max_file_size(expected_category, file_ext)
+        # The one upload limit, Largest upload (MAX_CONTENT_LENGTH, admin Settings > Security), for every file type.
+        max_size = current_app.config["MAX_CONTENT_LENGTH"]
         if file_size > max_size:
             raise FileValidationError(f"File too large. Maximum size: {max_size / (1024*1024):.1f}MB")
 
@@ -390,18 +380,6 @@ class FileValidator:
             safe_component = "uploads"
 
         return safe_component
-
-    def _get_max_file_size(self, category: Optional[str], file_ext: str) -> int:
-        """Get maximum file size for given category/extension"""
-        if category and category in self.MAX_FILE_SIZES:
-            return self.MAX_FILE_SIZES[category]
-
-        # Check by extension
-        for cat, extensions in self.SAFE_EXTENSIONS.items():
-            if file_ext in extensions and cat in self.MAX_FILE_SIZES:
-                return self.MAX_FILE_SIZES[cat]
-
-        return self.MAX_FILE_SIZES["default"]
 
     def _validate_image_content(self, file: BinaryIO, results: Dict[str, Any]):
         """Additional validation for image files"""

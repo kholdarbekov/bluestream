@@ -70,7 +70,7 @@ def _bare_service(**attrs):
 def _service_with_fake_eskiz():
     eskiz = MagicMock()
     eskiz.send_sms.return_value = SimpleNamespace(status="waiting", id="msg-1")
-    return _bare_service(eskiz_client=eskiz, eskiz_from="4546"), eskiz
+    return _bare_service(eskiz_client=eskiz), eskiz
 
 
 @pytest.mark.unit

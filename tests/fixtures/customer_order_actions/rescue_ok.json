@@ -48,6 +48,7 @@
       "floor_number": null,
       "full_address": "1 Test St, Tashkent",
       "id": 1,
+      "in_delivery_zone": true,
       "is_business": false,
       "is_default": true,
       "landmark": null,

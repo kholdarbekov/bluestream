@@ -840,7 +840,7 @@ describe('AdminService', () => {
       const result = await adminService.getRevenueForecast({ timeframe: '90d' });
 
       expect(api.get).toHaveBeenCalledWith('/analytics/predictions', {
-        params: { period: 'quarter', type: 'revenue', horizon: 90 }
+        params: { period: 'quarter', type: 'revenue' }
       });
       expect(result).toMatchObject({
         next_month: 100000,

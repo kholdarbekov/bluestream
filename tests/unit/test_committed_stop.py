@@ -196,7 +196,7 @@ class TestGetCommittedStop:
             assert committed.id == d_high.id
 
     def test_committed_delivery_within_max_age_is_returned(self, app, db, driver, customer):
-        max_age_hours = app.config.get("COMMITTED_STOP_MAX_AGE_HOURS", 12)
+        max_age_hours = app.config["COMMITTED_STOP_MAX_AGE_HOURS"]
         d = _make_delivery(db, customer.id, driver.id, "ORD-CS-13", DeliveryStatus.IN_TRANSIT)
         changed_at = datetime.now(UTC) - timedelta(hours=max_age_hours) + timedelta(minutes=5)
         _add_history(db, d, DeliveryStatus.PICKED_UP, DeliveryStatus.IN_TRANSIT, changed_at)
@@ -210,7 +210,7 @@ class TestGetCommittedStop:
         must stop anchoring the route — else a never-completed delivery pins
         itself to position 0 forever (spec amendment, prod finding: driver
         1's delivery 56 has been IN_TRANSIT for a month)."""
-        max_age_hours = app.config.get("COMMITTED_STOP_MAX_AGE_HOURS", 12)
+        max_age_hours = app.config["COMMITTED_STOP_MAX_AGE_HOURS"]
         d = _make_delivery(db, customer.id, driver.id, "ORD-CS-14", DeliveryStatus.IN_TRANSIT)
         changed_at = datetime.now(UTC) - timedelta(hours=max_age_hours) - timedelta(minutes=5)
         _add_history(db, d, DeliveryStatus.PICKED_UP, DeliveryStatus.IN_TRANSIT, changed_at)
@@ -218,7 +218,7 @@ class TestGetCommittedStop:
             assert RouteOptimizationService().get_committed_stop(driver.id) is None
 
     def test_fresh_wins_over_stale_when_both_present(self, app, db, driver, customer):
-        max_age_hours = app.config.get("COMMITTED_STOP_MAX_AGE_HOURS", 12)
+        max_age_hours = app.config["COMMITTED_STOP_MAX_AGE_HOURS"]
         now = datetime.now(UTC)
         d_stale = _make_delivery(db, customer.id, driver.id, "ORD-CS-15", DeliveryStatus.IN_TRANSIT)
         _add_history(

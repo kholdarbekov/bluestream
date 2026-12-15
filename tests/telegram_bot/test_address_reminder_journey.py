@@ -29,6 +29,7 @@ from handlers.conversation_states import (
     ADDRESS_TITLE,
 )
 from reminder_ladder import fresh_activity
+from shared.settings import get_setting
 from shared.business_config import (
     ADDRESS_FORM_CLOSE_HOURS,
     ADDRESS_REMINDER_NIGHT_SEND,
@@ -39,6 +40,7 @@ from shared.constants import DISPLAY_TIMEZONE
 
 from keyboards import orders_page_callback
 
+from tests.settings_overrides import push_settings
 from tests.telegram_bot import test_manual_address_entry_journey as address_form
 from tests.telegram_bot.ladder_helpers import LadderBackend, settle_background
 from tests.telegram_bot.ptb_harness import backend_failure
@@ -253,8 +255,8 @@ async def test_a_reminder_line_that_keeps_failing_closes_the_form_quietly(bot, u
     await walk_to_the_apartment_prompt(bot, user)
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
     due = NOON + REMINDER_HOURS[0] * HOUR
-    sweeps = [due + index * reminder_ladder.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
-              for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE)]
+    sweeps = [due + index * get_setting("REMINDER_LADDER_SWEEP_INTERVAL_SECONDS") * timedelta(seconds=1)
+              for index in range(get_setting("REMINDER_LINE_FAILURES_TO_CLOSE"))]
 
     for when in sweeps[:-1]:
         await sweep_at(bot, clock, when)
@@ -268,22 +270,35 @@ async def test_a_reminder_line_that_keeps_failing_closes_the_form_quietly(bot, u
     assert "temp_address_data" not in user_data(bot) and ACTIVITY_KEY not in user_data(bot)
 
 
+async def test_the_failures_that_close_the_form_are_the_admins_settings_value(bot, user, clock, monkeypatch):
+    """REMINDER_LINE_FAILURES_TO_CLOSE is read at each failed send: the admin's 1 closes the form at the first
+    refusal, where today's 3 would try again at the next sweep."""
+    await walk_to_the_apartment_prompt(bot, user)
+    bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
+    push_settings(monkeypatch, REMINDER_LINE_FAILURES_TO_CLOSE=1, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
+
+    await sweep_at(bot, clock, NOON + REMINDER_HOURS[0] * HOUR)
+
+    assert state(bot) is None
+    assert "temp_address_data" not in user_data(bot) and ACTIVITY_KEY not in user_data(bot)
+
+
 async def test_a_delivered_reminder_resets_the_failure_count(bot, user, clock):
     await walk_to_the_apartment_prompt(bot, user)
     first = NOON + REMINDER_HOURS[0] * HOUR
-    step = reminder_ladder.SWEEP_INTERVAL_SECONDS * timedelta(seconds=1)
+    step = get_setting("REMINDER_LADDER_SWEEP_INTERVAL_SECONDS") * timedelta(seconds=1)
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
-    for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
+    for index in range(get_setting("REMINDER_LINE_FAILURES_TO_CLOSE") - 1):
         await sweep_at(bot, clock, first + index * step)
     bot.telegram.clear_failures()
-    delivered = first + (reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1) * step
+    delivered = first + (get_setting("REMINDER_LINE_FAILURES_TO_CLOSE") - 1) * step
     assert_reminder(
         await sweep_at(bot, clock, delivered), TRANSLATIONS["telegram.address.enter_apartment"], "skip_apartment",
     )
 
     bot.telegram.fail("sendMessage", "Bad Request: chat not found", status=400)
     second = NOON + REMINDER_HOURS[1] * HOUR
-    for index in range(reminder_ladder.REMINDER_LINE_FAILURES_TO_CLOSE - 1):
+    for index in range(get_setting("REMINDER_LINE_FAILURES_TO_CLOSE") - 1):
         await sweep_at(bot, clock, second + index * step)
 
     assert state(bot) == ADDRESS_APARTMENT, "failures before the delivered reminder were still counted"
@@ -651,7 +666,7 @@ def ladder_reports(ladder):
 async def test_leaving_the_form_by_another_menu_action_reports_one_close_and_a_new_form_reports_its_own_open(
     bot, user, clock, monkeypatch,
 ):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
     ladder = LadderBackend(bot)
     await address_form.walk_to_the_street_prompt(bot, user)
     first_answer = NOON.isoformat()
@@ -691,7 +706,7 @@ async def _stop_tap_after_a_reminder(bot, user, clock, stop_answer):
 
 
 async def test_stop_on_the_reminder_reports_stopped_once_the_backend_recorded_it(bot, user, clock, monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
     ladder = await _stop_tap_after_a_reminder(bot, user, clock, lambda call: {"data": {}})
 
     assert state(bot) is None and ACTIVITY_KEY not in user_data(bot)
@@ -701,7 +716,7 @@ async def test_stop_on_the_reminder_reports_stopped_once_the_backend_recorded_it
 
 async def test_a_failed_stop_is_not_reported_as_stopped(bot, user, clock, monkeypatch):
     """The backend recorded no Stop and the customer is told so: the form still closes, but as `cancelled`."""
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
     ladder = await _stop_tap_after_a_reminder(bot, user, clock, lambda call: backend_failure("unavailable", 503))
 
     assert state(bot) is None and ACTIVITY_KEY not in user_data(bot)

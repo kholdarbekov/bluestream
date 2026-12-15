@@ -139,7 +139,11 @@ def duplicate_copy(monkeypatch):
 
 
 # The saved address the customer already has right there, as the backend's 409 names it.
-UY = address_row(63, title="Uy", full_address="Chilonzor 12-kv, 5-uy", is_default=True)
+# Pinned inside the delivery zone: an unpinned row publishes in_delivery_zone=false and the bot would draw its "Use"
+# as the zone-refused button (zone refusal plan 2026-12-14 §3).
+UY = address_row(
+    63, title="Uy", full_address="Chilonzor 12-kv, 5-uy", latitude=41.2876, longitude=69.2224, is_default=True
+)
 APARTMENT_PROMPT = "Xonadon raqamini yozing"
 
 
@@ -737,10 +741,13 @@ async def test_the_prompt_sends_customer_text_verbatim_and_fits_telegram_limits(
     """Review Focus 2: markup characters reach Telegram as written (no parse mode); labels are cut; callback_data
     stays within 64 bytes."""
     title, street = "<b>Uy</b> *_x_", "K" * 200
+    # Pinned inside the delivery zone, so each "Use" is the live button this test measures (an unpinned candidate is
+    # drawn as the zone-refused button, plan 2026-12-14 §3).
+    pin = {"latitude": 41.2876, "longitude": 69.2224}
     rows = [
-        address_row(63, title=title, full_address=street),
-        address_row(64, title="T" * 60, full_address=street),
-        address_row(65, title="", full_address=street),
+        address_row(63, title=title, full_address=street, **pin),
+        address_row(64, title="T" * 60, full_address=street, **pin),
+        address_row(65, title="", full_address=street, **pin),
     ]
     bot.backend.route(
         "POST",

@@ -36,8 +36,10 @@ from business_app.models.sales_visits import Visit, VisitStockCheck
 from business_app.utils.local_windows import local_date, local_day_bounds
 from business_app.utils.order_timing import delivered_instants_by_order
 from business_app.utils.timezone_utils import ensure_utc
+from shared.business_config import line_qty_max
 from shared.constants import DISPLAY_TIMEZONE
 from shared.enums import OrderStatus
+from shared.settings import get_setting
 from shared.status_transitions import ORDER_STATUS_TRANSITIONS
 
 # `visit_stock_checks.rate_per_day` is numeric(8,3): quantize where the rate is
@@ -52,10 +54,6 @@ _CATALOGUE_UNSET = object()
 # Outlets per UNION ALL statement in `latest_landing_by_outlet` (well under SQLite's 500
 # compound-SELECT terms).
 _LANDING_BATCH = 100
-
-# The agent picks a DATE at visit close; the due list needs an instant. 09:00
-# local is the start of the trading day the agent meant.
-AGENT_VISIT_LOCAL_HOUR = 9
 
 
 def effective_line_qty_max() -> int:
@@ -72,11 +70,12 @@ def effective_line_qty_max() -> int:
     Suggesting, quoting and ordering therefore all read `min()` of the two rather than each
     picking a ceiling: a suggestion or a quote above the number `create_order` will really
     enforce is a dead end on the confirm screen, reached only after the agent has read a
-    total out to the shopkeeper. One function, so the two call sites cannot drift.
+    total out to the shopkeeper. One function, so the two call sites cannot drift; the rule itself is
+    `business_config.line_qty_max`, which the Settings page also applies to the staff bot's quick-pick grids.
     """
-    return min(
-        int(current_app.config["SALES_STOCK_QTY_MAX"]),
-        int(current_app.config["MAX_QUANTITY_PER_ITEM"]),
+    return line_qty_max(
+        current_app.config["SALES_STOCK_QTY_MAX"],
+        current_app.config["MAX_QUANTITY_PER_ITEM"],
     )
 
 
@@ -545,7 +544,10 @@ class ReplenishmentService:
     @staticmethod
     def _agent_date_utc(day: date) -> datetime:
         local_tz = ZoneInfo(current_app.config.get("DISPLAY_TIMEZONE", DISPLAY_TIMEZONE))
-        local = datetime.combine(day, time(hour=AGENT_VISIT_LOCAL_HOUR)).replace(tzinfo=local_tz)
+        # The agent picks a DATE at visit close; the due list needs an instant: the local hour the
+        # trading day starts (SALES_AGENT_VISIT_LOCAL_HOUR, Settings page; 09:00 by default).
+        hour = get_setting("SALES_AGENT_VISIT_LOCAL_HOUR")
+        local = datetime.combine(day, time(hour=hour)).replace(tzinfo=local_tz)
         return local.astimezone(timezone.utc)
 
     @staticmethod

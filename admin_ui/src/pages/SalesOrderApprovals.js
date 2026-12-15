@@ -8,7 +8,8 @@ import salesService, { ORDER_APPROVAL_HANDLED_CODES } from '../services/salesSer
 import staffService from '../services/staffService';
 import { useAuthStore } from '../stores/authStore';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
@@ -29,6 +30,7 @@ const APPROVAL_STATUS_COLORS = { pending: 'gold', approved: 'green', rejected: '
  * backend's. It shows order data only; no pay figure of any kind exists here (C11, T-HOLD-11).
  */
 const SalesOrderApprovals = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation(['sales_agents', 'common']);
   const queryClient = useQueryClient();
   const { hasPermission } = useAuthStore();
@@ -45,7 +47,7 @@ const SalesOrderApprovals = () => {
 
   const approvalsQuery = useQuery({
     queryKey: ['orderApprovals', status, agentId, page],
-    queryFn: () => salesService.listOrderApprovals({ status, agentId, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => salesService.listOrderApprovals({ status, agentId, page, perPage: defaultPageSize }),
     enabled: canReviewAgentOrders,
     placeholderData: keepPreviousData,
   });
@@ -265,7 +267,7 @@ const SalesOrderApprovals = () => {
         locale={{ emptyText: t('sales_agents:order_approvals.empty', 'No orders are waiting for approval.') }}
         pagination={{
           current: page,
-          pageSize: DEFAULT_PAGE_SIZE,
+          pageSize: defaultPageSize,
           total: listing?.meta?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

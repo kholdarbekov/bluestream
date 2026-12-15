@@ -12,6 +12,8 @@ from __future__ import annotations
 import requests
 from flask import current_app
 
+from shared.settings import get_setting
+
 
 def send_slack_alert(text: str) -> bool:
     """Post ``text`` to the configured Slack incoming webhook.
@@ -24,7 +26,7 @@ def send_slack_alert(text: str) -> bool:
         current_app.logger.warning("send_slack_alert: SLACK_ALERTS_WEBHOOK_URL not configured; skipping Slack alert")
         return False
     try:
-        resp = requests.post(webhook_url, json={"text": text}, timeout=5)
+        resp = requests.post(webhook_url, json={"text": text}, timeout=get_setting("SLACK_ALERT_TIMEOUT_SECONDS"))
         resp.raise_for_status()
         return True
     except requests.exceptions.HTTPError as exc:

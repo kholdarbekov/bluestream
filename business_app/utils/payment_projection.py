@@ -246,7 +246,11 @@ def order_is_payable_online(order: Any, payment: Any) -> bool:
       to reverse them afterwards;
     * the payment is not awaiting money (already COMPLETED, or cancelled by the
       gateway itself);
-    * the rail is not one we can actually fiscalize.
+    * the rail is not one we can actually fiscalize;
+    * the order's address is outside the delivery zone (the CARD rule,
+      `OrderZoneService.card_payment_refused`, owner decision 1 of 2026-12-14):
+      no card money is taken for such an order, with or without a Delivery row,
+      so a link already sitting in a chat or a copied URL is refused here too.
 
     A PREPARE that passes this and a COMPLETE that lands after the order was
     settled at the door is still possible — the customer's bank step sits
@@ -263,6 +267,12 @@ def order_is_payable_online(order: Any, payment: Any) -> bool:
         return False
 
     if _enum_value(getattr(payment, "payment_method", None)) not in ONLINE_PAYABLE_METHOD_VALUES:
+        return False
+
+    # order_zone_service reaches order_schedule_service and the models; this module is imported far earlier.
+    from business_app.services.order_zone_service import OrderZoneService
+
+    if OrderZoneService.card_payment_refused(order):
         return False
 
     return _enum_value(getattr(payment, "status", None)) in {
@@ -297,6 +307,7 @@ PAY_REFUSAL_NOT_ONLINE = "not_online"
 PAY_REFUSAL_AWAITING_APPROVAL = "awaiting_approval"
 PAY_REFUSAL_PARTLY_PAID = "partly_paid"
 PAY_REFUSAL_DEADLINE_PASSED = "deadline_passed"
+PAY_REFUSAL_OUTSIDE_ZONE = "outside_delivery_zone"
 
 # The online rails, canonically (legacy `card` folds into Click). Wider than FISCALIZED_RAILS on purpose: Payme
 # keeps its retry (see `pay_refusal`). Read only through `is_online_rail`.
@@ -337,6 +348,10 @@ def pay_refusal(order: Any, *, now: Optional[datetime] = None) -> Optional[str]:
     6. PARTLY_PAID: money is already in (`order_holds_money`); the driver collects the rest at the door.
     7. DEADLINE_PASSED: the order's payment deadline binds it (`OrderService.payment_deadline_applies`) and has
        passed (`OrderService.payment_deadline`), so Pay disappears exactly at the deadline.
+    8. OUTSIDE_ZONE: the order's address is outside the delivery zone (the CARD rule,
+       `OrderZoneService.card_payment_refused`, owner decision 1 of 2026-12-14): no card payment for it, with or
+       without a Delivery row. Checked last, so an unpaid out-of-zone order past its deadline still answers
+       DEADLINE_PASSED and `cancel_abandoned_orders` (which cancels exactly that answer) still cancels it.
 
     A failed or abandoned attempt does not refuse: the customer may try again.
     """
@@ -365,6 +380,11 @@ def pay_refusal(order: Any, *, now: Optional[datetime] = None) -> Optional[str]:
 
     if OrderService.payment_deadline_applies(order) and OrderService.payment_deadline(order) <= (now or get_utc_now()):
         return PAY_REFUSAL_DEADLINE_PASSED
+    # order_zone_service reaches order_schedule_service and the models; this module is imported far earlier.
+    from business_app.services.order_zone_service import OrderZoneService
+
+    if OrderZoneService.card_payment_refused(order):
+        return PAY_REFUSAL_OUTSIDE_ZONE
     return None
 
 

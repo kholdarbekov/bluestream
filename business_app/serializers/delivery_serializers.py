@@ -326,14 +326,6 @@ class UpdateDeliveryRequest(BaseModel):
     internal_notes: Optional[str] = Field(None, max_length=1000)
 
 
-class AssignDeliveryRequest(BaseModel):
-    """Assign delivery request schema"""
-
-    delivery_ids: List[int] = Field(..., min_items=1, max_items=50)
-    delivery_person_id: int
-    estimated_completion_time: Optional[datetime] = None
-
-
 class DeliveryResponseSchema(BaseModel):
     """Standard delivery response schema"""
 
@@ -356,7 +348,6 @@ __all__ = [
     "DeliveryFeedbackSchema",
     "CreateDeliveryRequest",
     "UpdateDeliveryRequest",
-    "AssignDeliveryRequest",
     "DeliveryResponseSchema",
     "DeliveryStatus",
     "VehicleType",

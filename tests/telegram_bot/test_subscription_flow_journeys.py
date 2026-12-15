@@ -175,12 +175,23 @@ async def build_subscription_bot(monkeypatch, **harness_kwargs):
         lambda _c: {"time_slots": [{"id": 5, "name": "Morning", "time_range": "10:00-12:00"}]},
     )
     # Two saved addresses as `GET /api/v1/auth/addresses` sends them (the producer's own serializer), neither the
-    # default: the bot never sends `is_default`, so a bot-made address is not one.
+    # default: the bot never sends `is_default`, so a bot-made address is not one. Both are pinned inside the delivery
+    # zone: an unpinned row publishes in_delivery_zone=false and is drawn as the zone-refused button (plan 2026-12-14).
     harness.backend.addresses[ADDRESS_ID] = address_row(
-        ADDRESS_ID, title="Uy", full_address="15, Chilonzor dahasi, Toshkent", city="Toshkent"
+        ADDRESS_ID,
+        title="Uy",
+        full_address="15, Chilonzor dahasi, Toshkent",
+        city="Toshkent",
+        latitude=41.2876,
+        longitude=69.2224,
     )
     harness.backend.addresses[OTHER_ADDRESS_ID] = address_row(
-        OTHER_ADDRESS_ID, title="Ish", full_address="45, Amir Temur ko'chasi, Toshkent", city="Toshkent"
+        OTHER_ADDRESS_ID,
+        title="Ish",
+        full_address="45, Amir Temur ko'chasi, Toshkent",
+        city="Toshkent",
+        latitude=41.3002,
+        longitude=69.2795,
     )
     harness.backend.route(
         "GET",

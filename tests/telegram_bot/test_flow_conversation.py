@@ -20,12 +20,12 @@ from telegram.ext import ConversationHandler
 
 import flow_conversation
 from flow_conversation import FLOW_TIMERS_KEY, set_flow_state, settle_restored_flows
-from flow_timeouts import REGISTRATION_BACKSTOP_S, SUBSCRIPTION_CREATION_TIMEOUT_S, WEB_LINK_CARD_TIMEOUT_S
 from handlers.conversation_states import WEB_LINK_CONFIRM
 from handlers.profile import LINK_ACCOUNT_CONFIRM, PHONE, SELECT_LANGUAGE
 from handlers.subscriptions import SELECT_FREQUENCY, SELECT_QUANTITY
 from reminder_ladder import fresh_activity
 
+from shared.settings import get_setting
 from tests.telegram_bot import test_registration_journey_dispatcher as registration
 from tests.telegram_bot.ladder_helpers import NOON, frozen_ladder_clock
 from tests.telegram_bot.ptb_harness import DEFAULT_CHAT_ID, DEFAULT_USER_ID, build_bot_harness
@@ -122,8 +122,8 @@ def record_for(update, deadline):
 async def test_web_link_card_times_out_after_ten_minutes_rest_of_registration_backstop(link_bot, monkeypatch):
     harness = await link_bot()
     registration = harness.conversation("registration")
-    assert registration.timeout_for(WEB_LINK_CONFIRM) == WEB_LINK_CARD_TIMEOUT_S
-    assert registration.timeout_for(SELECT_LANGUAGE) == REGISTRATION_BACKSTOP_S
+    assert registration.timeout_for(WEB_LINK_CONFIRM) == get_setting("WEB_LINK_CARD_TIMEOUT_S")
+    assert registration.timeout_for(SELECT_LANGUAGE) == get_setting("REGISTRATION_BACKSTOP_S")
 
     # The card's own timer is the one PTB really arms, and the record says the same.
     clock = frozen_clock(monkeypatch, datetime.now(timezone.utc))
@@ -131,7 +131,7 @@ async def test_web_link_card_times_out_after_ten_minutes_rest_of_registration_ba
         await harness.send(harness.updates().command(f"/start web_{TOKEN}"))
         assert harness.conversation_state("registration") == WEB_LINK_CONFIRM
         job = registration.timeout_jobs[KEY]
-        expected = clock.now + timedelta(seconds=WEB_LINK_CARD_TIMEOUT_S)
+        expected = clock.now + timedelta(seconds=get_setting("WEB_LINK_CARD_TIMEOUT_S"))
         assert abs(job.next_t - expected) < SLACK
     assert timer_record(harness, "registration")["deadline"] == expected.isoformat()
 
@@ -147,14 +147,15 @@ async def test_each_answer_refreshes_the_timer_record(bot, user, monkeypatch):
     await bot.send(user.tap("create_subscription"))
     assert bot.conversation_state("subscription_creation") == SELECT_QUANTITY
     first = timer_record(bot, "subscription_creation")
-    assert first["deadline"] == (clock.now + timedelta(seconds=SUBSCRIPTION_CREATION_TIMEOUT_S)).isoformat()
+    creation_window = timedelta(seconds=get_setting("SUBSCRIPTION_CREATION_TIMEOUT_S"))
+    assert first["deadline"] == (clock.now + creation_window).isoformat()
 
     clock.now += timedelta(minutes=10)
     answer = await bot.send(user.tap(f"sub_product_{PRODUCT_ID}"))
     assert bot.conversation_state("subscription_creation") == SELECT_FREQUENCY
 
     record = timer_record(bot, "subscription_creation")
-    assert record["deadline"] == (clock.now + timedelta(seconds=SUBSCRIPTION_CREATION_TIMEOUT_S)).isoformat()
+    assert record["deadline"] == (clock.now + creation_window).isoformat()
     assert record["update"]["update_id"] == answer.update_id
     assert (record["chat_id"], record["user_id"]) == KEY
 

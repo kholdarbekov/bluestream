@@ -13,6 +13,7 @@ import MessageThread from '../components/support/MessageThread';
 import SupportAttachment from '../components/support/SupportAttachment';
 import LocationBubble from '../components/support/LocationBubble';
 import SupportComposer from '../components/support/SupportComposer';
+import { usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { TextArea } = Input;
 const { Text } = Typography;
@@ -30,21 +31,24 @@ const SupportInbox = () => {
   const [userSearch, setUserSearch] = useState('');
   const userDebounce = useRef();
 
-  // Conversation list (polls every 15s)
+  const inboxPollMs = usePollInterval('ADMIN_SUPPORT_INBOX_POLL_SECONDS');
+  const threadPollMs = usePollInterval('ADMIN_SUPPORT_THREAD_POLL_SECONDS');
+
+  // Conversation list (polls every ADMIN_SUPPORT_INBOX_POLL_SECONDS)
   const { data: convData, isLoading: convLoading } = useQuery({
     queryKey: ['support-conversations', search],
     queryFn: () => adminService.getSupportConversations({ search: search || undefined, per_page: 50 }),
-    refetchInterval: 15000,
+    refetchInterval: inboxPollMs,
     placeholderData: keepPreviousData,
   });
   const conversations = convData?.data?.items || [];
 
-  // Thread (polls every 8s while open)
+  // Thread (polls every ADMIN_SUPPORT_THREAD_POLL_SECONDS while open)
   const { data: threadData } = useQuery({
     queryKey: ['support-thread', activeId],
     queryFn: () => adminService.getSupportThread(activeId, { per_page: 100 }),
     enabled: Boolean(activeId),
-    refetchInterval: activeId ? 8000 : false,
+    refetchInterval: activeId ? threadPollMs : false,
   });
   const messages = threadData?.data?.items || [];
   const activeConv = threadData?.data?.conversation || conversations.find((c) => c.id === activeId);

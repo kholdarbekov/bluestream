@@ -35,8 +35,8 @@ from business_app.utils.exceptions import ValidationError
 from business_app.utils.integrity import violated_constraint
 from business_app.utils.payment_projection import get_payment_projection
 from business_app.utils.timezone_utils import ensure_utc
-from shared.business_config import MAX_PAY_AMOUNT
 from shared.enums import OrderStatus, PaymentMethod
+from shared.settings import get_setting
 from shared.staff_constants import (
     SALES_PAY_DIFFERENCE_CAUSES,
     SALES_PAY_LEDGER_KINDS,
@@ -76,17 +76,19 @@ def round_uzs(value: Decimal) -> Decimal:
 
 
 def check_amount_bound(amount: Decimal, *, field: str) -> None:
-    """Final-review M2: one pay input carries at most `MAX_PAY_AMOUNT` UZS either way.
+    """Final-review M2: one pay input carries at most the MAX_PAY_AMOUNT setting (Settings > Payments) in UZS
+    either way.
 
     Called BEFORE any `round_uzs`, so "1e30" (which `quantize` cannot hold) and an infinity are
     refused as typos, never a 500; and a sum past the bound never reaches a `Numeric(14,2)` column
     or a close that freezes every agent in one transaction.
     """
-    if not amount.is_finite() or abs(amount) > MAX_PAY_AMOUNT:
+    max_amount = get_setting("MAX_PAY_AMOUNT")
+    if not amount.is_finite() or abs(amount) > max_amount:
         raise ValidationError(
             f"The {field} is past the largest amount one pay input may carry",
             error_code="SALES_PAY_AMOUNT_INVALID",
-            details={"field": field, "max": MAX_PAY_AMOUNT},
+            details={"field": field, "max": max_amount},
         )
 
 

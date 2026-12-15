@@ -13,6 +13,7 @@ from sqlalchemy.orm import load_only
 from business_app import db
 from business_app.models.user import User, UserSession
 from business_app.services.token_service import TokenService
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +24,27 @@ class SessionCleanupService:
     def __init__(self):
         self.token_service = TokenService()
 
-        # Configurable cleanup thresholds
-        self.expired_session_threshold = timedelta(days=30)  # Remove sessions expired for 30+ days
-        self.inactive_user_threshold = timedelta(days=365)  # Mark users inactive after 1 year
-        self.orphaned_data_threshold = timedelta(days=90)  # Remove orphaned data after 90 days
+    # The cleanup thresholds are Settings-page values (security group), read at each use.
+
+    @property
+    def expired_session_threshold(self) -> timedelta:
+        """Ended sign-in rows are deleted this long after they expired."""
+        return timedelta(days=get_setting("SESSION_RECORD_RETENTION_DAYS"))
+
+    @property
+    def inactive_user_threshold(self) -> timedelta:
+        """An account with no sign-in (and no younger than) this long is set to inactive."""
+        return timedelta(days=get_setting("INACTIVE_USER_AFTER_DAYS"))
+
+    @property
+    def bot_state_threshold(self) -> timedelta:
+        """The saved bot state of a customer this long out of the bot is cleared."""
+        return timedelta(days=get_setting("BOT_STATE_RETENTION_DAYS"))
+
+    @property
+    def verification_token_threshold(self) -> timedelta:
+        """An unused email-verification token is cleared this long after sign-up."""
+        return timedelta(days=get_setting("EMAIL_VERIFICATION_TOKEN_RETENTION_DAYS"))
 
     def cleanup_expired_sessions(self, batch_size: int = 1000) -> Dict[str, int]:
         """
@@ -152,7 +170,7 @@ class SessionCleanupService:
             # Clean up bot states for users inactive for extended periods. Only bot_state is
             # written: the filter already requires is_bot_active == False, and reachability is
             # TelegramReachabilityService's alone (spec 2026-10-09 §7.2 d).
-            bot_cleanup_cutoff = now - timedelta(days=180)  # 6 months
+            bot_cleanup_cutoff = now - self.bot_state_threshold
             bot_states_cleared = User.query.filter(
                 and_(
                     or_(User.last_bot_interaction < bot_cleanup_cutoff, User.last_bot_interaction.is_(None)),
@@ -215,7 +233,7 @@ class SessionCleanupService:
             stats["password_reset_tokens_cleared"] = reset_tokens_cleared
 
             # Clean up invalid verification tokens
-            verification_cutoff = now - timedelta(days=7)  # Verification tokens expire after 7 days
+            verification_cutoff = now - self.verification_token_threshold
             verification_tokens_cleared = User.query.filter(
                 and_(
                     User.created_at < verification_cutoff,

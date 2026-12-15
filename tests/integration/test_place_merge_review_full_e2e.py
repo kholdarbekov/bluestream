@@ -3386,7 +3386,9 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # delivery-routes (admin.create_delivery_route), PUT and DELETE /api/v1/admin/delivery-routes/<int:route_id>
     # (admin.update_delivery_route, admin.delete_delivery_route) and PUT /api/v1/admin/delivery-routes/<int:route_id>/
     # status (admin.update_route_status). The merge-preview route is untouched.
-    assert len(routes) == 717
+    # 717 -> 715: the Settings-page owner decisions (2026-12-14) removed POST /api/v1/orders/emergency (decision 6)
+    # and the unused GET /api/v1/orders/delivery-slots (decision 41). Unrelated to place-merge.
+    assert len(routes) == 715
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

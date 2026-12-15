@@ -92,15 +92,6 @@ ORDER_CANCELLED_TRIGGER = "order_cancelled"
 # left by its status.
 PULLED_BACK_TRIGGER = "pulled_back"
 
-LOCATION_FRESH_DEFAULT_SECONDS = 1800  # 30 min
-
-# Uncertainty radius, in metres, beyond which a reported fix is refused outright
-# rather than stored. Re-sorting a route around a point that could be half a
-# kilometre away yields a worse sequence than keeping the older-but-precise fix
-# we already hold, so the write is rejected and the previous position survives.
-# Override per-environment with DRIVER_LOCATION_MAX_ACCURACY_METERS.
-LOCATION_MAX_ACCURACY_DEFAULT_METERS = 500
-
 # How many times a slow route writer (a re-plan, a re-measure) starts over when the route or its stops changed
 # while it was measuring (`RouteMoved`). Each attempt re-reads everything; the distance matrix is usually cached by
 # then, so a retry is cheap. Past this the writer gives up and leaves the route to the next trigger.
@@ -1073,7 +1064,7 @@ class RouteOptimizationService:
         `now` is the instant the age bound counts back from (default: the wall
         clock); the ETA engine passes the one it plans for.
         """
-        max_age_hours = current_app.config.get("COMMITTED_STOP_MAX_AGE_HOURS", 12)
+        max_age_hours = current_app.config["COMMITTED_STOP_MAX_AGE_HOURS"]
         reference = _ensure_aware(now) if now is not None else datetime.now(timezone.utc)
         threshold = reference - timedelta(hours=max_age_hours)
 
@@ -1191,7 +1182,7 @@ class RouteOptimizationService:
         if last_at_raw:
             try:
                 last_at = _ensure_aware(datetime.fromisoformat(last_at_raw))
-                window = int(current_app.config.get("ROUTE_OPTIMIZE_DEBOUNCE_SECONDS", 60))
+                window = int(current_app.config["ROUTE_OPTIMIZE_DEBOUNCE_SECONDS"])
                 if (datetime.now(timezone.utc) - last_at).total_seconds() < window:
                     return True
             except (TypeError, ValueError):
@@ -1210,7 +1201,7 @@ class RouteOptimizationService:
                 )
                 * 1000.0
             )
-            min_move = float(current_app.config.get("ROUTE_OPTIMIZE_MIN_MOVE_METERS", 150))
+            min_move = float(current_app.config["ROUTE_OPTIMIZE_MIN_MOVE_METERS"])
             if moved_m < min_move and not self._start_moved(route, min_move):
                 return True
         return False
@@ -1816,7 +1807,7 @@ class RouteOptimizationService:
         """
         km = cls._sum_path_km(matrix, path)
         minutes = cls._sum_path_minutes(matrix, path)
-        service_minutes = float(current_app.config.get("ROUTE_SERVICE_TIME_MINUTES", 4.0))
+        service_minutes = float(current_app.config["ROUTE_SERVICE_TIME_MINUTES"])
         stops = max(len(path) - 1, 0)
         return km, minutes + service_minutes * stops
 
@@ -2007,7 +1998,7 @@ class RouteOptimizationService:
         """
         if not person or person.current_location_lat is None or person.last_location_update is None:
             return "missing"
-        fresh_seconds = current_app.config.get("DRIVER_LOCATION_FRESH_SECONDS", LOCATION_FRESH_DEFAULT_SECONDS)
+        fresh_seconds = current_app.config["DRIVER_LOCATION_FRESH_SECONDS"]
         reference = _ensure_aware(now) if now is not None else datetime.now(timezone.utc)
         threshold = reference - timedelta(seconds=fresh_seconds)
         return "fresh" if _ensure_aware(person.last_location_update) >= threshold else "stale"

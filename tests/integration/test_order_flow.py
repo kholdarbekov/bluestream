@@ -130,11 +130,6 @@ class TestOrderFlow:
             'label': 'after 19:00',
         }
 
-    def test_delivery_slots_missing_date_returns_validation_error(self, client, auth_headers, delivery_slot):
-        response = client.get('/api/v1/orders/delivery-slots', headers=auth_headers)
-
-        assert response.status_code == 400
-
     def test_cancel_nonexistent_order_returns_not_found(self, client, auth_headers):
         response = client.post('/api/v1/orders/999999/cancel', json={'expected_via': 'cancel'}, headers=auth_headers)
 

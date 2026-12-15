@@ -26,13 +26,16 @@ from shared.enums import (
 )
 from business_app.utils.exceptions import NotFoundError, TaxCommitteeUnavailableError, ValidationError
 from business_app.utils.payment_projection import order_is_dead
+from shared.validators import is_company_tin
+
+# How long a Click fiscalization run that failed waits before the worker tries it again: the Celery tasks' retry delay
+# (`process_payment_fiscalization` / `process_click_fiscalization_task`, business_app/tasks/payment_tasks.py) and the
+# `next_retry_at` the failed run stamps for the admin pages. One value, so the time shown is the time it runs.
+CLICK_FISCALIZATION_TASK_RETRY_DELAY_SECONDS = 60
 
 
 class PaymentFiscalizationService:
     """Own Click fiscalization execution and marking-code accounting."""
-
-    OFD_RETRY_DELAY_SECONDS = 300
-    OFD_RETRY_MAX_ATTEMPTS = 5
 
     def __init__(self, click_provider_service=None):
         self._click_provider_service = click_provider_service
@@ -195,8 +198,10 @@ class PaymentFiscalizationService:
             self._log_fiscal_step("ensure_fiscalization_record_existing", payment=payment, fiscalization=fiscalization)
             return fiscalization
 
+        # Through the relationship, so `payment.fiscalization` finds this record on a second run in the same session
+        # (it used to rely on a commit somewhere in between expiring the payment).
         fiscalization = PaymentFiscalization(
-            payment_id=payment.id,
+            payment=payment,
             provider_name=PaymentMethod.CLICK.value,
             status=FiscalizationStatus.PENDING,
         )
@@ -608,7 +613,9 @@ class PaymentFiscalizationService:
             fiscalization.status = FiscalizationStatus.FAILED
             fiscalization.failure_reason = str(exc)
             fiscalization.response_payload = {"error": str(exc)}
-            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(
+                seconds=CLICK_FISCALIZATION_TASK_RETRY_DELAY_SECONDS
+            )
             self.release_reserved_marking_codes(
                 payment,
                 reason="click_fiscalization_failed",
@@ -671,7 +678,9 @@ class PaymentFiscalizationService:
             provider_receipt_url_present=bool(fiscalization.provider_receipt_url),
         )
         if provider_status == "submitted_no_qr":
-            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=self.OFD_RETRY_DELAY_SECONDS)
+            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(
+                seconds=self._ofd_retry_delay_seconds()
+            )
             self._schedule_ofd_retry(payment.id, int(fiscalization.attempts or 0))
         else:
             fiscalization.next_retry_at = None
@@ -769,7 +778,9 @@ class PaymentFiscalizationService:
                 return fiscalization
 
             fiscalization.provider_status = "submitted_no_qr"
-            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=self.OFD_RETRY_DELAY_SECONDS)
+            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(
+                seconds=self._ofd_retry_delay_seconds()
+            )
             self._log_fiscal_step(
                 "refresh_ofd_receipt_data_missing_qr",
                 level="warning",
@@ -789,7 +800,9 @@ class PaymentFiscalizationService:
             )
         except Exception as exc:  # noqa: BLE001
             fiscalization.provider_status = "submitted_no_qr"
-            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(seconds=self.OFD_RETRY_DELAY_SECONDS)
+            fiscalization.next_retry_at = datetime.now(timezone.utc) + timedelta(
+                seconds=self._ofd_retry_delay_seconds()
+            )
             self._log_fiscal_step(
                 "refresh_ofd_receipt_data_failed",
                 level="warning",
@@ -815,14 +828,16 @@ class PaymentFiscalizationService:
         self._schedule_ofd_retry(payment.id, int(fiscalization.attempts or 0))
         return fiscalization
 
+    @staticmethod
+    def _ofd_retry_delay_seconds() -> int:
+        """The wait before the fiscal receipt (OFD QR) is asked for again (Settings > Payments > Fiscalization)."""
+        return int(current_app.config["CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS"])
+
     def _schedule_ofd_retry(self, payment_id: int, attempts: int) -> None:
         self._log_fiscal_step(
             "schedule_ofd_retry_started", payment=None, target_payment_id=payment_id, attempts=attempts
         )
-        retry_limit = int(
-            current_app.config.get("CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS", self.OFD_RETRY_MAX_ATTEMPTS)
-            or self.OFD_RETRY_MAX_ATTEMPTS
-        )
+        retry_limit = int(current_app.config["CLICK_FISCALIZATION_OFD_RETRY_MAX_ATTEMPTS"])
         if attempts >= retry_limit:
             self._log_fiscal_step(
                 "schedule_ofd_retry_skipped_limit_reached",
@@ -852,10 +867,7 @@ class PaymentFiscalizationService:
             process_click_fiscalization_task.apply_async(
                 args=[payment_id],
                 kwargs={"force": False},
-                countdown=int(
-                    current_app.config.get("CLICK_FISCALIZATION_OFD_RETRY_DELAY_SECONDS", self.OFD_RETRY_DELAY_SECONDS)
-                    or self.OFD_RETRY_DELAY_SECONDS
-                ),
+                countdown=self._ofd_retry_delay_seconds(),
             )
             self._log_fiscal_step(
                 "schedule_ofd_retry_enqueued",
@@ -1128,6 +1140,7 @@ class PaymentFiscalizationService:
         """Preprocessing: check Tax Committee statuses, replace invalid codes, then utilise RECEIVED ones."""
         from business_app.services.tax_committee_service import TaxCommitteeService
 
+        # Env, as before; the Marking codes page's switch drives only the proactive pool task (owner decision open).
         if not current_app.config.get("TAX_COMMITTEE_UTILISATION_ENABLED", True):
             self._log_fiscal_step("tax_committee_utilisation_skipped_disabled", payment=payment)
             return {"utilised": 0, "skipped": True}
@@ -2007,7 +2020,7 @@ class PaymentFiscalizationService:
 
     @staticmethod
     def _build_commission_info(payment: Payment) -> Dict[str, Any]:
-        tin = str(current_app.config.get("COMPANY_TIN") or "").strip()
+        tin = (current_app.config["COMPANY_TIN"] or "").strip()
         if not tin:
             current_app.logger.error(
                 "Click fiscalization commission info is missing COMPANY_TIN",
@@ -2019,7 +2032,7 @@ class PaymentFiscalizationService:
                 },
             )
             raise ValidationError("CommissionInfo.TIN requires COMPANY_TIN configuration")
-        if not tin.isdigit() or len(tin) != 9:
+        if not is_company_tin(tin):
             current_app.logger.error(
                 "Click fiscalization commission info has invalid COMPANY_TIN format",
                 extra={
@@ -2066,10 +2079,10 @@ class PaymentFiscalizationService:
         except Exception:
             diagnosis["issues"].append("missing_click_payment_id")
 
-        company_tin = str(current_app.config.get("COMPANY_TIN") or "").strip()
+        company_tin = (current_app.config["COMPANY_TIN"] or "").strip()
         if not company_tin:
             diagnosis["issues"].append("missing_company_tin")
-        elif not company_tin.isdigit() or len(company_tin) != 9:
+        elif not is_company_tin(company_tin):
             diagnosis["issues"].append("invalid_company_tin")
 
         fiscalization = getattr(payment, "fiscalization", None)

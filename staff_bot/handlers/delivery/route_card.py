@@ -7,7 +7,6 @@ holds the pure view builders (this task) and the render/update mechanics
 re-derives a routing decision (CLAUDE.md SSOT).
 """
 import logging
-import os
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,6 +16,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError, TimedOut
 
 from shared.constants import DISPLAY_TIMEZONE
+from shared.settings import get_setting
 from staff_bot.api_client import api_client
 from staff_bot.i18n import i18n
 from staff_bot.utils import route_card_state
@@ -70,7 +70,6 @@ def open_route_card_keyboard(language: str) -> InlineKeyboardMarkup:
 
 _KEYCAPS = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣", 4: "4️⃣", 5: "5️⃣",
             6: "6️⃣", 7: "7️⃣", 8: "8️⃣", 9: "9️⃣", 10: "🔟"}
-NAV_URL_MAX_STOPS = 5
 # Telegram rejects a message body over 4096 UTF-16 units outright, so the
 # all-stops view budgets itself below that and drops per-stop detail rather
 # than let a long route fail to render at all. The margin absorbs the header's
@@ -133,11 +132,13 @@ def _arrival_fragment(item: Dict[str, Any], language: str) -> str:
     return ""
 
 
-def build_multi_stop_nav_url(items: List[Dict[str, Any]], limit: int = NAV_URL_MAX_STOPS) -> Optional[str]:
-    """Multi-stop Yandex Maps route from the driver's current position.
+def build_multi_stop_nav_url(items: List[Dict[str, Any]]) -> Optional[str]:
+    """Multi-stop Yandex Maps route from the driver's current position, through the next
+    `STAFF_BOT_NAV_URL_MAX_STOPS` (admin Settings) stops that have coordinates.
 
     Leading `~` = "from my location". Inline buttons accept only
     http/https/tg:// — a yandexnavi:// deep link is NOT allowed here."""
+    limit = get_setting("STAFF_BOT_NAV_URL_MAX_STOPS")
     coords = []
     for item in items:
         lat = item.get("destination_latitude")
@@ -149,7 +150,7 @@ def build_multi_stop_nav_url(items: List[Dict[str, Any]], limit: int = NAV_URL_M
             break
     if not coords:
         return None
-    return "https://yandex.ru/maps/?rtext=~" + "~".join(coords) + "&rtt=auto"
+    return "https://yandex.uz/maps/?rtext=~" + "~".join(coords) + "&rtt=auto"
 
 
 def build_next_view(payload: Dict[str, Any], language: str, with_seconds: bool = False) -> Tuple[str, InlineKeyboardMarkup]:
@@ -363,27 +364,11 @@ def build_empty_view(payload: Dict[str, Any], language: str, with_seconds: bool 
 
 # --- card mechanics (Task 5) -------------------------------------------------
 
-# SUPERSEDED (tap-feedback spec §4.2): the repost decision is now
-# `gap > state["echoes_deleted"] + 1`, computed in `render_route_card`.
-# NOTHING READS THIS CONSTANT ANY MORE. It is kept only because
-# ROUTE_CARD_REPOST_GAP_MESSAGES is a live environment variable on the
-# production host, and retiring a prod-facing knob belongs in its own
-# change. Setting it has no effect; do not reach for it when debugging a
-# buried card -- look at `echoes_deleted` in the card state instead.
-def _repost_gap_messages() -> int:
-    """Parse ROUTE_CARD_REPOST_GAP_MESSAGES defensively -- a malformed env
-    value must degrade to the default, not take the whole bot down at
-    import time (fix round 1, M5)."""
-    raw = os.environ.get("ROUTE_CARD_REPOST_GAP_MESSAGES", "6")
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        logger.warning("Invalid ROUTE_CARD_REPOST_GAP_MESSAGES=%r; using default 6", raw)
-        return 6
-
-
-ROUTE_CARD_REPOST_GAP_MESSAGES = _repost_gap_messages()
-
+# The repost decision is `gap > state["echoes_deleted"] + 1`, computed in
+# `render_route_card` (tap-feedback spec §4.2). The old
+# ROUTE_CARD_REPOST_GAP_MESSAGES env knob is retired: nothing read it, so a
+# line still set on a host has no effect. When debugging a buried card look
+# at `echoes_deleted` in the card state.
 
 def local_date_str() -> str:
     """Today's date in the display timezone -- the card's SHIFT scope."""

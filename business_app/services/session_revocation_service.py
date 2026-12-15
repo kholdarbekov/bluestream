@@ -22,18 +22,17 @@ object). Revoking fails loudly instead, so the action that asked for it reports 
 
 import json
 import logging
-from datetime import timedelta
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 import redis
-from flask import current_app
 
 from business_app import redis_client
 from business_app.models.user import User, UserSession
-from business_app.services.token_service import TokenService
+from business_app.services.token_service import TokenService, token_lifetime
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.timezone_utils import get_utc_now
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import REGISTRY
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +64,14 @@ def issue_time_claims() -> Dict[str, int]:
 
 
 def _cutoff_ttl_seconds() -> int:
-    """As long as a refresh token lives: any token older than that has expired by itself."""
-    lifetime = current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES", timedelta(days=30))
-    return int(lifetime.total_seconds()) if isinstance(lifetime, timedelta) else int(lifetime)
+    """As long as any refresh token can live: one older than that has expired by itself.
+
+    The login lifetime is a Settings-page value (JWT_REFRESH_TOKEN_EXPIRES), and a token keeps the exp it was minted
+    with: after an admin shortens it, tokens minted under the longer value still live. So the cut-off outlives the
+    longest lifetime the page allows, or the current one when that is longer (a config value above the page's max).
+    """
+    longest_allowed = int(REGISTRY["JWT_REFRESH_TOKEN_EXPIRES"].max)
+    return max(int(token_lifetime("JWT_REFRESH_TOKEN_EXPIRES").total_seconds()), longest_allowed)
 
 
 class SessionRevocationService:

@@ -162,8 +162,13 @@ class TestPaymentLifecycleRules:
         assert success is False
         assert loyalty_payment.status == PaymentStatus.COMPLETED
 
-    def test_handle_successful_payment_confirms_pending_order_only(self, payment_service, sample_payment, db):
+    def test_handle_successful_payment_confirms_pending_order_only(
+        self, payment_service, sample_payment, user_address, db
+    ):
         sample_payment.order.status = OrderStatus.PENDING
+        # In the zone: a payment for an order the zone refuses is recorded and the order is left PENDING (zone
+        # refusal plan 2026-12-14 §4.12); this test asks the confirm of an ordinary order.
+        sample_payment.order.delivery_address_id = user_address.id
         db.session.commit()
 
         with patch("business_app.services.order_service.OrderService") as order_service_cls, patch(

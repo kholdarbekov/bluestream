@@ -9,7 +9,8 @@ import staffService from '../services/staffService';
 import PenaltyFormModal, { penaltyTypeName } from '../components/sales/pay/PenaltyFormModal';
 import { useAuthStore } from '../stores/authStore';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { extractApiErrorMessage } from '../utils/apiError';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 
@@ -25,6 +26,7 @@ const { Title, Text } = Typography;
  * backend's call, explained inline by the form (§6.5); the pickers are not pre-filtered.
  */
 const PenaltyProposals = () => {
+  const defaultPageSize = usePageSize();
   const { t, i18n } = useTranslation(['sales_agents', 'common']);
   const { hasPermission } = useAuthStore();
   const canManagePay = hasPermission('can_manage_sales_pay');
@@ -36,7 +38,7 @@ const PenaltyProposals = () => {
 
   const proposalsQuery = useQuery({
     queryKey: ['penaltyProposals', status, agentId, page],
-    queryFn: () => salesPayService.getPenaltyProposals({ status, agentId, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => salesPayService.getPenaltyProposals({ status, agentId, page, perPage: defaultPageSize }),
     // An administrator never reads the manager route: they land on the full Penalties tab below.
     enabled: !canManagePay,
     placeholderData: keepPreviousData,
@@ -166,7 +168,7 @@ const PenaltyProposals = () => {
         locale={{ emptyText: t('sales_agents:pay.empty.proposals', 'No penalty proposals yet.') }}
         pagination={{
           current: page,
-          pageSize: DEFAULT_PAGE_SIZE,
+          pageSize: defaultPageSize,
           total: listing?.meta?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

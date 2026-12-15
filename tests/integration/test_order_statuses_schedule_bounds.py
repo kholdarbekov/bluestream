@@ -56,8 +56,12 @@ def test_the_bounds_are_tashkent_local_today_through_the_horizon(client, db, fro
     [("before_first", False), ("first", True), ("last", True), ("after_last", False)],
 )
 def test_the_write_path_accepts_exactly_the_published_range(
-    client, db, admin_claim_headers, sample_order, frozen_business_clock, day, accepted
+    client, db, admin_claim_headers, sample_order, user_address, frozen_business_clock, day, accepted
 ):
+    # The order's address is inside the delivery zone: an order the zone refuses is never rescheduled (zone refusal
+    # plan 2026-12-14 §4.8, owner decision 5), and this test asks only the date bounds.
+    sample_order.delivery_address_id = user_address.id
+    db.session.commit()
     first, last = (date.fromisoformat(value) for value in _published_bounds(client))
     requested = {
         "before_first": first - timedelta(days=1),

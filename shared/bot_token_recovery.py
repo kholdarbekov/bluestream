@@ -15,6 +15,12 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+# Both bots' Redis TTL for the per-user token-refresh lock (owner decision 40g). 10 s proved too tight in the staff bot:
+# a refresh slower than the TTL let the lock expire and a second caller refresh too, the very double refresh the lock
+# exists to prevent. 30 s gives the longest sane refresh enough headroom and still frees the lock soon when its holder
+# crashes mid-refresh.
+REFRESH_LOCK_TTL_SECONDS = 30
+
 
 class TokenOwners:
     """Access token -> the Telegram user it was handed out for, in process, oldest dropped first."""

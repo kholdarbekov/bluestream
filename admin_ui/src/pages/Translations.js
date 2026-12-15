@@ -38,6 +38,7 @@ import {
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import adminService from '../services/adminService';
+import { usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -127,11 +128,12 @@ const Translations = () => {
     placeholderData: keepPreviousData,
   });
 
-  // Fetch completion stats
+  // Fetch completion stats (refreshed every ADMIN_TRANSLATION_STATS_POLL_SECONDS)
+  const translationStatsPollMs = usePollInterval('ADMIN_TRANSLATION_STATS_POLL_SECONDS');
   const { data: completionData, isLoading: completionLoading } = useQuery({
     queryKey: ['translations-completion', categoryFilter],
     queryFn: () => adminService.getTranslationCompletion({ category: categoryFilter || undefined }),
-    refetchInterval: 3600000,
+    refetchInterval: translationStatsPollMs,
   });
 
   // Fetch missing translations

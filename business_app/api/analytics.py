@@ -19,6 +19,7 @@ from business_app.serializers.analytics_serializers import (
 # from business_app.services.prediction_service import PredictionService
 from business_app.utils.decorators import validate_json, rate_limit
 from shared.enums import UserRole, UserStatus
+from shared.settings import get_setting
 
 analytics_bp = Blueprint("analytics", __name__)
 
@@ -345,13 +346,17 @@ def get_predictions():
     try:
         _, user = _get_analytics_user()
         prediction_type = request.args.get("type", "revenue")  # revenue, demand, churn
-        horizon = int(request.args.get("horizon", 30))  # Days to predict
+        # Days to predict; with none asked, that forecast's length (Settings > System)
+        default_length = "REVENUE_FORECAST_DAYS" if prediction_type == "revenue" else "DEMAND_FORECAST_DAYS"
+        horizon = int(request.args.get("horizon") or get_setting(default_length))
 
         if _user_lacks_analytics_access(user):
             return jsonify({"error": "Analytics access required"}), 403
 
         if prediction_type == "revenue":
-            predictions = get_analytics_service().predict_revenue(max(horizon, 90))
+            # Never shorter than REVENUE_FORECAST_DAYS (its next-quarter total needs at least 90 days); `horizon_days`
+            # still answers the length asked for, as it always has.
+            predictions = get_analytics_service().predict_revenue(max(horizon, get_setting("REVENUE_FORECAST_DAYS")))
         elif prediction_type == "demand":
             predictions = get_analytics_service().predict_demand(horizon)
         elif prediction_type == "churn":
@@ -521,7 +526,7 @@ def get_real_time_analytics():
 
 @analytics_bp.route("/export", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=5, window_seconds=1800, per="user")  # 5 exports per 30 minutes per user
+@rate_limit("REPORT_EXPORT_RATE_LIMIT", 1800, per="user")
 @validate_json(["report_type", "date_range"])
 def export_analytics():
     """Export analytics data"""
@@ -595,7 +600,7 @@ def get_analytics_alerts():
 
 @analytics_bp.route("/custom-report", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=10, window_seconds=3600, per="user")  # 10 custom reports per hour per user
+@rate_limit("CUSTOM_REPORT_RATE_LIMIT", 3600, per="user")
 @validate_json(["metrics", "dimensions", "date_range"])
 def generate_custom_report():
     """Generate custom analytics report"""

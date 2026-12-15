@@ -13,12 +13,12 @@ import {
 } from './filterOptions';
 import { stockReasonText } from './reasonText';
 import { MOVEMENT_TYPES, stockWord, stockWordOptions } from './stockWords';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
 
 export const MOVEMENTS_KEY = ['vanStock', 'movements'];
-const PER_PAGE = 20;
 
 // One end of a movement: the van by name, any other place by its word.
 const placeText = (t, place, vanName) => (place === 'vehicle' && vanName ? vanName : stockWord(t, 'place', place));
@@ -42,6 +42,7 @@ const References = ({ row }) => {
  * concerns carries `flagged_self` and is marked.
  */
 const MovementsTab = ({ products = [] }) => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const vanOptions = useVanOptions();
   const driverOptions = useDriverOptions();
@@ -49,7 +50,7 @@ const MovementsTab = ({ products = [] }) => {
   const [page, setPage] = useState(1);
   const filters = useListFilters(() => setPage(1));
 
-  const params = listParams(page, PER_PAGE, {
+  const params = listParams(page, perPage, {
     ...filters.values,
     start_date: period?.[0]?.format('YYYY-MM-DD'),
     end_date: period?.[1]?.format('YYYY-MM-DD'),
@@ -117,7 +118,7 @@ const MovementsTab = ({ products = [] }) => {
         columns={columns}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: list.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

@@ -387,6 +387,9 @@ class SubscriptionConstructor {
 
             if (data.success && data.data) {
                 this.addresses = data.data.addresses || [];
+                // A choice restored from this tab's state that the zone now refuses is dropped: step 3 asks again.
+                const held = this.selectedAddress && this.addresses.find(a => a.id === this.selectedAddress.id);
+                if (held && !this.addressOrderable(held)) this.selectedAddress = null;
                 this.renderAddresses();
             }
         } catch (error) {
@@ -538,16 +541,20 @@ class SubscriptionConstructor {
 
         const addressesHTML = this.addresses.map(address => {
             const selected = this.selectedAddress?.id === address.id;
+            // An address the delivery zone refuses (the backend's `in_delivery_zone`) is a disabled tile with the
+            // zone line: a subscription is never created to it.
+            const refused = !this.addressOrderable(address);
             // The address as checkout and My addresses show it: its title, the full address (which already names the
             // city and district) and the apartment. The API's raw `city` / `district` fields are never printed: the
             // district is a key ("shaykhontohur") and the city is stored in English.
             return `
-                <button type="button" class="address-card ae-radio-card ${selected ? 'selected' : ''}"
-                        data-address-id="${address.id}" aria-pressed="${selected}">
+                <button type="button" class="address-card ae-radio-card ${selected ? 'selected' : ''}${refused ? ' is-disabled' : ''}"
+                        data-address-id="${address.id}" aria-pressed="${selected}"${refused ? ' disabled aria-disabled="true"' : ''}>
                     <span class="address-type ae-radio-card__title">${this.escapeHtml(address.title || '')}</span>
                     <span class="address-line ae-radio-card__text">${this.escapeHtml(address.full_address || address.street_address || '')}</span>
                     ${address.apartment_number ? `<span class="address-line ae-radio-card__text">${this.escapeHtml(this.apartmentLabel(address))}</span>` : ''}
                     ${address.delivery_instructions ? `<span class="address-notes ae-radio-card__text">${this.escapeHtml(address.delivery_instructions)}</span>` : ''}
+                    ${refused ? `<span class="address-zone ae-radio-card__text">${this.escapeHtml(CONSTRUCTOR_I18N.address_outside_zone)}</span>` : ''}
                 </button>
             `;
         }).join('');
@@ -563,6 +570,12 @@ class SubscriptionConstructor {
                 </span>
             </a>
         `;
+    }
+
+    // Whether a subscription may go to this address: the backend's published answer (`in_delivery_zone`, owner
+    // 2026-12-14), never worked out from the coordinates here.
+    addressOrderable(address) {
+        return !!address && address.in_delivery_zone !== false;
     }
 
     // My addresses, where a new address is added (the page publishes the link).
@@ -878,8 +891,10 @@ class SubscriptionConstructor {
     selectAddress(card) {
         this.clearInlineError();
         const addressId = parseInt(card.dataset.addressId);
+        const address = this.addresses.find(a => a.id === addressId);
+        if (!this.addressOrderable(address)) return;   // the zone refuses it: the choice on screen stands
         const hadFocus = document.activeElement === card;
-        this.selectedAddress = this.addresses.find(a => a.id === addressId);
+        this.selectedAddress = address;
         this.renderAddresses();
         if (hadFocus) this.refocus(`#addresses-list .address-card[data-address-id="${addressId}"]`);
         this.saveState();

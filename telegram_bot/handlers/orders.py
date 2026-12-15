@@ -14,7 +14,7 @@ from telegram.helpers import escape_markdown
 from address_text import address_block_markdown_v2, address_lines
 from i18n import i18n
 from keyboards import (
-    OrderKeyboards, ProfileKeyboards, ORDERS_PAGE_PATTERN,
+    OrderKeyboards, ProfileKeyboards, ORDERS_PAGE_PATTERN, address_zone_refused,
     parse_order_remove_callback, published_cancel, published_pay, published_reorder,
 )
 from api_client import api_client, order_refusal_code
@@ -30,8 +30,8 @@ from shared.constants import (
     ORDER_STATUS_ICONS, DEFAULT_STATUS_ICON, DISPLAY_TIMEZONE, ETA_STAGE_ARRIVED, ETA_STAGE_ON_THE_WAY,
     get_delivery_statement,
 )
-from shared.business_config import COD_DEBT_AMOUNT_THRESHOLD, MIN_ORDER_AMOUNT
-from handlers.base import BaseHandler, reply_error
+from shared.settings import get_setting
+from handlers.base import ORDER_ADDRESS_OUTSIDE_ZONE_CODE, BaseHandler, reply_error
 from handlers.products import cart_is_empty, min_order_shortfall, product_handlers
 
 logger = logging.getLogger('handlers')
@@ -42,8 +42,6 @@ logger = logging.getLogger('handlers')
 # 4096-character message limit.
 _PLACE_ITEM_LIMIT = 10
 
-# My orders lists this many orders per page (owner 2026-10-22).
-ORDERS_PAGE_SIZE = 10
 # The page My orders last showed, for an order's Back button. The Application has no
 # persistence, so after a deploy Back opens page 1.
 _ORDERS_PAGE_KEY = 'orders_page'
@@ -446,7 +444,7 @@ class OrderHandlers(BaseHandler):
                     person_key,
                     language,
                     net_debt_total=format_price(net_debt_total),
-                    threshold=format_price(COD_DEBT_AMOUNT_THRESHOLD),
+                    threshold=format_price(get_setting("COD_DEBT_AMOUNT_THRESHOLD")),
                 )
                 # Same unseeded-key guard as the place key above: this key is
                 # NEW, so an environment where its seed has not run degrades
@@ -517,13 +515,15 @@ class OrderHandlers(BaseHandler):
                     await self._handle_auth_error(update, language)
                     return
 
-                response = await client.get_user_orders(user_token, page=page, per_page=ORDERS_PAGE_SIZE)
+                # Orders per page: the admin's TELEGRAM_ORDERS_PAGE_SIZE (owner's 10, 2026-10-22), read per screen.
+                per_page = get_setting("TELEGRAM_ORDERS_PAGE_SIZE")
+                response = await client.get_user_orders(user_token, page=page, per_page=per_page)
                 if response.success:
                     last_page = (response.data.get('data', {}).get('pagination') or {}).get('pages') or 1
                     if page > last_page:
                         # A page past the end (a stale Next): the last page, never "no orders".
                         page = last_page
-                        response = await client.get_user_orders(user_token, page=page, per_page=ORDERS_PAGE_SIZE)
+                        response = await client.get_user_orders(user_token, page=page, per_page=per_page)
                 if not response.success:
                     await self._handle_api_error(update, response.error, language)
                     return
@@ -1104,20 +1104,26 @@ class OrderHandlers(BaseHandler):
             #   * 'quick_order' (Your usual): the implicit address (prior order
             #     / default). One address total skips the card; several show a
             #     confirmation card so they can verify or change it.
+            # Either hand-over counts only for an address the delivery zone
+            # accepts (the backend's `in_delivery_zone`, zone-refusal plan
+            # 2026-12-14 §3); otherwise the regular flow below runs, whose
+            # picker and card tag that address and never offer it.
+            handed_over = next((a for a in addresses if a.get('id') == quick_order_address_id), None)
             if (
                 checkout_source == 'reorder'
-                and quick_order_address_id
-                and any(a.get('id') == quick_order_address_id for a in addresses)
+                and handed_over is not None
+                and not address_zone_refused(handed_over)
             ):
                 await self._show_payment_picker(update, context, quick_order_address_id)
                 return
-            if checkout_source == 'quick_order' and quick_order_address_id:
-                # Pick the auto-selected address (preferring the implicit one
-                # if it still exists; otherwise fall back to the first).
-                selected_address = next(
-                    (a for a in addresses if a.get('id') == quick_order_address_id),
-                    addresses[0],
-                )
+            # Pick the auto-selected address (preferring the implicit one if it
+            # still exists; otherwise fall back to the first).
+            selected_address = handed_over or addresses[0]
+            if (
+                checkout_source == 'quick_order'
+                and quick_order_address_id
+                and not address_zone_refused(selected_address)
+            ):
                 if len(addresses) == 1:
                     # Single address — no confirmation, go directly to payment.
                     await self._show_payment_picker(update, context, selected_address['id'])
@@ -1167,6 +1173,13 @@ class OrderHandlers(BaseHandler):
         except Exception as e:
             await self._handle_error(update, exc=e, operation="address_handler")
 
+    async def zone_refused_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """`zone_refused_address`: a saved address the delivery zone refuses, tapped in any picker that tags it
+        (checkout, the duplicate-address prompt, the subscription pickers; `keyboards.zone_refused_button`). An alert
+        saying so, and nothing else: the picker stays as it is, so the customer chooses another address or adds one."""
+        language = await i18n.get_user_language(update.effective_user.id)
+        await reply_error(update, i18n.get('telegram.orders.address_outside_delivery_zone', language), show_alert=True)
+
     async def checkout_change_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Leave the auto-selected address behind and show the full picker.
 
@@ -1206,9 +1219,16 @@ class OrderHandlers(BaseHandler):
         `show_change` adds the 'Change address' button. It belongs only on the
         Quick Order variant: with a single saved address there is nothing to
         change to, and the button would dead-end on the same address.
+
+        An address the delivery zone refuses (the backend's `in_delivery_zone`)
+        is named under `telegram.orders.address_outside_delivery_zone` instead of
+        "Delivering to", and its keyboard has no Yes (`single_address_confirm`).
         """
         title = address.get('title') or i18n.get('telegram.address.default_title', language)
-        label = i18n.get('telegram.checkout.delivering_to', language)
+        if address_zone_refused(address):
+            label = i18n.get('telegram.orders.address_outside_delivery_zone', language)
+        else:
+            label = i18n.get('telegram.checkout.delivering_to', language)
         address_text = (
             f"{escape_markdown(label, version=2)}\n"
             f"{address_block_markdown_v2(title, address.get('full_address'))}"
@@ -1587,6 +1607,20 @@ class OrderHandlers(BaseHandler):
                         )
                         context.user_data["cart_edit_return"] = "order_confirm"
                         await product_handlers.show_cart(update, context, edit_mode=True)
+                        return
+                    if refusal_code == ORDER_ADDRESS_OUTSIDE_ZONE_CODE:
+                        # The address is outside the delivery zone (or has no pin): nothing was placed. Say so, and
+                        # open the address picker again, which tags that address and never offers it. The address
+                        # and the method chosen for it are dropped, so this screen's Confirm cannot post them again.
+                        if selected_reward_id:
+                            context.user_data["selected_reward_id"] = selected_reward_id
+                        for key in ("selected_address_id", "selected_address_title", "selected_address_full",
+                                    "selected_payment_method", "confirm_expected_total"):
+                            context.user_data.pop(key, None)
+                        await reply_error(
+                            update, self._refusal_text(response, language, operation="create_order"), show_alert=True,
+                        )
+                        await self.checkout_change_address(update, context)
                         return
                     # The price moved between the confirm screen and this tap: nothing was placed. Redraw the
                     # screen from the quote the refusal carried, with the reward the customer chose.
@@ -2011,8 +2045,8 @@ class OrderHandlers(BaseHandler):
         confirmation_text += self._build_estimate_block(estimate, payment_method, language, as_html=True)
 
         # Block confirm if per-product or order-level minimum isn't met.
-        # MIN_ORDER_AMOUNT comes from shared.business_config (same env-driven SSOT
-        # the backend reads) so the bot mirrors backend validation up-front.
+        # MIN_ORDER_AMOUNT comes from `get_setting` (the admin's Settings value, the
+        # same one the backend reads) so the bot mirrors backend validation up-front.
         # `min_order_shortfall` is the cart screen's ONE expression behind both
         # the gate and the "add N more" copy, fed a server subtotal.
         shortfall = min_order_shortfall(min_order_subtotal)
@@ -2025,7 +2059,7 @@ class OrderHandlers(BaseHandler):
             if not amount_met:
                 confirmation_text += "⚠️ " + esc(i18n.get(
                     'telegram.cart_min_order_warning', language,
-                    min_amount=format_price(MIN_ORDER_AMOUNT),
+                    min_amount=format_price(get_setting("MIN_ORDER_AMOUNT")),
                     remaining=format_price(shortfall),
                 )) + "\n"
             for v in min_qty_violations:

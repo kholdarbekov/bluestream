@@ -25,16 +25,15 @@ from flask_limiter.util import get_qualified_name
 from limits import parse as parse_rate_limit
 
 from business_app import limiter
-from business_app.frontend.routes import TELEGRAM_LOGIN_IP_RATE_LIMIT
 from business_app.models.audit import AuditEventType, AuditLog, AuditSeverity
 from business_app.models.user import User, UserSession
 from business_app.services import telegram_login_service
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
-from business_app.services.telegram_login_service import MAX_AGE_SECONDS
 from business_app.utils.password_security import hash_password
 from business_app.utils.sentry import before_send, before_send_transaction
 from scripts.seed_backend_translations import TELEGRAM_LOGIN_PAGE_TRANSLATIONS
 from shared.enums import UserRole, UserStatus, UserType
+from shared.settings import get_setting
 from shared.telegram_login import TELEGRAM_LOGIN_PATH
 from shared.validators import merge_tombstone_email
 from tests.integration.redis_fakes import DownRedis
@@ -257,7 +256,7 @@ def _arrange(db, case, monkeypatch):
     else:
         _user(db)
     if case == "stale":
-        auth_date = int(time.time()) - MAX_AGE_SECONDS - 1
+        auth_date = int(time.time()) - get_setting("TELEGRAM_LOGIN_MAX_AGE_SECONDS") - 1
     if case == "redis_down":
         monkeypatch.setattr(telegram_login_service, "_redis", lambda: DownRedis())
     signed = _signed(fields, auth_date)
@@ -444,8 +443,7 @@ def test_the_route_carries_its_per_ip_limit(app):
     view = app.view_functions["frontend.telegram_login_page"]
     limits = limiter.limit_manager.decorated_limits(get_qualified_name(view))
 
-    assert [limit.limit for limit in limits] == [parse_rate_limit(TELEGRAM_LOGIN_IP_RATE_LIMIT)]
-    assert TELEGRAM_LOGIN_IP_RATE_LIMIT == "20/hour"
+    assert [limit.limit for limit in limits] == [parse_rate_limit("20/hour")]  # TELEGRAM_LOGIN_IP_RATE_LIMIT
 
 
 def test_a_breach_of_the_per_ip_limit_answers_the_busy_page_and_spends_nothing(

@@ -7,10 +7,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from business_app.api.onboarding import MAX_NUDGE_TAPS_PER_HOUR
 from business_app.models.customer_nudge import CustomerNudge
 from business_app.models.reorder_reminder import ReorderReminderEvent
 from business_app.utils.timezone_utils import ensure_utc
+from shared.settings import get_setting
 from tests.integration.nudge_builders import (  # noqa: F401
     NOW,
     event_tuples,
@@ -186,7 +186,8 @@ def test_a_tap_the_bot_never_sends_is_refused(app, client, db, user, body):
 def test_taps_are_limited_per_customer(app, client, db, nudge_clock, user):
     nudge_clock(NOW)
     other = make_customer(db, telegram=True)
-    for _ in range(MAX_NUDGE_TAPS_PER_HOUR):
+    assert get_setting("ONBOARDING_NUDGE_TAPS_PER_HOUR") == 30  # the literal the route held
+    for _ in range(30):
         assert tap(app, client, user, action="continued", ladder="registration").status_code == 200
     over = tap(app, client, user, action="continued", ladder="registration")
     assert over.status_code == 429

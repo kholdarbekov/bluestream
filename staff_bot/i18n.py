@@ -28,7 +28,8 @@ from shared.staff_constants import (
     STOCK_EVENTS,
     STOCK_UNKNOWN_LINE_FAMILIES,
 )
-from shared.i18n_rendering import humanise_key, render_translation
+from shared.i18n_rendering import humanise_key, render_translation, system_default_language
+from shared.settings import get_setting
 from shared.enums import (
     DeliveryStatus,
     DriverBottleSessionStatus,
@@ -45,20 +46,32 @@ class Translation:
 
     def __init__(self):
         self.translations: Dict[str, Dict[str, str]] = {}
-        self.fallback_language = config.localization.fallback_language
+        self._pinned_fallback_language: Optional[str] = None
         self.supported_languages = config.localization.supported_languages
         self.missing_keys: Dict[str, set] = {}
         self._missing_key_log_limit = 100
         self._required_keys_cache: Optional[Set[str]] = None
 
+    @property
+    def fallback_language(self) -> str:
+        """The language a key missing in the reader's own language is shown in: the Settings-page value
+        FALLBACK_LANGUAGE, read per lookup (live), unless this instance was pinned to one."""
+        return self._pinned_fallback_language or get_setting("FALLBACK_LANGUAGE")
+
+    @fallback_language.setter
+    def fallback_language(self, language: Optional[str]) -> None:
+        """Pin this instance to `language` (tests render a catalogue under a chosen fallback); None follows the
+        setting again."""
+        self._pinned_fallback_language = language
+
     def normalize_language(self, language: Optional[str]) -> str:
         """Normalize locale variants to one of the supported language codes."""
         if not language:
-            return config.localization.default_language
+            return system_default_language()
 
         value = str(language).strip().lower().replace("_", "-")
         if not value:
-            return config.localization.default_language
+            return system_default_language()
 
         if value in self.supported_languages:
             return value
@@ -72,7 +85,7 @@ class Translation:
             "uzbek": "uz",
             "russian": "ru",
         }
-        return aliases.get(value, config.localization.default_language)
+        return aliases.get(value, system_default_language())
 
     async def load_translations(self):
         """

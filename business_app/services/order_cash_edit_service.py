@@ -27,8 +27,6 @@ from business_app.utils.payment_projection import net_open_receivable_amount
 from business_app.utils.transactions import atomic_transaction
 from shared.enums import CashCollectionSource, OrderStatus, PaymentMethod
 
-DEFAULT_CASH_EDIT_WINDOW_HOURS = 72
-
 # Statuses the admin order-edit path can adjust directly (no reopen). Wider than
 # CashCollectionService.ADJUSTABLE_SESSION_STATUSES because the common same-day
 # case is an OPEN session, and a reopened verified/resolved session is OPEN too.
@@ -101,10 +99,7 @@ class OrderCashEditService:
 
     # ---- window ----
     def _window_hours(self) -> int:
-        return int(
-            current_app.config.get("CASH_EDIT_WINDOW_HOURS", DEFAULT_CASH_EDIT_WINDOW_HOURS)
-            or DEFAULT_CASH_EDIT_WINDOW_HOURS
-        )
+        return int(current_app.config["CASH_EDIT_WINDOW_HOURS"])  # Settings > Payments
 
     # ---- event resolution ----
     def _event_query(self, order_id: int):

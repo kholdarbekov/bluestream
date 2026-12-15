@@ -23,7 +23,8 @@ import pytest
 from business_app.models.sales import SalesAgentProfile
 from business_app.models.sales_pay import SalesAgentUnpaidDay, SalesPayPeriod
 from business_app.services.sales import work_calendar
-from business_app.services.sales.work_calendar import WORKING_WEEKDAYS, WorkCalendarService, is_working_weekday
+from business_app.services.sales.work_calendar import WorkCalendarService, is_working_weekday
+from shared.settings import get_setting
 from shared.staff_constants import SALES_PAY_DAY_STATUSES
 from tests.unit.test_sales_agent_role import make_sales_agent_user
 
@@ -82,12 +83,12 @@ def _precedence_month(db, admin):
     return agent
 
 
-def test_every_day_of_the_week_is_a_working_day():
-    """C2 v5, written once (I-37). `date.weekday()` numbers Monday 0 and Sunday 6; 5-11 October
-    2026 runs Monday to Sunday."""
+def test_every_day_of_the_week_is_a_working_day(app):
+    """C2 v5, written once (I-37): the setting WORKING_WEEKDAYS with no override. `date.weekday()`
+    numbers Monday 0 and Sunday 6; 5-11 October 2026 runs Monday to Sunday."""
     week = [_oct(5) + timedelta(days=offset) for offset in range(7)]
 
-    assert WORKING_WEEKDAYS == frozenset(range(7))
+    assert get_setting("WORKING_WEEKDAYS") == [0, 1, 2, 3, 4, 5, 6]
     assert [day.weekday() for day in week] == [0, 1, 2, 3, 4, 5, 6]
     assert [is_working_weekday(day) for day in week] == [True] * 7
 
@@ -192,32 +193,28 @@ def test_a_narrowed_week_gives_back_the_monday_to_saturday_calendar(db, admin_us
 
 
 def test_only_work_calendar_names_the_working_week():
-    """S-37, I-37: the default has one home and one reader. No module under business_app/ but
-    work_calendar.py names `WORKING_WEEKDAYS` (a bare name, an attribute or an import), and inside
-    work_calendar.py only `is_working_weekday` reads it, so narrowing the week again is one line
-    that every surface follows."""
-    offenders = []
+    """S-37, I-37: the working week has one home (the setting WORKING_WEEKDAYS) and one reader. No
+    module under business_app/ names `WORKING_WEEKDAYS` as code (a bare name, an attribute or an
+    import: no copy of the week), and only work_calendar.py's `is_working_weekday` names the
+    setting's key, so a change on the Settings page reaches every surface at once."""
+    offenders, readers = [], set()
     for path in sorted((ROOT / "business_app").rglob("*.py")):
-        if path == CALENDAR_HOME:
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
             if (
                 (isinstance(node, ast.Name) and node.id == "WORKING_WEEKDAYS")
                 or (isinstance(node, ast.Attribute) and node.attr == "WORKING_WEEKDAYS")
                 or (isinstance(node, ast.alias) and node.name == "WORKING_WEEKDAYS")
             ):
                 offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
-
-    readers = {
-        function.name
-        for function in ast.walk(ast.parse(CALENDAR_HOME.read_text(encoding="utf-8")))
-        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for node in ast.walk(function)
-        if isinstance(node, ast.Name) and node.id == "WORKING_WEEKDAYS"
-    }
+        for function in ast.walk(tree):
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                isinstance(node, ast.Constant) and node.value == "WORKING_WEEKDAYS" for node in ast.walk(function)
+            ):
+                readers.add(f"{path.relative_to(ROOT)}:{function.name}")
 
     assert offenders == []
-    assert readers == {"is_working_weekday"}
+    assert readers == {f"{CALENDAR_HOME.relative_to(ROOT)}:is_working_weekday"}
 
 
 def test_a_roster_costs_the_same_three_reads_as_one_agent(db, admin_user, sales_agent_user, count_queries):
@@ -230,8 +227,12 @@ def test_a_roster_costs_the_same_three_reads_as_one_agent(db, admin_user, sales_
     # Read before counting: the commits above expired every instance.
     ids = [first.id, second.id, sales_agent_user.id, admin_user.id]
 
+    # Warm the settings snapshot right before each count: `is_working_weekday` reads WORKING_WEEKDAYS through
+    # `get_setting`, and a snapshot (re)load inside a block would add a statement that is not the calendar's.
+    get_setting("WORKING_WEEKDAYS")
     with count_queries() as one:
         WorkCalendarService.day_statuses_many(ids[:1], OCT_1, OCT_31)
+    get_setting("WORKING_WEEKDAYS")
     with count_queries() as roster:
         many = WorkCalendarService.day_statuses_many(ids, OCT_1, OCT_31)
 

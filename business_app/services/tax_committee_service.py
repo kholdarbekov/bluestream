@@ -11,6 +11,7 @@ from business_app import db
 from business_app.models.payment import TaxCommitteeApiToken
 from business_app.models.product import Product
 from business_app.utils.exceptions import ValidationError
+from shared.settings import get_setting
 
 
 class TaxCommitteeService:
@@ -31,7 +32,7 @@ class TaxCommitteeService:
 
     @property
     def _timeout(self) -> int:
-        return current_app.config.get("TAX_COMMITTEE_API_TIMEOUT_SECONDS", 30)
+        return current_app.config["TAX_COMMITTEE_API_TIMEOUT_SECONDS"]
 
     def _headers(self, token: str) -> Dict[str, str]:
         return {
@@ -257,7 +258,9 @@ class TaxCommitteeService:
         url = f"{self._base_url}/api/utilisation?productGroup={product_group}"
 
         now = datetime.now(ZoneInfo("Asia/Tashkent"))
-        expire_days = product.expire_days if product.expire_days is not None else 180
+        expire_days = (
+            product.expire_days if product.expire_days is not None else get_setting("TAX_COMMITTEE_DEFAULT_EXPIRE_DAYS")
+        )
         expiration = now + timedelta(days=expire_days)
 
         body = {

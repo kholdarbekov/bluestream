@@ -147,7 +147,8 @@ def is_customer_selectable(method: PaymentMethod) -> bool:
 # Display metadata for the statically-known selectable methods. ``is_active``
 # is deliberately absent: PaymentService derives it from configured provider
 # credentials. ``business_account`` has no entry — the service appends it only
-# for eligible users.
+# for eligible users. No per-method amount limits or fees: none was ever
+# enforced (the order's own rules decide what may be paid), so none is published.
 PAYMENT_METHOD_CATALOG: List[Dict[str, Any]] = [
     {
         "method": "cash",
@@ -156,9 +157,6 @@ PAYMENT_METHOD_CATALOG: List[Dict[str, Any]] = [
         "icon_url": "/static/images/payment/cash.png",
         "description": "Pay with cash when order is delivered",
         "supported_currencies": ["UZS"],
-        "min_amount": 0,
-        "max_amount": 5000000,
-        "processing_fee": 0.0,
         "supports_recurring": False,
         "supports_refunds": False,
     },
@@ -169,9 +167,6 @@ PAYMENT_METHOD_CATALOG: List[Dict[str, Any]] = [
         "icon_url": "/static/images/payment/click.png",
         "description": "Pay with Click wallet or linked card",
         "supported_currencies": ["UZS"],
-        "min_amount": 1000,
-        "max_amount": 50000000,
-        "processing_fee": 0.0,
         "supports_recurring": True,
         # THE OWNER'S RULE (2026-08-24): a Click/card payment is never returned,
         # because the fiscal receipt filed for it cannot be undone. This is a

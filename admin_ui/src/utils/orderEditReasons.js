@@ -1,7 +1,8 @@
 /**
  * The Orders page's edit previews (Edit Items, Change payment method) publish `blocking_reasons` and `warnings` as
  * `<code>: <names>` strings, or a bare `<code>`. The accessory ones (spec 2026-11-18 §6.5 W4/W5, §6.14, §6.20) and a
- * held agent order's (`order_awaiting_staff_approval`, owner-decisions batch O7) are worded
+ * held agent order's (`order_awaiting_staff_approval`, owner-decisions batch O7) and an out-of-zone order's
+ * (`order_address_outside_delivery_zone`, zone refusal 2026-12-14) are worded
  * here from seeded admin copy (scripts/seed_backend_translations.py, ADMIN_UI_ORDER_TRANSLATIONS), keyed by the code
  * before the colon, with what follows it as `{{names}}`. Any other reason shows as published.
  *
@@ -23,6 +24,12 @@ const EDIT_REASON_COPY = new Map([
   [
     'order_awaiting_staff_approval',
     ['ui.orders.edit_reason.order_awaiting_staff_approval', "This order waits for a manager's approval on the Order approvals page; its payment method cannot change until then."],
+  ],
+  // Zone refusal (owner 2026-12-14): OrderPaymentMethodEditService.preview refuses a card rail or a business account
+  // for an order whose address is outside the delivery zone.
+  [
+    'order_address_outside_delivery_zone',
+    ['ui.orders.edit_reason.order_address_outside_delivery_zone', "This order's address is outside the delivery zone, so it cannot move to a card payment or a business account. Change the order's address first."],
   ],
 ]);
 const REMEDY_SUFFIX = '_remedy';

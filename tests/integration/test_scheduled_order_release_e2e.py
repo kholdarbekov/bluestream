@@ -638,7 +638,7 @@ def test_a_held_row_waits_for_its_new_morning_then_rejoins_the_pool(
     before = datetime.combine(new_day, time(6, 0), tzinfo=TZ).astimezone(timezone.utc)
     with app.app_context(), \
          patch("business_app.services.order_schedule_service.get_utc_now", return_value=before):
-        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 1}
+        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 1, "zone_held": 0}
         assert auto_assign == []
         assert evaluator == []
 
@@ -660,9 +660,9 @@ def test_a_held_row_waits_for_its_new_morning_then_rejoins_the_pool(
     after = datetime.combine(new_day, time(8, 30), tzinfo=TZ).astimezone(timezone.utc)
     with app.app_context(), \
          patch("business_app.services.order_schedule_service.get_utc_now", return_value=after):
-        assert release_due_scheduled_orders() == {"released": 1, "failed": 0, "awaiting": 0}
+        assert release_due_scheduled_orders() == {"released": 1, "failed": 0, "awaiting": 0, "zone_held": 0}
         # The row is `scheduled` now, so it is no longer a candidate at all.
-        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 0}
+        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
         # Offered exactly once over both ticks, with the held row's own id.
         assert auto_assign == [((delivery_id,), {}, {"countdown": 300})]
         assert evaluator == [((delivery_id,), {})]
@@ -727,7 +727,7 @@ def test_cancelling_the_order_cancels_its_held_delivery_and_nothing_is_released(
     after = datetime.combine(new_day, time(8, 30), tzinfo=TZ).astimezone(timezone.utc)
     with app.app_context(), \
          patch("business_app.services.order_schedule_service.get_utc_now", return_value=after):
-        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 0}
+        assert release_due_scheduled_orders() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
         assert db.session.get(Delivery, delivery_id).status == DeliveryStatus.CANCELLED
     # Nothing was offered: neither by the cancel nor by the sweep.
     assert auto_assign == []

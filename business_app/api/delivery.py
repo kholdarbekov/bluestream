@@ -296,19 +296,13 @@ def calculate_delivery_fee():
 
 @delivery_bp.route("/zones", methods=["GET"])
 def get_delivery_zones():
-    """Get delivery zones and coverage areas"""
+    """The delivery coverage: the one flat fee (no zone fees: none was ever charged). The zone itself is
+    TASHKENT_POLYGON, not a distance; `GET /api/public/check-delivery` answers whether a point is inside it."""
     try:
-        # Get delivery zones from service
-        zones = get_delivery_service().get_delivery_zones()
-
         return jsonify(
             {
-                "delivery_zones": zones,
                 "coverage_info": {
                     "base_delivery_fee": current_app.config["DEFAULT_DELIVERY_FEE"],  # UZS (0 = free)
-                    "max_delivery_distance": current_app.config["DELIVERY_RADIUS_KM"],  # km
-                    "emergency_delivery_available": True,
-                    "emergency_delivery_fee": current_app.config["EMERGENCY_DELIVERY_FEE"],
                 },
             }
         )
@@ -711,10 +705,11 @@ def upload_delivery_photo():
                     400,
                 )
 
-            # Check file size specifically for delivery photos (max 5MB)
+            # Delivery photos have their own cap: the Settings-page value DELIVERY_PHOTO_MAX_BYTES, read per upload
+            from shared.settings import get_setting
+
             file_size = validation_result["validation_results"]["size"]
-            max_delivery_photo_size = 5 * 1024 * 1024  # 5MB
-            if file_size > max_delivery_photo_size:
+            if file_size > get_setting("DELIVERY_PHOTO_MAX_BYTES"):
                 return (
                     jsonify(
                         {

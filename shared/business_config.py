@@ -89,6 +89,10 @@ MAX_ORDER_ITEMS = _int("MAX_ORDER_ITEMS", 50)
 MAX_CART_ITEMS = _int("MAX_CART_ITEMS", 50)
 MAX_QUANTITY_PER_ITEM = _int("MAX_QUANTITY_PER_ITEM", 100)
 LARGE_ORDER_THRESHOLD_UZS = _int("LARGE_ORDER_THRESHOLD_UZS", 500000)  # fraud/anomaly flag
+# Not a tunable: the sanity ceiling of a price change's courtesy period (PriceChangeService refuses more, and the
+# Settings page's PRICE_CHANGE_DEFAULT_COURTESY_DAYS may not exceed it). It keeps courtesy_last_day/courtesy_ends_at
+# far from date overflow and the integer column.
+PRICE_CHANGE_MAX_COURTESY_DAYS = 365
 
 # ─── Accessories and van stock (spec 2026-11-18) ────────────────────────
 ADD_ON_HIDE_DAYS = _int("ADD_ON_HIDE_DAYS", 90)  # a dismissed add-on stays hidden this long
@@ -105,15 +109,17 @@ BASKET_ITEMS_MAX = _int("BASKET_ITEMS_MAX", 50)  # lines in one basket
 # stay env-driven so a future zone-based fee model can set them per environment.
 # There is intentionally NO amount-based free-delivery threshold.
 DEFAULT_DELIVERY_FEE = _int("DEFAULT_DELIVERY_FEE", 0)  # UZS
-EMERGENCY_DELIVERY_FEE = _int("EMERGENCY_DELIVERY_FEE", 0)  # UZS
 
 # Scheduled (future-dated) orders. An order carrying a `delivery_date` is held
 # out of the driver pool until that day's release moment; see
-# OrderScheduleService. The horizon is how far ahead an operator may book.
+# OrderScheduleService. The horizon is how far ahead an operator may book: the
+# default of the admin Settings page's MAX_SCHEDULE_HORIZON_DAYS (group orders),
+# which every reader goes through (`get_setting`), never this constant directly.
 MAX_SCHEDULE_HORIZON_DAYS = _int("MAX_SCHEDULE_HORIZON_DAYS", 15)
 # Fallback release time used ONLY when no active driver is rostered at all, so
 # a scheduled order can never strand on an empty roster. Matches the
-# DeliveryPerson.working_hours_start column default.
+# DeliveryPerson.working_hours_start column default. The default of the Settings-page
+# value (group delivery), served through the Flask config.
 DEFAULT_DISPATCH_OPEN_TIME = os.environ.get("DEFAULT_DISPATCH_OPEN_TIME") or "09:00"
 SCHEDULED_RELEASE_SWEEP_MINUTES = _int("SCHEDULED_RELEASE_SWEEP_MINUTES", 5)
 
@@ -134,6 +140,7 @@ GOOGLE_ROUTES_DAILY_CAP = _int("GOOGLE_ROUTES_DAILY_CAP", 150)
 ROUTE_EXACT_SOLVER_MAX_STOPS = _int("ROUTE_EXACT_SOLVER_MAX_STOPS", 12)
 
 # ─── Delivery: automatic arrival ────────────────────────────────────────
+# Defaults of the Settings-page values (group delivery); DeliveryService reads them through get_setting.
 # A driver's shared location within this many metres of an in-transit stop marks it arrived (owner decision 2026-11-17).
 AUTO_ARRIVAL_RADIUS_METERS = _int("AUTO_ARRIVAL_RADIUS_METERS", 100)
 # Readings whose reported GPS accuracy is worse than this many metres (or unreported) never mark a stop arrived.
@@ -287,10 +294,11 @@ ETA_WINDOW_SEEDS = {"0": (-20, 45), "1-2": (-40, 90), "3-4": (-60, 120), "5-7": 
 
 # ─── Loyalty ────────────────────────────────────────────────────────────
 # Earning rate / bonus amounts / tier thresholds / expiry are all DB-driven
-# (LoyaltyProgram + LoyaltyTierConfig). LOYALTY_POINTS_RATIO is only the
-# bootstrap default for a new default program. Points are redeemed ONLY via
+# (LoyaltyProgram + LoyaltyTierConfig, the Loyalty programs page); the fallback
+# with no program is the model's DEFAULT_* (business_app/models/loyalty.py). The
+# tier window and the referee's share of the referral bonus are on Settings >
+# Engagement (shared/settings/defs/engagement.py). Points are redeemed ONLY via
 # rewards (LoyaltyReward.points_cost) — no direct points→UZS conversion.
-LOYALTY_POINTS_RATIO = _int("LOYALTY_POINTS_RATIO", 250)  # UZS per earned point (bootstrap default)
 
 
 # ─── Sales-agent pay ────────────────────────────────────────────────────
@@ -298,7 +306,8 @@ LOYALTY_POINTS_RATIO = _int("LOYALTY_POINTS_RATIO", 250)  # UZS per earned point
 # penalty type's default, a plan's bonus amount or threshold). `pay_rules.check_amount_bound`
 # refuses anything above it with SALES_PAY_AMOUNT_INVALID before rounding: past it a typo
 # overflowed `Numeric(14,2)` (a 500), and one huge adjustment made the month's close 500 for
-# every agent at once.
+# every agent at once. Admin-editable (Settings > Payments): this is the zero-rows default; read it
+# through get_setting("MAX_PAY_AMOUNT") at the point of use, never from here.
 MAX_PAY_AMOUNT = _int("MAX_PAY_AMOUNT", 10_000_000_000)  # UZS per input
 
 
@@ -336,33 +345,39 @@ COD_CASH_ESCALATION_THRESHOLD_UZS = _int("COD_CASH_ESCALATION_THRESHOLD_UZS", 40
 # to be enough to take cash off their menu — pushing exactly the customers the
 # discount rewards back onto the fiscalized rail.
 #
-# COD_ACTIVE_DEBT_LIMIT lived as a literal on CashCollectionService until this
-# change. It moved here so business_app/utils/cod_cap.py (a pure module) can read
-# it without importing a service, which would be a circular import. The class
-# attribute is kept as a re-export for the readers that already use it.
+# Both are admin-editable (Settings > Payments, shared/settings/defs/payments.py):
+# these are the zero-rows defaults. Read them through
+# get_setting("COD_ACTIVE_DEBT_LIMIT") / get_setting("COD_DEBT_AMOUNT_THRESHOLD")
+# at the point of use (business_app/utils/cod_cap.py), never from here.
 COD_ACTIVE_DEBT_LIMIT = _int("COD_ACTIVE_DEBT_LIMIT", 2)
 COD_DEBT_AMOUNT_THRESHOLD = _int("COD_DEBT_AMOUNT_THRESHOLD", 10000)  # UZS
 
-# ─── Customer segmentation thresholds (monthly UZS spend) ───────────────
+# ─── Customer segmentation thresholds (UZS spent within a report's date range) ───
+# Admin-editable (Settings > Engagement): these are the zero-rows defaults. Read them through
+# get_setting("CUSTOMER_SEGMENT_HIGH_VALUE_UZS") / get_setting("CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS")
+# at the point of use (AnalyticsService._get_customer_segment_analysis), never from here.
 CUSTOMER_SEGMENT_HIGH_VALUE_UZS = _int("CUSTOMER_SEGMENT_HIGH_VALUE_UZS", 100000)
 CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS = _int("CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS", 25000)
 
 # ─── Subscriptions ──────────────────────────────────────────────────────
-SUBSCRIPTION_FAILED_PAYMENT_MAX_ATTEMPTS = _int("SUBSCRIPTION_FAILED_PAYMENT_MAX_ATTEMPTS", 3)
 # Days between creating a subscription order and delivering it (spec 2026-10-23 §4.2, §6.1): each
 # order is created the day before its delivery, so a new subscription's first delivery, and the
-# first one after a resume, is never sooner than tomorrow. Read only by subscription_schedule.
+# first one after a resume, is never sooner than tomorrow. Admin-editable (Settings > Orders): this is
+# the zero-rows default; read it through get_setting("SUBSCRIPTION_ORDER_LEAD_DAYS") at the point of use
+# (subscription_schedule), never from here.
 SUBSCRIPTION_ORDER_LEAD_DAYS = _int("SUBSCRIPTION_ORDER_LEAD_DAYS", 1)
 # Hours an unpaid Click order has before `cancel_abandoned_orders` cancels it (spec 2026-10-23 §4.5). A
-# subscription order also waits for the end of its delivery window, never less than this. Read only by
-# OrderService.payment_deadline and the sweep's candidate query.
+# subscription order also waits for the end of its delivery window, never less than this. Admin-editable
+# (Settings > Payments): this is the zero-rows default; OrderService.payment_deadline and the sweep's candidate
+# query read it through get_setting("CLICK_PAYMENT_WINDOW_HOURS"), never from here.
 CLICK_PAYMENT_WINDOW_HOURS = _int("CLICK_PAYMENT_WINDOW_HOURS", 24)
 
 # ─── Bot token lifecycle (shared by telegram_bot + staff_bot) ───────────
+# Default of the Settings-page value (security group); the bots read it through get_setting.
 TOKEN_REFRESH_BUFFER_SECONDS = _int("TOKEN_REFRESH_BUFFER_SECONDS", 300)  # refresh this long before expiry
-REFRESH_TOKEN_LIFETIME_DAYS = _int("REFRESH_TOKEN_LIFETIME_DAYS", 30)
 
 # ─── Multi-phone customer link suggestions (Phase 1C) ───────────────────
+# Defaults of the Settings-page values (group delivery), served through the Flask config.
 CUSTOMER_LINK_SUGGESTION_RADIUS_KM = _float("CUSTOMER_LINK_SUGGESTION_RADIUS_KM", 0.05)  # 50 m — "same address" proximity
 CUSTOMER_LINK_SHARED_GEO_DAMPEN_CUTOFF = _int("CUSTOMER_LINK_SHARED_GEO_DAMPEN_CUTOFF", 4)  # >= this many distinct customers at a point => shared building
 
@@ -389,7 +404,7 @@ SHARED_PLACE_CANDIDATE_RADIUS_M = _float("SHARED_PLACE_CANDIDATE_RADIUS_M", 50.0
 SHARED_PLACE_DRIVER_ANSWER_WINDOW_S = _int("SHARED_PLACE_DRIVER_ANSWER_WINDOW_S", 900)
 # The longest note a driver may leave on a case (characters, after stripping). The staff
 # bot refuses a longer one before sending it and the backend refuses it again, so both
-# read this one value. Not env-driven: the two processes must never disagree.
+# read the one Settings-page value (`get_setting`, group delivery); this is its default.
 SHARED_PLACE_DRIVER_NOTE_MAX_CHARS = 500
 
 # ─── Place COD attribution (Plan E) ─────────────────────────────────────
@@ -412,8 +427,8 @@ SHARED_PLACE_DRIVER_NOTE_MAX_CHARS = 500
 # It never widens WHAT counts as a place (a place is an admin-created
 # AddressGroup, unchanged) and never touches the allocation engine — only which
 # inputs reach it, and which questions a human is asked.
-# Set PLACE_COD_COLLECTION_ENABLED=false to roll back to Plan D behaviour
-# without a code change; a restart is required (read at import time).
+# Switch it off on the admin Settings page (group Delivery) to roll back to Plan D behaviour without a code
+# change or a restart; this env value is only the default when no value is saved there (shared/settings/defs/delivery.py).
 PLACE_COD_COLLECTION_ENABLED = _bool("PLACE_COD_COLLECTION_ENABLED", True)
 
 # ─── Sales agents (phase 1) ─────────────────────────────────────────────
@@ -477,6 +492,14 @@ SALES_CONFIRMATION_TTL_HOURS = _int("SALES_CONFIRMATION_TTL_HOURS", 3)
 # fat-fingered 5000 must come back as a validation error, not as a consumption
 # rate that books the whole depot on the next visit.
 SALES_STOCK_QTY_MAX = _int("SALES_STOCK_QTY_MAX", 500)
+
+
+def line_qty_max(stock_qty_max: int, max_quantity_per_item: int) -> int:
+    """The largest quantity one sales ORDER or TRY-OUT line may carry: the smaller of the largest stock count
+    (SALES_STOCK_QTY_MAX) and the per-item order cap (MAX_QUANTITY_PER_ITEM), ruling 71. The ONE statement of the
+    rule: the backend's `effective_line_qty_max()` applies it to the live values, and the Settings page applies it to
+    the values a save would leave, so the staff bot's quick-pick grids never offer a quantity the backend refuses."""
+    return min(int(stock_qty_max), int(max_quantity_per_item))
 
 # Fallback consumption window. With fewer than two stock checks for an
 # outlet × product, `rate_per_day` is the delivered quantity over this many days
@@ -565,6 +588,11 @@ SALES_STAFF_APPROVAL_HOLD_HOURS = _int("SALES_STAFF_APPROVAL_HOLD_HOURS", 12)
 # reminders per lapse, a 09:00–15:59 run time — are applied once, by
 # business_app/services/reorder_reminders/config.py::ReminderConfig.from_mapping, which falls
 # back to THIS dict, so each default literal still lives here exactly once.
+#
+# The mode vocabulary of every customer-reminder switch (the reorder reminders and the NUDGE_*
+# kinds): the Settings page offers these choices and ReminderConfig/NudgeConfig accept exactly them.
+REMINDER_MODES = ("off", "dry_run", "on")
+
 REORDER_REMINDER_DEFAULTS = {
     # off | dry_run | on. Ships off: dry_run first, then on after copy review and counsel (§16).
     "REORDER_REMINDERS_MODE": "off",
@@ -587,6 +615,7 @@ REORDER_REMINDER_DEFAULTS = {
     # A live order younger than this, or dated today or later, is on its way; else stuck (D12).
     "REORDER_REMINDER_LIVE_ORDER_GRACE_DAYS": 7,
     # The daily run, local "HH:MM", valid 09:00–15:59 so sends and retries end before 18:00.
+    # Admin-editable on the Settings page (shared/settings/defs/engagement.py) like every knob above.
     "REORDER_REMINDER_LOCAL_TIME": "10:00",
     # Where the admin UI lives; the escalation digest links to its Lapsed customers page.
     "ADMIN_UI_BASE_URL": "https://admin.aqua-element.uz",
@@ -613,9 +642,11 @@ ADMIN_UI_BASE_URL = _reminder_knob("ADMIN_UI_BASE_URL")
 
 # ─── Customer bot: reminders for an idle address form (spec 2026-12-08 §5, D13) ──────────────
 # The form has no idle timeout; a customer who leaves it is reminded instead, then it closes
-# quietly. Read by telegram_bot/address_reminders.py only. `_lenient`, like the reorder knobs:
-# the bot imports this module, so a typo costs a logged error and the default, never a bot that
-# will not start. Times are local (DISPLAY_TIMEZONE, Asia/Tashkent), "HH:MM".
+# quietly. The values below are the DEFAULTS of the admin Settings page (shared/settings/defs/
+# engagement.py); every reader (telegram_bot/reminder_ladder.py, registration_reminders.py,
+# shared/send_windows.py, `ladder_open_bound_hours`) asks `get_setting` at call time. `_lenient`,
+# like the reorder knobs: the bot imports this module, so a typo costs a logged error and the
+# default, never a bot that will not start. Times are local (DISPLAY_TIMEZONE, Asia/Tashkent), "HH:MM".
 def _hours_tuple(raw: str) -> tuple:
     return tuple(int(part) for part in raw.split(",") if part.strip())
 
@@ -624,6 +655,9 @@ def hhmm_clock(raw: str) -> str:
     """A local clock time "H:MM" or "HH:MM" (00:00-23:59) as "HH:MM"; ValueError for anything else, so `_lenient`
     logs it and keeps the default instead of the consumer crashing on it at import."""
     hour, minute = raw.split(":")  # ValueError unless exactly one colon
+    # ASCII digits only: `str.isdigit` also passes other scripts' digits, which `time.fromisoformat` refuses.
+    if not raw.isascii():
+        raise ValueError(f"not an HH:MM clock time: {raw!r}")
     if not (hour.isdigit() and minute.isdigit() and len(minute) == 2 and 0 <= int(hour) <= 23 and int(minute) <= 59):
         raise ValueError(f"not an HH:MM clock time: {raw!r}")
     return f"{int(hour):02d}:{minute}"
@@ -644,10 +678,11 @@ ADDRESS_REMINDER_NIGHT_SEND = _lenient("ADDRESS_REMINDER_NIGHT_SEND", "10:00", h
 
 
 # ─── Unfinished sign-up / address / checkout reminders (spec 2026-12-10 §6, §10.4, §11) ──────
-# NUDGE_*: read by the backend sweep through `NudgeConfig` (business_app/services/onboarding_reminders/
-# config.py), which validates them. REGISTRATION_REMINDER_MODE, REMINDER_LATER_FLOOR_HOURS and
-# `ladder_open_bound_hours()` are read by the customer bot directly. `_lenient`, like the knobs above: a
-# typo costs a logged error and the default, never a bot that will not start.
+# NUDGE_*: the defaults of the Settings page (shared/settings/defs/engagement.py); read by the backend sweep
+# through `NudgeConfig` (business_app/services/onboarding_reminders/config.py, over `current_app.config`, which
+# serves the admin's value), which validates them. REGISTRATION_REMINDER_MODE and `ladder_open_bound_hours()`
+# are read by the customer bot through `get_setting`. `_lenient`, like the knobs above: a typo costs a logged
+# error and the default, never a bot that will not start.
 NUDGE_DEFAULTS = {
     # off | dry_run | on, one switch per reminder kind.
     "NUDGE_REGISTRATION_CLOSED_MODE": "off",
@@ -673,32 +708,80 @@ NUDGE_CART_MAX_AGE_HOURS = _nudge_knob("NUDGE_CART_MAX_AGE_HOURS", int)
 NUDGE_HOLDOUT_PERCENT = _nudge_knob("NUDGE_HOLDOUT_PERCENT", int)
 NUDGE_HOLDOUT_UNTIL = _nudge_knob("NUDGE_HOLDOUT_UNTIL")
 
+# Touches one backend reminder may have: the bot renders touch 1, and touch 2 with the "What stopped you?" prompt
+# (telegram_bot/webhook_server.py refuses any other), so NUDGE_TOUCH_OFFSETS_HOURS holds one or two times.
+NUDGE_MAX_TOUCHES = 2
+
+
+# The vocabulary of an on/off reminder switch (REGISTRATION_REMINDER_MODE): the Settings page offers exactly these.
+ON_OFF_MODES = ("on", "off")
+
 
 def _on_off(raw: str) -> str:
     value = raw.strip().lower()
-    if value not in ("on", "off"):
+    if value not in ON_OFF_MODES:
         raise ValueError(f"not on/off: {raw!r}")
     return value
 
 
 # Bot-only switch for the in-bot sign-up reminder: "on" | "off". A typo reads "on" (logged).
+# Admin-editable (REGISTRATION_REMINDER_MODE on the Settings page); the bot reads it per sweep.
 REGISTRATION_REMINDER_MODE = _lenient("REGISTRATION_REMINDER_MODE", "on", _on_off)
-# "Remind me later" never fires sooner than this many hours.
-REMINDER_LATER_FLOOR_HOURS = 24
+# "Remind me later" never fires sooner than REMINDER_LATER_FLOOR_HOURS: a Settings-page value (default 24), read
+# through `get_setting` by the backend tap and the bot's sign-up tap alike.
 
+# The longest a due reminder waits for the reminder hours (`shared.send_windows.into_window` moves one due outside them
+# to the next night-time send, less than a day later; one due too near their end waits for the next day's first sweep).
 _ONE_NIGHT_HOURS = 24
+# Reminders a ladder may have: the copy names the last one ("last_touch") and asks "why" on the second, so any
+# count up to this reads right; more would only nag.
+ADDRESS_REMINDER_MAX_COUNT = 5
+
+
+def last_reminder_hold_hours(later_floor_hours: int) -> int:
+    """How long after its offset the ladder's last reminder can go out: held to the reminder hours (up to one night)
+    or, after a "Later" tap just before it fell due, `REMINDER_LATER_FLOOR_HOURS` past the tap; the longer of the two.
+    The one statement of that slack, read by `ladder_open_bound_hours` and the bots group's sign-up backstop rule."""
+    return max(_ONE_NIGHT_HOURS, later_floor_hours)
 
 
 def ladder_open_bound_hours() -> int:
-    """How long an address form can stay open under the reminder ladder: the later of (last reminder offset +
-    close-after-last wait) and the plain form-close timeout, plus one night. It never closes an open form
-    early. Read at call time so a changed knob is honoured."""
-    ladder_end = max(ADDRESS_REMINDER_OFFSETS_HOURS, default=0) + ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS
-    return max(ladder_end, ADDRESS_FORM_CLOSE_HOURS) + _ONE_NIGHT_HOURS
+    """How long an address form can stay open under the reminder ladder: the later of (last reminder offset + its
+    hold, `last_reminder_hold_hours`, + close-after-last wait) and (the plain form-close timeout + one night). With no
+    reminders, close-after-last + one night. It never closes an open form early. Read at call time (the admin's
+    Settings-page values) so a changed knob is honoured."""
+    from shared.settings import get_setting  # here, not at import: the settings defs import this module
+
+    offsets = get_setting("ADDRESS_REMINDER_OFFSETS_HOURS")
+    hold = last_reminder_hold_hours(get_setting("REMINDER_LATER_FLOOR_HOURS")) if offsets else _ONE_NIGHT_HOURS
+    ladder_end = max(offsets, default=0) + hold + get_setting("ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS")
+    return max(ladder_end, get_setting("ADDRESS_FORM_CLOSE_HOURS") + _ONE_NIGHT_HOURS)
 
 
-# --- Driver cash expenses (spec 2026-11-17) ---------------------------------------------------
-# The daily digest lists claims that have waited longer than this.
-DRIVER_EXPENSE_DIGEST_AFTER_HOURS = 24
-# "My expenses" shows this many decided claims.
-DRIVER_EXPENSE_DECIDED_SHOWN = 10
+def address_ladder_error(offsets, form_close_hours: int, min_gap_hours: int):
+    """Why these ladder knobs do not make a sensible schedule, as the sentence the Settings page shows, or None.
+
+    The ONE statement of the ladder's shape (the Settings page refuses a save it breaks): the reminder offsets
+    strictly rising (none means no reminders, as the ladder allows) and at most `ADDRESS_REMINDER_MAX_COUNT`; the
+    form closing after the last reminder is due; two neighbouring offsets at least the minimum gap apart, so the gap
+    never pushes one reminder onto the next one's slot.
+    """
+    offsets = list(offsets)
+    if len(offsets) > ADDRESS_REMINDER_MAX_COUNT:
+        return f"At most {ADDRESS_REMINDER_MAX_COUNT} reminders"
+    if any(later <= earlier for earlier, later in zip(offsets, offsets[1:])):
+        return "The reminder hours must rise, for example 3, 24, 48"
+    if offsets and form_close_hours <= offsets[-1]:
+        return f"The form must close after the last reminder: more than {offsets[-1]} hours"
+    steps = [later - earlier for earlier, later in zip(offsets, offsets[1:])]
+    if steps and min_gap_hours > min(steps):
+        return f"The minimum gap between reminders must be at most {min(steps)} hours, the smallest step between them"
+    return None
+
+
+# ─── Analytics forecasts ─────────────────────────────────────────────────
+# How many days of order history the demand and revenue forecasts read: the default of the Settings page's
+# FORECAST_HISTORY_DAYS (group system), read at call time by `AnalyticsService._get_historical_demand_data`. The saved
+# FORECAST_MIN_HISTORY_DAYS can be at most that value: a larger minimum would never be met and every forecast would
+# answer "Insufficient historical data".
+FORECAST_HISTORY_DAYS = 90

@@ -317,30 +317,6 @@
         return response;
     }
 
-    async function validateSession() {
-        var token = getAuthToken();
-        if (!token) return false;
-
-        try {
-            var response = await apiRequest('/auth/validate-token', { method: 'POST' });
-            var result = await response.json();
-            return response.ok && result.success;
-        } catch (error) {
-            console.error('Session validation failed:', error);
-            return false;
-        }
-    }
-
-    function startSessionMonitoring() {
-        setInterval(async function () {
-            var isValid = await validateSession();
-            if (!isValid) {
-                showNotification(PAGE_DATA.i18n.session_expired, 'warning');
-                setTimeout(logout, 3000);
-            }
-        }, 15 * 60 * 1000);
-    }
-
     async function syncCartFromDatabase() {
         try {
             var response = await apiRequest('/cart/');
@@ -511,6 +487,8 @@
     }
 
     window.AE = Object.assign(window.AE || {}, {
+        // The Settings page's website values (WEB_*), rendered into this page's data by the server.
+        settings: PAGE_DATA.settings || {},
         escapeHtml: escapeHtml,
         fill: fill,
         formatMoney: formatMoney,
@@ -675,8 +653,6 @@
     window.showNotification = showNotification;
     window.getCookie = getCookie;
     window.apiRequest = apiRequest;
-    window.validateSession = validateSession;
-    window.startSessionMonitoring = startSessionMonitoring;
     window.syncCartFromDatabase = syncCartFromDatabase;
 
     document.addEventListener('DOMContentLoaded', async function () {
@@ -693,10 +669,6 @@
         }
 
         updateCartCount();
-
-        if (getAuthToken()) {
-            startSessionMonitoring();
-        }
 
         document.querySelectorAll('[data-action="logout"]').forEach(function (el) {
             el.addEventListener('click', function (e) {

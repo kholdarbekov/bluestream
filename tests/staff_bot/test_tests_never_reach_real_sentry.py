@@ -8,14 +8,16 @@ environment before any bot module is imported, and strips the DSN from every Sen
 builds, so neither the module-level init nor any later one can send.
 """
 
+import os
+
 import sentry_sdk
 
 import staff_bot.bot  # noqa: F401 - the import is the act under test: it runs the bot's module-level Sentry init
-from staff_bot.config import config
 
 
 def test_importing_the_staff_bot_leaves_no_sentry_client_that_can_send():
     client = sentry_sdk.get_client()
 
     assert (client.dsn, client.transport) == (None, None)
-    assert config.sentry.dsn in ("", None)
+    # bot.py initialises Sentry from this variable at import, so a blank one is what keeps the bot silent
+    assert os.environ.get("SENTRY_DSN") in ("", None)

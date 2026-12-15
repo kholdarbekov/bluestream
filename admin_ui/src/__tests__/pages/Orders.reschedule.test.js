@@ -81,6 +81,9 @@ const HANDLED = {
     'ORDER_RESCHEDULE_WINDOW_INVALID',
     'ORDER_RESCHEDULE_WINDOW_PASSED',
     'STAFF_DELIVERY_NOT_REDISPATCHABLE',
+    // Zone refusal (plan 2026-12-14 §4.8, owner decision 5): an out-of-zone order is refused with
+    // "change the address first"; the modal words it from its own map.
+    'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE',
   ],
 };
 
@@ -570,4 +573,41 @@ it.each([
   expect(await within(modal).findByText(copy)).toBeInTheDocument();
   expect(within(modal).queryByText('server sentence')).toBeNull();
   expect(message.error).not.toHaveBeenCalled();
+});
+
+describe('the window presets are the CHECKOUT_WINDOWS setting (Settings page, group Orders)', () => {
+  const PUBLISHED = [
+    { key: 'anytime', start: null, end: null },
+    { key: 'evening', start: '17:00', end: '20:30' },
+    { key: 'morning', start: '08:00', end: '11:00' },
+  ];
+
+  const mountWithPublishedWindows = () => {
+    mount({ row: { delivery_window: ANYTIME }, detail: { delivery_window: ANYTIME } });
+    const statuses = { data: { data: { statuses: [{ value: 'confirmed', label: 'Confirmed' }], transitions: {} } } };
+    api.get.mockImplementation((url) => Promise.resolve(
+      url === '/admin/settings/client' ? { data: { data: { CHECKOUT_WINDOWS: PUBLISHED } } } : statuses,
+    ));
+  };
+
+  it('offers the published windows in their order, and no window the setting dropped', async () => {
+    mountWithPublishedWindows();
+    const modal = await openRescheduleFromRow();
+    await waitFor(() => expect(within(modal).queryByRole('radio', { name: 'Afternoon' })).not.toBeInTheDocument());
+    const names = within(modal).getAllByRole('radio').map((radio) => radio.closest('label').textContent);
+    expect(names).toEqual(['Anytime', 'Evening', 'Morning', 'Custom']);
+  });
+
+  it('sends the edges the setting publishes for the chosen window', async () => {
+    mountWithPublishedWindows();
+    const modal = await openRescheduleFromRow();
+    await waitFor(() => expect(within(modal).queryByRole('radio', { name: 'Afternoon' })).not.toBeInTheDocument());
+    await pickEveningAndSave(modal);
+
+    await waitFor(() => expect(adminService.rescheduleOrder).toHaveBeenCalledWith(321, {
+      delivery_date: day(1),
+      delivery_window_start: '17:00',
+      delivery_window_end: '20:30',
+    }, HANDLED));
+  });
 });

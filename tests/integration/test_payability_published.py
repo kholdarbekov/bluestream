@@ -32,6 +32,7 @@ from flask_jwt_extended import create_access_token
 from business_app.models.order import Order
 from business_app.models.payment import Payment
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus
+from tests.zone_address_builders import in_zone_address
 
 CLICK_LINK = "https://my.click.uz/services/pay?id=1&t=CB"
 
@@ -58,6 +59,8 @@ def _click_order(
         total_amount=Decimal("18000.00"),
         payment_method=payment_method,
         is_paid=is_paid,
+        # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.flush()

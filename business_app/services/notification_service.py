@@ -58,7 +58,9 @@ from business_app.utils.translations import get_translation, renderer
 from business_app.utils.helpers import scrub_bot_token
 from business_app.utils.timezone_utils import get_utc_now
 from shared import eta_copy
+from shared.i18n_rendering import plural_key
 from shared.secret_scrub import hide_named
+from shared.settings import get_setting
 from shared.website_links import LOYALTY_GUIDE_BUTTON_KEY, loyalty_guide_button
 from shared.validators import is_deliverable_email, mask_phone_number
 from business_app.services.customer_link_service import CustomerLinkService
@@ -413,26 +415,22 @@ class NotificationService:
     def __init__(self):
         # Email configuration (Brevo)
         self.brevo_api_key = current_app.config.get("BREVO_API_KEY")
-        self.default_sender_email = current_app.config.get("BREVO_SENDER_EMAIL") or current_app.config.get(
-            "MAIL_DEFAULT_SENDER"
-        )
-        self.default_sender_name = current_app.config.get("BREVO_SENDER_NAME") or current_app.config.get(
-            "COMPANY_NAME", "Bluestream"
-        )
+        self.default_sender_email = current_app.config.get("BREVO_SENDER_EMAIL")
+        self.default_sender_name = current_app.config.get("BREVO_SENDER_NAME") or current_app.config["COMPANY_NAME"]
 
         # SMS configuration (Eskiz)
         self.eskiz_email = current_app.config.get("ESKIZ_EMAIL")
         self.eskiz_password = current_app.config.get("ESKIZ_PASSWORD")
-        self.eskiz_from = current_app.config.get("ESKIZ_FROM", "4546")
 
         # Telegram configuration
         self.telegram_bot_token = current_app.config.get("TELEGRAM_BOT_TOKEN")
         self.staff_telegram_bot_token = get_staff_bot_token()
 
         # Company information
-        self.company_name = current_app.config.get("COMPANY_NAME", "Aqua Element")
-        self.company_phone = current_app.config.get("COMPANY_PHONE")
-        self.company_email = current_app.config.get("COMPANY_EMAIL")
+        # Read per instance (every send builds its own service), so an admin Settings save is in the next message.
+        self.company_name = current_app.config["COMPANY_NAME"]
+        self.company_phone = current_app.config["COMPANY_PHONE"]
+        self.company_email = current_app.config["COMPANY_EMAIL"]
 
         # Initialize clients
         self._init_clients()
@@ -1140,6 +1138,8 @@ class NotificationService:
             template_data["tier_label"] = self._loyalty_tier_label(
                 template_data.get("tier_config_id"), template_data.get("tier") or "", language
             )
+        if notif_type == NotificationType.LOYALTY_TIER_DOWNGRADE and "tier_window_label" not in template_data:
+            template_data["tier_window_label"] = self._loyalty_tier_window_label(language)
 
         # Telegram-else-email for every customer-facing AquaCoins message —
         # never both, never SMS (same policy as coin awards).
@@ -1846,8 +1846,9 @@ class NotificationService:
         if not sender or not sender.is_admin:
             raise ForbiddenError("Admin access required")
 
-        if not isinstance(user_ids, list) or len(user_ids) > 1000:
-            raise ValidationError("Invalid user_ids or too many recipients (max 1000)")
+        max_recipients = get_setting("BULK_NOTIFICATION_MAX_RECIPIENTS")
+        if not isinstance(user_ids, list) or len(user_ids) > max_recipients:
+            raise ValidationError(f"Invalid user_ids or too many recipients (max {max_recipients})")
         if not isinstance(channels, list) or len(channels) == 0:
             raise ValidationError("channels must be a non-empty list")
 
@@ -2844,10 +2845,13 @@ class NotificationService:
             return sorted({row.id for row in rows})
 
         if campaign.target_audience == "new_customers":
+            # "New" = signed up within NOTIFICATION_CAMPAIGN_NEW_CUSTOMER_DAYS (Settings page), counted at queue time.
+            new_days = get_setting("NOTIFICATION_CAMPAIGN_NEW_CUSTOMER_DAYS")
+            new_since = datetime.now(timezone.utc) - timedelta(days=new_days)
             rows = (
                 User.query.filter(
                     User.role == UserRole.CUSTOMER,
-                    User.created_at >= datetime.now(timezone.utc) - timedelta(days=30),
+                    User.created_at >= new_since,
                 )
                 .with_entities(User.id)
                 .all()
@@ -3320,6 +3324,19 @@ class NotificationService:
         "ru": "Награда AquaCoins",
         "en": "AquaCoins reward",
     }
+
+    @staticmethod
+    def _loyalty_tier_window_label(language: str) -> str:
+        """Localized "last <tier window>" phrase for the tier-downgrade message's "{tier_window_label}: N AquaCoins"
+        line, from the window the tier check uses (`tier_window_period`). It renders the same seeded
+        `telegram.loyalty.qualifying_window.<unit>` rows (scripts/seed_backend_translations.py) the customer bot's
+        loyalty screen renders, so both say the same words for the same period."""
+        from business_app.services.loyalty_service import tier_window_period
+
+        lang = language if language in ("uz", "ru", "en") else "uz"
+        period = tier_window_period()
+        key = plural_key(f"telegram.loyalty.qualifying_window.{period['unit']}", lang, period["count"])
+        return get_translation(key, lang, count=period["count"])
 
     @staticmethod
     def _loyalty_reason_label(reason: str, language: str) -> str:
@@ -3996,7 +4013,9 @@ class NotificationService:
             payload["headers"] = dict(email_headers)
 
         try:
-            response = requests.post(url, headers=headers, json=payload, timeout=30)
+            response = requests.post(
+                url, headers=headers, json=payload, timeout=get_setting("EMAIL_API_TIMEOUT_SECONDS")
+            )
             response.raise_for_status()
 
             result = response.json()
@@ -4130,8 +4149,10 @@ class NotificationService:
         client was just given: no second login. Any other error is raised as before, with no resend: it may have
         reached the handset or been billed already. A refused resend is raised to the caller like any other error.
         """
+        # The sender: the admin's ESKIZ_FROM, read at each send (Settings page)
+        sender = current_app.config["ESKIZ_FROM"]
         try:
-            return self.eskiz_client.send_sms(mobile_phone=clean_phone, message=text, from_whom=self.eskiz_from)
+            return self.eskiz_client.send_sms(mobile_phone=clean_phone, message=text, from_whom=sender)
         except EskizBadRequest as exc:
             if ESKIZ_FRESH_TOKEN_REFUSAL not in str(exc.message or "").lower():
                 raise
@@ -4141,7 +4162,7 @@ class NotificationService:
             mask_phone_number(clean_phone),
         )
         sleep(ESKIZ_FRESH_TOKEN_RETRY_DELAY_SECONDS)
-        return self.eskiz_client.send_sms(mobile_phone=clean_phone, message=text, from_whom=self.eskiz_from)
+        return self.eskiz_client.send_sms(mobile_phone=clean_phone, message=text, from_whom=sender)
 
     def send_staff_telegram_message(
         self, user: User, message: str, *, language: Optional[str] = None
@@ -4206,11 +4227,11 @@ class NotificationService:
     # is 16 MB, so on dev/staging an image in between passes our gate and would
     # fail at Telegram — send those as documents instead. Spec §5.
     #
-    # Production hardcodes MAX_CONTENT_LENGTH to 10 MB (config/production.py),
-    # matching this exact constant, so an image ever reaching this branch above
-    # 10 MB is currently impossible in prod — Werkzeug's body-size gate 413s it
-    # first. The branch stays correct dead code for prod as configured today,
-    # and becomes live the moment that cap is ever raised; don't assume it runs.
+    # Production's MAX_CONTENT_LENGTH defaults to 10 MB (config/production.py),
+    # matching this exact constant, so with no Settings-page override an image
+    # above 10 MB never reaches this branch in prod — Werkzeug's body-size gate
+    # 413s it first. The branch becomes live the moment an admin raises that cap
+    # (Settings page, Security); don't assume it runs.
     TELEGRAM_MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
     def send_user_telegram_media(
@@ -4246,7 +4267,7 @@ class NotificationService:
                 url,
                 data=data,
                 files={field: (filename, file_bytes, mime_type)},
-                timeout=60,
+                timeout=get_setting("TELEGRAM_MEDIA_UPLOAD_TIMEOUT_SECONDS"),
             )
             result = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -4303,7 +4324,7 @@ class NotificationService:
             response = requests.post(
                 url,
                 json={"chat_id": telegram_chat_id, "latitude": latitude, "longitude": longitude},
-                timeout=15,
+                timeout=get_setting("TELEGRAM_API_TIMEOUT_SECONDS"),
             )
             result = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -4391,7 +4412,7 @@ class NotificationService:
             payload["reply_markup"] = reply_markup
 
         try:
-            response = requests.post(url, json=payload, timeout=15)
+            response = requests.post(url, json=payload, timeout=get_setting("TELEGRAM_API_TIMEOUT_SECONDS"))
             try:
                 result = response.json()
             except ValueError:
@@ -5157,19 +5178,19 @@ Current balance: {balance} AquaCoins""",
                 "content": """ℹ️ <b>Darajangiz o'zgardi</b>
 
 Yangi daraja: {tier_label}
-So'nggi 12 oy: {qualifying_points} AquaCoins ({required_points} talab qilinadi)""",
+{tier_window_label}: {qualifying_points} AquaCoins ({required_points} talab qilinadi)""",
             },
             "ru": {
                 "content": """ℹ️ <b>Ваш уровень изменился</b>
 
 Новый уровень: {tier_label}
-За последние 12 месяцев: {qualifying_points} AquaCoins (нужно {required_points})""",
+{tier_window_label}: {qualifying_points} AquaCoins (нужно {required_points})""",
             },
             "en": {
                 "content": """ℹ️ <b>Your level has changed</b>
 
 New level: {tier_label}
-Last 12 months: {qualifying_points} AquaCoins ({required_points} required)""",
+{tier_window_label}: {qualifying_points} AquaCoins ({required_points} required)""",
             },
         },
     },
@@ -5181,19 +5202,19 @@ Last 12 months: {qualifying_points} AquaCoins ({required_points} required)""",
                 "subject": "Darajangiz o'zgardi: {tier_label} - {{company_name}}",
                 "content": """<h2>Darajangiz o'zgardi</h2>
 <p>Yangi daraja: <strong>{tier_label}</strong></p>
-<p>So'nggi 12 oy: {qualifying_points} AquaCoins ({required_points} talab qilinadi)</p>""",
+<p>{tier_window_label}: {qualifying_points} AquaCoins ({required_points} talab qilinadi)</p>""",
             },
             "ru": {
                 "subject": "Ваш уровень изменился: {tier_label} - {{company_name}}",
                 "content": """<h2>Ваш уровень изменился</h2>
 <p>Новый уровень: <strong>{tier_label}</strong></p>
-<p>За последние 12 месяцев: {qualifying_points} AquaCoins (нужно {required_points})</p>""",
+<p>{tier_window_label}: {qualifying_points} AquaCoins (нужно {required_points})</p>""",
             },
             "en": {
                 "subject": "Your level has changed: {tier_label} - {{company_name}}",
                 "content": """<h2>Your level has changed</h2>
 <p>New level: <strong>{tier_label}</strong></p>
-<p>Last 12 months: {qualifying_points} AquaCoins ({required_points} required)</p>""",
+<p>{tier_window_label}: {qualifying_points} AquaCoins ({required_points} required)</p>""",
             },
         },
     },

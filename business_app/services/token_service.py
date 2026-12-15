@@ -13,9 +13,38 @@ import jwt
 
 from business_app.models.user import User
 from shared.enums import UserRole
+from shared.settings import get_setting
 from shared.url_redaction import redact_url_credentials
 
 logger = logging.getLogger(__name__)
+
+
+def token_lifetime(key: str) -> timedelta:
+    """`JWT_ACCESS_TOKEN_EXPIRES` or `JWT_REFRESH_TOKEN_EXPIRES` as a timedelta, read now.
+
+    Both are Settings-page values (security group): the config classes hold whole seconds and so does an admin's
+    override, so a saved lifetime applies to the next token minted. A timedelta (a test's monkeypatch) is taken as is.
+    """
+    value = current_app.config[key]
+    return value if isinstance(value, timedelta) else timedelta(seconds=int(value))
+
+
+def session_record_min_lifetime() -> timedelta:
+    """How long a session's Redis record lives at the least: SESSION_RECORD_MIN_LIFETIME_DAYS (Settings > Security),
+    read at each use. The record a refresh needs (`_validate_session`) and the session lists (GET /auth/sessions) keep
+    a login this long, and the daily cleanup (`cleanup_expired_sessions`) deletes it once it is older than this and its
+    refresh token has ended. A refresh token minted with a longer life (JWT_REFRESH_TOKEN_EXPIRES) keeps its record
+    until its own exp, so neither value can end a login that already exists early."""
+    return timedelta(days=get_setting("SESSION_RECORD_MIN_LIFETIME_DAYS"))
+
+
+def _refresh_time_left(session: Mapping[str, Any]) -> timedelta:
+    """How long the session's refresh token still lives, by the exp recorded at sign-in (`refresh_expires_at`); none
+    for a record written before the exp was recorded."""
+    expires_at = session.get("refresh_expires_at")
+    if not expires_at:
+        return timedelta(0)
+    return max(datetime.fromisoformat(expires_at) - datetime.now(timezone.utc), timedelta(0))
 
 
 class RefreshRefused(ValueError):
@@ -127,8 +156,8 @@ class TokenService:
                 claims.update(additional_claims)
 
             # Get token expiration times from configuration
-            access_token_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
-            refresh_token_expires = current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES", timedelta(days=30))
+            access_token_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
+            refresh_token_expires = token_lifetime("JWT_REFRESH_TOKEN_EXPIRES")
 
             # Create tokens with configured expiration times
             access_token = create_access_token(
@@ -146,6 +175,7 @@ class TokenService:
             )
 
             # Store session information
+            refresh_exp = jwt.decode(refresh_token, options={"verify_signature": False})["exp"]
             self._store_session_info(
                 user.id,
                 claims["session_id"],
@@ -154,6 +184,7 @@ class TokenService:
                     "ip": claims["ip"],
                     "user_agent": claims["user_agent"],
                     "created_at": claims["issued_at"],
+                    "refresh_expires_at": datetime.fromtimestamp(refresh_exp, timezone.utc).isoformat(),
                     "access_token_jti": get_jti(access_token),
                     "refresh_token_jti": get_jti(refresh_token),
                 },
@@ -258,7 +289,7 @@ class TokenService:
                 raise RefreshRefused("Invalid session")
 
             # Get access token expiration from configuration
-            access_token_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+            access_token_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
 
             # Generate new access token
             new_claims = {
@@ -358,15 +389,15 @@ class TokenService:
                         expiry_seconds = max(int(remaining_time.total_seconds()), 1)  # At least 1 second
                     else:
                         # Fallback to default access token expiry
-                        default_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+                        default_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
                         expiry_seconds = int(default_expires.total_seconds())
                 except Exception as e:
                     logger.warning(f"Could not extract token expiry, using default: {e}")
-                    default_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+                    default_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
                     expiry_seconds = int(default_expires.total_seconds())
             else:
                 # Default to access token expiry from config
-                default_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+                default_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
                 expiry_seconds = int(default_expires.total_seconds())
 
             if self.redis_available:
@@ -458,12 +489,12 @@ class TokenService:
                 # Blacklist access and refresh tokens for this session with proper expiry
                 if "access_token_jti" in session:
                     # Use access token expiry for access token
-                    access_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+                    access_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
                     self.blacklist_token(session["access_token_jti"], expires_delta=access_expires)
 
                 if "refresh_token_jti" in session:
                     # Use refresh token expiry for refresh token
-                    refresh_expires = current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES", timedelta(days=30))
+                    refresh_expires = token_lifetime("JWT_REFRESH_TOKEN_EXPIRES")
                     self.blacklist_token(session["refresh_token_jti"], expires_delta=refresh_expires)
 
                 # Remove session info
@@ -586,8 +617,9 @@ class TokenService:
                     session = json.loads(session_data)
                     created_at = datetime.fromisoformat(session.get("created_at", ""))
 
-                    # Remove sessions older than 30 days
-                    if datetime.now(timezone.utc) - created_at > timedelta(days=30):
+                    # Older than the record's least life, and its refresh token has ended
+                    age = datetime.now(timezone.utc) - created_at
+                    if age > session_record_min_lifetime() and _refresh_time_left(session) == timedelta(0):
                         self.redis_client.delete(key)
                         cleaned_count += 1
 
@@ -604,6 +636,12 @@ class TokenService:
 
         return f"{user_id}_{uuid.uuid4().hex[:16]}"
 
+    @staticmethod
+    def _session_record_ttl(session: Mapping[str, Any]) -> int:
+        """Seconds a session's Redis record lives from now: `session_record_min_lifetime()`, or until its refresh
+        token's own exp when that is later, so the record a refresh needs (`_validate_session`) never ends before it."""
+        return int(max(session_record_min_lifetime(), _refresh_time_left(session)).total_seconds())
+
     def _store_session_info(self, user_id: int, session_id: str, session_data: Dict) -> bool:
         """Store session information"""
         try:
@@ -611,9 +649,7 @@ class TokenService:
                 return True
 
             key = f"session:{user_id}:{session_id.split('_')[-1]}"
-            return self.redis_client.setex(
-                key, int(timedelta(days=30).total_seconds()), json.dumps(session_data)  # 30 days expiry
-            )
+            return self.redis_client.setex(key, self._session_record_ttl(session_data), json.dumps(session_data))
         except Exception as e:
             logger.warning(f"Failed to store session info: {e}")
             # Don't fail registration due to session storage issues
@@ -631,7 +667,7 @@ class TokenService:
             if existing_data:
                 session_data = json.loads(existing_data)
                 session_data.update(updates)
-                return self.redis_client.setex(key, int(timedelta(days=30).total_seconds()), json.dumps(session_data))
+                return self.redis_client.setex(key, self._session_record_ttl(session_data), json.dumps(session_data))
 
             return False
         except Exception:

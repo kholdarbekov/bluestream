@@ -10,9 +10,9 @@ acts on the caller only, and what every answer leaves behind in the ladder.
 
 import pytest
 
-from business_app.api.reorder_reminders import MAX_LATER_TAPS_PER_HOUR
 from business_app.models.reorder_reminder import ReorderReminderEvent, ReorderReminderSetting
 from business_app.services.reorder_reminders.settings import ReorderReminderSettingsService as Settings
+from shared.settings import get_setting
 from tests.integration.reorder_reminder_builders import (  # noqa: F401 - `*_fixture` are the `sends`, `clock` fixtures
     WEEKLY,
     at,
@@ -428,11 +428,12 @@ def test_later_has_a_tap_budget_per_customer_and_the_rejected_tap_applies_nothin
     ali, orders, row = _after_reminder_one(db)
     vali = make_customer(db, first_name="Vali", telegram=True)
     clock(at(11, 10, 30))
-    for _ in range(MAX_LATER_TAPS_PER_HOUR):
+    taps = get_setting("REORDER_REMINDER_LATER_TAPS_PER_HOUR")
+    for _ in range(taps):
         assert client.post(_later(row.id), headers=customer_headers(app, ali)).status_code == 200
     next_action_on = only_lapse(orders[-1]).next_action_on
     later_events = ReorderReminderEvent.query.filter_by(episode_id=row.id, kind="later").count()
-    assert later_events == MAX_LATER_TAPS_PER_HOUR
+    assert later_events == taps
 
     over = client.post(_later(row.id), headers=customer_headers(app, ali))
     other = client.post(_later(row.id), headers=customer_headers(app, vali))
@@ -448,10 +449,11 @@ def test_later_has_a_tap_budget_per_customer_and_the_rejected_tap_applies_nothin
 def test_stop_is_never_rate_limited(app, client, db):
     """An opt-out must always work (§7.3: Stop never refuses; §14 sets no limit)."""
     vali = make_customer(db, first_name="Vali", telegram=True)
+    taps = get_setting("REORDER_REMINDER_LATER_TAPS_PER_HOUR")
 
     answers = [
         client.post(STOP, headers=customer_headers(app, vali), json={"episode_id": None}).status_code
-        for _ in range(MAX_LATER_TAPS_PER_HOUR + 5)
+        for _ in range(taps + 5)
     ]
 
-    assert answers == [200] * (MAX_LATER_TAPS_PER_HOUR + 5)
+    assert answers == [200] * (taps + 5)

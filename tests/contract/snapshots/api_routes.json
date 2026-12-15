@@ -1946,6 +1946,34 @@
     "rule": "/api/v1/admin/send-announcement"
   },
   {
+    "endpoint": "admin_settings.list_settings",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/settings"
+  },
+  {
+    "endpoint": "admin_settings.update_settings",
+    "methods": [
+      "PATCH"
+    ],
+    "rule": "/api/v1/admin/settings"
+  },
+  {
+    "endpoint": "admin_settings.client_settings",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/settings/client"
+  },
+  {
+    "endpoint": "admin_settings.reset_settings",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/settings/reset"
+  },
+  {
     "endpoint": "admin_shared_place.list_shared_place_cases",
     "methods": [
       "GET"
@@ -2343,34 +2371,6 @@
       "GET"
     ],
     "rule": "/api/v1/admin/support/messages/<int:message_id>/attachment"
-  },
-  {
-    "endpoint": "admin.get_system_settings",
-    "methods": [
-      "GET"
-    ],
-    "rule": "/api/v1/admin/system-settings"
-  },
-  {
-    "endpoint": "admin.update_system_settings",
-    "methods": [
-      "PUT"
-    ],
-    "rule": "/api/v1/admin/system-settings"
-  },
-  {
-    "endpoint": "admin.get_system_settings_categories",
-    "methods": [
-      "GET"
-    ],
-    "rule": "/api/v1/admin/system-settings/categories"
-  },
-  {
-    "endpoint": "admin.reset_system_settings",
-    "methods": [
-      "POST"
-    ],
-    "rule": "/api/v1/admin/system-settings/reset"
   },
   {
     "endpoint": "admin.create_translation",
@@ -3786,20 +3786,6 @@
       "POST"
     ],
     "rule": "/api/v1/orders/cart/estimate"
-  },
-  {
-    "endpoint": "orders.get_delivery_slots",
-    "methods": [
-      "GET"
-    ],
-    "rule": "/api/v1/orders/delivery-slots"
-  },
-  {
-    "endpoint": "orders.create_emergency_order",
-    "methods": [
-      "POST"
-    ],
-    "rule": "/api/v1/orders/emergency"
   },
   {
     "endpoint": "orders.export_orders",

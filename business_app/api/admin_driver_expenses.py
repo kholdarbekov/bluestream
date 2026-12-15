@@ -19,6 +19,7 @@ from business_app.services.driver_expense.review import DriverExpenseReview
 from business_app.utils.api_responses import success_response
 from business_app.utils.decorators import validate_admin_action
 from business_app.utils.error_handlers import handle_api_exception
+from business_app.utils.rate_limiting import exempt_from_default_limit
 
 admin_driver_expenses_bp = Blueprint("admin_driver_expenses", __name__)
 
@@ -31,6 +32,7 @@ def _field(name: str) -> Any:
 
 
 @admin_driver_expenses_bp.route("/driver-expenses", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_NAV_BADGE_POLL_SECONDS (menu badge)
 @handle_api_exception
 @jwt_required()
 @validate_admin_action(list(DRIVER_EXPENSE_REVIEW_PERMISSIONS))

@@ -22,6 +22,7 @@ from staff_bot.utils import auth_refusals, flow_state
 # handler module does — the guard below reads the backend, and a test that
 # swaps a handler module's client has to be able to swap this one too.
 from staff_bot.api_client import api_client
+from shared.settings import get_setting
 from shared.telegram_answered_callbacks import answer_can_carry, callback_already_answered
 from shared.staff_constants import (
     STOCK_NO_VAN_REASON_KEYS,
@@ -37,8 +38,9 @@ from staff_bot.utils.delivery_snapshot import find_active_row, snapshot_from_act
 
 logger = logging.getLogger(__name__)
 
-TELEGRAM_RETRY_ATTEMPTS = 2
-TELEGRAM_RETRY_DELAY_SECONDS = 0.5
+# A Telegram send or tap answer that fails on a transient network error is tried again up to
+# STAFF_BOT_TELEGRAM_MAX_RETRIES times after the first try, pausing STAFF_BOT_TELEGRAM_RETRY_DELAY_SECONDS x the attempt
+# number between tries (admin Settings, read per send).
 
 
 async def safe_callback_answer(callback_query, message: Optional[str], *, show_alert: bool) -> bool:
@@ -57,7 +59,8 @@ async def safe_callback_answer(callback_query, message: Optional[str], *, show_a
     """
     if callback_already_answered(callback_query):
         return message is None
-    for attempt in range(1, TELEGRAM_RETRY_ATTEMPTS + 1):
+    attempts = get_setting("STAFF_BOT_TELEGRAM_MAX_RETRIES") + 1
+    for attempt in range(1, attempts + 1):
         try:
             await callback_query.answer(message, show_alert=show_alert)
             return True
@@ -68,8 +71,8 @@ async def safe_callback_answer(callback_query, message: Optional[str], *, show_a
             logger.warning("Telegram refused the callback answer: %s", e)
             break
         except (TimedOut, NetworkError) as e:
-            if attempt < TELEGRAM_RETRY_ATTEMPTS:
-                await asyncio.sleep(TELEGRAM_RETRY_DELAY_SECONDS * attempt)
+            if attempt < attempts:
+                await asyncio.sleep(get_setting("STAFF_BOT_TELEGRAM_RETRY_DELAY_SECONDS") * attempt)
                 continue
             logger.warning("Failed to answer callback query after retries: %s", e)
         except TelegramError as e:
@@ -104,9 +107,6 @@ class BaseHandler:
     """Base class for staff bot handler groups with shared error handling."""
 
     MIN_TOKEN_TTL_SECONDS = 30
-    # Aliases of the module constants, which `safe_callback_answer` reads; the send retries below read these.
-    TELEGRAM_RETRY_ATTEMPTS = TELEGRAM_RETRY_ATTEMPTS
-    TELEGRAM_RETRY_DELAY_SECONDS = TELEGRAM_RETRY_DELAY_SECONDS
     API_ERROR_CODE_KEY_MAP = {
         'STAFF_AUTH_REQUIRED': 'staff.error.api.auth_failed',
         'STAFF_TELEGRAM_ID_REQUIRED': 'staff.error.api.validation',
@@ -224,6 +224,11 @@ class BaseHandler:
         'ORDER_NOT_RESCHEDULABLE': 'staff.error.api.order_closed_for_redispatch',
         'DELIVERY_NOT_RESCHEDULABLE': 'staff.error.api.order_closed_for_redispatch',
         'STAFF_DELIVERY_NOT_REDISPATCHABLE': 'staff.error.api.not_redispatchable',
+        # The order's address is outside the delivery zone or has no pin (zone-refusal plan 2026-12-14): the
+        # operator's phone order (`create_phone_order`), the agent's visit quote and order (`_assert_orderable`), a
+        # re-dispatch (`redispatch_block_code`, also published on the failed-delivery card) and every confirm refuse
+        # with it, before anything is written.
+        'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE': 'staff.error.api.order_address_outside_zone',
         'ORDER_RESCHEDULE_PAST_CONTRACT_END': 'staff.error.api.past_contract_end',
         # The re-date's own date rule (F10, failed-delivery spec). A date drawn on
         # a card before local midnight is in the past once it lands. A date past
@@ -398,6 +403,11 @@ class BaseHandler:
         # backend's `can_create_tryout`, so only a card drawn before the outlet moved on reaches it.
         'SALES_TRYOUT_STAGE_INVALID': 'staff.sales.error.tryout_stage',
         'SALES_TRYOUT_ITEMS_INVALID': 'staff.sales.error.tryout_items',
+        # Owner decision 2026-12-14: a try-out only inside the delivery zone. The field door's refusal (the shop's
+        # location is outside) and the driver's own (`TryoutService`; its Confirm screen answers it with a way back
+        # to the address step, tryouts.py).
+        'SALES_TRYOUT_OUTSIDE_ZONE': 'staff.sales.error.tryout_outside_zone',
+        'TRYOUT_ADDRESS_OUTSIDE_ZONE': 'staff.tryout.outside_delivery_area',
         # Sales-agent pay (business_app/api/staff_sales.py S4): a stale button for a month not yet approved.
         'SALES_PAY_STATEMENT_NOT_AVAILABLE': 'staff.sales.earnings.statement_unavailable',
         # Cash reconciliation (DriverReconciliationService.submit_session): a
@@ -1416,13 +1426,14 @@ class BaseHandler:
 
     async def _send_with_retries(self, send):
         """Await ``send()``, retrying transient network failures; log, never raise."""
-        for attempt in range(1, self.TELEGRAM_RETRY_ATTEMPTS + 1):
+        attempts = get_setting("STAFF_BOT_TELEGRAM_MAX_RETRIES") + 1
+        for attempt in range(1, attempts + 1):
             try:
                 await send()
                 return
             except (TimedOut, NetworkError) as e:
-                if attempt < self.TELEGRAM_RETRY_ATTEMPTS:
-                    await asyncio.sleep(self.TELEGRAM_RETRY_DELAY_SECONDS * attempt)
+                if attempt < attempts:
+                    await asyncio.sleep(get_setting("STAFF_BOT_TELEGRAM_RETRY_DELAY_SECONDS") * attempt)
                     continue
                 logger.warning("Failed to send reply message after retries: %s", e)
             except TelegramError as e:

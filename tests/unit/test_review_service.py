@@ -1,6 +1,5 @@
 """Unit tests for ReviewService aligned with the current implementation."""
 
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +11,7 @@ from business_app.models.review import Review
 from business_app.models.user import User
 from business_app.services.review_service import ReviewService
 from shared.enums import OrderStatus, UserRole
-from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from business_app.utils.password_security import hash_password
 
 
@@ -111,28 +110,7 @@ class TestReviewCreation:
 
 @pytest.mark.unit
 @pytest.mark.review
-class TestReviewUpdatesAndDeletes:
-    def test_update_review_rating_resets_approval(self, review_service, sample_user, sample_review, db):
-        sample_review.created_at = datetime.now(UTC)
-        db.session.flush()
-        updated = review_service.update_review(review_id=sample_review.id, user_id=sample_user.id, rating=5)
-
-        assert updated.rating == 5
-        assert updated.is_approved is False
-
-    def test_update_review_forbidden_for_other_user(self, review_service, sample_review, make_user):
-        other = make_user('other')
-
-        with pytest.raises(ForbiddenError):
-            review_service.update_review(review_id=sample_review.id, user_id=other.id, rating=5)
-
-    def test_update_review_respects_edit_window(self, review_service, sample_user, sample_review, db):
-        sample_review.created_at = datetime.now(UTC) - timedelta(hours=25)
-        db.session.flush()
-
-        with pytest.raises(ForbiddenError):
-            review_service.update_review(review_id=sample_review.id, user_id=sample_user.id, rating=5)
-
+class TestReviewDeletes:
     def test_delete_review_by_owner(self, review_service, sample_user, sample_review, db):
         review_service.delete_review(review_id=sample_review.id, user_id=sample_user.id)
 

@@ -56,7 +56,7 @@ def test_sends_are_rate_limited_to_about_ten_a_second(celery_app_module):
     ],
 )
 def test_a_bad_run_time_falls_back_to_ten_instead_of_aborting_the_beat_schedule(celery_app_module, raw, expected):
-    """The opposite of `_digest_crontab`, on purpose (spec §11): a typo in a reminder knob must not
+    """The opposite of `_daily`, on purpose (spec §11): a typo in a reminder knob must not
     take the whole beat schedule, backups included, down with it."""
     assert celery_app_module._reorder_reminder_crontab({"REORDER_REMINDER_LOCAL_TIME": raw}) == expected
 

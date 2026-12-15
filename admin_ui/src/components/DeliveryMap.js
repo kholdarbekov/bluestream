@@ -8,6 +8,9 @@ import { useTranslation } from 'react-i18next';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import staffService from '../services/staffService';
+import useMapCenter from '../hooks/useMapCenter';
+import MapCenterSync from './MapCenterSync';
+import { usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
@@ -29,8 +32,6 @@ const deliveryIcon = new L.Icon({
     popupAnchor: [1, -34],
 });
 
-// Tashkent center as default
-const DEFAULT_CENTER = [41.2995, 69.2401];
 const DEFAULT_ZOOM = 12;
 
 /**
@@ -42,12 +43,14 @@ const DEFAULT_ZOOM = 12;
  */
 const DeliveryMap = ({ height = 500, style = {} }) => {
     const { t } = useTranslation(['staff']);
+    const center = useMapCenter();
+    const refetchInterval = usePollInterval('ADMIN_DELIVERY_MAP_POLL_SECONDS');
 
-    // Fetch delivery persons with location data, auto-refresh every 30s
+    // Fetch delivery persons with location data, auto-refreshed (Settings › System › Admin panel)
     const { data, isLoading } = useQuery({
         queryKey: ['deliveryPersonsMap'],
         queryFn: () => staffService.getDeliveryPersons({ status: 'active', per_page: 100 }),
-        refetchInterval: 30000,
+        refetchInterval,
     });
 
     const persons = data?.data?.data?.items || [];
@@ -79,11 +82,12 @@ const DeliveryMap = ({ height = 500, style = {} }) => {
             style={style}
         >
             <MapContainer
-                center={DEFAULT_CENTER}
+                center={center}
                 zoom={DEFAULT_ZOOM}
                 style={{ height, width: '100%' }}
                 scrollWheelZoom
             >
+                <MapCenterSync center={center} />
                 <TileLayer
                     attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

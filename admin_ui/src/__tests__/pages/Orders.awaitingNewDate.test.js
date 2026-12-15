@@ -68,7 +68,7 @@ const NOTE_LABEL = 'Note to the customer (optional)';
 // last three are the van stock's Delivered refusals (spec 2026-11-18 §6.14, Orders.vanStock.test.js).
 const HANDLED = {
   handledErrorCodes: [
-    'ORDER_AWAITING_NEW_DATE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG',
+    'ORDER_AWAITING_NEW_DATE', 'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG',
     'STOCK_NOT_ON_BOARD', 'STOCK_OVERRIDE_FORBIDDEN', 'STOCK_ACTION_BLOCKED',
   ],
 };

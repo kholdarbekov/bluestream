@@ -21,7 +21,8 @@ never a missed one.
 Eager mode. When the Celery app current at the request runs tasks eagerly (`DevelopmentConfig`), a publish would run
 the submission inline, inside the caller, even inside an after-commit hook. Such a request publishes nothing and logs.
 This module never imports `business_app.tasks.celery_app` and never reads the Flask `CELERY` dict (see the docstring of
-`eta_recompute_dispatch` for why). Of the config it reads only the switch, in the detector; the task reads it again.
+`eta_recompute_dispatch` for why). Of the settings it reads the switch, in the detector (the task reads it again), and
+the countdown, per request (both admin Settings, group company).
 """
 
 import itertools
@@ -36,12 +37,13 @@ from business_app import redis_client
 from business_app.models.product import Product
 from business_app.models.translation import Translation
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
-INDEXNOW_COUNTDOWN_SECONDS = 60
-# Longer than the countdown: a worker that starts late must not let a second publish through.
-INDEXNOW_SCHEDULED_TTL_SECONDS = 120
+# The queued marker lives this many countdowns: longer than the countdown, so a worker that starts late does not let a
+# second publish through. Derived from the countdown (admin Settings) per request, so no save can break that order.
+SCHEDULED_TTL_COUNTDOWNS = 2
 
 # The session.info flag of a transaction that changed a public product fact.
 PENDING_KEY = "pending_indexnow_submission"
@@ -121,23 +123,24 @@ def _is_public_product_translation(row) -> bool:
 
 
 def request_submission() -> bool:
-    """Queue a submission INDEXNOW_COUNTDOWN_SECONDS from now. True when this call published it; False when one is
-    already queued, when Celery runs tasks eagerly here, or when the publish failed. Never raises."""
+    """Queue a submission INDEXNOW_COUNTDOWN_SECONDS (admin Settings) from now. True when this call published it;
+    False when one is already queued, when Celery runs tasks eagerly here, or when the publish failed. Never raises."""
     if current_celery_app.conf.task_always_eager:
         logger.info("indexnow_request_skipped: Celery runs tasks eagerly here")
         return False
+    countdown = get_setting("INDEXNOW_COUNTDOWN_SECONDS")
     marker = RedisKeyspace.indexnow_submit_scheduled()
     try:
-        marked = bool(redis_client.set(marker, "1", nx=True, ex=INDEXNOW_SCHEDULED_TTL_SECONDS))
+        marked = bool(redis_client.set(marker, "1", nx=True, ex=SCHEDULED_TTL_COUNTDOWNS * countdown))
     except Exception:  # noqa: BLE001 - a cache: without the marker the request still publishes
         logger.warning("indexnow: the queued marker is unavailable; publishing without it", exc_info=True)
         marked = None
     if marked is False:
         return False  # a submission is already queued, and it reads everything this request would
     try:
-        _publish_submission(INDEXNOW_COUNTDOWN_SECONDS)
+        _publish_submission(countdown)
     except Exception:  # noqa: BLE001 - the caller's work is done; the next request queues again
-        logger.exception("indexnow: the publish failed (countdown=%s)", INDEXNOW_COUNTDOWN_SECONDS)
+        logger.exception("indexnow: the publish failed (countdown=%s)", countdown)
         if marked:
             clear_scheduled_marker()
         return False

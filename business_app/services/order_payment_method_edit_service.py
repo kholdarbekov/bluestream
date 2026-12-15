@@ -16,6 +16,7 @@ from business_app.models.order import Order
 from business_app.models.payment import CashCollectionAllocation, CashCollectionEvent
 from business_app.services.basket_rules import cash_only_products, method_allowed_for_basket, paid_products
 from business_app.services.corporate_contract_service import CorporateContractService
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.exceptions import NotFoundError, ValidationError
@@ -40,6 +41,12 @@ def _method_value(method) -> Optional[str]:
 
 # The blocking reason of a held agent order (O7); the admin UI words it (admin_ui/src/utils/orderEditReasons.js).
 ORDER_AWAITING_STAFF_APPROVAL = "order_awaiting_staff_approval"
+
+# The blocking reason of an order whose address is outside the delivery zone (owner 2026-12-14): no card target (the
+# CARD rule, `OrderZoneService.card_payment_refused`: a move onto Click mints a link) and no business-account target
+# for a zone-held order (`OrderZoneService.zone_hold`: that move confirms it). The admin UI words it
+# (admin_ui/src/utils/orderEditReasons.js).
+ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE = "order_address_outside_delivery_zone"
 
 # card is an alias for click (matches order_service.py:156)
 _NORMALIZE = {"card": "click"}
@@ -161,6 +168,15 @@ class OrderPaymentMethodEditService:
             blocking.append("completed_online_payment_terminal")
 
         target = _NORMALIZE.get(new_norm, new_norm)
+        # Zone refusal (owner 2026-12-14). A card target mints a payment link (`_unwind_to_click`), which the CARD rule
+        # refuses whether or not the order has a Delivery row. A business-account move confirms the order, which
+        # `zone_hold` refuses only while it has no Delivery row (an existing row is honoured, decision 4). Cash stays
+        # allowed, so `get_edit_metadata` offers exactly the targets the write accepts.
+        if (target in _ONLINE and OrderZoneService.card_payment_refused(order)) or (
+            target == "business_account" and OrderZoneService.zone_hold(order)
+        ):
+            blocking.append(ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE)
+
         # The basket's rule (spec 2026-11-18 §6.5 W4): an order whose paid lines hold a cash-only product stays on the
         # cash rail; the reason names those products for the admin.
         products = paid_products(order.order_items or [])

@@ -17,6 +17,7 @@ from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.models.order import Order
 from business_app.models.user import UserAddress
 from shared.enums import DeliveryStatus, OrderStatus
+from shared.settings import get_setting
 
 
 def _delivery(db, user, *, order_number, lat, lng, driver_id):
@@ -149,7 +150,7 @@ class TestGeometryCache:
     def test_a_drawn_road_is_kept_for_the_full_cache_window(
         self, client, db, admin_auth_headers, delivery_driver, sample_user
     ):
-        from business_app.api.admin_dispatch import GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        negative_ttl = get_setting("GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS")
 
         delivery = _delivery(db, sample_user, order_number="ORD-GEO-TTL1", lat=41.31, lng=69.25,
                              driver_id=delivery_driver.id)
@@ -160,13 +161,13 @@ class TestGeometryCache:
 
         assert data["retry_after_seconds"] is None, "a drawn road is never asked for again until the stops change"
         ttls = self._cached_ttls(delivery_driver.id)
-        assert len(ttls) == 1 and ttls[0] > GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        assert len(ttls) == 1 and ttls[0] > negative_ttl
 
     def test_an_answer_without_a_road_is_kept_only_briefly(
         self, client, db, admin_auth_headers, delivery_driver, sample_user
     ):
         """OSRM answered but drew no line: the next polls reuse it, yet the road is tried again within a minute."""
-        from business_app.api.admin_dispatch import GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        negative_ttl = get_setting("GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS")
 
         delivery = _delivery(db, sample_user, order_number="ORD-GEO-TTL2", lat=41.31, lng=69.25,
                              driver_id=delivery_driver.id)
@@ -178,23 +179,23 @@ class TestGeometryCache:
 
         assert first["approximate"] is True and first["cached"] is False
         # The page polls on this, so dashed legs turn into the road once OSRM draws again.
-        assert first["retry_after_seconds"] == GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        assert first["retry_after_seconds"] == negative_ttl
         assert second["cached"] is True
         get_route.assert_called_once()
         ttls = self._cached_ttls(delivery_driver.id)
-        assert len(ttls) == 1 and 0 < ttls[0] <= GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        assert len(ttls) == 1 and 0 < ttls[0] <= negative_ttl
 
     def test_a_failed_call_is_not_cached(self, client, db, admin_auth_headers, delivery_driver, sample_user):
         delivery = _delivery(db, sample_user, order_number="ORD-GEO-TTL3", lat=41.31, lng=69.25,
                              driver_id=delivery_driver.id)
         _route(db, delivery_driver.id, [delivery.id])
 
-        from business_app.api.admin_dispatch import GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        negative_ttl = get_setting("GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS")
 
         with patch("business_app.api.admin_dispatch.MapsService.get_road_route", side_effect=Exception("down")):
             data = _get(client, admin_auth_headers, delivery_driver.id)
 
-        assert data["retry_after_seconds"] == GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+        assert data["retry_after_seconds"] == negative_ttl
         assert self._cached_ttls(delivery_driver.id) == []
 
     def test_an_unchanged_route_is_served_from_cache(

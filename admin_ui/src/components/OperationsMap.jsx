@@ -8,11 +8,12 @@ import { Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import HeatLayer from './HeatLayer';
 import { driverColor } from './dispatch/dispatchLogic';
-import { daysSince, colorForDays } from '../utils/customerMapLogic';
+import { daysSince, colorForDays, DEFAULT_THRESHOLDS } from '../utils/customerMapLogic';
 import { formatMoney } from '../utils/formatMoney';
+import useMapCenter from '../hooks/useMapCenter';
+import MapCenterSync from './MapCenterSync';
 
 const { Text } = Typography;
-const CENTER = [41.2995, 69.2401];
 const ZOOM = 11;
 
 const ORDER_STATUS_COLOR = {
@@ -127,18 +128,20 @@ const OperationsMap = ({
   onSelectStop,
   onSelectDriver,
   height = 640,
-  thresholds = { t1: 7, t2: 30 },
+  thresholds = DEFAULT_THRESHOLDS,
   heatPoints = null,
   renderCustomerPopup,
   focusPoint = null,
 }) => {
   const { t } = useTranslation(['delivery', 'users']);
   const now = useMemo(() => new Date(), []);
+  const center = useMapCenter();
 
   const dimmed = (driverId) => selectedDriverId !== null && selectedDriverId !== driverId;
 
   return (
-    <MapContainer center={CENTER} zoom={ZOOM} style={{ height, width: '100%' }} preferCanvas scrollWheelZoom>
+    <MapContainer center={center} zoom={ZOOM} style={{ height, width: '100%' }} preferCanvas scrollWheelZoom>
+      <MapCenterSync center={center} />
       <FocusController point={focusPoint} />
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -219,6 +222,13 @@ const OperationsMap = ({
                   {o.awaiting_new_date && (
                     <Tag color="purple">
                       {t('delivery:ui.orders.delivery_failed_needs_new_date', 'Delivery failed: needs a new date')}
+                    </Tag>
+                  )}
+                  {/* The backend's `delivery_zone_hold` (OrderZoneService.zone_hold): the address is outside the
+                      delivery zone, so this order is never released to drivers until an admin changes it. */}
+                  {o.delivery_zone_hold && (
+                    <Tag color="red" data-testid={`zone-hold-${o.order_id}`}>
+                      {t('delivery:ui.orders.zone_hold_tag', 'Outside delivery zone')}
                     </Tag>
                   )}
                   {o.is_overdue && !o.awaiting_new_date && <Tag color="red">{t('delivery:ui.dispatch.overdue', 'Overdue')}</Tag>}

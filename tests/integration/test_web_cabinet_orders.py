@@ -25,6 +25,7 @@ from business_app.models.order import Order
 from business_app.models.user import UserAddress
 from scripts.seed_web_ui_cabinet_translations import TRANSLATIONS as CABINET
 from shared.enums import OrderStatus, PaymentMethod
+from shared.settings import REGISTRY
 from tests.integration.test_web_cabinet_frame import _browser, _get, _island, cabinet_copy  # noqa: F401  (fixture)
 from tests.integration.test_web_password_reset_and_change import WEB_HEADERS
 
@@ -33,8 +34,11 @@ pytestmark = pytest.mark.integration
 LANGS = ("uz", "ru", "en")
 REPO = Path(__file__).resolve().parents[2]
 ORDERS_JS = (REPO / "business_app" / "static" / "js" / "pages" / "orders.js").read_text("utf-8")
-# orders.js loadOrders(): URLSearchParams(Object.assign({ page: page, per_page: N }, currentFilters)).
-PER_PAGE = int(re.search(r"\{ page: page, per_page: (\d+) \}", ORDERS_JS).group(1))
+# orders.js loadOrders(): URLSearchParams(Object.assign({ page: page, per_page: PER_PAGE }, currentFilters)), PER_PAGE
+# the Settings page's WEB_ORDERS_PAGE_SIZE (window.AE.settings); with no override it is the def's default.
+assert "var PER_PAGE = window.AE.settings.WEB_ORDERS_PAGE_SIZE;" in ORDERS_JS, "orders.js no longer reads its page size"
+assert "{ page: page, per_page: PER_PAGE }" in ORDERS_JS, "orders.js no longer sends per_page: PER_PAGE"
+PER_PAGE = REGISTRY["WEB_ORDERS_PAGE_SIZE"].default()
 
 
 def _js_query(page, **filters):

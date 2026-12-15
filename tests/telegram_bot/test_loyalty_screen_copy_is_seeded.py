@@ -26,7 +26,11 @@ LANGUAGES = ("en", "uz", "ru")
 # key -> the placeholders the bot's call site (telegram_bot/handlers/loyalty.py
 # loyalty_menu) actually passes.
 BOT_KEYS = {
-    "telegram.loyalty.qualifying_12m": set(),
+    **{
+        f"telegram.loyalty.qualifying_window.{unit}.{form}": {"count"}
+        for unit in ("months", "days")
+        for form in ("one", "few", "many", "other")
+    },
     "telegram.loyalty.tier_line": {"tier"},
     "telegram.loyalty.tier_cod_perk": {"pct"},
     "telegram.loyalty.tier_secured": set(),

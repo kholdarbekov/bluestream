@@ -51,8 +51,9 @@ class DriverExpenseAlerts:
         )
 
     @staticmethod
-    def digest_text(expenses: Sequence[DriverCashExpense], *, now: datetime) -> str:
-        lines = [f"⏳ *Driver expenses waiting over 24 h* — {len(expenses)}"]
+    def digest_text(expenses: Sequence[DriverCashExpense], *, now: datetime, after_hours: int) -> str:
+        """`after_hours`: the wait the digest listed them by (the setting DRIVER_EXPENSE_DIGEST_AFTER_HOURS)."""
+        lines = [f"⏳ *Driver expenses waiting over {after_hours} h* — {len(expenses)}"]
         for expense in expenses:
             hours = int((now - ensure_utc(expense.submitted_at)).total_seconds() // 3600)
             lines.append(

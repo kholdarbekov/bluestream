@@ -44,10 +44,10 @@ from telegram.ext import TypeHandler
 from handlers import callback_dedup
 from handlers.callback_dedup import callback_dedup_middleware
 from handlers.products import min_order_shortfall
-from keyboards import ProductKeyboards
 from utils import format_price
 
 from shared.business_config import MIN_ORDER_AMOUNT
+from shared.settings import get_setting
 from tests.telegram_bot.ptb_harness import backend_failure, build_bot_harness, menu_already_installed
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -490,7 +490,7 @@ async def test_a_preset_redraws_the_screen_at_its_number_and_checkout_writes_exa
     """
     screen = await open_quantity_screen(bot, user)
 
-    target = WATER_MIN_QTY + ProductKeyboards.QUANTITY_PRESET_OFFSETS[1]
+    target = WATER_MIN_QTY + get_setting("TELEGRAM_QUANTITY_PRESET_OFFSETS")[1]
     preset = f"qty_set_{WATER_ID}_{target}"
     assert preset in screen.callback_data(), (
         "the preset this test taps must be a button the customer can actually see"
@@ -524,7 +524,7 @@ async def test_a_preset_redraws_the_screen_at_its_number_and_checkout_writes_exa
     assert shown.callback_data() == [
         *(
             f"qty_set_{WATER_ID}_{WATER_MIN_QTY + offset}"
-            for offset in ProductKeyboards.QUANTITY_PRESET_OFFSETS
+            for offset in get_setting("TELEGRAM_QUANTITY_PRESET_OFFSETS")
         ),
         f"qty_dec_{WATER_ID}_{target}",
         "qty_current",
@@ -592,7 +592,7 @@ async def test_a_stale_bubbles_plus_steps_from_its_own_number_and_takes_nothing_
 
     # Further down the chat the customer opens the product again and picks 8.
     await deliberate_retap(bot, user.tap(f"product_{WATER_ID}", message_id=new_bubble))
-    target = WATER_MIN_QTY + ProductKeyboards.QUANTITY_PRESET_OFFSETS[1]
+    target = WATER_MIN_QTY + get_setting("TELEGRAM_QUANTITY_PRESET_OFFSETS")[1]
     await bot.send(user.tap(f"qty_set_{WATER_ID}_{target}", message_id=new_bubble))
     assert f"buy_{WATER_ID}_{target}" in bot.telegram.last_shown().callback_data()
 
@@ -762,7 +762,7 @@ async def test_the_presets_stop_at_the_last_quantity_that_is_actually_there(
         for data in screen.callback_data()
         if data.startswith("qty_set_")
     ]
-    assert presets == [WATER_MIN_QTY + ProductKeyboards.QUANTITY_PRESET_OFFSETS[0]], (
+    assert presets == [WATER_MIN_QTY + get_setting("TELEGRAM_QUANTITY_PRESET_OFFSETS")[0]], (
         f"presets were offered beyond the stock on hand: {presets}"
     )
 

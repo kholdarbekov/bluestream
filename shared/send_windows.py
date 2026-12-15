@@ -4,21 +4,19 @@ Stdlib + `shared` only, because the backend and the Telegram bot both import it.
 
 * `OUTBOUND`: advertising-style messages we start (PP-265): none before 09:00 or from 18:00 local. A sender
   refuses outside it, Celery expires an unsent task at its end, and a due time outside it moves to 09:00.
-* `IN_CONVERSATION`: a nudge to someone already mid-flow; its bounds are the `ADDRESS_REMINDER_*` knobs.
+* `in_conversation_window()`: a nudge to someone already mid-flow; its bounds are the `ADDRESS_REMINDER_WINDOW_*` /
+  `_NIGHT_SEND` settings (admin Settings page), read at the call so a saved change applies at the next sweep.
 
 Start is inclusive, end exclusive, all in Tashkent time.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from typing import Optional
 from zoneinfo import ZoneInfo
 
-from shared.business_config import (
-    ADDRESS_REMINDER_NIGHT_SEND,
-    ADDRESS_REMINDER_WINDOW_END,
-    ADDRESS_REMINDER_WINDOW_START,
-)
 from shared.constants import DISPLAY_TIMEZONE
+from shared.settings import get_setting
 
 TASHKENT = ZoneInfo(DISPLAY_TIMEZONE)
 
@@ -38,9 +36,29 @@ def _clock(hhmm: str) -> time:
 # PP-265: no advertising message before 09:00 or from 18:00 local. The send task refuses outside it, and
 # Celery expires an unsent task at its end.
 OUTBOUND = SendWindow(time(9, 0), time(18, 0), time(9, 0))
-IN_CONVERSATION = SendWindow(
-    _clock(ADDRESS_REMINDER_WINDOW_START), _clock(ADDRESS_REMINDER_WINDOW_END), _clock(ADDRESS_REMINDER_NIGHT_SEND)
-)
+
+
+def in_conversation_window() -> SendWindow:
+    """The window an in-conversation reminder (the bot's address-form and sign-up ladders) is held to, as the admin's
+    Settings page has it now: from ADDRESS_REMINDER_WINDOW_START to (not at) _WINDOW_END, a due time outside it
+    moving to the next ADDRESS_REMINDER_NIGHT_SEND."""
+    return SendWindow(
+        _clock(get_setting("ADDRESS_REMINDER_WINDOW_START")),
+        _clock(get_setting("ADDRESS_REMINDER_WINDOW_END")),
+        _clock(get_setting("ADDRESS_REMINDER_NIGHT_SEND")),
+    )
+
+
+def in_conversation_window_error(start: str, end: str, night_send: str) -> Optional[str]:
+    """Why these "HH:MM" bounds make no window, as the sentence the Settings page shows, or None: the window must
+    start before it ends (no window across midnight), and the night-time send time must fall inside it, else a
+    deferred reminder would be moved to a time it may not be sent at."""
+    start_at, end_at, night_at = _clock(start), _clock(end), _clock(night_send)
+    if not start_at < end_at:
+        return "The reminder hours must start before they end, within one day"
+    if not start_at <= night_at < end_at:
+        return f"The night-time send time must fall inside the reminder hours, from {start} to before {end}"
+    return None
 
 
 def _local(at: datetime) -> datetime:

@@ -257,7 +257,7 @@ def register_multilingual_filters(app):
                 language = get_current_language()
             except RuntimeError as e:
                 current_app.logger.warning(f"[FILTER] [REQ:{request_id}] Language resolution error: {e}")
-                language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+                language = current_app.config["DEFAULT_LANGUAGE"]
 
         result = get_translation(key, language, **kwargs)
 
@@ -293,7 +293,7 @@ def register_multilingual_filters(app):
             except RuntimeError as e:
                 # Fallback if outside request context
                 logger.warning(f"Language resolution error: {e}")
-                language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+                language = current_app.config["DEFAULT_LANGUAGE"]
 
         # Get plural translation
         result = get_plural_translation(key, count, language, **kwargs)
@@ -380,7 +380,7 @@ def register_multilingual_globals(app):
             except RuntimeError as e:
                 # Fallback if outside request context
                 logger.warning(f"Language resolution error: {e}")
-                language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+                language = current_app.config["DEFAULT_LANGUAGE"]
 
         return get_translation(key, language, **kwargs)
 

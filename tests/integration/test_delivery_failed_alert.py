@@ -366,6 +366,9 @@ def test_each_operator_admin_and_manager_gets_one_alert_and_the_admin_who_marked
         "customer_name": "Test User",
         "customer_phone": "+998901234567",
         "address": "ORD-F7-ADMIN Amir Temur 1, Tashkent",
+        # The backend's re-dispatch answer the card carries (zone refusal plan 2026-12-14 §4.8): None for an
+        # in-zone stop that awaits a new date, so the bot draws the date button.
+        "redispatch_block_code": None,
     }
 
     def to(telegram_id, *, is_operator, language):

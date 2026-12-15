@@ -8,7 +8,9 @@ SSOT for what a window MEANS. Four shapes, and only four:
     (19:00, None)         after  — an earliest time
 
 Pure: no DB, no Flask app context, no imports from `business_app` beyond
-`shared`. Alembic and both bots can import it.
+`shared`. Alembic and both bots can import it. The two admin settings it reads
+(`MAX_SCHEDULE_HORIZON_DAYS`, `CHECKOUT_WINDOWS`) come through `get_setting` at
+call time, so a Settings-page change applies on the next request.
 
 The window is ADVISORY (spec D5): it orders the driver pool and is displayed
 everywhere, but nothing blocks a delivery outside it.
@@ -18,8 +20,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from shared.business_config import MAX_SCHEDULE_HORIZON_DAYS
 from shared.constants import DISPLAY_TIMEZONE
+from shared.settings import get_setting
 
 ANYTIME = "anytime"
 BETWEEN = "between"
@@ -92,7 +94,8 @@ def parse_window_time(raw: Optional[str]) -> Optional[time]:
 def schedule_date_bounds(now_local: Optional[datetime] = None) -> Tuple[date, date]:
     """The first and last day a delivery may be scheduled for, both inclusive.
 
-    `(local today, local today + MAX_SCHEDULE_HORIZON_DAYS)`. The ONE statement
+    `(local today, local today + MAX_SCHEDULE_HORIZON_DAYS)`, the admin setting
+    read at call time. The ONE statement
     of the horizon: `schedule_error_codes` checks against it, and
     `GET /orders/statuses` publishes it for the admin date picker. That way the
     picker can never offer a day the write path refuses, or hide one it
@@ -102,7 +105,7 @@ def schedule_date_bounds(now_local: Optional[datetime] = None) -> Tuple[date, da
     if now_local is None:
         now_local = local_now()
     today = now_local.date()
-    return today, today + timedelta(days=MAX_SCHEDULE_HORIZON_DAYS)
+    return today, today + timedelta(days=get_setting("MAX_SCHEDULE_HORIZON_DAYS"))
 
 
 def schedule_error_codes(
@@ -144,10 +147,11 @@ def schedule_error_codes(
 
 
 # `validate_schedule`'s sentence for each code. Callers and tests across the
-# suite match these exact strings, so they are kept word for word.
+# suite match these exact strings, so they are kept word for word. `{days}` is
+# the horizon setting, filled in when the sentence is built.
 _SCHEDULE_ERROR_MESSAGES = {
     SCHEDULE_DATE_IN_PAST: "delivery_date cannot be in the past",
-    SCHEDULE_BEYOND_HORIZON: f"delivery_date cannot be more than {MAX_SCHEDULE_HORIZON_DAYS} days in the future",
+    SCHEDULE_BEYOND_HORIZON: "delivery_date cannot be more than {days} days in the future",
     SCHEDULE_WINDOW_INVALID: "window_start must be before window_end",
     SCHEDULE_WINDOW_PASSED: "delivery window has already passed for today",
 }
@@ -155,17 +159,17 @@ _SCHEDULE_ERROR_MESSAGES = {
 
 def describe_schedule_errors(codes: List[str]) -> List[str]:
     """`schedule_error_codes`' answer as `validate_schedule`'s English sentences, one per code."""
-    return [_SCHEDULE_ERROR_MESSAGES[code] for code in codes]
+    return [_SCHEDULE_ERROR_MESSAGES[code].format(days=get_setting("MAX_SCHEDULE_HORIZON_DAYS")) for code in codes]
 
 
-# The windows the website's checkout offers, as `(key, start, end)`. The page names each by its key and draws the
-# bounds published here; it holds no table of its own (`checkout_windows`).
-CHECKOUT_WINDOWS: Tuple[Tuple[str, Optional[time], Optional[time]], ...] = (
-    ("anytime", None, None),
-    ("morning", time(9, 0), time(12, 0)),
-    ("afternoon", time(12, 0), time(18, 0)),
-    ("evening", time(18, 0), time(21, 0)),
-)
+def checkout_window_edges() -> List[Tuple[str, Optional[time], Optional[time]]]:
+    """The windows the website's checkout offers, as `(key, start, end)`: the admin setting `CHECKOUT_WINDOWS`
+    (validated on save, shared/settings/defs/orders.py), read at call time. The page names each by its key and draws
+    the bounds published here; it holds no table of its own (`checkout_windows`)."""
+    return [
+        (window["key"], parse_window_time(window["start"]), parse_window_time(window["end"]))
+        for window in get_setting("CHECKOUT_WINDOWS")
+    ]
 
 
 def checkout_windows(now_local: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -182,7 +186,7 @@ def checkout_windows(now_local: Optional[datetime] = None) -> List[Dict[str, Any
             "end": _hhmm(end),
             "open_today": not schedule_error_codes(today, start, end, now_local=now_local),
         }
-        for key, start, end in CHECKOUT_WINDOWS
+        for key, start, end in checkout_window_edges()
     ]
 
 
@@ -196,10 +200,10 @@ def validate_schedule(
     """Validate a requested schedule, in English. Empty list == valid.
 
     `schedule_error_codes` worded, one sentence per code, for the paths that
-    answer with sentences: create-order, web checkout, `order_validators`, the
-    outlet PUT and the sales visit order. A reschedule maps the codes instead
-    (F10). `now_local` is injected rather than read so the caller owns the
-    clock and tests can freeze it.
+    answer with sentences: create-order, web checkout, the outlet PUT and the
+    sales visit order. A reschedule maps the codes instead (F10). `now_local`
+    is injected rather than read so the caller owns the clock and tests can
+    freeze it.
     """
     return describe_schedule_errors(schedule_error_codes(delivery_date, window_start, window_end, now_local=now_local))
 

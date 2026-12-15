@@ -40,7 +40,6 @@ class EnvironmentValidator:
 
         # Additional service validations
         self._validate_external_services()
-        self._validate_feature_flags()
 
         is_valid = len(self.errors) == 0
         return is_valid, self.errors, self.warnings
@@ -193,16 +192,6 @@ class EnvironmentValidator:
         maps_provider = os.environ.get("MAPS_PROVIDER", "google")
         if maps_provider == "google" and not os.environ.get("GOOGLE_MAPS_API_KEY"):
             self.warnings.append("Using Google Maps but GOOGLE_MAPS_API_KEY not set")
-
-    def _validate_feature_flags(self):
-        """Validate feature flag configurations"""
-        maintenance_mode = os.environ.get("MAINTENANCE_MODE", "False").lower()
-        if maintenance_mode == "true":
-            self.warnings.append("MAINTENANCE_MODE is enabled")
-
-        allow_registration = os.environ.get("ALLOW_REGISTRATION", "True").lower()
-        if allow_registration == "false" and self.environment == "development":
-            self.warnings.append("ALLOW_REGISTRATION is disabled in development")
 
     def validate_specific_var(self, var_name: str, value: str = None) -> Tuple[bool, List[str]]:
         """Validate a specific environment variable"""

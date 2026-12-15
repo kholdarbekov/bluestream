@@ -37,18 +37,15 @@ def program(db):
 
 @pytest.mark.unit
 class TestBonusAmountSSOT:
-    def test_get_action_points_referral_reads_db_column(self, service, program, db):
-        assert service.get_action_points("referral_signup") == 50  # not the hardcoded 500
-
-    def test_get_action_points_birthday_reads_db_column(self, service, program, db):
-        assert service.get_action_points("birthday_bonus") == 25  # not the hardcoded 200
-
-    def test_get_action_points_reflects_admin_edit(self, service, program, db):
+    def test_referrer_bonus_reflects_admin_edit(self, service, program, db):
         program.referral_bonus = 75
-        program.birthday_bonus = 40
         db.session.commit()
-        assert service.get_action_points("referral_signup") == 75
-        assert service.get_action_points("birthday_bonus") == 40
+        assert service.get_referrer_bonus_points() == 75
+        assert service.get_referee_bonus_points() == 37  # 50 % of 75, rounded down
+
+    def test_without_a_program_the_model_defaults_are_paid(self, service, db):
+        assert service.get_referrer_bonus_points() == 50
+        assert service.get_referee_bonus_points() == 25
 
     def test_referrer_and_referee_bonus_from_db(self, service, program, db):
         assert service.get_referrer_bonus_points() == 50  # not config 500
@@ -93,7 +90,7 @@ class TestBonusAmountSSOT:
         from datetime import datetime, timezone
 
         monkeypatch.setattr(LoyaltyService, "_send_points_notification", lambda *a, **k: None)
-        program.birthday_bonus = 25
+        program.birthday_bonus = 40  # an admin edit: not the 25 the column and the fallback default to
         program.signup_bonus = 0  # isolate the birthday grant from the welcome grant
         db.session.commit()
 
@@ -108,7 +105,7 @@ class TestBonusAmountSSOT:
             user_id=sample_user.id, transaction_type=LoyaltyTransactionType.BONUS
         ).all()
         assert len(bonus) == 1
-        assert bonus[0].points == 25
+        assert bonus[0].points == 40
 
         # Idempotent within the same year.
         result2 = service.grant_birthday_bonuses()

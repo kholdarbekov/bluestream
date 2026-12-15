@@ -1359,8 +1359,8 @@ class AdminService {
     const response = await api.get('/analytics/predictions', {
       params: {
         ...buildAnalyticsParams(params),
-        type: 'revenue',
-        horizon: 90
+        // No horizon: the backend covers at least REVENUE_FORECAST_DAYS (Settings > System).
+        type: 'revenue'
       }
     });
     return normalizeRevenueForecast(response.data);
@@ -1427,17 +1427,6 @@ class AdminService {
       target_ids: targetIds,
       parameters
     });
-    return response.data;
-  }
-
-  // System settings
-  async getSystemSettings() {
-    const response = await api.get('/admin/system-settings');
-    return response.data;
-  }
-
-  async updateSystemSettings(settings) {
-    const response = await api.put('/admin/system-settings', { settings });
     return response.data;
   }
 

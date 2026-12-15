@@ -42,7 +42,7 @@ retired). To avoid the noise, deploy when the queue is idle (check with
 
 ## 3. Optional env
 
-`DRIVER_LOCATION_NUDGE_SECONDS` (default 1200, base interval of the nudge; back-off doubles it). Set in `.env` only to change it.
+`DRIVER_LOCATION_NUDGE_SECONDS` (default 1200, base interval of the nudge; back-off doubles it). Change it on the admin Settings page (Delivery > Driver location); `.env` only sets the default.
 
 ## 4. Drivers
 

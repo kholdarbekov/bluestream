@@ -10,10 +10,12 @@ Two Celery beat tasks ship here:
   - ``backup_uploads_task`` — runs weekly (Sunday). Tars+gzips the uploads
     directory (paywall: ``UPLOAD_FOLDER`` config) and ships the same way.
 
-Retention is enforced after each run. Local: anything older than
-``BACKUP_LOCAL_RETENTION_DAYS`` (default 14) is deleted from the local
-backup dir. Offsite: pruned with a longer window via ``rclone delete
---min-age`` — ``BACKUP_OFFSITE_RETENTION_DAYS_DB`` (default 90) and
+Retention is enforced after each run, with the windows the admin Settings
+page holds (group `system`, section `backups`; defaults from the env through
+BaseConfig). Local: anything older than ``BACKUP_LOCAL_RETENTION_DAYS``
+(default 14) is deleted from the local backup dir. Offsite: pruned with a
+longer window via ``rclone delete --min-age`` —
+``BACKUP_OFFSITE_RETENTION_DAYS_DB`` (default 90) and
 ``BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS`` (default 365) — because Google
 Drive has no lifecycle policy of its own. Offsite prune is best-effort:
 a failure is logged but never fails the backup.
@@ -62,24 +64,19 @@ def _backup_local_dir() -> Path:
 
 
 def _retention_days() -> int:
-    return int(
-        current_app.config.get("BACKUP_LOCAL_RETENTION_DAYS") or os.environ.get("BACKUP_LOCAL_RETENTION_DAYS", "14")
-    )
+    """Local retention window (days) of every backup kind: the Settings page's ``BACKUP_LOCAL_RETENTION_DAYS``."""
+    return current_app.config["BACKUP_LOCAL_RETENTION_DAYS"]
 
 
 def _offsite_retention_days(kind: str) -> int:
-    """Offsite retention window (days) for a backup `kind` ('db' or 'uploads').
+    """Offsite retention window (days) for a backup `kind` ('db' or 'uploads'), from the Settings page.
 
-    Offsite is kept LONGER than local (``BACKUP_LOCAL_RETENTION_DAYS``, default
-    14) because Google Drive has no lifecycle policy of its own — we prune it
-    explicitly. Defaults: db=90, uploads=365. Anything that isn't 'uploads'
+    Offsite is kept LONGER than local because Google Drive has no lifecycle
+    policy of its own — we prune it explicitly. Anything that isn't 'uploads'
     uses the db window.
     """
-    if kind == "uploads":
-        key, default = "BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS", "365"
-    else:
-        key, default = "BACKUP_OFFSITE_RETENTION_DAYS_DB", "90"
-    return int(current_app.config.get(key) or os.environ.get(key, default))
+    key = "BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS" if kind == "uploads" else "BACKUP_OFFSITE_RETENTION_DAYS_DB"
+    return current_app.config[key]
 
 
 def _rclone_remote() -> Optional[str]:

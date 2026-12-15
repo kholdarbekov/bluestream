@@ -21,6 +21,7 @@ from business_app.utils.constants import DEFAULT_PAGE_SIZE
 from business_app.utils.decorators import manager_or_higher_required
 from business_app.utils.error_handlers import handle_api_exception
 from business_app.utils.request_helpers import validated_json_payload
+from business_app.utils.rate_limiting import exempt_from_default_limit
 
 admin_reorder_reminders_bp = Blueprint("admin_reorder_reminders", __name__)
 
@@ -51,6 +52,7 @@ def list_reorder_reminder_episodes():
 
 
 @admin_reorder_reminders_bp.route("/reorder-reminders/summary", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_NAV_BADGE_POLL_SECONDS (menu badge)
 @handle_api_exception
 @jwt_required()
 @manager_or_higher_required

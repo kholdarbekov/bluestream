@@ -68,6 +68,18 @@ WEBHOOK_PATH = '/api/v1/payments/webhook/{provider}'
 # --------------------------------------------------------------------------- #
 
 @pytest.fixture
+def sample_order(db, sample_order, sample_address):
+    """The shared ``sample_order`` at ``sample_address`` (pinned inside the delivery zone).
+
+    Click PREPARE refuses (-9) an order whose address the delivery zone refuses, with or without a pin (the CARD
+    rule, zone refusal plan 2026-12-14 §5). This matrix asks the webhook state machine, so its orders are in zone.
+    """
+    sample_order.delivery_address_id = sample_address.id
+    db.session.commit()
+    return sample_order
+
+
+@pytest.fixture
 def payme_basic_auth_header():
     """Build the Basic-auth header Payme webhook signature verification expects."""
     creds = f"Paycom:{TEST_PAYME_SECRET_KEY}".encode('utf-8')
@@ -933,7 +945,7 @@ class TestReconciliationCatchesStrandedPending:
     def test_click_pending_past_timeout_with_unknown_status_leaves_pending_and_alerts(
         self, matrix_app, db, sample_order, fake_click_merchant, no_fiscalization,
     ):
-        """Positive-evidence contract (Task 7): past PAYMENT_TIMEOUT_MINUTES with
+        """Positive-evidence contract (Task 7): an aged pending payment with
         an *unknown/ambiguous* gateway status must NOT auto-cancel — the charge
         may exist and blind-cancelling would strand a real payment. The payment
         is left PENDING and flagged for manual review exactly once

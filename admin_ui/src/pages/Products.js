@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
+import { useClientSetting } from '../hooks/useClientSettings';
 import {
   Table,
   Card,
@@ -135,6 +136,10 @@ const downloadBlob = (blob, filename) => {
 };
 
 const Products = () => {
+  const defaultPageSize = usePageSize();
+  // The server's own upload limit (Settings > Security > Largest upload, bytes): a photo the server would refuse is
+  // refused here first. Unpublished (the settings request failed): no check here, the server still refuses it.
+  const maxUploadBytes = useClientSetting('MAX_CONTENT_LENGTH');
   const { t } = useTranslation('products');
   const queryClient = useQueryClient();
 
@@ -148,7 +153,7 @@ const Products = () => {
   const [isCreateCodesModalVisible, setIsCreateCodesModalVisible] = useState(false);
   const [isEditCodeModalVisible, setIsEditCodeModalVisible] = useState(false);
   const [selectedMarkingCode, setSelectedMarkingCode] = useState(null);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [markingCodesPagination, setMarkingCodesPagination] = useState({ page: 1, per_page: 25 });
   const [markingCodeSearch, setMarkingCodeSearch] = useState('');
   const [markingCodeStatusFilter, setMarkingCodeStatusFilter] = useState('');
@@ -696,8 +701,7 @@ const Products = () => {
         message.error(t('ui.products.only_images_allowed', 'Only image files are allowed'));
         return Upload.LIST_IGNORE;
       }
-      const isLt5M = file.size / 1024 / 1024 < 5;
-      if (!isLt5M) {
+      if (maxUploadBytes && file.size > maxUploadBytes) {
         message.error(t('ui.products.image_too_large', 'Image is too large'));
         return Upload.LIST_IGNORE;
       }

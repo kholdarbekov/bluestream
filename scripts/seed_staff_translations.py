@@ -1088,9 +1088,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Возраст сессии: {days} дн.",
     },
     "staff.delivery.reconciliation_warning_due": {
-        "en": "This cash session is 7+ days old. Please hand off cash when possible.",
-        "uz": "Bu naqd sessiya 7 kundan oshdi. Imkon bo'lsa naqdni topshiring.",
-        "ru": "Этой сессии наличных 7+ дней. По возможности сдайте наличные.",
+        "en": "This cash session has been open too long. Please hand off cash when possible.",
+        "uz": "Bu naqd sessiya juda uzoq ochiq turibdi. Imkon bo'lsa naqdni topshiring.",
+        "ru": "Эта сессия наличных открыта слишком долго. По возможности сдайте наличные.",
     },
     "staff.command.start": {
         "en": "Start bot and authenticate",
@@ -1398,6 +1398,13 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "That address is outside our delivery area. Please send a different location.",
         "uz": "Bu manzil yetkazib berish hududimizdan tashqarida. Iltimos, boshqa manzil yuboring.",
         "ru": "Этот адрес вне зоны доставки. Пожалуйста, отправьте другое местоположение.",
+    },
+    # The button under the backend's refusal of a driver's try-out address outside the delivery zone (owner
+    # decision 2026-12-14, TRYOUT_ADDRESS_OUTSIDE_ZONE): back to the address step, the products kept.
+    "staff.tryout.reenter_address": {
+        "en": "Enter another address",
+        "uz": "Boshqa manzil kiritish",
+        "ru": "Ввести другой адрес",
     },
     "staff.tryout.tasks_title": {
         "en": "Try-out Task Pool",
@@ -1713,6 +1720,20 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "This delivery is no longer waiting for a new date — it already has one. Nothing was changed.",
         "uz": "Bu yetkazish endi yangi sanani kutmayapti — unga allaqachon sana belgilangan. Hech narsa o'zgartirilmadi.",
         "ru": "Эта доставка больше не ждёт новой даты — дата уже назначена. Ничего не изменено.",
+    },
+    # Zone-refusal plan 2026-12-14 §2.2: an order (phone, visit), a re-dispatch or a confirm whose address is outside
+    # the delivery zone or has no pin (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE). Also the line a failed-delivery card
+    # carries when its published `redispatch_block_code` is that code, and the operator's tagged address tap.
+    "staff.error.api.order_address_outside_zone": {
+        "en": (
+            "This address is outside our delivery area (Tashkent). "
+            "Pick another address, or change the order's address first."
+        ),
+        "uz": (
+            "Bu manzil yetkazib berish hududimizdan (Toshkent) tashqarida. "
+            "Boshqa manzilni tanlang yoki avval buyurtma manzilini o‘zgartiring."
+        ),
+        "ru": "Этот адрес вне зоны доставки (Ташкент). Выберите другой адрес или сначала измените адрес заказа.",
     },
     "staff.error.api.order_closed_for_redispatch": {
         "en": "This order was cancelled or delivered, so it can't get a new date.",
@@ -4476,21 +4497,21 @@ EXTRA_TRANSLATIONS = {
         "ru": "🔔 Напоминание: сверка наличных за {date} ещё не сдана. Ожидаемый остаток: {expected_cash} сум.",
     },
     "staff.notification.reconciliation_reminder_overdue": {
-        "en": "⚠️ Cash session warning: session started {date} is 7+ days old. Expected on-hand cash: {expected_cash} UZS.",
-        "uz": "⚠️ Naqd sessiya ogohlantirishi: {date} boshlangan sessiya 7 kundan oshdi. Kutilayotgan naqd: {expected_cash} soʻm.",
-        "ru": "⚠️ Предупреждение по наличным: сессии от {date} уже 7+ дней. Ожидаемый остаток: {expected_cash} сум.",
+        "en": "⚠️ Cash session warning: the session started {date} has been open too long. Expected on-hand cash: {expected_cash} UZS.",
+        "uz": "⚠️ Naqd sessiya ogohlantirishi: {date} boshlangan sessiya juda uzoq ochiq turibdi. Kutilayotgan naqd: {expected_cash} soʻm.",
+        "ru": "⚠️ Предупреждение по наличным: сессия от {date} открыта слишком долго. Ожидаемый остаток: {expected_cash} сум.",
     },
     "staff.notification.reconciliation_reminder_overdue_expenses_waiting": {
-        "en": "⚠️ Cash session warning: session started {date} is 7+ days old. Expected on-hand cash: {expected_cash} UZS. Hand in now: {hand_in_now} UZS · {waiting} UZS waiting for approval.",
+        "en": "⚠️ Cash session warning: the session started {date} has been open too long. Expected on-hand cash: {expected_cash} UZS. Hand in now: {hand_in_now} UZS · {waiting} UZS waiting for approval.",
         # NATIVE-READ
-        "uz": "⚠️ Naqd sessiya ogohlantirishi: {date} boshlangan sessiya 7 kundan oshdi. Kutilayotgan naqd: {expected_cash} soʻm. Hozir topshiring: {hand_in_now} soʻm · {waiting} soʻm tasdiq kutmoqda.",
+        "uz": "⚠️ Naqd sessiya ogohlantirishi: {date} boshlangan sessiya juda uzoq ochiq turibdi. Kutilayotgan naqd: {expected_cash} soʻm. Hozir topshiring: {hand_in_now} soʻm · {waiting} soʻm tasdiq kutmoqda.",
         # NATIVE-READ
-        "ru": "⚠️ Предупреждение по наличным: сессии от {date} уже 7+ дней. Ожидаемый остаток: {expected_cash} сум. Сдать сейчас: {hand_in_now} сум · {waiting} сум ожидает утверждения.",
+        "ru": "⚠️ Предупреждение по наличным: сессия от {date} открыта слишком долго. Ожидаемый остаток: {expected_cash} сум. Сдать сейчас: {hand_in_now} сум · {waiting} сум ожидает утверждения.",
     },
     "staff.notification.manager_exception_summary": {
-        "en": "There are {count} driver cash sessions with mismatch or 7+ day warning status requiring review.",
-        "uz": "{count} ta haydovchi naqd sessiyasida farq yoki 7+ kunlik ogohlantirish bor, ko'rib chiqish kerak.",
-        "ru": "Есть {count} сессий наличных курьеров с расхождением или предупреждением 7+ дней.",
+        "en": "There are {count} driver cash sessions with a mismatch or open too long, requiring review.",
+        "uz": "{count} ta haydovchi naqd sessiyasida farq bor yoki ular juda uzoq ochiq turibdi, ko'rib chiqish kerak.",
+        "ru": "Есть {count} сессий наличных курьеров с расхождением или открытых слишком долго, нужна проверка.",
     },
     "staff.notification.subject.driver_cash_reconciliation": {
         "en": "Driver cash reconciliation",
@@ -4556,6 +4577,8 @@ OPERATOR_TEXT_TRANSLATIONS = {
     "address_duplicate_create_anyway": {"en": "Create anyway", "uz": "Baribir yaratish", "ru": "Всё равно создать"},
     "address_duplicate_prompt": {"en": "This customer already has an address close to this pin:", "uz": "Mijozning shu nuqtaga yaqin manzili bor:", "ru": "У клиента уже есть адрес рядом с этой точкой:"},
     "address_duplicate_use": {"en": "Use this address", "uz": "Shu manzilni tanlash", "ru": "Выбрать этот адрес"},
+    # The tag on a saved address the delivery zone refuses, in the order's address picker (zone-refusal plan §2.2).
+    "address_outside_zone_tag": {"en": "outside delivery area", "uz": "hududdan tashqarida", "ru": "вне зоны доставки"},
     "address_not_found": {"en": "That address could not be found on the map. Check the spelling or attach a pin with the button below.", "uz": "Bu manzil xaritada topilmadi. Imloni tekshiring yoki quyidagi tugma orqali joylashuvni yuboring.", "ru": "Этот адрес не найден на карте. Проверьте написание или отправьте геометку кнопкой ниже."},
     "address_saved": {"en": "Address saved successfully.", "uz": "Manzil muvaffaqiyatli saqlandi.", "ru": "Адрес успешно сохранен."},
     "addresses_title": {"en": "Client Addresses", "uz": "Mijoz manzillari", "ru": "Адреса клиента"},
@@ -5001,6 +5024,13 @@ SALES_TEXT_TRANSLATIONS = {
         "uz": "Bu nuqtaga hozirgi bosqichida sinov berib bo'lmaydi.",  # NATIVE-READ
         "ru": "На текущем этапе точки пробная выдача невозможна.",  # NATIVE-READ
     },
+    # SALES_TRYOUT_OUTSIDE_ZONE (owner decision 2026-12-14: a try-out only inside the delivery zone): the shop's pin,
+    # or the geocoder's reading of a pinless shop's address, is outside.
+    "error.tryout_outside_zone": {
+        "en": "A try-out can't be left at this outlet: its location is outside our delivery area.",
+        "uz": "Bu nuqtaga sinov berib bo'lmaydi: uning joylashuvi yetkazib berish hududimizdan tashqarida.",
+        "ru": "Оставить пробную выдачу в этой точке нельзя: она находится вне зоны доставки.",
+    },
     # B-42: ▶️ Start visit on a card while the agent's open visit is at another outlet.
     "resume_visit_at": {
         "en": "Resume visit at {outlet}",
@@ -5012,6 +5042,21 @@ SALES_TEXT_TRANSLATIONS = {
         "en": "No order can be placed here yet: the outlet is not activated.",
         "uz": "Bu yerda hozircha buyurtma berib bo'lmaydi: nuqta faollashtirilmagan.",  # NATIVE-READ
         "ru": "Здесь пока нельзя оформить заказ: точка не активирована.",  # NATIVE-READ
+    },
+    # Zone-refusal plan 2026-12-14 §4.6: the outlet's address is outside the delivery zone.
+    "order_blocked.outside_delivery_zone": {
+        "en": (
+            "This shop's address is outside our delivery area: an order can't be placed. "
+            "Ask a manager to fix the shop's address."
+        ),
+        "uz": (
+            "Bu do‘kon manzili yetkazib berish hududimizdan tashqarida: buyurtma berib bo‘lmaydi. "
+            "Menejerdan do‘kon manzilini to‘g‘rilashni so‘rang."
+        ),
+        "ru": (
+            "Адрес этого магазина вне зоны доставки: заказ оформить нельзя. "
+            "Попросите менеджера исправить адрес магазина."
+        ),
     },
     "order_blocked.no_payment_method": {
         "en": "No order can be placed here right now: the outlet has no usable payment method. Ask an operator to check its account.",

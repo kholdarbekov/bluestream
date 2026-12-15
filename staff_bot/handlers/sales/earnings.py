@@ -17,6 +17,7 @@ from telegram import Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from shared.settings import get_setting
 from shared.staff_constants import (
     SALES_PAY_DIFFERENCE_CAUSES,
     SALES_PAY_LEDGER_KINDS,
@@ -55,11 +56,9 @@ LINES_PREFIX = 'staff_sales_earn_l_'
 # message from the approval push (`_sn_`, M9).
 STATEMENT_PREFIX = 'staff_sales_earn_s_'
 STATEMENT_PUSH_PREFIX = 'staff_sales_earn_sn_'
-# §7.2: the pipeline and the penalty list show at most 20 items. The backend caps them too;
-# this is the bot's own guard against a payload that did not.
-LIST_CAP = 20
-# §7.2: at most three adjustment reasons, each cut to 80 characters (review gaming F6).
-ADJUSTMENTS_SHOWN = 3
+# §7.2: the pipeline and the penalty list show at most SALES_PAY_LIST_SHOWN items (an admin setting). The backend
+# caps them by the same setting; this is the bot's own guard against a payload that did not. At most
+# SALES_PAY_ADJUSTMENTS_SHOWN adjustment reasons (a setting), each cut to 80 characters (review gaming F6).
 REASON_MAX = 80
 LINE_CAUSES = SALES_PAY_REVERSAL_CAUSES + SALES_PAY_DIFFERENCE_CAUSES
 
@@ -121,9 +120,9 @@ def _gate_line(gate: Dict, language: str) -> str:
 
 
 def _adjustment_lines(items: List[Dict], language: str) -> List[str]:
-    """At most three reasons, as the admin typed them: cut BEFORE escaping, so the cut counts
+    """At most SALES_PAY_ADJUSTMENTS_SHOWN reasons, as the admin typed them: cut BEFORE escaping, so the cut counts
     the characters typed and never halves an HTML entity."""
-    shown = items[:ADJUSTMENTS_SHOWN]
+    shown = items[:get_setting("SALES_PAY_ADJUSTMENTS_SHOWN")]
     lines = [
         f"   · {signed_currency(item.get('amount'), language)} — "
         f"{escape_html(str(item.get('reason') or '')[:REASON_MAX])}"
@@ -510,8 +509,8 @@ def format_pipeline(pipeline: Optional[Dict], language: str) -> str:
     items = (pipeline or {}).get('items') or []
     if not items:
         return '\n'.join(head + [i18n.get('staff.sales.earnings.empty', language)])
-    blocks = [_pipeline_line(item, language) for item in items[:LIST_CAP]]
-    # The backend lists at most `PIPELINE_SIZE` orders and its `count` covers every waiting one,
+    blocks = [_pipeline_line(item, language) for item in items[: get_setting("SALES_PAY_LIST_SHOWN")]]
+    # The backend lists at most SALES_PAY_LIST_SHOWN orders and its `count` covers every waiting one,
     # so the orders it did not list are named in the "+N more" row too (T-PIPE-1).
     count = int((pipeline or {}).get('count') or 0)
     return _fit(head, blocks, language, unshown=max(count, len(items)) - len(blocks))
@@ -542,7 +541,7 @@ def format_penalties(penalties: Optional[List[Dict]], language: str) -> str:
     items = penalties or []
     if not items:
         return '\n'.join(head + [i18n.get('staff.sales.earnings.empty', language)])
-    blocks = [_penalty_block(item, language) for item in items[:LIST_CAP]]
+    blocks = [_penalty_block(item, language) for item in items[: get_setting("SALES_PAY_LIST_SHOWN")]]
     return _fit(head, blocks, language, unshown=len(items) - len(blocks))
 
 

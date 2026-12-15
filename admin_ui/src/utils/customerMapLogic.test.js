@@ -52,9 +52,18 @@ describe('thresholds persistence', () => {
   it('defaults when nothing stored', () => {
     expect(loadThresholds()).toEqual(DEFAULT_THRESHOLDS);
   });
+  it('defaults to today\'s 14 / 30 days', () => {
+    expect(DEFAULT_THRESHOLDS).toEqual({ t1: 14, t2: 30 });
+  });
   it('round-trips', () => {
     saveThresholds({ t1: 7, t2: 21 });
     expect(loadThresholds()).toEqual({ t1: 7, t2: 21 });
+  });
+  it('starts from the admin settings when this browser saved none, and keeps its own when it did', () => {
+    const saved = { t1: 45, t2: 90 }; // ADMIN_CUSTOMER_MAP_GREEN_DAYS / _RED_DAYS
+    expect(loadThresholds(saved)).toEqual(saved);
+    saveThresholds({ t1: 7, t2: 21 });
+    expect(loadThresholds(saved)).toEqual({ t1: 7, t2: 21 });
   });
 });
 

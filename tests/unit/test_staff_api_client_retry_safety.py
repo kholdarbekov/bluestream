@@ -43,9 +43,16 @@ from staff_bot.api_client import (
     APIResponse,
     StaffAPIClient,
 )
+from tests.settings_overrides import push_settings
 
 
 # --- Harness ---------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def three_tries_no_pause(monkeypatch):
+    """Three tries in all: BUSINESS_API_MAX_RETRIES (retries after the first) at 2; no pause, so no test sleeps."""
+    push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=2, BUSINESS_API_RETRY_DELAY_SECONDS=0)
 
 
 class _RaisingHTTPClient:
@@ -66,11 +73,9 @@ class _RaisingHTTPClient:
         raise self.exc_class(self.message)
 
 
-def _client_raising(exc_class, max_retries=3):
+def _client_raising(exc_class):
     """A `StaffAPIClient` whose transport always raises `exc_class`."""
     client = StaffAPIClient()
-    client.max_retries = max_retries
-    client.retry_delay = 0  # never actually sleep in a unit test
     fake_http = _RaisingHTTPClient(exc_class)
     client._client = fake_http
     return client, fake_http
@@ -414,3 +419,32 @@ class TestCircuitBreakerAccounting:
 
         assert len(fake_http.calls) == 3
         assert client._circuit_breaker._failure_count == 3
+
+
+@pytest.mark.unit
+class TestTriesFollowTheSettingsPage:
+    """BUSINESS_API_MAX_RETRIES is the tries after the first, as in the customer bot (owner decision 40f), read per
+    call (live); 0 makes one try."""
+
+    @pytest.mark.parametrize("setting,tries", [(0, 1), (1, 2), (3, 4), (5, 6)])
+    def test_a_connect_error_get_is_tried_the_admins_number_of_times(self, monkeypatch, setting, tries):
+        push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=setting, BUSINESS_API_RETRY_DELAY_SECONDS=0)
+        client, fake_http = _client_raising(httpx.ConnectError)
+
+        _send(client, "GET")
+
+        assert len(fake_http.calls) == tries
+
+    def test_the_breaker_opens_at_the_admins_threshold(self, monkeypatch):
+        push_settings(
+            monkeypatch, BUSINESS_API_MAX_RETRIES=0, BUSINESS_API_RETRY_DELAY_SECONDS=0,
+            BOT_API_CIRCUIT_BREAKER_FAILURES=2,
+        )
+        client, fake_http = _client_raising(httpx.ConnectError)
+
+        _send(client, "GET")
+        _send(client, "GET")
+        refused = _send(client, "GET")
+
+        assert len(fake_http.calls) == 2
+        assert refused.error == "Service temporarily unavailable"

@@ -16,6 +16,7 @@ from business_app.services.delivery_service import DeliveryService
 from business_app.services.notification_service import NotificationService
 from business_app.tasks.secret_arguments import personal, secret_arguments
 from shared.enums import DeliveryStatus, UserRole, OrderStatus
+from shared.settings import get_setting
 from business_app import db
 from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
@@ -165,9 +166,9 @@ def auto_assign_delivery_task(self, delivery_id: int):
             # Celery (dev) the retry runs at once, inline, on a new connection that asks for the same lock, and it
             # waited on this run until the hard time limit. This path wrote nothing.
             db.session.rollback()
-            # Retry after 15 minutes
+            # Retry after AUTO_ASSIGN_NO_DRIVER_RETRY_MINUTES (Settings page, default 15)
             try:
-                raise self.retry(countdown=900)
+                raise self.retry(countdown=get_setting("AUTO_ASSIGN_NO_DRIVER_RETRY_MINUTES") * 60)
             except MaxRetriesExceededError:
                 logger.warning(
                     f"No available drivers for delivery {delivery_id}: "
@@ -259,13 +260,14 @@ def monitor_delivery_delays():
 
         notification_service = NotificationService()
         alerts_sent = 0
+        alert_after_minutes = get_setting("DELIVERY_DELAY_ALERT_HOURS") * 60
 
         for delivery in overdue_deliveries:
             try:
                 delay_minutes = (now - delivery.estimated_delivery_time).total_seconds() / 60
 
-                # Send alert to management for significant delays (>12 hours)
-                if delay_minutes > 12 * 60:
+                # Alert management about a significant delay (DELIVERY_DELAY_ALERT_HOURS, admin Settings)
+                if delay_minutes > alert_after_minutes:
                     # Send alert to operations team
                     admin_users = User.query.filter(User.role.in_([UserRole.ADMIN, UserRole.MANAGER])).all()
 
@@ -519,7 +521,7 @@ def evaluate_pool_insertion_suggestions_task(self, delivery_id: int):
 
         best: Dict[str, Any] = {}
         try:
-            min_gain = float(current_app.config.get("ROUTE_DIVERSION_MIN_GAIN_MINUTES", 8.0))
+            min_gain = float(current_app.config["ROUTE_DIVERSION_MIN_GAIN_MINUTES"])
             # Candidate drivers: active + available + currently working hours
             # + not muted + account active -- the SAME filter set the
             # broadcast applies (staff_tasks.py's notify_staff_new_order),
@@ -813,9 +815,6 @@ def process_delivery_confirmation_task(self, delivery_id: int, confirmation_data
             },
         )
 
-        # Request customer feedback
-        request_delivery_feedback_task.delay(delivery_id)
-
         logger.info(f"Delivery {delivery_id} marked as completed")
         return {"success": True, "delivery_id": delivery_id, "completed_at": delivery.delivered_at.isoformat()}
 
@@ -849,34 +848,3 @@ def _retry_delivery_confirmation(task, exc: Exception):
     # connection. Only what this run had not committed is dropped.
     db.session.rollback()
     raise task.retry(exc=exc)
-
-
-@shared_task(time_limit=600, soft_time_limit=540)
-def request_delivery_feedback_task(delivery_id: int):
-    """Request customer feedback for completed delivery"""
-    try:
-        logger.info(f"Requesting feedback for delivery {delivery_id}")
-
-        delivery = Delivery.query.get(delivery_id)
-        if not delivery or delivery.status != DeliveryStatus.DELIVERED:
-            return {"success": False, "error": "Invalid delivery for feedback"}
-
-        # Send feedback request after 1 hour delay
-        notification_service = NotificationService()
-        notification_service.send_notification(
-            delivery.order.user_id,
-            "delivery_feedback_request",
-            template_data={
-                "order_number": delivery.order.order_number,
-                "driver_name": f"{delivery.delivery_person.first_name} {delivery.delivery_person.last_name}",
-                "feedback_link": f"/feedback/delivery/{delivery.tracking_number}",
-            },
-            delay_minutes=60,
-        )
-
-        logger.info(f"Feedback request sent for delivery {delivery_id}")
-        return {"success": True, "delivery_id": delivery_id}
-
-    except Exception as e:
-        logger.error(f"Failed to request delivery feedback: {e}")
-        return {"error": str(e)}

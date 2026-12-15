@@ -27,10 +27,8 @@ from business_app.services.self_decision import self_decision_refused
 from business_app.utils.exceptions import NotFoundError
 from business_app.utils.local_windows import local_date, local_day_bounds
 from shared.enums import DriverCashSessionStatus
+from shared.settings import get_setting
 from shared.staff_constants import DRIVER_EXPENSE_CATEGORIES
-
-# How many of the driver's closed trips the approve dialog shows.
-RECENT_CLOSED_TRIPS = 2
 
 _ROW_LOADS = (
     joinedload(DriverCashExpense.session),
@@ -91,8 +89,8 @@ def _possible_duplicates(expense: DriverCashExpense) -> List[Dict[str, Any]]:
 
 
 def _recent_closed_trips(driver_user_id: int) -> List[Dict[str, Any]]:
-    """The driver's last ``RECENT_CLOSED_TRIPS`` trips that are no longer running, newest first, with the office's
-    check result (``verified_variance``: a shortfall is negative)."""
+    """The driver's last ``DRIVER_EXPENSE_RECENT_CLOSED_TRIPS`` (setting) trips that are no longer running, newest
+    first, with the office's check result (``verified_variance``: a shortfall is negative)."""
     active = [DriverCashSessionStatus(status) for status in sorted(DriverReconciliationService.ACTIVE_STATUSES)]
     sessions = (
         DriverCashSession.query.filter(
@@ -100,7 +98,7 @@ def _recent_closed_trips(driver_user_id: int) -> List[Dict[str, Any]]:
             DriverCashSession.status.notin_(active),
         )
         .order_by(DriverCashSession.session_started_at.desc(), DriverCashSession.id.desc())
-        .limit(RECENT_CLOSED_TRIPS)
+        .limit(get_setting("DRIVER_EXPENSE_RECENT_CLOSED_TRIPS"))
         .all()
     )
     return [

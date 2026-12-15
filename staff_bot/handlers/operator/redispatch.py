@@ -24,6 +24,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from shared.enums import DeliveryStatus
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
@@ -40,11 +41,25 @@ from staff_bot.i18n import i18n
 
 logger = logging.getLogger(__name__)
 
-# The list shows this many cards and says how many it left out (F9).
-LIST_CARD_LIMIT = 15
 # The backend refused because the delivery changed under the card. Anything
 # else (5xx, transport, rate limit) leaves the card to be tapped again.
 CARD_REFUSAL_STATUSES = frozenset({400, 404, 409})
+
+
+def redispatch_block_line(card: dict, language: str) -> Optional[str]:
+    """The `⚠️` line a failed-delivery card carries when the backend would refuse it a new date, or None.
+
+    Reads the card's published `redispatch_block_code` (`StaffService.failed_delivery_card`, the list row and the
+    failure alert alike) and words it as a refusal of that code is worded (`BaseHandler.refusal_copy`):
+    ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE reads `staff.error.api.order_address_outside_zone`. Such a card has no
+    📅 Pick a new date (`OperatorKeyboards.redispatch_card(..., block_code=)`), so the offer and the write agree.
+    HTML-safe: both screens are sent with parse_mode='HTML'.
+    """
+    code = card.get('redispatch_block_code')
+    if not code:
+        return None
+    copy = BaseHandler.refusal_copy(language, code, html=True)
+    return f"⚠️ {copy}" if copy else None
 
 
 class RedispatchHandler(BaseHandler):
@@ -108,7 +123,8 @@ class RedispatchHandler(BaseHandler):
                     await target.reply_text(text, reply_markup=keyboard, parse_mode='HTML')
                 return
 
-            shown = deliveries[:LIST_CARD_LIMIT]
+            # STAFF_BOT_REDISPATCH_LIST_LIMIT cards; the header says how many it left out (F9).
+            shown = deliveries[:get_setting("STAFF_BOT_REDISPATCH_LIST_LIMIT")]
             header_lines = [
                 f"🔄 <b>{i18n.get('staff.redispatch.title', language)}</b>",
                 i18n.get('staff.redispatch.pick', language),
@@ -127,7 +143,9 @@ class RedispatchHandler(BaseHandler):
                 await target.reply_text(
                     self._card_text(d, language),
                     parse_mode='HTML',
-                    reply_markup=OperatorKeyboards.redispatch_card(d.get('delivery_id'), 0, language),
+                    reply_markup=OperatorKeyboards.redispatch_card(
+                        d.get('delivery_id'), 0, language, block_code=d.get('redispatch_block_code'),
+                    ),
                 )
 
         except Exception as e:
@@ -136,7 +154,8 @@ class RedispatchHandler(BaseHandler):
 
     @staticmethod
     def _card_text(delivery: dict, language: str) -> str:
-        """One list card: the order, the customer, and why and when it failed (F9)."""
+        """One list card: the order, the customer, and why and when it failed (F9); last, why it cannot get a new
+        date when the backend says so (`redispatch_block_line`)."""
         order_num = escape_html(delivery.get('order_number') or i18n.get('staff.common.not_available', language))
         customer = escape_html(delivery.get('customer_name', ''))
         phone = escape_html(delivery.get('customer_phone') or '')
@@ -162,6 +181,9 @@ class RedispatchHandler(BaseHandler):
         if failed_at:
             lines.append(f"🕒 {i18n.get('staff.redispatch.failed_at', language)}: {failed_at}")
         lines.append(f"🔁 {i18n.get('staff.redispatch.attempts', language)}: {attempts}")
+        blocked = redispatch_block_line(delivery, language)
+        if blocked:
+            lines.append(blocked)
         return '\n'.join(lines)
 
     @require_auth

@@ -49,7 +49,7 @@ class FiscalizationAlertService:
             "reason": reason,
             "status_code": status_code,
             "body": (body or "")[:500],
-            "company_tin": current_app.config.get("COMPANY_TIN", ""),
+            "company_tin": current_app.config["COMPANY_TIN"],
             "timestamp": timestamp,
             "environment": os.environ.get("FLASK_ENV", "unknown"),
         }

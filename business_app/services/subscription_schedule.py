@@ -42,8 +42,8 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from dateutil.relativedelta import relativedelta
 
 from business_app.utils.delivery_window import parse_window_time
-from shared.business_config import SUBSCRIPTION_ORDER_LEAD_DAYS
 from shared.enums import SubscriptionFrequency
+from shared.settings import get_setting
 
 _ONE_DAY = timedelta(days=1)
 _WEEKDAYS = range(7)
@@ -253,9 +253,15 @@ def advance(subscription, from_date: date) -> date:
     return _Rule(subscription).advance(from_date)
 
 
+def _order_lead_days() -> int:
+    """SUBSCRIPTION_ORDER_LEAD_DAYS as it is now (admin Settings > Orders): days between creating an order and its
+    delivery. Read at each call, never cached."""
+    return get_setting("SUBSCRIPTION_ORDER_LEAD_DAYS")
+
+
 def earliest_delivery_date(today: date) -> date:
     """The soonest a new subscription's first delivery, or the first after a resume, may land."""
-    return today + timedelta(days=SUBSCRIPTION_ORDER_LEAD_DAYS)
+    return today + timedelta(days=_order_lead_days())
 
 
 def due_through(today: date) -> date:
@@ -458,7 +464,7 @@ def deliveries_per_month(frequency, slot=None, *, delivery_days: Optional[frozen
 def order_placed_on(day: date, today: date) -> date:
     """The day the order for the delivery on `day` is created: the lead before it (`due_through`), and
     never before today. The website's "We'll place this order on …" (spec 2026-10-26 §5 B3)."""
-    return max(today, day - timedelta(days=SUBSCRIPTION_ORDER_LEAD_DAYS))
+    return max(today, day - timedelta(days=_order_lead_days()))
 
 
 def next_deliveries(subscription, first: date, count: int) -> List[date]:

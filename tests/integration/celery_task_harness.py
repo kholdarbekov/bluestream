@@ -26,7 +26,6 @@ SECRET_TASKS = (
     notification_tasks.send_verification_email_task,
     notification_tasks.send_password_reset_email_task,
     payment_tasks.handle_payment_webhook,
-    payment_tasks.process_payment_webhook,
 )
 
 

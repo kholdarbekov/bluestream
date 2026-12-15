@@ -134,6 +134,12 @@ def test_click_fiscalization_that_never_succeeds_is_flagged_after_its_last_retry
     rows = response.get_json()["data"]["items"]
     assert [(row["id"], row["fiscalization_retries_exhausted"]) for row in rows] == [(order.id, True)]
 
+    # The order's fiscal receipt on the admin order page shows no "next retry": none will come.
+    shown = client.get(f"{ADMIN_ORDERS}/{order.id}", headers=admin_claim_headers)
+    assert shown.status_code == 200, shown.get_json()
+    receipt = shown.get_json()["data"]["order"]["fiscalization"]
+    assert (receipt["status"], receipt["next_retry_at"]) == (FiscalizationStatus.FAILED.value, None)
+
 
 def test_a_click_fiscalization_whose_retry_succeeds_is_not_flagged(db, monkeypatch, failing_click_fiscal_api):
     """Earlier attempts still retry: a fiscal API that fails once and then files the receipt leaves no flag."""

@@ -16,17 +16,17 @@ from business_app.models.delivery import (
 )
 from business_app.models.order import Order
 from business_app.models.user import UserAddress
-from business_app.utils.exceptions import ValidationError, NotFoundError, DeliveryError
+from business_app.utils.exceptions import ValidationError, NotFoundError
+from business_app.utils.geo_validation import ensure_address_in_delivery_zone
 from business_app.utils.state_validators import DELIVERY_POOL_UNASSIGNED_STATES, assert_delivery_person_for_status
-from business_app.utils.constants import DeliveryType, DELIVERY_ZONES
+from business_app.utils.constants import DeliveryType
 from business_app.utils.delivery_window import window_slot_label
 from shared.enums import DeliveryStatus, OrderStatus
 from shared.status_transitions import is_valid_delivery_transition
 from business_app.utils.helpers import (
     calculate_distance,
-    get_time_slots,
 )
-from shared import business_config
+from shared.settings import get_setting
 from shared.constants import TASHKENT_COORDINATES
 from business_app import db
 
@@ -34,19 +34,19 @@ from business_app import db
 class DeliveryService:
     """Service for managing deliveries"""
 
+    @property
+    def default_delivery_fee(self):
+        """The flat delivery fee (DEFAULT_DELIVERY_FEE, 0 = free), read at each use (Settings page)."""
+        return current_app.config["DEFAULT_DELIVERY_FEE"]
+
     def __init__(self):
-        self.default_delivery_fee = current_app.config["DEFAULT_DELIVERY_FEE"]
-        self.max_delivery_distance = current_app.config.get("DELIVERY_RADIUS_KM", 50)
-        # NOT the same thing as WAREHOUSE_LATITUDE/LONGITUDE (route
-        # optimization's last-resort start anchor, spec 8.5), even though
-        # they happened to share a value before the warehouse config
-        # existed. The warehouse sits at the southern edge of
-        # TASHKENT_POLYGON coverage (~48.8km to the farthest coverage
-        # vertex, against DELIVERY_RADIUS_KM=50 — ~1.2km of margin), so a
-        # delivery-range circle centred there would put northern-Tashkent
-        # addresses on the edge of rejection and wouldn't approximate the
-        # coverage polygon at all. This distance-fee origin must stay the
-        # geographic centre, not the depot.
+        # The origin `Delivery.distance_km` is measured from (the stored
+        # distance a pool row's ETA reads): the geographic centre, NOT
+        # WAREHOUSE_LATITUDE/LONGITUDE (route optimization's last-resort
+        # start anchor, spec 8.5), even though they shared a value before the
+        # warehouse config existed. The distance decides nothing about
+        # coverage: the delivery zone is TASHKENT_POLYGON alone (owner
+        # decision 2026-12-14; see create_delivery).
         self.store_latitude = TASHKENT_COORDINATES["latitude"]
         self.store_longitude = TASHKENT_COORDINATES["longitude"]
 
@@ -70,7 +70,7 @@ class DeliveryService:
 
         Raises:
             NotFoundError: If order not found
-            ValidationError: If delivery cannot be created
+            ValidationError: If delivery cannot be created (the address refusal carries ORDER_ADDRESS_OUTSIDE_ZONE_CODE)
         """
         order = Order.query.get(order_id)
         if not order:
@@ -81,25 +81,21 @@ class DeliveryService:
         if existing_delivery:
             raise ValidationError("Delivery already exists for this order")
 
-        # Calculate delivery distance
-        if not order.delivery_address:
+        address = order.delivery_address
+        if not address:
             raise ValidationError("Order has no delivery address")
 
-        distance = self._store_distance(order.delivery_address)
-
-        # Check if within delivery range
-        if distance > self.max_delivery_distance:
-            raise DeliveryError(f"Delivery address is outside our delivery range ({self.max_delivery_distance} km)")
-
-        # Determine delivery zone
-        self._get_delivery_zone(distance)
+        # The final guard of THE order-address rule (`address_in_delivery_zone`, owner 2026-12-14): every creator,
+        # confirm and release refuses first; this still refuses an address saved before the save-time guard existed,
+        # or left outside a zone made smaller since, and one with no pin. The coded 400 refusal every route answers.
+        ensure_address_in_delivery_zone(address)
 
         # Create delivery record. Its schedule columns come from the ONE writer
         # of them, which reschedule and release use too.
         delivery = Delivery(
             order_id=order_id,
             status=DeliveryStatus.SCHEDULED,
-            distance_km=self.distance_km(order.delivery_address),
+            distance_km=self.distance_km(address),
         )
         self.stamp_schedule(delivery, order, now=datetime.now(UTC), delivery_type=delivery_type)
 
@@ -110,8 +106,8 @@ class DeliveryService:
         return delivery
 
     def _store_distance(self, address: UserAddress) -> float:
-        """Kilometres from the distance-fee origin to the address, unrounded. The ONE
-        expression of it: the range check and zone read it raw, `distance_km` rounds it."""
+        """Kilometres from the distance origin (the city centre) to the address, unrounded;
+        `distance_km` rounds it. Stored only: it is not a coverage check."""
         return calculate_distance(self.store_latitude, self.store_longitude, address.latitude, address.longitude)
 
     def distance_km(self, address: UserAddress) -> float:
@@ -505,7 +501,7 @@ class DeliveryService:
         chosen row is locked, and re-read, so two simultaneous shares arrive it once (the second finds it ARRIVED).
         A refusal is expected and logged, never raised.
         """
-        if accuracy_m is None or accuracy_m > business_config.AUTO_ARRIVAL_MAX_ACCURACY_METERS:
+        if accuracy_m is None or accuracy_m > get_setting("AUTO_ARRIVAL_MAX_ACCURACY_METERS"):
             return None
 
         candidates = (
@@ -520,7 +516,7 @@ class DeliveryService:
             .order_by(Delivery.id)
             .all()
         )
-        radius_km = business_config.AUTO_ARRIVAL_RADIUS_METERS / 1000
+        radius_km = get_setting("AUTO_ARRIVAL_RADIUS_METERS") / 1000
         in_range = []
         for candidate in candidates:
             address = candidate.order.delivery_address
@@ -559,10 +555,8 @@ class DeliveryService:
     def calculate_delivery_fee(self, latitude: float, longitude: float, order_total: int) -> int:
         """Calculate the delivery fee for an order.
 
-        Delivery is currently a single env-driven flat fee (DEFAULT_DELIVERY_FEE,
-        0 = free). There is no amount-based free-delivery threshold. A future
-        zone-based model can switch on the (latitude, longitude) using the
-        existing DELIVERY_ZONES / _get_delivery_zone infrastructure.
+        Delivery is a single flat fee (DEFAULT_DELIVERY_FEE, set on the admin Settings
+        page; 0 = free). There is no amount-based free-delivery threshold and no zone fee.
         """
         return self.default_delivery_fee
 
@@ -578,34 +572,6 @@ class DeliveryService:
         return Decimal(
             str(self.calculate_delivery_fee(address.get("latitude", 0), address.get("longitude", 0), subtotal))
         )
-
-    def get_available_time_slots(
-        self, date: datetime = None, delivery_type: DeliveryType = DeliveryType.STANDARD
-    ) -> List[str]:
-        """Get available delivery time slots for a date"""
-        if date is None:
-            date = datetime.now(UTC).date()
-
-        # Get base time slots
-        time_slots = get_time_slots()
-
-        # For express delivery, filter to next few hours
-        if delivery_type == DeliveryType.EXPRESS:
-            now = datetime.now(UTC)
-            if date == now.date():
-                # Only show slots 2+ hours from now for express
-                now.time()
-                time_slots = [
-                    slot for slot in time_slots if self._parse_time_slot(slot)[0] >= (now + timedelta(hours=2)).time()
-                ]
-
-        # Check capacity for each slot
-        available_slots = []
-        for slot in time_slots:
-            if self._check_slot_capacity(date, slot):
-                available_slots.append(slot)
-
-        return available_slots
 
     def get_time_slot_availability(self, target_date) -> List[Dict[str, Any]]:
         """Return delivery slot capacity details for a specific booking date."""
@@ -936,13 +902,6 @@ class DeliveryService:
         return delivery
 
     # Private helper methods
-    def _get_delivery_zone(self, distance_km: float) -> str:
-        """Determine delivery zone based on distance"""
-        for zone, info in DELIVERY_ZONES.items():
-            if distance_km <= info["radius"]:
-                return zone
-        return "OUTER"
-
     def _calculate_estimated_delivery_time(
         self, distance_km: float, delivery_type: DeliveryType, *, now: datetime
     ) -> datetime:
@@ -1056,8 +1015,10 @@ class DeliveryService:
         """Schedule automatic delivery assignment"""
         from ..tasks.delivery_tasks import auto_assign_delivery_task
 
-        # Assign delivery automatically after 5 minutes
-        auto_assign_delivery_task.apply_async(args=[delivery_id], countdown=300)
+        # Drivers get the Settings page's head start to take it from the pool first (default 5 minutes).
+        auto_assign_delivery_task.apply_async(
+            args=[delivery_id], countdown=get_setting("AUTO_ASSIGN_FIRST_TRY_DELAY_SECONDS")
+        )
 
     def _refresh_driver_route_card(self, driver_user_id: int):
         """Redraw the driver's route card, silently, with the stop he now owns.
@@ -1068,28 +1029,6 @@ class DeliveryService:
         from business_app.services.route_edit_service import RouteEditService
 
         RouteEditService.refresh_route_card(driver_user_id)
-
-    def _parse_time_slot(self, time_slot: str) -> Tuple[datetime.time, datetime.time]:
-        """Parse time slot string into start and end times"""
-        start_str, end_str = time_slot.split("-")
-        start_time = datetime.strptime(start_str, "%H:%M").time()
-        end_time = datetime.strptime(end_str, "%H:%M").time()
-        return start_time, end_time
-
-    def _check_slot_capacity(self, date: datetime.date, time_slot: str) -> bool:
-        """Check if time slot has available capacity"""
-        # Get deliveries scheduled for this slot
-        start_of_day = datetime.combine(date, datetime.min.time())
-        end_of_day = datetime.combine(date, datetime.max.time())
-
-        slot_deliveries = Delivery.query.filter(
-            Delivery.scheduled_time_slot == time_slot,
-            Delivery.created_at.between(start_of_day, end_of_day),
-            Delivery.status.notin_([DeliveryStatus.FAILED, DeliveryStatus.CANCELLED]),
-        ).count()
-
-        # Allow up to 20 deliveries per time slot
-        return slot_deliveries < 20
 
     def _get_zone_breakdown(self, deliveries: List[Delivery]) -> Dict[str, int]:
         """Get delivery count breakdown by zone"""
@@ -1179,20 +1118,6 @@ class DeliveryService:
         total_distance += calculate_distance(current_lat, current_lon, self.store_latitude, self.store_longitude)
 
         return round(total_distance, 2)
-
-    def get_delivery_zones(self) -> List[Dict[str, Any]]:
-        """Return configured delivery zones for API/UI consumption."""
-        zones = []
-        for zone_name, info in DELIVERY_ZONES.items():
-            zones.append(
-                {
-                    "name": zone_name,
-                    "max_distance_km": info.get("max_distance", 0),
-                    "fee": info.get("fee", self.default_delivery_fee),
-                    "estimated_time_minutes": info.get("estimated_time", 0),
-                }
-            )
-        return zones
 
     def _notify_delivery_cancellation(self, delivery: Delivery):
         """Notify about delivery cancellation"""

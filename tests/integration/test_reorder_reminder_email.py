@@ -43,6 +43,7 @@ from tests.integration.reorder_reminder_builders import (  # noqa: F401
     reminder_copy_keys,
     seed_translations,
 )
+from tests.integration.test_admin_settings_api import _patch, admin  # noqa: F401  (fixture)
 from tests.notification_send_fakes import BREVO_URL, live_send_path
 # The copy guard's own "asks the customer to call" pattern, so the email is held to the same one.
 from tests.unit.test_reorder_reminder_copy_is_seeded import _PHONE_PROMPT
@@ -155,17 +156,31 @@ def test_every_subject_language_carries_only_the_greeting():
         ("ru-RU", "ru"),
         ("uz_UZ", "uz"),
         ("EN", "en"),
-        (None, "en"),
-        ("", "en"),
-        ("de", "en"),
+        (None, "uz"),
+        ("", "uz"),
+        ("de", "uz"),
     ],
 )
-def test_an_email_is_written_in_one_supported_language(stored, resolved):
+def test_an_email_is_written_in_one_supported_language(monkeypatch, stored, resolved):
     """The email service's own rule for every OTHER email (D15): a regional or upper-case code reads
     as its base language (`shared.i18n_rendering.base_language`); anything still unsupported reads as
-    its DEFAULT_LANGUAGE. The reorder reminder does not use it: its language is THE reminder language
+    the system DEFAULT_LANGUAGE (uz here), as every other surface does (owner decision 40(d)), never
+    English. The reorder reminder does not use it: its language is THE reminder language
     (`reminder_language`, tests/unit/test_reminder_language.py), handed to the send explicitly."""
+    monkeypatch.setenv("DEFAULT_LANGUAGE", "uz")
     assert get_email_template_service().resolve_language(stored) == resolved
+
+
+def test_an_unsupported_language_follows_the_saved_default_language(app, db, admin):  # noqa: F811
+    """The fallback is the Settings page's DEFAULT_LANGUAGE, saved through the real endpoint."""
+    response = _patch(app, admin, {"DEFAULT_LANGUAGE": "ru"})
+    assert response.status_code == 200, response.get_data(as_text=True)
+
+    service = get_email_template_service()
+    assert [service.resolve_language(stored) for stored in ("de", None, "en")] == ["ru", "ru", "en"]
+    assert service.get_subject("reorder_escalation_digest", "de", {"escalated_count": 2}) == service.get_subject(
+        "reorder_escalation_digest", "ru", {"escalated_count": 2}
+    )
 
 
 def test_the_template_data_is_the_seeded_copy(app, db, seeded_copy, email_customer):

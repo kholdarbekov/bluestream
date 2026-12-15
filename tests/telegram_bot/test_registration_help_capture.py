@@ -10,7 +10,6 @@ from datetime import timedelta
 
 import pytest
 
-import reminder_ladder
 from handlers import callback_dedup
 from handlers.conversation_states import HELP_CAPTURE
 from handlers.nudges import HELP_NUDGE_KEY
@@ -19,6 +18,7 @@ from i18n import i18n
 from nudge_copy import reason_reply_key
 from registration_reminders import HELP_CAPTURED_KEY, REGISTRATION_ACTIVITY_KEY, REGISTRATION_SPEC, SILENT_STATES
 
+from tests.settings_overrides import push_settings
 from tests.telegram_bot.ladder_helpers import LADDER, NOON, frozen_ladder_clock, run_sweep
 from tests.telegram_bot.ptb_harness import DEFAULT_CHAT_ID, DEFAULT_USER_ID, backend_failure
 from tests.telegram_bot.test_flows_survive_restart import namespace, restart, store  # noqa: F401  (fixtures)
@@ -45,7 +45,7 @@ HOUR = timedelta(hours=1)
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
 
 
 @pytest.fixture

@@ -211,6 +211,12 @@ class RedisKeyspace:
     def webhook_provider_rate(provider: str) -> str:
         return f"bs:webhook:provider_rate:{provider.lower()}"
 
+    # Tier: SECURITY. Per-sending-address payment-webhook limit (PAYMENT_WEBHOOK_RATE_LIMIT a minute), counted for
+    # Payme and Click together, as the address is what is limited.
+    @staticmethod
+    def webhook_address_rate(address: str) -> str:
+        return f"bs:webhook:address_rate:{address}"
+
     # Tier: SECURITY. Payment-webhook nonce replay guard (signature verifier).
     @staticmethod
     def webhook_replay_nonce(provider: str, nonce: str) -> str:
@@ -379,8 +385,8 @@ class RedisKeyspace:
     def eta_plan_snapshot() -> str:
         return "bs:eta_plan:snapshot:v1"
 
-    # Tier: CACHE. The IndexNow submission's "a submission is already queued" marker (`SET NX EX`
-    # INDEXNOW_SCHEDULED_TTL_SECONDS, deleted by the run as it starts, and by a request whose publish failed). It
+    # Tier: CACHE. The IndexNow submission's "a submission is already queued" marker (`SET NX EX` twice the
+    # INDEXNOW_COUNTDOWN_SECONDS setting, deleted by the run as it starts, and by a request whose publish failed). It
     # debounces a burst of saves into one submission; losing it costs one extra submission, never a missed one.
     @staticmethod
     def indexnow_submit_scheduled() -> str:
@@ -400,6 +406,22 @@ class RedisKeyspace:
     @staticmethod
     def click_mti_lookup_failing_alert(day: date) -> str:
         return f"bs:click:mti_lookup_failing:{day.isoformat()}"
+
+    # Tier: RELIABILITY. The one Slack nudge a week about an order the delivery zone holds (`OrderZoneService.
+    # alert_once`, `SET NX EX` ZONE_HOLD_ALERT_TTL_SECONDS): the auto-confirm and release sweeps skip such an order
+    # every tick, and only the first skip of the week posts. Without Redis nothing is posted (the admin Orders filter
+    # stays the flag); losing the key costs one repeated post.
+    @staticmethod
+    def order_zone_hold_alert(order_id: int) -> str:
+        return f"bs:order:zone_hold_alert:{order_id}"
+
+    # Tier: RELIABILITY. The one "AquaCoins expire soon" notice of one customer's batch of coins, the batch being the
+    # coins that expire on one Tashkent day (`send_points_expiring_soon_reminders`, `SET NX EX` until two days past
+    # that day): the first daily run that sets it sends, later runs skip the batch; a send no channel delivered (no
+    # template yet, a provider refusal) deletes it again, so the next run retries. Losing the key costs one repeat.
+    @staticmethod
+    def loyalty_points_expiring_notice(user_id: int, expiry_day: date) -> str:
+        return f"loyalty:points_expiring_notice:{user_id}:{expiry_day.isoformat()}"
 
     # ---- Scan patterns ---------------------------------------------------
     # SCAN patterns use `*` wildcards. Callers should prefer these helpers
@@ -454,6 +476,7 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'staff_bot_new_order_pushes':        RedisUsageTier.TIER_CACHE,
     'staff_bot_location_nudge':          RedisUsageTier.TIER_CACHE,
     'webhook_provider_rate':             RedisUsageTier.TIER_SECURITY,
+    'webhook_address_rate':              RedisUsageTier.TIER_SECURITY,
     'webhook_replay_nonce':              RedisUsageTier.TIER_SECURITY,
     'inventory_reservation':             RedisUsageTier.TIER_RESERVATION,
     'reservation_details':               RedisUsageTier.TIER_RESERVATION,
@@ -481,6 +504,7 @@ KEYSPACE_TIERS: dict[str, RedisUsageTier] = {
     'dispatch_route_geometry':           RedisUsageTier.TIER_CACHE,
     'indexnow_submit_scheduled':         RedisUsageTier.TIER_CACHE,
     'van_stock_zero_alert':              RedisUsageTier.TIER_RELIABILITY,
+    'loyalty_points_expiring_notice':    RedisUsageTier.TIER_RELIABILITY,
 }
 
 

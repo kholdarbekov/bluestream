@@ -19,6 +19,7 @@ from shared.staff_constants import (
     BOTTLE_RETURN_COLUMN_CEILING,
     MAX_BOTTLES_PER_SESSION,
 )
+from shared.settings import get_setting
 from staff_bot.api_client import TRANSPORT_AMBIGUOUS_ERROR_CODE, api_client
 from staff_bot.handlers.base import BaseHandler, ack_with_toast
 from staff_bot.handlers.delivery.bottle_session import BottleSessionMembershipHandler, membership_screen_text
@@ -520,8 +521,8 @@ class BottleCollectionHandler(BaseHandler):
 
             # Single message + paginated inline keyboard instead of the old
             # one-message-per-result approach (driver no longer scrolls past
-            # 10 separate cards just to tap one).
-            top = customers[:10]
+            # 10 separate cards just to tap one). The one place the list is cut: the keyboard draws what it is given.
+            top = customers[:get_setting("STAFF_BOT_BOTTLE_SEARCH_RESULTS_LIMIT")]
             title = i18n.get(
                 'staff.delivery.bottle_search_results_title', language,
                 count=len(top),

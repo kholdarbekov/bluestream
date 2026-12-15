@@ -42,6 +42,7 @@ from business_app.utils.api_responses import created_response, success_response
 from business_app.utils.decorators import validate_admin_action
 from business_app.utils.error_handlers import handle_api_exception
 from business_app.utils.request_helpers import validated_json_payload
+from business_app.utils.rate_limiting import exempt_from_default_limit
 
 admin_van_stock_bp = Blueprint("admin_van_stock", __name__)
 
@@ -228,6 +229,7 @@ def return_stock(vehicle_id: int):
 
 
 @admin_van_stock_bp.route("/van-stock/cases", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_NAV_BADGE_POLL_SECONDS (menu badge)
 @handle_api_exception
 @jwt_required()
 @validate_admin_action(list(STOCK_MANAGE_PERMISSIONS))

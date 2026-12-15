@@ -32,14 +32,15 @@ from business_app.utils.exceptions import (
     ValidationError,
 )
 from business_app.utils.translations import get_translation
+from shared.settings import get_setting
 from shared.validators import mask_phone_number
 
 
 class CardTokenService:
-    """Owns card tokenization, verification, and saved-card lifecycle."""
+    """Owns card tokenization, verification, and saved-card lifecycle.
 
-    MAX_VERIFICATION_ATTEMPTS = 3
-    VERIFICATION_ATTEMPTS_TTL = 600  # 10 minutes
+    Wrong SMS codes per card token: CARD_CODE_MAX_ATTEMPTS, each counting for CARD_CODE_ATTEMPTS_TTL_SECONDS after the
+    last one (Settings-page values, read at each check)."""
 
     def __init__(self, *, payme_provider, redis_client):
         self._payme_provider = payme_provider
@@ -197,17 +198,17 @@ class CardTokenService:
         """
         if not self.redis_client:
             current_app.logger.warning("Redis not available for verification attempt tracking")
-            return self.MAX_VERIFICATION_ATTEMPTS
+            return get_setting("CARD_CODE_MAX_ATTEMPTS")
 
         try:
             key = self._get_verification_attempts_key(token)
             attempts = self.redis_client.get(key)
             if attempts is None:
-                return self.MAX_VERIFICATION_ATTEMPTS
-            return max(0, self.MAX_VERIFICATION_ATTEMPTS - int(attempts))
+                return get_setting("CARD_CODE_MAX_ATTEMPTS")
+            return max(0, get_setting("CARD_CODE_MAX_ATTEMPTS") - int(attempts))
         except Exception:
             current_app.logger.exception("Error getting verification attempts")
-            return self.MAX_VERIFICATION_ATTEMPTS
+            return get_setting("CARD_CODE_MAX_ATTEMPTS")
 
     def increment_verification_attempts(self, token: str) -> int:
         """
@@ -221,19 +222,19 @@ class CardTokenService:
         """
         if not self.redis_client:
             current_app.logger.warning("Redis not available for verification attempt tracking")
-            return self.MAX_VERIFICATION_ATTEMPTS - 1
+            return get_setting("CARD_CODE_MAX_ATTEMPTS") - 1
 
         try:
             key = self._get_verification_attempts_key(token)
             pipe = self.redis_client.pipeline()
             pipe.incr(key)
-            pipe.expire(key, self.VERIFICATION_ATTEMPTS_TTL)
+            pipe.expire(key, get_setting("CARD_CODE_ATTEMPTS_TTL_SECONDS"))
             results = pipe.execute()
             attempts = results[0]
-            return max(0, self.MAX_VERIFICATION_ATTEMPTS - int(attempts))
+            return max(0, get_setting("CARD_CODE_MAX_ATTEMPTS") - int(attempts))
         except Exception:
             current_app.logger.exception("Error incrementing verification attempts")
-            return self.MAX_VERIFICATION_ATTEMPTS - 1
+            return get_setting("CARD_CODE_MAX_ATTEMPTS") - 1
 
     def reset_verification_attempts(self, token: str) -> None:
         """

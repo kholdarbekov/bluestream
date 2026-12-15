@@ -273,8 +273,8 @@ def _recipient_order_lines(user_id: int) -> Tuple[Optional[int], List[Dict[str, 
 
     Lines are built one at a time, largest first; the ones `reorder_reminder_copy.printable`
     refuses (no positive whole quantity, or no name in any language) are dropped, and only then
-    are MAX_ITEMS taken: the composer asks the same function, so a line it could not print never
-    costs the customer one of theirs. Building stops at the MAX_ITEMS-th printable line, so a large
+    are `max_items()` taken: the composer asks the same function, so a line it could not print never
+    costs the customer one of theirs. Building stops at the `max_items()`-th printable line, so a large
     order costs no name lookups past it.
     """
     from business_app.services.order_service import OrderService
@@ -284,7 +284,7 @@ def _recipient_order_lines(user_id: int) -> Tuple[Optional[int], List[Dict[str, 
         return None, []
     lines = sorted(OrderService.reorderable_lines(candidate), key=lambda line: (-line.quantity, line.id))
     readable = (item for item in map(_order_line, lines) if reorder_reminder_copy.printable(item))
-    return candidate.id, list(islice(readable, reorder_reminder_copy.MAX_ITEMS))
+    return candidate.id, list(islice(readable, reorder_reminder_copy.max_items()))
 
 
 def telegram_payload(

@@ -23,6 +23,7 @@ from flask_jwt_extended import create_access_token
 from business_app.services.notification_service import NotificationService
 from business_app.utils import decorators
 from tests.integration.redis_fakes import DownRedis
+from tests.integration.reorder_reminder_builders import make_customer
 
 pytestmark = pytest.mark.integration
 
@@ -36,7 +37,7 @@ CLIENT_IP = "127.0.0.1"
 TELEGRAM_ID = 880000777
 # Numbers a customer may type one after another in Profile -> Phone: each new number gets its code at once.
 NUMBERS = ["+998901230001", "+998901230002", "+998901230003", "+998901230004"]
-SEND_OTP_LIMIT, SEND_OTP_WINDOW = 3, 60  # @rate_limit(3, 60) on /auth/send-otp
+SEND_OTP_LIMIT, SEND_OTP_WINDOW = 3, 60  # @rate_limit("SMS_CODE_RATE_LIMIT", 60, per="user") on /auth/send-otp
 
 
 def _redis(app):
@@ -130,7 +131,7 @@ def test_a_counter_left_without_expiry_gets_one(app, db, client, signed_bot_post
 def test_refusal_comes_one_past_the_limit_and_keeps_the_window(app, db, client, sample_user, bearer, sms_inbox):
     """The bot's Profile -> Phone: three numbers in a minute get their codes, the fourth is refused, and so is the
     next try; a refused try sends nothing and does not stretch the wait past the window."""
-    key = f"rate_limit:send_otp:{CLIENT_IP}"
+    key = f"rate_limit:send_otp:{sample_user.id}"  # per account (owner decision 3)
 
     for number in NUMBERS[:SEND_OTP_LIMIT]:
         resp = client.post(SEND_OTP, json={"phone": number}, headers=bearer(sample_user))
@@ -155,6 +156,45 @@ def test_refusal_comes_one_past_the_limit_and_keeps_the_window(app, db, client, 
     assert 0 < ttl <= SEND_OTP_WINDOW
 
 
+# --------------------------------------------------------------------------- counted per customer, not per address
+
+
+def test_bot_customers_sharing_the_bots_address_each_get_their_own_codes(app, db, client, bearer, sms_inbox):
+    """Owner decision 3 (2026-12-14): every customer-bot request comes from the bot's one address, so counting the
+    3 codes a minute per address made all bot customers share them. Counted per account: one customer who spent his
+    three is refused, while another customer on the same address still gets a code at once."""
+    first, second = make_customer(db, telegram=True), make_customer(db, telegram=True)
+
+    for number in NUMBERS[:SEND_OTP_LIMIT]:
+        resp = client.post(SEND_OTP, json={"phone": number}, headers=bearer(first))
+        assert resp.status_code == 200, resp.get_json()
+    refused = client.post(SEND_OTP, json={"phone": NUMBERS[3]}, headers=bearer(first))
+    assert refused.status_code == 429, refused.get_json()
+    assert refused.get_json()["error"] == "RATE_LIMIT_EXCEEDED"
+
+    other = client.post(SEND_OTP, json={"phone": NUMBERS[3]}, headers=bearer(second))
+
+    assert other.status_code == 200, other.get_json()
+    assert sorted(sms_inbox) == sorted(NUMBERS)
+    assert int(_redis(app).get(f"rate_limit:send_otp:{first.id}")) == SEND_OTP_LIMIT + 1
+    assert int(_redis(app).get(f"rate_limit:send_otp:{second.id}")) == 1
+
+
+def test_the_code_checks_of_one_customer_never_block_another(app, db, client, bearer):
+    """The 30 code checks an hour (PHONE_VERIFY_RATE_LIMIT) are counted per account too: a customer who spent them is
+    refused, another customer on the same address is not (no number pending for him, so the check itself answers)."""
+    first, second = make_customer(db, telegram=True), make_customer(db, telegram=True)
+    _redis(app).set(f"rate_limit:verify_phone:{first.id}", 30, ex=3600)
+
+    refused = client.post("/api/v1/auth/verify-phone", json={"otp": "123456"}, headers=bearer(first))
+    other = client.post("/api/v1/auth/verify-phone", json={"otp": "123456"}, headers=bearer(second))
+
+    assert refused.status_code == 429, refused.get_json()
+    assert refused.get_json()["details"]["limit"] == 30
+    assert other.status_code == 404, other.get_json()
+    assert not _redis(app).exists(f"rate_limit:verify_phone:{CLIENT_IP}")
+
+
 # --------------------------------------------------------------------------- every refusal leaves one line
 
 
@@ -170,7 +210,7 @@ def test_a_refused_request_is_logged(app, db, client, sample_user, bearer, sms_i
     assert refused.status_code == 429, refused.get_json()
     [record] = limiter_warnings()
     line = record.getMessage()
-    match = _refusal_line("send_otp", "ip", SEND_OTP_LIMIT, SEND_OTP_WINDOW).match(line)
+    match = _refusal_line("send_otp", "user", SEND_OTP_LIMIT, SEND_OTP_WINDOW).match(line)
     assert match, line
     assert int(match.group(1)) == refused.get_json()["details"]["retry_after"]
     codes = [code for sent in sms_inbox.values() for code in sent]

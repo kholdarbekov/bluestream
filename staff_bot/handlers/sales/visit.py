@@ -29,15 +29,14 @@ from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.sales import (
     CLOSE_OUTCOMES,
-    EMPTIES_CHOICES,
     NEXT_VISIT_CHOICES,
     NO_ORDER_REASONS,
     ORDER_BLOCKED_REASONS,
-    ORDER_QTY_CHOICES,
     PAY_METHODS,
     PHOTO_KINDS,
-    STOCK_QTY_CHOICES,
     SalesKeyboards,
+    empties_choices,
+    stock_qty_choices,
 )
 from staff_bot.permissions import require_auth, require_sales_agent
 from staff_bot.utils import flow_state
@@ -927,7 +926,7 @@ class VisitHandler(SalesHubHandler):
         if flow is None:
             return ConversationHandler.END
         ids = self._ids(update, 2)
-        if ids is None or self._product(flow, ids[0]) is None or ids[1] not in STOCK_QTY_CHOICES:
+        if ids is None or self._product(flow, ids[0]) is None or ids[1] not in stock_qty_choices():
             return await self._stay(update, V_STOCK_QTY)
         product_id, value = ids
         entry = self._entry(flow, product_id)
@@ -956,7 +955,7 @@ class VisitHandler(SalesHubHandler):
         if flow is None:
             return ConversationHandler.END
         ids = self._ids(update, 2)
-        if ids is None or ids[1] not in EMPTIES_CHOICES:
+        if ids is None or ids[1] not in empties_choices():
             return await self._stay(update, V_STOCK_QTY)
         product = self._product(flow, ids[0])
         if product is None or not product.get('is_returnable_bottle'):
@@ -1325,11 +1324,11 @@ class VisitHandler(SalesHubHandler):
         product_id, quantity = int(parts[0]), int(parts[1])
         # The registered pattern is `\d+_\d+`, wider than the grid, so the
         # value is checked HERE against the steps the line's grid draws
-        # (`SalesKeyboards.order_quantity_steps`) or an older grid's
-        # ORDER_QTY_CHOICES: a stale number below the minimum is kept, and
+        # (`SalesKeyboards.order_quantity_steps`) or the plain order grid
+        # (`stock_qty_choices`): a stale number below the minimum is kept, and
         # the quote's SALES_ORDER_MIN_QTY refusal still explains it.
         minimum = (self._product(flow, product_id) or {}).get('min_order_quantity')
-        offered = (*ORDER_QTY_CHOICES, *SalesKeyboards.order_quantity_steps(minimum))
+        offered = (*stock_qty_choices(), *SalesKeyboards.order_quantity_steps(minimum))
         if quantity not in offered or not self._knows_product(flow, product_id):
             return await self._stay(update, V_ORDER_EDIT)
         flow.setdefault('order_lines', {})[str(product_id)] = quantity

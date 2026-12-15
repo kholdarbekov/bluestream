@@ -14,6 +14,7 @@ import staffService from '../services/staffService';
 import api from '../services/api';
 import { useAuthStore } from '../stores/authStore';
 import AgentPayTab from '../components/sales/pay/AgentPayTab';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -27,7 +28,7 @@ const SalesAgents = () => {
     const [form] = Form.useForm();
 
     const [page, setPage] = useState(1);
-    const [perPage] = useState(20);
+    const perPage = usePageSize();
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState(undefined);
 

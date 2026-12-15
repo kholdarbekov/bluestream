@@ -420,6 +420,9 @@ NOT_STAFF_FACING: dict[str, str] = {
     "verify_phone_link_and_merge_accounts: the customer bot's /auth/link-phone-account)",
     "CONTRACT_ADDRESSES_REQUIRED": f"{_NOT_ON_ROUTE} (corporate_contract_service.py create_contract: admin "
     "/admin/corporate/contracts)",
+    # The admin Settings page (spec 2026-12-13 §6): a refused save or reset of `app_settings` overrides.
+    "SETTINGS_INVALID": f"{_NOT_ON_ROUTE} (settings_service.py SettingsValidationError: admin PATCH "
+    "/admin/settings, POST /admin/settings/reset)",
 }
 
 

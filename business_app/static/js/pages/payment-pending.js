@@ -4,8 +4,9 @@
 // nothing. After the last poll the page says, in place, that the answer will come by message.
 (function () {
     var PAGE_DATA = getPageData();
-    var MAX_ATTEMPTS = 20;
-    var INTERVAL_MS = 6000;
+    // Settings page (system > Website): how often and how many times the page asks.
+    var MAX_ATTEMPTS = window.AE.settings.WEB_PAYMENT_PENDING_POLL_ATTEMPTS;
+    var INTERVAL_MS = window.AE.settings.WEB_PAYMENT_PENDING_POLL_SECONDS * 1000;
     var checkAttempts = 0;
 
     function showTimeout() {

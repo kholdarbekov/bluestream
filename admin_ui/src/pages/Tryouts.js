@@ -35,7 +35,8 @@ import dayjs from 'dayjs';
 
 import adminService from '../services/adminService';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE, TRYOUT_LINK_PARAM } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE, TRYOUT_LINK_PARAM } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import AddressMapPicker from '../components/AddressMapPicker';
 import tryoutService from '../services/tryoutService';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
@@ -144,6 +145,7 @@ const toTryoutFormValues = (tryout) => ({
 const SELF_APPROVAL = 'SALES_OUTLET_SELF_APPROVAL';
 
 const Tryouts = () => {
+  const defaultPageSize = usePageSize();
   // `sales_agents` for the one refusal this page explains itself (SALES_OUTLET_SELF_APPROVAL).
   const { t } = useTranslation(['tryouts', 'sales_agents']);
   const [convertRefusal, setConvertRefusal] = useState(null);
@@ -155,7 +157,7 @@ const Tryouts = () => {
   const [driverId, setDriverId] = useState();
   const [dateRange, setDateRange] = useState();
   const [dueDateRange, setDueDateRange] = useState();
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [selectedTryout, setSelectedTryout] = useState(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [tryoutModalMode, setTryoutModalMode] = useState(null);

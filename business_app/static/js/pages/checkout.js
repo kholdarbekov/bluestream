@@ -7,7 +7,12 @@
 // `POST /products/bulk` (in the visitor's language); its prices are never used.
 //
 // The address list is the server's; "Add address" opens the shared address wizard (address-wizard.js) and the saved
-// address joins the list, selected. Ways to pay are GET /payments/methods' answer for this basket and this address
+// address joins the list, selected. A saved address the delivery zone refuses (the backend's `in_delivery_zone`: the
+// template draws the server's cards with it, the wizard's rows carry it; owner 2026-12-14) is a disabled card with the
+// zone line: never pre-selected, never selectable, and the order's own refusal (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE)
+// draws the chosen card that way and says the server's sentence under the address step.
+//
+// Ways to pay are GET /payments/methods' answer for this basket and this address
 // (`items` = the cart's lines, the paid lines the order is created from; `delivery_address_id`), named in the page's
 // words and asked again whenever the address changes (spec 2026-11-18 §6.4, §6.11). The page never decides a way to
 // pay itself: an empty menu says the cart can change (web.checkout.no_payment_method) and holds the order back, never
@@ -127,6 +132,7 @@
 
     var METHOD_REFUSED = 'PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS';
     var STOCK_REFUSED = 'ORDER_STOCK_UNAVAILABLE';
+    var ZONE_REFUSED = 'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE';
 
     // A refusal's code: the quote answers at the top level (handle_api_exception), the order under `data`.
     function refusalCode(body) {
@@ -353,12 +359,37 @@
             .filter(function (card) { return card.dataset.addressId; });
     }
 
+    // A card the delivery zone refuses: drawn so by the template, by drawZone, or after the order refused it.
+    function cardRefused(card) {
+        return card.classList.contains('is-disabled');
+    }
+
+    function orderableCards() {
+        return addressCards().filter(function (card) { return !cardRefused(card); });
+    }
+
+    // The zone's answer on one card: disabled (class, aria-disabled, radio) with the zone line, or open.
+    function drawZone(card, inZone) {
+        card.classList.toggle('is-disabled', !inZone);
+        if (inZone) card.removeAttribute('aria-disabled');
+        else card.setAttribute('aria-disabled', 'true');
+        var radio = card.querySelector('input[type="radio"]');
+        if (radio) {
+            radio.disabled = !inZone;
+            if (!inZone) radio.checked = false;
+        }
+        if (!inZone) card.classList.remove('selected');
+        var zone = card.querySelector('.ae-co-addr__zone');
+        if (zone) zone.hidden = inZone;
+    }
+
     function clearError(id) {
         var error = $(id);
         if (error) error.textContent = '';
     }
 
-    async function selectAddress(addressId, options) {
+    // Draw `addressId`'s card as the chosen one (and every other as not); the card, or null.
+    function markSelected(addressId) {
         var selectedCard = null;
         addressCards().forEach(function (card) {
             var match = parseInt(card.dataset.addressId, 10) === addressId;
@@ -367,7 +398,16 @@
             if (radio) radio.checked = match;
             if (match) selectedCard = card;
         });
-        if (!selectedCard) return;
+        return selectedCard;
+    }
+
+    async function selectAddress(addressId, options) {
+        var target = addressCards().filter(function (card) { return parseInt(card.dataset.addressId, 10) === addressId; })[0];
+        if (target && cardRefused(target)) {
+            markSelected(selectedAddress);   // the zone refuses it: the choice on screen stands
+            return;
+        }
+        if (!markSelected(addressId)) return;
         selectedAddress = addressId;
         clearError('address-error');
         // The address can change the ways to pay (the COD cap's place arm): ask the menu again, then quote. The
@@ -379,7 +419,9 @@
         }
     }
 
-    // A saved address from the wizard: a card like the server's (the page's own <template>), selected.
+    // A saved address from the wizard (a new row, or the saved duplicate the customer chose to "Use"): a card like the
+    // server's (the page's own <template>), selected when the zone takes it; one it refuses is drawn disabled with
+    // the zone line, unselected, and the address step says why.
     function addAddressCard(address) {
         if (!address || !address.id) return;
         var grid = $('address-grid');
@@ -404,11 +446,18 @@
             document.querySelectorAll('.ae-co-addr__main').forEach(function (badge) { badge.hidden = true; });
         }
         card.querySelector('.ae-co-addr__main').hidden = !address.is_default;
+        var inZone = address.in_delivery_zone !== false;
+        drawZone(card, inZone);
 
         if (grid) grid.hidden = false;
         var empty = $('address-empty');
         if (empty) empty.hidden = true;
-        selectAddress(address.id);
+        if (inZone) {
+            selectAddress(address.id);
+            return;
+        }
+        if (selectedAddress === address.id) selectedAddress = null;
+        refuse('address-section', 'address-error', I18N.address_outside_zone, null);
     }
 
     function openAddressWizard() {
@@ -686,9 +735,26 @@
         return true;
     }
 
+    // The delivery zone refused the chosen address (its card was drawn before the zone, or the zone moved): the card
+    // is drawn as refused and unselected, the server's sentence is said under the address step, and the order waits
+    // for another address.
+    function refusedAddress(data) {
+        if (refusalCode(data) !== ZONE_REFUSED) return false;
+        showOverlay(false);
+        addressCards().forEach(function (card) {
+            if (parseInt(card.dataset.addressId, 10) === selectedAddress) drawZone(card, false);
+        });
+        selectedAddress = null;
+        setPlaceDisabled(!orderAllowed);
+        refuse('address-section', 'address-error', data.message || I18N.address_outside_zone,
+            document.querySelector('#address-grid input[type="radio"]:not(:disabled)'));
+        return true;
+    }
+
     // An order refusal the page answers in place; false for any other, which the caller says as a toast.
     async function refusedOrder(data) {
-        return refusedSchedule(data) || refusedPriceChange(data) || refusedStock(data) || await refusedMethod(data);
+        return refusedSchedule(data) || refusedAddress(data) || refusedPriceChange(data) || refusedStock(data) ||
+            await refusedMethod(data);
     }
 
     // A refusal's own sentence when the server words one; the generic "Validation failed" envelope (it lists
@@ -750,7 +816,7 @@
         if (!selectedAddress) {
             refuse('address-section', 'address-error', I18N.select_delivery_address,
                 document.querySelector('#address-empty:not([hidden]) [data-action="show-add-address"]') ||
-                document.querySelector('#address-grid input[type="radio"]'));
+                document.querySelector('#address-grid input[type="radio"]:not(:disabled)'));
             return;
         }
 
@@ -836,9 +902,10 @@
         // now" escape. Not the browser's day: in another time zone it disagrees with the rule the order is judged by.
         deliveryDate = $('delivery-date').value || null;
 
-        // The pre-selected address (the main one comes first), without a quote of its own.
-        var firstAddress = document.querySelector('.address-card.selected[data-address-id]') ||
-            addressCards()[0] || null;
+        // The pre-selected address (the main one comes first; the template skips one the zone refuses), without a
+        // quote of its own. With no address the zone takes, nothing is selected and Place order asks for one.
+        var firstAddress = document.querySelector('.address-card.selected[data-address-id]:not(.is-disabled)') ||
+            orderableCards()[0] || null;
         if (firstAddress && firstAddress.dataset.addressId) {
             await selectAddress(parseInt(firstAddress.dataset.addressId, 10), { quote: false });
         }

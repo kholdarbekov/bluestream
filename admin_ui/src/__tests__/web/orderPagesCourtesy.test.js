@@ -10,6 +10,8 @@ const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
 const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+// base.html's `settings` (the Settings page's website values, at their defaults; tests/fixtures/website_settings.json).
+const WEBSITE_SETTINGS = JSON.parse(read('tests/fixtures/website_settings.json'));
 const BASE = ['_page-data.js', 'base.js'].map((name) => read(`business_app/static/js/pages/${name}`));
 const ORDERS = read('business_app/static/js/pages/orders.js');
 const MODAL = read('business_app/static/js/pages/order-detail-modal.js');
@@ -31,7 +33,7 @@ const squash = (value) => value.replace(/\s+/g, ' ').trim(); // JS \s already ma
 function boot(body, island, scripts, fetchAnswer) {
   const dom = new JSDOM(
     `<!doctype html><html lang="en"><body>` +
-    `<script type="application/json" id="base-page-data">${JSON.stringify({ api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', i18n: {} })}</script>` +
+    `<script type="application/json" id="base-page-data">${JSON.stringify({ api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', settings: WEBSITE_SETTINGS, i18n: {} })}</script>` +
     `${body}<script type="application/json" id="page-data">${JSON.stringify(island)}</script></body></html>`,
     { url: 'http://localhost/my-orders', runScripts: 'outside-only', pretendToBeVisual: true },
   );

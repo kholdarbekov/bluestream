@@ -119,14 +119,14 @@ def log_bot_startup_info():
     logger.info("=" * 60)
 
     from staff_bot.config import config
+    from shared.i18n_rendering import system_default_language
 
     # Only the bot id, the text before the first ':', is public
     logger.info(f"Bot Token: {redact_bot_token(config.telegram.bot_token)}")
     logger.info(f"Webhook URL: {config.telegram.webhook_url or 'POLLING MODE'}")
     logger.info(f"Business API URL: {config.business_api.base_url}")
     logger.info(f"Database URL: {redact_url_credentials(config.database.url) if config.database.url else 'NOT SET'}")
-    logger.info(f"Default Language: {config.localization.default_language}")
+    logger.info(f"Default Language: {system_default_language()}")
     logger.info(f"Supported Languages: {config.localization.supported_languages}")
-    logger.info(f"Max Active Deliveries: {config.staff.max_active_deliveries_per_person}")
 
     logger.info("=" * 60)

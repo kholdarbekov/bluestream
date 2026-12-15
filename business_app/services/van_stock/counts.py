@@ -46,7 +46,6 @@ from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError
 from business_app.utils.local_windows import local_date
 from business_app.utils.transactions import transactional
-from shared.business_config import STOCK_CHARGE_DEADLINE_MONTHS
 from shared.enums import (
     StockCaseDecision,
     StockCaseKind,
@@ -56,12 +55,13 @@ from shared.enums import (
     StockMovementType,
     StockPlace,
 )
+from shared.settings import get_setting
 
 
 def charge_deadline(discovered_at):
     """The last day a van shortage may be charged: the Tashkent date of discovery + `STOCK_CHARGE_DEADLINE_MONTHS`
     calendar months (clamped to the month's end). Months go on the local date, never on the UTC instant."""
-    return local_date(discovered_at) + relativedelta(months=STOCK_CHARGE_DEADLINE_MONTHS)
+    return local_date(discovered_at) + relativedelta(months=get_setting("STOCK_CHARGE_DEADLINE_MONTHS"))
 
 
 def _case_kind(vehicle_id: Optional[int], difference: int) -> StockCaseKind:

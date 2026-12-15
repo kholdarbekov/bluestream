@@ -2,7 +2,8 @@
 
 `POST /api/v1/orders/cart/estimate` with `add_on: true` answers `add_on: {product_id, name, unit_price}` when every
 condition holds, else `add_on: null`; a body without `add_on` (the website's) always gets `null`. ✕ is
-`POST /api/v1/cart/add-on/<product_id>/dismiss`, an upsert that hides the product for `ADD_ON_HIDE_DAYS`.
+`POST /api/v1/cart/add-on/<product_id>/dismiss`, an upsert that hides the product for `ADD_ON_HIDE_DAYS` (the admin
+Settings page; 90 days with no override).
 
 Driven through the routes with the bodies the clients send (the bot's confirm-screen quote, checkout.js's
 `estimatePayload`). The dismissal time is set by pinning the one clock (`van_stock_clock`), never by sleeping.
@@ -16,7 +17,7 @@ import pytest
 
 from business_app.models.product import Product, ProductOfferDismissal
 from business_app.utils.delivery_window import local_now
-from shared.business_config import ADD_ON_HIDE_DAYS
+from shared.settings import get_setting
 from tests.integration._van_stock_helpers import (  # noqa: F401  (`van_stock_clock` is a fixture)
     delivered_with_lines,
     make_accessory,
@@ -155,9 +156,24 @@ def test_the_add_on_rule(change, shown, client, db, ali, bottle, manager_claim_h
     assert offered(client, ali, lines, method) == (the_offer(pump) if shown else None)
 
 
-def test_the_hide_window_is_the_business_constant():
-    """The 89/91-day cases straddle this number; the rule reads it from `shared/business_config.py`."""
-    assert ADD_ON_HIDE_DAYS == 90
+def test_the_hide_window_with_no_override_is_90_days():
+    """The 89/91-day cases straddle this number: the Settings default, today's `shared/business_config.py` value."""
+    assert get_setting("ADD_ON_HIDE_DAYS") == 90
+
+
+@pytest.mark.parametrize("days_ago,shown", [(29, False), (31, True)])
+def test_the_hide_window_follows_the_admins_setting(
+    days_ago, shown, client, ali, bottle, pump, admin_claim_headers, van_stock_clock
+):
+    """The admin shortens the window to 30 days on the Settings page (PATCH, as the admin UI saves it): a ✕ from 31
+    days ago no longer hides the pump, one from 29 days ago still does."""
+    saved = client.patch("/api/v1/admin/settings", json={"changes": {"ADD_ON_HIDE_DAYS": 30}},
+                         headers=admin_claim_headers)
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert dismiss(client, ali, pump).status_code == 200
+    van_stock_clock.advance(days=days_ago)
+
+    assert offered(client, ali, [(bottle, 2)]) == (the_offer(pump) if shown else None)
 
 
 def test_an_undelivered_order_holding_it_does_not_hide_it(client, db, ali, bottle, pump):

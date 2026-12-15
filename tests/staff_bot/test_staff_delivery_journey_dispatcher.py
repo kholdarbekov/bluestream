@@ -1440,7 +1440,7 @@ async def test_a_stale_navigate_tap_routes_to_the_stop_whose_button_was_tapped(t
         for button in row
         if "url" in button
     ]
-    assert urls == ["https://yandex.com/maps/?rtext=~41.2876,69.2224&rtt=auto"], (
+    assert urls == ["https://yandex.uz/maps/?rtext=~41.2876,69.2224&rtt=auto"], (
         "the map link the driver actually follows points at the other customer"
     )
     assert route.callback_data() == ["staff_view_active_501"], (

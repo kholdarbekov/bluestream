@@ -22,6 +22,7 @@ from werkzeug.http import dump_options_header
 from business_app import redis_client
 from business_app.utils.exceptions import AttachmentUnavailableError
 from business_app.utils.helpers import scrub_bot_token
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,9 @@ class TelegramFileProxy:
         # containing `&`/`#`/etc. can never split the query string.
         url = f"https://api.telegram.org/bot{self._bot_token}/getFile"
         try:
-            response = requests.get(url, params={"file_id": file_id}, timeout=15)
+            response = requests.get(
+                url, params={"file_id": file_id}, timeout=get_setting("TELEGRAM_API_TIMEOUT_SECONDS")
+            )
             body = response.json()
         except (requests.RequestException, ValueError) as exc:
             raise AttachmentUnavailableError(f"Telegram getFile failed: {self._scrub_token(str(exc))}")
@@ -82,7 +85,9 @@ class TelegramFileProxy:
         download_url = f"https://api.telegram.org/file/bot{self._bot_token}/{file_path}"
 
         try:
-            upstream = requests.get(download_url, stream=True, timeout=30)
+            upstream = requests.get(
+                download_url, stream=True, timeout=get_setting("TELEGRAM_FILE_DOWNLOAD_TIMEOUT_SECONDS")
+            )
         except requests.RequestException as exc:
             raise AttachmentUnavailableError(f"Telegram download failed: {self._scrub_token(str(exc))}")
         if upstream.status_code >= 400:
@@ -94,7 +99,7 @@ class TelegramFileProxy:
 
         response = Response(stream_with_context(upstream.iter_content(chunk_size=8192)), mimetype=mime)
         response.headers["Content-Disposition"] = self._content_disposition_header(disposition, filename)
-        response.headers["Cache-Control"] = "private, max-age=3600"
+        response.headers["Cache-Control"] = f"private, max-age={get_setting('ATTACHMENT_BROWSER_CACHE_SECONDS')}"
         content_length = upstream.headers.get("Content-Length")
         if content_length:
             response.headers["Content-Length"] = content_length

@@ -58,5 +58,5 @@ class TestNavigateBuildsDestinationOnlyUrl:
         keyboard = cq.edit_message_text.call_args.kwargs["reply_markup"]
         button_url = keyboard.inline_keyboard[0][0].url
         assert button_url == (
-            "https://yandex.com/maps/?rtext=~41.311081,69.240562&rtt=auto"
+            "https://yandex.uz/maps/?rtext=~41.311081,69.240562&rtt=auto"
         )

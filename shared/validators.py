@@ -85,6 +85,15 @@ def normalize_phone_number(phone: str) -> Optional[str]:
     return normalized
 
 
+def is_dialable_phone_number(phone) -> bool:
+    """Whether `phone` is a real number of any type and country (mobile or landline), read like every other number.
+
+    For a number the business publishes (the company's own line), which may be a landline. A customer's or staff
+    member's number must instead be a Uzbekistan mobile: `normalize_phone_number`."""
+    parsed = _parse(phone)
+    return parsed is not None and phonenumbers.is_valid_number(parsed)
+
+
 def validate_uzbekistan_phone(phone: str):
     """Returns (is_valid, message, normalized_phone_or_None)."""
     normalized = normalize_phone_number(phone)
@@ -109,37 +118,15 @@ def mask_phone_number(phone: str) -> str:
     return "***"
 
 
-# --- Password validation ---
+# --- Company taxpayer number ---
 
-_WEAK_PASSWORD_PATTERNS = ['password', '123456', 'qwerty', 'admin', 'user', 'test']
+_COMPANY_TIN = re.compile(r"\d{9}")
 
 
-def validate_password_strength(password: str) -> Tuple[bool, str]:
-    """
-    Validate password meets security requirements.
-
-    Returns:
-        (is_valid, message)
-    """
-    if not password or len(password) < 8:
-        return False, "Password must be at least 8 characters long"
-
-    if not re.search(r'[A-Z]', password):
-        return False, "Password must contain at least one uppercase letter"
-
-    if not re.search(r'[a-z]', password):
-        return False, "Password must contain at least one lowercase letter"
-
-    if not re.search(r'[0-9]', password):
-        return False, "Password must contain at least one digit"
-
-    if not re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
-        return False, "Password must contain at least one special character"
-
-    if any(weak in password.lower() for weak in _WEAK_PASSWORD_PATTERNS):
-        return False, "Password contains common weak patterns"
-
-    return True, "Password is strong"
+def is_company_tin(tin) -> bool:
+    """Whether `tin` is a company taxpayer number (STIR/INN): exactly 9 digits. Click fiscalization's CommissionInfo,
+    the fiscalization diagnosis and the admin Settings page all check it here."""
+    return isinstance(tin, str) and _COMPANY_TIN.fullmatch(tin.strip()) is not None
 
 
 # --- Email validation ---

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
     Card, Table, Tag, Space, Button, Input, Select, Row, Col,
     Statistic, Switch, Drawer, Descriptions, Typography, Tooltip, message, Rate,
-    Modal, Form, InputNumber,
+    Modal, Form,
 } from 'antd';
 import {
     SearchOutlined, UserOutlined, CarOutlined, PhoneOutlined,
@@ -131,7 +131,6 @@ const DeliveryPersons = () => {
         form.setFieldsValue({
             is_active: true,
             is_available: true,
-            max_concurrent_deliveries: 3,
             working_hours_start: '09:00',
             working_hours_end: '18:00',
         });
@@ -146,7 +145,6 @@ const DeliveryPersons = () => {
             email: record.email,
             vehicle_type: record.vehicle_type,
             vehicle_number: record.vehicle_number,
-            max_concurrent_deliveries: record.max_concurrent_deliveries || 3,
             working_hours_start: record.working_hours_start || '09:00',
             working_hours_end: record.working_hours_end || '18:00',
             is_active: Boolean(record.is_active),
@@ -455,9 +453,6 @@ const DeliveryPersons = () => {
                                 {detail.working_hours_start} - {detail.working_hours_end}
                             </Descriptions.Item>
                             <Descriptions.Item label={t('staff:hire_date')}>{detail.hire_date || '—'}</Descriptions.Item>
-                            <Descriptions.Item label={t('staff:max_concurrent')}>
-                                {detail.max_concurrent_deliveries}
-                            </Descriptions.Item>
                         </Descriptions>
 
                         {detail.stats && (
@@ -546,9 +541,6 @@ const DeliveryPersons = () => {
                     </Form.Item>
                     <Form.Item name="vehicle_number" label={t('staff:vehicle_number')}>
                         <Input />
-                    </Form.Item>
-                    <Form.Item name="max_concurrent_deliveries" label={t('staff:max_concurrent')}>
-                        <InputNumber min={1} max={20} style={{ width: '100%' }} />
                     </Form.Item>
                     <Row gutter={12}>
                         <Col span={12}>

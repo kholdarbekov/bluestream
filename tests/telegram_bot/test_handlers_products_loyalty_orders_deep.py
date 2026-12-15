@@ -706,7 +706,8 @@ class TestLoyaltyHandlerDeepFlows:
             FakeAPIClientContext(
                 get_loyalty_points=_resp(
                     success=True,
-                    data={"data": {"points_balance": 120, "qualifying_points": 999}},
+                    data={"data": {"points_balance": 120, "qualifying_points": 999,
+                                   "qualifying_window": {"count": 12, "unit": "months"}}},
                 ),
                 get_loyalty_rewards=_resp(
                     success=True,

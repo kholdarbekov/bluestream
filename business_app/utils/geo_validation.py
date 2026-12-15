@@ -12,9 +12,25 @@ Enforcement is layered:
   ``is_within_tashkent`` directly) to reject early with a clean, localized 400.
 - Coordinate-bearing models register :func:`register_delivery_zone_listeners`
   as a ``before_insert`` / ``before_update`` backstop — ``UserAddress`` (see
-  [business_app/models/user.py](../models/user.py)) and ``Outlet`` (see
-  [business_app/models/sales.py](../models/sales.py)) — so no write path,
+  [business_app/models/user.py](../models/user.py)), ``Outlet`` (see
+  [business_app/models/sales.py](../models/sales.py)) and ``TrialContactAddress``
+  (a try-out's address, owner decision 2026-12-14, see
+  [business_app/models/tryout.py](../models/tryout.py)) — so no write path,
   present or future, can bypass the zone check.
+- :func:`address_in_delivery_zone` is THE order-address coverage rule (owner
+  decision 2026-12-14): a placed pin inside the polygon. Every order creator,
+  confirm, release and card-payment guard asks it (directly, through
+  :func:`ensure_address_in_delivery_zone`, or through
+  ``OrderZoneService``), ``UserAddress.to_dict()`` publishes its answer as
+  ``in_delivery_zone`` for the bots and the JS, and
+  ``DeliveryService.create_delivery`` asks it once more as the final guard,
+  so an address saved before the save-time guard, or outside a zone made
+  smaller since, never reaches the drivers. The zone is the only coverage
+  rule: there is no distance limit.
+- A refusal of an order's address is :func:`order_address_outside_zone_error`:
+  a plain ``ValidationError`` (400 ``VALIDATION_ERROR`` on every route, never
+  a subclass that ``ExceptionMapper`` would answer 500) carrying
+  :data:`ORDER_ADDRESS_OUTSIDE_ZONE_CODE`.
 """
 
 from typing import Optional
@@ -26,6 +42,21 @@ from business_app.utils.exceptions import ValidationError
 # so the message is consistent across every channel.
 _OUTSIDE_AREA_KEY = "api.addresses.error.coordinates_outside_supported_area"
 _OUTSIDE_AREA_FALLBACK = "The selected location is outside our delivery area (Tashkent)."
+
+# The refusal of an ORDER whose address the zone refuses (owner 2026-12-14): the code every client maps, and its
+# customer sentence (scripts/seed_backend_translations.py, English fallback here).
+ORDER_ADDRESS_OUTSIDE_ZONE_CODE = "ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE"
+_ORDER_OUTSIDE_ZONE_KEY = "api.orders.error.address_outside_delivery_zone"
+_ORDER_OUTSIDE_ZONE_FALLBACK = (
+    "We don't deliver to this address: it is outside our delivery area (Tashkent). "
+    "Choose another address or add a new one."
+)
+
+
+# A try-out address pin the zone refuses (owner decision 2026-12-14: a try-out is allowed only inside
+# TASHKENT_POLYGON). The save-time refusal's own copy (`outside_delivery_zone_message`) under the code the admin UI and
+# the staff bot read; `TryoutService` raises it, and the sales field door re-raises it as `SALES_TRYOUT_OUTSIDE_ZONE`.
+TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE = "TRYOUT_ADDRESS_OUTSIDE_ZONE"
 
 
 # Placeholder points a geocoder or the UI falls back to when it has no real pin: the city centre and every
@@ -49,7 +80,47 @@ def is_in_delivery_zone(latitude, longitude) -> bool:
     return is_within_tashkent(float(latitude), float(longitude))
 
 
-def ensure_within_delivery_zone(latitude: Optional[float], longitude: Optional[float]) -> None:
+def address_in_delivery_zone(address) -> bool:
+    """THE order-address coverage rule (owner 2026-12-14): a placed pin inside ``TASHKENT_POLYGON``.
+
+    No address, a missing or half pin, or a non-numeric pin is outside. Duck-typed (``.latitude`` /
+    ``.longitude``: a ``UserAddress``, an ``Outlet``'s address, a query row) so this module still never imports a
+    model. Built on :func:`is_in_delivery_zone`, so the polygon test lives once.
+    """
+    if address is None:
+        return False
+    latitude, longitude = getattr(address, "latitude", None), getattr(address, "longitude", None)
+    if latitude is None or longitude is None:
+        return False
+    try:
+        return is_in_delivery_zone(latitude, longitude)
+    except (TypeError, ValueError):
+        return False
+
+
+def order_address_outside_zone_message() -> str:
+    """The localized sentence of an order refused for its address (`api.orders.error.address_outside_delivery_zone`)."""
+    return _translated(_ORDER_OUTSIDE_ZONE_KEY, _ORDER_OUTSIDE_ZONE_FALLBACK)
+
+
+def order_address_outside_zone_error(message: Optional[str] = None) -> ValidationError:
+    """THE refusal of an order whose address the zone refuses: a plain :class:`ValidationError` (no subclass:
+    ``ExceptionMapper`` maps by exact type, so a subclass would answer 500) carrying
+    :data:`ORDER_ADDRESS_OUTSIDE_ZONE_CODE`. ``message`` defaults to :func:`order_address_outside_zone_message`.
+    Callers ``raise order_address_outside_zone_error(...)``; code that must recognise the refusal compares
+    ``getattr(e, "error_code", None) == ORDER_ADDRESS_OUTSIDE_ZONE_CODE``."""
+    return ValidationError(message or order_address_outside_zone_message(), error_code=ORDER_ADDRESS_OUTSIDE_ZONE_CODE)
+
+
+def ensure_address_in_delivery_zone(address) -> None:
+    """Raise :func:`order_address_outside_zone_error` unless :func:`address_in_delivery_zone` accepts ``address``."""
+    if not address_in_delivery_zone(address):
+        raise order_address_outside_zone_error()
+
+
+def ensure_within_delivery_zone(
+    latitude: Optional[float], longitude: Optional[float], *, error_code: Optional[str] = None
+) -> None:
     """Raise :class:`ValidationError` when a *complete* coordinate pair is out of zone.
 
     No-op when either coordinate is missing — text-only addresses (no GPS) are
@@ -58,6 +129,8 @@ def ensure_within_delivery_zone(latitude: Optional[float], longitude: Optional[f
     Args:
         latitude: Latitude, or ``None``.
         longitude: Longitude, or ``None``.
+        error_code: The code the refusal carries for a caller whose clients branch on it (a try-out's
+            :data:`TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE`); ``None`` keeps the plain ``VALIDATION_ERROR``.
 
     Raises:
         ValidationError: If both coordinates are present and the point falls
@@ -70,10 +143,10 @@ def ensure_within_delivery_zone(latitude: Optional[float], longitude: Optional[f
         lat = float(latitude)
         lng = float(longitude)
     except (TypeError, ValueError):
-        raise ValidationError(_outside_area_message())
+        raise ValidationError(outside_delivery_zone_message(), error_code=error_code)
 
     if not is_within_tashkent(lat, lng):
-        raise ValidationError(_outside_area_message())
+        raise ValidationError(outside_delivery_zone_message(), error_code=error_code)
 
 
 def register_delivery_zone_listeners(model_cls) -> None:
@@ -87,8 +160,9 @@ def register_delivery_zone_listeners(model_cls) -> None:
     invariant impossible to bypass from any present or future write path.
     Coordinate-less rows (text-only addresses, un-pinned outlets) are skipped.
 
-    One rule, one implementation: ``UserAddress`` and ``Outlet`` both register
-    through here rather than restating the listener trio per model.
+    One rule, one implementation: ``UserAddress``, ``Outlet`` and
+    ``TrialContactAddress`` all register through here rather than restating the
+    listener trio per model.
     """
     from sqlalchemy import event
     from sqlalchemy import inspect as sa_inspect
@@ -109,12 +183,19 @@ def register_delivery_zone_listeners(model_cls) -> None:
             _enforce(target)
 
 
-def _outside_area_message() -> str:
+def outside_delivery_zone_message() -> str:
+    """The localized "outside our delivery area" text a refused coordinate (an address or outlet pin being saved)
+    shows. An ORDER refused for its address says :func:`order_address_outside_zone_message` instead."""
     # Imported lazily so this module stays import-safe for the model layer
     # (translations may touch the DB / app context).
+    return _translated(_OUTSIDE_AREA_KEY, _OUTSIDE_AREA_FALLBACK)
+
+
+def _translated(key: str, fallback: str) -> str:
+    """``key``'s localized text, or the English ``fallback`` while the key is not seeded."""
     from business_app.utils.translations import get_translation
 
-    message = get_translation(_OUTSIDE_AREA_KEY)
-    if not message or message == _OUTSIDE_AREA_KEY:
-        return _OUTSIDE_AREA_FALLBACK
+    message = get_translation(key)
+    if not message or message == key:
+        return fallback
     return message

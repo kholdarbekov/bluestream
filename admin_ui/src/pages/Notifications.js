@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Badge,
   Button,
@@ -135,11 +135,12 @@ const renderChannelTag = (channel, channels) => {
 };
 
 const Notifications = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('notifications');
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState('campaigns');
-  const [campaignPagination, setCampaignPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
-  const [templatePagination, setTemplatePagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [campaignPagination, setCampaignPagination] = useState({ page: 1, per_page: defaultPageSize });
+  const [templatePagination, setTemplatePagination] = useState({ page: 1, per_page: defaultPageSize });
   const [campaignFilters, setCampaignFilters] = useState({
     search: '',
     status: undefined,

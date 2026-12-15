@@ -97,6 +97,7 @@ from business_app.utils.order_timing import delivered_instants_by_order
 from business_app.utils.payment_projection import order_is_dead
 from business_app.utils.timezone_utils import ensure_utc
 from shared.enums import OrderStatus
+from shared.settings import get_setting
 from shared.staff_constants import (
     SALES_PAY_COMMISSION_KINDS,
     SALES_PAY_DAY_STATUSES,
@@ -134,10 +135,8 @@ AGENT_ROW_KEYS = (
 )
 # S1 lists what the agent is paid on or was told about: never a proposal, never a rejection.
 AGENT_PENALTY_STATUSES = ("confirmed", "cancelled")
-# §4.8 and §5.4: the 20 newest waiting orders and the 20 newest penalties. The pipeline's `count`
-# and `estimated_total` still cover every waiting order.
-PIPELINE_SIZE = 20
-AGENT_PENALTIES_SIZE = 20
+# §4.8 and §5.4: the newest waiting orders and the newest penalties, SALES_PAY_LIST_SHOWN (a setting) of each. The
+# pipeline's `count` and `estimated_total` still cover every waiting order.
 
 _ZERO = Decimal("0")
 _fm = local_windows.format_month
@@ -1252,7 +1251,7 @@ class SalesPayStatementService:
                 continue
             waiting.append((order, state))
         estimates = _pipeline_estimates(agent_user_id, waiting, now=now)
-        shown = waiting[:PIPELINE_SIZE]
+        shown = waiting[: get_setting("SALES_PAY_LIST_SHOWN")]
         awaiting = AgentOrderApprovalService.awaiting_ids([order.id for order, _state in shown])
         outlet_names = _order_outlet_names([order for order, _state in shown])
         return {
@@ -1933,7 +1932,7 @@ def _agent_penalties(agent_user_id: int, period_ids: Sequence[int]) -> List[Dict
             SalesPayPenalty.status.in_(AGENT_PENALTY_STATUSES),
         )
         .order_by(SalesPayPenalty.incident_date.desc(), SalesPayPenalty.id.desc())
-        .limit(AGENT_PENALTIES_SIZE)
+        .limit(get_setting("SALES_PAY_LIST_SHOWN"))
         .all()
     )
     prefetch_type_names(row.penalty_type for row in rows)

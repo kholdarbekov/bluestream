@@ -14,13 +14,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from business_app.services.sales import outlet_service
-from business_app.utils.delivery_cadence import (
-    CADENCE_MIN_GAP_DAYS,
-    CADENCE_SAMPLE_GAPS,
-    delivery_days,
-    typical_interval_days,
-)
+from business_app.utils.delivery_cadence import delivery_days, typical_interval_days
 from shared.constants import DISPLAY_TIMEZONE
+from shared.settings import get_setting
+from tests.settings_overrides import push_settings
 
 pytestmark = pytest.mark.unit
 
@@ -36,8 +33,21 @@ def _days_before(start: date, *offsets: int):
     return [_local(start - timedelta(days=offset)) for offset in offsets]
 
 
-def test_the_constants_are_the_specs():
-    assert (CADENCE_SAMPLE_GAPS, CADENCE_MIN_GAP_DAYS) == (5, 7)
+def test_the_defaults_are_the_specs():
+    """With nothing saved on the Settings page: the last 5 gaps, floored at 7 days."""
+    assert (get_setting("CADENCE_SAMPLE_GAPS"), get_setting("CADENCE_MIN_GAP_DAYS")) == (5, 7)
+
+
+def test_the_saved_sample_and_floor_are_read_at_each_call(monkeypatch):
+    """Gaps newest first: 8, 8, 14, 30 -> median 11 over all four; the newest two give 8; a floor of 10 lifts 8."""
+    days = _days_before(date(2026, 10, 1), 0, 8, 16, 30, 60)
+    assert typical_interval_days(days, min_days=2) == 11
+
+    push_settings(monkeypatch, CADENCE_SAMPLE_GAPS=2)
+    assert typical_interval_days(days, min_days=2) == 8
+
+    push_settings(monkeypatch, CADENCE_SAMPLE_GAPS=2, CADENCE_MIN_GAP_DAYS=10)
+    assert typical_interval_days(days, min_days=2) == 10
 
 
 def test_the_outlet_job_no_longer_carries_its_own_copy_of_the_constants():
@@ -110,7 +120,7 @@ def test_the_median_rounds_half_up(days, expected):
 def test_the_median_is_floored_at_seven_days():
     daily = _days_before(date(2026, 10, 1), 0, 1, 2, 3, 4, 5)
 
-    assert typical_interval_days(daily, min_days=2) == CADENCE_MIN_GAP_DAYS
+    assert typical_interval_days(daily, min_days=2) == 7
 
 
 def test_only_the_newest_six_delivery_days_count():

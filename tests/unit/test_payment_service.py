@@ -81,7 +81,11 @@ class TestPaymentCreation:
                 amount=sample_order.total_amount + Decimal('1.00'),
             )
 
-    def test_create_payment_link_unsupported_method(self, payment_service, cash_payment):
+    def test_create_payment_link_unsupported_method(self, payment_service, cash_payment, user_address, db):
+        # In the zone: create_payment_link refuses an order the zone refuses first (the CARD rule, zone refusal plan
+        # 2026-12-14 §5); this test asks the rail check that follows it.
+        cash_payment.order.delivery_address_id = user_address.id
+        db.session.commit()
         with pytest.raises(PaymentError):
             payment_service.create_payment_link(cash_payment.id)
 

@@ -19,7 +19,7 @@ from business_app.models.user import User
 from business_app.models.blog import BlogPost, BlogStatus
 from business_app.models.audit import AuditSeverity
 from business_app.services.email_template_service import get_email_template_service
-from business_app.services.loyalty_service import LoyaltyService
+from business_app.services.loyalty_service import LoyaltyService, tier_qualifying_window_days
 from business_app.services.public_offer_service import (
     _json_number,
     build_offer_faq,
@@ -70,6 +70,7 @@ from business_app.utils.page_auth import (
     render_same_site_hop,
 )
 from business_app.utils.service_factory import get_auth_service, get_order_service
+from business_app.utils.rate_limiting import setting_limit
 from business_app.utils import display_labels
 from business_app.utils.helpers import get_current_language
 from business_app.utils.opening_hours import office_hours_line, opening_hours_specs
@@ -79,6 +80,8 @@ from business_app import limiter
 from shared.constants import get_delivery_coverage, get_delivery_statement, get_geoshape_polygon
 from shared.payment_methods import CUSTOMER_SELECTABLE_METHODS
 from shared.safe_paths import safe_next_path
+from shared.settings import get_setting
+from shared.settings.defs.system import WEBSITE_SETTING_KEYS
 from shared.telegram_login import TELEGRAM_LOGIN_PATH, is_allowed_login_target
 from shared.water_facts import MINERAL_PROFILE, TREATMENT_STAGES, WELL_DEPTH_METRES, mineral_profile_feed
 from datetime import datetime, UTC
@@ -114,13 +117,13 @@ def _resolved_url_language():
     if lang_from_session and lang_from_session in supported_languages:
         return lang_from_session
 
-    return current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    return current_app.config["DEFAULT_LANGUAGE"]
 
 
 def _build_external_url(endpoint, **params):
     """Build external URL preserving active non-default language."""
     lang = _resolved_url_language()
-    default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    default_language = current_app.config["DEFAULT_LANGUAGE"]
     if lang and lang != default_language and "lang" not in params:
         params["lang"] = lang
     if params.get("lang") == default_language:
@@ -132,7 +135,7 @@ def _default_canonical_url():
     """Build a default canonical URL for the current request path."""
     canonical = _absolute_public_url(request.path)
     lang = _resolved_url_language()
-    default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    default_language = current_app.config["DEFAULT_LANGUAGE"]
     if lang and lang != default_language:
         canonical = f"{canonical}?{urlencode({'lang': lang})}"
     return canonical
@@ -161,10 +164,10 @@ def _as_absolute_url(url_value):
 
 
 def _static_content_lastmod():
-    """Best-effort lastmod for static sitemap entries."""
-    configured_lastmod = current_app.config.get("SEO_STATIC_SITEMAP_LASTMOD")
+    """Best-effort lastmod for static sitemap entries: the admin's date (Settings), else the templates' newest mtime."""
+    configured_lastmod = get_setting("SEO_STATIC_SITEMAP_LASTMOD")
     if configured_lastmod:
-        return str(configured_lastmod)
+        return configured_lastmod
 
     templates_root = Path(current_app.root_path) / "templates" / "frontend"
     template_candidates = [
@@ -404,14 +407,14 @@ def _build_dual_sku_product_group(facts, language):
             "smaller households."
         )
     sentences += ["Both are the same 11-stage-filtered artesian water.", facts["delivery"]["line"]["en"]]
-    company_website = current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz")
+    company_website = current_app.config["COMPANY_WEBSITE"]
     schema = {
         "@context": "https://schema.org",
         "@type": "ProductGroup",
         "@id": f"{company_website}#water-bottles",
         "name": "Aqua Element artesian drinking water",
         "description": " ".join(sentences),
-        "brand": {"@type": "Brand", "name": current_app.config.get("COMPANY_NAME", "Aqua Element")},
+        "brand": {"@type": "Brand", "name": current_app.config["COMPANY_NAME"]},
         "productGroupID": "aqua-element-water",
         "variesBy": ["https://schema.org/size"],
         "url": _absolute_public_url(url_for("frontend.shop")),
@@ -571,7 +574,8 @@ def shop():
     # Paginate products, in the offer facts' order (dearest first, get_public_offer_facts): the 19 L bottle leads.
     # A page past the last one answers 404 (error_out), never an indexable empty "Page 5".
     order = (Product.base_price.desc(), Product.id.asc())
-    products_pagination = query.order_by(*order).paginate(page=page, per_page=12, error_out=True)
+    page_size = get_setting("WEB_CATALOGUE_PAGE_SIZE")
+    products_pagination = query.order_by(*order).paginate(page=page, per_page=page_size, error_out=True)
 
     # Convert products to multilingual dict
     products_pagination.items = [p.to_dict(language=language) for p in products_pagination.items]
@@ -584,10 +588,8 @@ def shop():
     # A search that matched nothing still shows what there is (the water), under the empty state.
     search_fallback = []
     if search and not products_pagination.total and not accessory_cards:
-        search_fallback = [
-            p.to_dict(language=language)
-            for p in Product.query.filter_by(is_active=True).filter(~Product.is_accessory).order_by(*order).limit(12)
-        ]
+        water = Product.query.filter_by(is_active=True).filter(~Product.is_accessory)
+        search_fallback = [p.to_dict(language=language) for p in water.order_by(*order).limit(page_size)]
 
     # Get categories for filter
     categories = [c.to_dict(language=language) for c in active_categories]
@@ -958,8 +960,9 @@ def my_subscriptions():
 @frontend_bp.route("/my-account")
 @customer_page_required
 def my_account():
-    """The account dashboard: the real counts (server-rendered, so no number changes after the page draws), the five
-    newest orders, the Telegram link state and, for a customer the loyalty program serves, the AquaCoins balance."""
+    """The account dashboard: the real counts (server-rendered, so no number changes after the page draws), the
+    newest orders (WEB_ACCOUNT_RECENT_ORDERS), the Telegram link state and, for a customer the loyalty program
+    serves, the AquaCoins balance."""
     from business_app.models.loyalty import LoyaltyTierConfig
     from business_app.serializers.subscription_serializers import serialize_subscription
     from business_app.services.customer_telegram_link_service import CustomerTelegramLinkService
@@ -970,9 +973,11 @@ def my_account():
     current_user_id = get_jwt_identity()
     user = User.query.get(current_user_id)
 
-    # The first page of the list /my-orders pages through (GET /api/v1/orders reads the same call): its five newest
-    # orders and its total, so the dashboard's count is the number of orders the list holds.
-    newest = get_order_service().get_user_orders_paginated(current_user_id, page=1, per_page=5)
+    # The first page of the list /my-orders pages through (GET /api/v1/orders reads the same call): its newest orders
+    # (WEB_ACCOUNT_RECENT_ORDERS) and its total, so the dashboard's count is the number of orders the list holds.
+    newest = get_order_service().get_user_orders_paginated(
+        current_user_id, page=1, per_page=get_setting("WEB_ACCOUNT_RECENT_ORDERS")
+    )
     total_orders = newest["total"]
     recent_orders = newest["items"]
     # F15: what each row is labelled, the wait for a new date or the status itself.
@@ -981,7 +986,10 @@ def my_account():
     # The active subscriptions as GET /api/v1/subscriptions/?status=active lists them (the same service call and
     # serializer): their count, and the first few with the API's published schedule sentence and per-delivery label.
     active = get_subscription_service().get_user_subscriptions_paginated(
-        current_user_id, page=1, per_page=3, status=SubscriptionStatus.ACTIVE.value
+        current_user_id,
+        page=1,
+        per_page=get_setting("WEB_ACCOUNT_ACTIVE_SUBSCRIPTIONS"),
+        status=SubscriptionStatus.ACTIVE.value,
     )
     active_subscriptions_count = active.total
     active_subscriptions = [serialize_subscription(sub, include_items=True) for sub in active.items]
@@ -1094,7 +1102,7 @@ def coverage():
         "frontend/coverage.html",
         coverage=cov,
         geoshape_polygon=get_geoshape_polygon(),
-        company_website=current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz"),
+        company_website=current_app.config["COMPANY_WEBSITE"],
         **_offer_context(),
     )
 
@@ -1110,20 +1118,24 @@ def get_public_loyalty_facts(languages=("uz", "ru", "en")):
     surprise reward is reported as a boolean only.
     """
     from business_app.models.loyalty import (
+        DEFAULT_POINTS_EXPIRY_DAYS,
+        DEFAULT_UZS_PER_POINT,
         LoyaltyConsecutiveStrikeRule,
         LoyaltyProgram,
         LoyaltyReward,
         LoyaltyStreakRule,
         LoyaltyTierConfig,
     )
-    from shared.business_config import LOYALTY_POINTS_RATIO
+    from business_app.services.loyalty_service import program_bonus, referee_bonus_points
 
     program = (
         LoyaltyProgram.query.filter_by(is_default=True, is_active=True).first()
         or LoyaltyProgram.query.filter_by(is_active=True).first()
     )
-    uzs_per_point = (program.uzs_per_point if program and program.uzs_per_point else LOYALTY_POINTS_RATIO) or 250
-    referral_bonus = (program.referral_bonus if program else 0) or 0
+    uzs_per_point = (program.uzs_per_point if program else None) or DEFAULT_UZS_PER_POINT
+    # The rule the grants read (`program_bonus`): with no program, or an empty column, the guide quotes the same
+    # fallback the customer is paid (owner decision 15, 2026-12-14).
+    referral_bonus = program_bonus(program, "referral_bonus")
 
     def i18n(entity, field):
         return {lang: entity.get_translated(field, lang) for lang in languages}
@@ -1203,9 +1215,9 @@ def get_public_loyalty_facts(languages=("uz", "ru", "en")):
             "uzs_per_point": uzs_per_point,
             "signup_bonus": ((program.signup_bonus if program else 0) or 0),
             "referral_bonus": referral_bonus,
-            "referee_bonus": referral_bonus // 2,
-            "birthday_bonus": ((program.birthday_bonus if program else 0) or 0),
-            "expiry_days": ((program.points_expiry_days if program else 365) or 365),
+            "referee_bonus": referee_bonus_points(referral_bonus),
+            "birthday_bonus": program_bonus(program, "birthday_bonus"),
+            "expiry_days": ((program.points_expiry_days if program else None) or DEFAULT_POINTS_EXPIRY_DAYS),
             "min_redemption_points": ((program.min_redemption_points if program else 0) or 0),
             "surprise_enabled": bool(program.surprise_enabled) if program else False,
         },
@@ -1249,7 +1261,7 @@ def get_loyalty_handbook_context():
     max_multiplier = max((t["multiplier"] for t in tier_list), default=1.0)
 
     uzs_per_point = prog["uzs_per_point"]
-    example_spend = 50000
+    example_spend = get_setting("LOYALTY_GUIDE_EXAMPLE_SPEND_UZS")
     example_base = (example_spend // uzs_per_point) if uzs_per_point else 0
     example_tier = next((t for t in tier_list if t["key"] == "gold"), None) or (tier_list[-1] if tier_list else None)
     example_multiplier = example_tier["multiplier"] if example_tier else 1.0
@@ -1293,7 +1305,7 @@ def get_loyalty_handbook_context():
         "expiry_days": prog["expiry_days"],
         # The tier window: how far back AquaCoins count toward a tier, and how long a new tier is locked in. The
         # rule LoyaltyService applies, published here so the guide never re-derives it from the points expiry.
-        "tier_window_days": LoyaltyService.TIER_QUALIFYING_WINDOW_DAYS,
+        "tier_window_days": tier_qualifying_window_days(),
         "min_redemption_points": prog["min_redemption_points"],
         "streak_rules": streak_rules,
         "consecutive_strike_rules": consecutive_strike_rules,
@@ -1317,7 +1329,7 @@ def loyalty_guide():
         "frontend/loyalty_guide.html",
         handbook=get_loyalty_handbook_context(),
         delivery_free=get_public_offer_facts()["delivery"]["free"],
-        company_website=current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz"),
+        company_website=current_app.config["COMPANY_WEBSITE"],
     )
 
 
@@ -1585,7 +1597,7 @@ def reset_password(token=None):
 # button: at the tap Telegram opens this page with the customer's identity and a signed hash appended, so the URL is
 # a live secret for five minutes. Per IP here; per Telegram account in the service (`verify_login`). nginx logs the
 # path without its query, and the log, audit and Sentry surfaces keep only the Telegram id (`redact_login_query`).
-TELEGRAM_LOGIN_IP_RATE_LIMIT = "20/hour"
+# The per-IP limit is the Settings-page value TELEGRAM_LOGIN_IP_RATE_LIMIT, read per request.
 
 # A refusal's status and sentence. A replayed hash and a declined prompt are not here: each hops to `next` and grants
 # nothing (`TELEGRAM_LOGIN_HOPS`).
@@ -1643,7 +1655,7 @@ def _busy_page_when_rate_limited(view):
 
 @frontend_bp.route(TELEGRAM_LOGIN_PATH)
 @_busy_page_when_rate_limited
-@limiter.limit(TELEGRAM_LOGIN_IP_RATE_LIMIT)
+@limiter.limit(setting_limit("TELEGRAM_LOGIN_IP_RATE_LIMIT"))
 def telegram_login_page():
     """Signs a bot customer in and lands them on `next` through the same-site hop, so production's SameSite=Strict
     login cookies are sent when the page loads (§4.6). The cookies are a password login's (`set_login_cookies`).
@@ -1683,21 +1695,21 @@ def telegram_login_page():
 # must never be able to switch anybody back on. The tokens sit in the URL, so the pages render
 # with SECRET_URL_PAGE.
 #
-# Rate limit, per IP and per route: a mailbox provider POSTs one-click unsubscribes for many
+# Rate limit, per IP and per route: REMINDERS_UNSUBSCRIBE_RATE_LIMIT, a Settings-page value read on
+# every request (default 120/hour). A mailbox provider POSTs one-click unsubscribes for many
 # customers from a few shared addresses, and mail scanners GET every link, so the ceiling is high.
-REMINDERS_UNSUBSCRIBE_RATE_LIMIT = "120/hour"
 
 
 @frontend_bp.route("/reminders/unsubscribe/<token>", methods=["GET"])
 @csrf_protection.csrf.exempt
-@limiter.limit(REMINDERS_UNSUBSCRIBE_RATE_LIMIT)
+@limiter.limit(setting_limit("REMINDERS_UNSUBSCRIBE_RATE_LIMIT"))
 def reminders_unsubscribe(token):
     return _reminders_unsubscribe_page("confirm" if token_user_id(token) else "expired", token=token)
 
 
 @frontend_bp.route("/reminders/unsubscribe/<token>", methods=["POST"])
 @csrf_protection.csrf.exempt
-@limiter.limit(REMINDERS_UNSUBSCRIBE_RATE_LIMIT)
+@limiter.limit(setting_limit("REMINDERS_UNSUBSCRIBE_RATE_LIMIT"))
 def reminders_unsubscribe_post(token):
     unsubscribed = unsubscribe_by_token(token)
     if unsubscribed is None:
@@ -1707,7 +1719,7 @@ def reminders_unsubscribe_post(token):
 
 @frontend_bp.route("/reminders/unsubscribe/undo/<undo_token>", methods=["POST"])
 @csrf_protection.csrf.exempt
-@limiter.limit(REMINDERS_UNSUBSCRIBE_RATE_LIMIT)
+@limiter.limit(setting_limit("REMINDERS_UNSUBSCRIBE_RATE_LIMIT"))
 def reminders_unsubscribe_undo(undo_token):
     return _reminders_unsubscribe_page("undone" if resubscribe_by_token(undo_token) else "expired")
 
@@ -1832,7 +1844,7 @@ def set_language_route(language):
     4. Redirects back to the referring page
     """
     # Validate language
-    default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    default_language = current_app.config["DEFAULT_LANGUAGE"]
     if language not in current_app.config["LANGUAGES"]:
         language = default_language
 
@@ -1924,6 +1936,37 @@ def order_actions_words():
     return {word: get_translation(f"web.order_actions.{word}") for word in ORDER_ACTIONS_WORDS}
 
 
+def _link_handle(url):
+    """ "@<username>" of a profile link (https://t.me/aqua_element_bot -> "@aqua_element_bot"): the contact page's
+    handles come from the very link they sit next to, so the two can never disagree (Settings validate the link's
+    shape: shared/settings/validators.py)."""
+    return "@" + urlsplit(url).path.strip("/").rsplit("/", 1)[-1]
+
+
+def _wikidata_url():
+    """The Wikidata record of the brand (COMPANY_WIKIDATA_ID), or "" when it is not set."""
+    wikidata_id = current_app.config["COMPANY_WIKIDATA_ID"]
+    return f"https://www.wikidata.org/wiki/{wikidata_id}" if wikidata_id else ""
+
+
+def _brand_same_as_links():
+    """THE brand's `sameAs` list: every profile and record link on admin Settings > Company > Links, each only when
+    set. Every page's Organization and Store JSON-LD and both public feeds (products.json, loyalty.json) publish
+    this one list (owner decision 35)."""
+    links = [
+        get_setting("COMPANY_INSTAGRAM_URL"),
+        get_setting("COMPANY_TELEGRAM_CHANNEL_URL"),
+        current_app.config["COMPANY_FACEBOOK_URL"],
+        current_app.config["COMPANY_YOUTUBE_URL"],
+        current_app.config["COMPANY_GOOGLE_BUSINESS_URL"],
+        current_app.config["COMPANY_YANDEX_BUSINESS_URL"],
+        current_app.config["COMPANY_TWOGIS_URL"],
+        current_app.config["COMPANY_WIKIPEDIA_URL"],
+        _wikidata_url(),
+    ]
+    return [link for link in links if link]
+
+
 # Context processor for global template variables
 @frontend_bp.context_processor
 def inject_global_vars():
@@ -1987,7 +2030,7 @@ def inject_global_vars():
         cabinet_site_url = f"{scheme}://cabinet.aqua-element.uz"
 
     supported_languages = list(current_app.config["LANGUAGES"].keys())
-    default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    default_language = current_app.config["DEFAULT_LANGUAGE"]
     # The description a page without its own prints: translated, and no claim nothing backs ("premium").
     from business_app.utils.translations import get_translation
 
@@ -2050,52 +2093,38 @@ def inject_global_vars():
     # values produce no output instead of fabricating data for LLMs.
     # The JSON-LD logo: COMPANY_LOGO_URL wins; the default is the stacked brand logo (design-system v1, 2026-11-13),
     # a plain PNG instead of the old SVG that wrapped a raster image.
-    company_logo_url = current_app.config.get("COMPANY_LOGO_URL") or url_for(
+    company_logo_url = current_app.config["COMPANY_LOGO_URL"] or url_for(
         "static", filename="images/brand/aqua-element-logo-stacked.png", _external=True
     )
-    instagram_url = current_app.config.get("COMPANY_INSTAGRAM_URL", "https://www.instagram.com/aqua_element.uz")
-    telegram_channel_url = current_app.config.get("COMPANY_TELEGRAM_CHANNEL_URL", "https://t.me/aqua_element_uz")
+    # Not Flask config keys: the Settings defs hold their defaults (shared/settings/defs/company.py).
+    instagram_url = get_setting("COMPANY_INSTAGRAM_URL")
+    telegram_channel_url = get_setting("COMPANY_TELEGRAM_CHANNEL_URL")
     telegram_bot_url = current_app.config["COMPANY_TELEGRAM_BOT_URL"]
-    wikidata_id = current_app.config.get("COMPANY_WIKIDATA_ID", "")
-    same_as_links = [
-        link
-        for link in [
-            instagram_url,
-            telegram_channel_url,
-            current_app.config.get("COMPANY_FACEBOOK_URL", ""),
-            current_app.config.get("COMPANY_YOUTUBE_URL", ""),
-            current_app.config.get("COMPANY_GOOGLE_BUSINESS_URL", ""),
-            current_app.config.get("COMPANY_YANDEX_BUSINESS_URL", ""),
-            current_app.config.get("COMPANY_TWOGIS_URL", ""),
-            current_app.config.get("COMPANY_WIKIPEDIA_URL", ""),
-            f"https://www.wikidata.org/wiki/{wikidata_id}" if wikidata_id else "",
-        ]
-        if link
-    ]
+    wikidata_id = current_app.config["COMPANY_WIKIDATA_ID"]
     # The office's hours, ONE value: the JSON-LD's openingHours and the footer's / /contact's line both read it.
-    opening_hours_raw = current_app.config.get("COMPANY_OPENING_HOURS", "")
+    opening_hours_raw = current_app.config["COMPANY_OPENING_HOURS"]
     seo_context = {
-        "legal_name": current_app.config.get("COMPANY_LEGAL_NAME", ""),
-        "founding_date": current_app.config.get("COMPANY_FOUNDING_DATE", ""),
+        "legal_name": current_app.config["COMPANY_LEGAL_NAME"],
+        "founding_date": current_app.config["COMPANY_FOUNDING_DATE"],
         "logo_url": company_logo_url,
-        "street_address": current_app.config.get("COMPANY_STREET_ADDRESS", ""),
-        "address_locality": current_app.config.get("COMPANY_CITY", "Tashkent"),
-        "address_region": current_app.config.get("COMPANY_REGION", ""),
-        "postal_code": current_app.config.get("COMPANY_POSTAL_CODE", ""),
-        "country_code": current_app.config.get("COMPANY_COUNTRY_CODE", "UZ"),
-        "geo_latitude": current_app.config.get("COMPANY_GEO_LATITUDE", ""),
-        "geo_longitude": current_app.config.get("COMPANY_GEO_LONGITUDE", ""),
+        "street_address": current_app.config["COMPANY_STREET_ADDRESS"],
+        "address_locality": current_app.config["COMPANY_CITY"],
+        "address_region": current_app.config["COMPANY_REGION"],
+        "postal_code": current_app.config["COMPANY_POSTAL_CODE"],
+        "country_code": current_app.config["COMPANY_COUNTRY_CODE"],
+        "geo_latitude": current_app.config["COMPANY_GEO_LATITUDE"],
+        "geo_longitude": current_app.config["COMPANY_GEO_LONGITUDE"],
         "opening_hours_specs": opening_hours_specs(opening_hours_raw),
         "price_range": public_price_range() or "",
         "wikidata_id": wikidata_id,
-        "same_as_links": same_as_links,
+        "same_as_links": _brand_same_as_links(),
     }
     analytics_context = {
-        "ga4_measurement_id": current_app.config.get("GA4_MEASUREMENT_ID", ""),
-        "yandex_metrica_id": current_app.config.get("YANDEX_METRICA_ID", ""),
-        "google_site_verification": current_app.config.get("GOOGLE_SITE_VERIFICATION", ""),
-        "yandex_site_verification": current_app.config.get("YANDEX_SITE_VERIFICATION", ""),
-        "bing_site_verification": current_app.config.get("BING_SITE_VERIFICATION", ""),
+        "ga4_measurement_id": current_app.config["GA4_MEASUREMENT_ID"],
+        "yandex_metrica_id": current_app.config["YANDEX_METRICA_ID"],
+        "google_site_verification": current_app.config["GOOGLE_SITE_VERIFICATION"],
+        "yandex_site_verification": current_app.config["YANDEX_SITE_VERIFICATION"],
+        "bing_site_verification": current_app.config["BING_SITE_VERIFICATION"],
     }
 
     return {
@@ -2109,18 +2138,16 @@ def inject_global_vars():
         "external_url_for_lang": external_url_for_lang,
         "nav_categories": categories,
         "current_user": user_info,
-        "company_name": current_app.config.get("COMPANY_NAME", "Aqua Element"),
-        "company_phone": current_app.config.get("COMPANY_PHONE", "+998 94 524 4680"),
-        "company_email": current_app.config.get("COMPANY_EMAIL", "info@aqua-element.uz"),
-        "company_website": current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz"),
+        "company_name": current_app.config["COMPANY_NAME"],
+        "company_phone": current_app.config["COMPANY_PHONE"],
+        "company_email": current_app.config["COMPANY_EMAIL"],
+        "company_website": current_app.config["COMPANY_WEBSITE"],
         "company_instagram_url": instagram_url,
-        "company_instagram_handle": current_app.config.get("COMPANY_INSTAGRAM_HANDLE", "@aqua_element.uz"),
+        "company_instagram_handle": _link_handle(instagram_url),
         "company_telegram_channel_url": telegram_channel_url,
-        "company_telegram_channel_handle": current_app.config.get(
-            "COMPANY_TELEGRAM_CHANNEL_HANDLE", "@aqua_element_uz"
-        ),
+        "company_telegram_channel_handle": _link_handle(telegram_channel_url),
         "company_telegram_bot_url": telegram_bot_url,
-        "company_telegram_bot_handle": current_app.config.get("COMPANY_TELEGRAM_BOT_HANDLE", "@aqua_element_bot"),
+        "company_telegram_bot_handle": _link_handle(telegram_bot_url),
         "seo": seo_context,
         # "Office hours: Mon–Sat 09:00–18:00" in the visitor's language, or "" (no line) when the value is unset.
         "office_hours": office_hours_line(opening_hours_raw, language),
@@ -2140,6 +2167,11 @@ def inject_global_vars():
 # GEO / AI-discoverability routes
 
 
+# What llms.txt links for the Google and Yandex listings until their links are set on Settings > Company > Links.
+LLMS_GOOGLE_MAPS_SEARCH_URL = "https://www.google.com/maps/search/Aqua+Element+Tashkent"
+LLMS_YANDEX_MAPS_SEARCH_URL = "https://yandex.uz/maps/?text=Aqua+Element+Tashkent"
+
+
 @frontend_bp.route("/llms.txt")
 def llms_txt():
     """Serve /llms.txt at the site root.
@@ -2153,6 +2185,12 @@ def llms_txt():
         treatment_stages=TREATMENT_STAGES,
         mineral_profile=MINERAL_PROFILE,
         well_depth_metres=WELL_DEPTH_METRES,
+        # The brand's identity, from admin Settings > Company (owner decision 34), like every other page.
+        support_email=current_app.config["MAIL_SUPPORT_EMAIL"],
+        wikidata_id=current_app.config["COMPANY_WIKIDATA_ID"],
+        wikidata_url=_wikidata_url(),
+        google_listing_url=current_app.config["COMPANY_GOOGLE_BUSINESS_URL"] or LLMS_GOOGLE_MAPS_SEARCH_URL,
+        yandex_listing_url=current_app.config["COMPANY_YANDEX_BUSINESS_URL"] or LLMS_YANDEX_MAPS_SEARCH_URL,
     )
     response = current_app.response_class(body.replace("\u00a0", " "), mimetype="text/markdown")
     response.headers["Cache-Control"] = "public, no-cache"
@@ -2175,7 +2213,7 @@ def api_catalog():
         status=200,
         mimetype="application/linkset+json",
     )
-    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.headers["Cache-Control"] = f"public, max-age={get_setting('WEB_API_CATALOG_CACHE_SECONDS')}"
     response.headers["Access-Control-Allow-Origin"] = "*"  # AI agents fetch cross-origin
     return response
 
@@ -2340,7 +2378,7 @@ def sitemap_blog():
 @frontend_bp.route("/feeds/google-products.xml")
 def google_products_feed():
     """Google Merchant-compatible product feed (XML RSS)."""
-    language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    language = current_app.config["DEFAULT_LANGUAGE"]
     offer = _offer_context()
     offer_by_id = offer["offer_by_id"]
     currency = offer["offer_facts"]["currency"]
@@ -2433,21 +2471,19 @@ def _check_delivery_response(payload, status=200):
     )
     resp.headers["Access-Control-Allow-Origin"] = "*"  # AI bots / cross-origin checker
     if status == 200:
-        resp.headers["Cache-Control"] = "public, max-age=300"
+        resp.headers["Cache-Control"] = f"public, max-age={get_setting('WEB_CHECK_DELIVERY_CACHE_SECONDS')}"
     return resp
-
-
-CHECK_DELIVERY_ADDRESS_RATE_LIMIT = "60/hour"  # each address is an upstream geocoder call
-CHECK_DELIVERY_COORDINATES_RATE_LIMIT = "600/hour"  # a point-in-polygon test, no upstream call
 
 
 def _check_delivery_rate_limit():
     """Coordinates and addresses count in separate buckets (the limiter keys a bucket by its limit). The /coverage map
     asks for every pin a visitor drops (the zone is decided here, not in the page's JS), and those cheap checks must
-    not use up the geocoded address checks of the visitors behind the same IP."""
+    not use up the geocoded address checks of the visitors behind the same IP. Both limits are Settings-page values,
+    read per request: CHECK_DELIVERY_COORDINATES_RATE_LIMIT (a point-in-polygon test, no upstream call) and
+    CHECK_DELIVERY_ADDRESS_RATE_LIMIT (each address is an upstream geocoder call)."""
     if request.args.get("lat") is not None and request.args.get("lng") is not None:
-        return CHECK_DELIVERY_COORDINATES_RATE_LIMIT
-    return CHECK_DELIVERY_ADDRESS_RATE_LIMIT
+        return str(get_setting("CHECK_DELIVERY_COORDINATES_RATE_LIMIT"))
+    return str(get_setting("CHECK_DELIVERY_ADDRESS_RATE_LIMIT"))
 
 
 @frontend_bp.route("/api/public/check-delivery")
@@ -2572,15 +2608,8 @@ def public_products_feed():
 
     # Resolve site-wide identity from the same context the JSON-LD blocks
     # use, so the feed stays consistent with what's emitted on every page.
-    company_website = current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz")
-    wikidata_id = current_app.config.get("COMPANY_WIKIDATA_ID", "")
-    same_as = []
-    if wikidata_id:
-        same_as.append(f"https://www.wikidata.org/wiki/{wikidata_id}")
-    for env_key in ("COMPANY_GOOGLE_BUSINESS_URL", "COMPANY_YANDEX_BUSINESS_URL", "COMPANY_WIKIPEDIA_URL"):
-        val = current_app.config.get(env_key, "")
-        if val:
-            same_as.append(val)
+    company_website = current_app.config["COMPANY_WEBSITE"]
+    same_as = _brand_same_as_links()
 
     # The 11-stage process and mineral profile are brand facts, published here so a single feed fetch grounds an LLM
     # answer about water quality without a follow-up scrape of the pillar page. One source (shared/water_facts.py)
@@ -2660,7 +2689,7 @@ def public_products_feed():
         "lastUpdated": datetime.now(UTC).isoformat(),
         "brand": {
             "@type": "Brand",
-            "name": current_app.config.get("COMPANY_NAME", "Aqua Element"),
+            "name": current_app.config["COMPANY_NAME"],
             "url": company_website,
             "sameAs": same_as,
         },
@@ -2723,23 +2752,16 @@ def public_loyalty_feed():
     points->cash rate; the surprise reward is a boolean.
     """
     facts = get_public_loyalty_facts()
-    company_website = current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz")
+    company_website = current_app.config["COMPANY_WEBSITE"]
 
-    wikidata_id = current_app.config.get("COMPANY_WIKIDATA_ID", "")
-    same_as = []
-    if wikidata_id:
-        same_as.append(f"https://www.wikidata.org/wiki/{wikidata_id}")
-    for env_key in ("COMPANY_GOOGLE_BUSINESS_URL", "COMPANY_YANDEX_BUSINESS_URL", "COMPANY_WIKIPEDIA_URL"):
-        val = current_app.config.get(env_key, "")
-        if val:
-            same_as.append(val)
+    same_as = _brand_same_as_links()
 
     prog = facts["program"]
     feed = {
         "@context": "https://schema.org",
         "@type": "MemberProgram",
         "@id": f"{company_website}#aquaclub",
-        "name": f"{current_app.config.get('COMPANY_NAME', 'Aqua Element')} — Aqua Club",
+        "name": f"{current_app.config['COMPANY_NAME']} — Aqua Club",
         "description": (
             "Aqua Club is the Aqua Element customer loyalty programme. Customers "
             "earn AquaCoins on every delivered, paid order, climb tiers for higher "
@@ -2752,7 +2774,7 @@ def public_loyalty_feed():
         "lastUpdated": datetime.now(UTC).isoformat(),
         "brand": {
             "@type": "Brand",
-            "name": current_app.config.get("COMPANY_NAME", "Aqua Element"),
+            "name": current_app.config["COMPANY_NAME"],
             "url": company_website,
             "sameAs": same_as,
         },
@@ -2792,7 +2814,7 @@ def public_loyalty_feed():
         status=200,
         mimetype="application/json; charset=utf-8",
     )
-    response.headers["Cache-Control"] = "public, max-age=900"  # 15 min
+    response.headers["Cache-Control"] = f"public, max-age={get_setting('WEB_LOYALTY_FEED_CACHE_SECONDS')}"
     response.headers["Access-Control-Allow-Origin"] = "*"  # AI bots fetch cross-origin
     return response
 
@@ -2803,6 +2825,13 @@ def public_loyalty_feed():
 # One composer per fact sentence: templates call the service's functions, they never fill the keys themselves.
 frontend_bp.add_app_template_global(price_sentence, name="offer_price_sentence")
 frontend_bp.add_app_template_global(smallest_order_sentence, name="offer_smallest_order_sentence")
+
+
+@frontend_bp.app_template_global("website_settings")
+def website_settings() -> dict:
+    """The Settings page's website values (section 'website'), read now: base.html puts them in every page's data and
+    the page scripts read them as `AE.settings.<KEY>`, so a saved change reaches the next page opened."""
+    return {key: get_setting(key) for key in WEBSITE_SETTING_KEYS}
 
 
 @frontend_bp.app_template_filter("format_price")
@@ -2876,7 +2905,7 @@ def blog_list():
     page = request.args.get("page", 1, type=int)
     category = request.args.get("category", None)
     tag = request.args.get("tag", None)
-    per_page = 9
+    per_page = get_setting("WEB_BLOG_PAGE_SIZE")
 
     # Build query for published posts
     published = (BlogPost.status == BlogStatus.PUBLISHED, BlogPost.published_at <= datetime.now(UTC))

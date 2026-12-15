@@ -51,11 +51,6 @@ from business_app.services.van_stock.ledger import StockBalances
 from business_app.services.van_stock_service import VanStockService, labels_by_id
 from business_app.utils import slack_alerts, timezone_utils
 from business_app.utils.local_windows import local_date, local_day_bounds
-from shared.business_config import (
-    STOCK_UNANSWERED_DIGEST_HOURS,
-    VAN_COUNT_STALE_DAYS,
-    WAREHOUSE_COUNT_STALE_DAYS,
-)
 from shared.enums import (
     StockCaseDecision,
     StockCaseStatus,
@@ -65,6 +60,7 @@ from shared.enums import (
     StockPlace,
     StockTransferStatus,
 )
+from shared.settings import get_setting
 
 # The movements the digest lists as yesterday's recorded work, in the spec's order.
 _RECORDED = (
@@ -462,7 +458,8 @@ class VanStockDigest:
 
     @staticmethod
     def _unanswered(w: _Window) -> List[str]:
-        cutoff = w.now - timedelta(hours=STOCK_UNANSWERED_DIGEST_HOURS)
+        hours = get_setting("STOCK_UNANSWERED_DIGEST_HOURS")
+        cutoff = w.now - timedelta(hours=hours)
         counts = (
             StockCount.query.filter(
                 StockCount.answer.is_(None),
@@ -496,7 +493,6 @@ class VanStockDigest:
             + [t.receiver_user_id for t in transfers]
         )
         vans = _vans([c.vehicle_id for c in counts] + [load.vehicle_id for load in loads])
-        hours = STOCK_UNANSWERED_DIGEST_HOURS
         out = [
             f"⏳ Unanswered {hours} h: {_COUNT_WORDS[c.kind]} #{c.id} of {vans.get(c.vehicle_id, 'the warehouse')} — "
             f"{people.get(c.answering_driver_id)}, counted {_when(c.counted_at)}"
@@ -560,7 +556,8 @@ class VanStockDigest:
             .group_by(StockCount.vehicle_id)
             .subquery()
         )
-        van_cutoff = w.now - timedelta(days=VAN_COUNT_STALE_DAYS)
+        van_days = get_setting("VAN_COUNT_STALE_DAYS")
+        van_cutoff = w.now - timedelta(days=van_days)
         vans = (
             db.session.query(Vehicle, held.c.units, last.c.counted_at)
             .join(held, held.c.vehicle_id == Vehicle.id)
@@ -570,7 +567,7 @@ class VanStockDigest:
             .all()
         )
         out = [
-            f"🕐 No count for {VAN_COUNT_STALE_DAYS} days: {van_text(van)} holds {units} units — "
+            f"🕐 No count for {van_days} days: {van_text(van)} holds {units} units — "
             f"{'last counted ' + _date(counted_at) if counted_at is not None else 'never counted'}"
             for van, units, counted_at in vans
         ]
@@ -582,10 +579,11 @@ class VanStockDigest:
         ).one()
         if warehouse_counted is not None:
             warehouse_counted = timezone_utils.ensure_utc(warehouse_counted)
-        warehouse_cutoff = w.now - timedelta(days=WAREHOUSE_COUNT_STALE_DAYS)
+        warehouse_days = get_setting("WAREHOUSE_COUNT_STALE_DAYS")
+        warehouse_cutoff = w.now - timedelta(days=warehouse_days)
         if warehouse_units and (warehouse_counted is None or warehouse_counted < warehouse_cutoff):
             out.append(
-                f"🏬 Warehouse not counted for {WAREHOUSE_COUNT_STALE_DAYS} days: holds {warehouse_units} units — "
+                f"🏬 Warehouse not counted for {warehouse_days} days: holds {warehouse_units} units — "
                 f"{'last counted ' + _date(warehouse_counted) if warehouse_counted is not None else 'never counted'}"
             )
         return out

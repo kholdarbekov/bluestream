@@ -24,6 +24,11 @@ vi.mock('../../services/api', () => ({
   getCookie: vi.fn(),
 }));
 const mockAuth = { hasPermission: vi.fn(() => true) };
+// The admin panel's own settings (GET /admin/settings/client) answer with none saved: today's values.
+vi.mock('../../services/settingsService', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, default: { ...actual.default, client: vi.fn().mockResolvedValue({}) } };
+});
 vi.mock('../../stores/authStore', () => ({ useAuthStore: () => mockAuth }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({

@@ -9,7 +9,7 @@
     var I18N = LOYALTY.i18n || {};
     var TXN = LOYALTY.txn || {};
     var NBSP = ' ';
-    var PER_PAGE = 20;
+    var PER_PAGE = window.AE.settings.WEB_LOYALTY_HISTORY_PAGE_SIZE;  // Settings page (system > Website)
 
     var history = { group: '', page: 0, pages: 0, total: 0, shown: 0, loading: false };
     var referral = { code: '', link: '' };

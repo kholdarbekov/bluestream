@@ -9,9 +9,9 @@ Registration is one ladder of the generic reminder ladder (`reminder_ladder.py`)
   never restarts the record;
 * the update that ends sign-up drops the record and reports the close: `completed` when the customer's row now has
   a phone, else `cancelled`. No record, no report: a `/start` from a registered customer ends at its entry point;
-* the conversation's backstop (`flow_timeouts.REGISTRATION_BACKSTOP_S`, `backstop_timeout`) ends a flow the ladder
-  never closed, without a word, and reports it `expired`. The web-link card keeps its own 10-minute timeout, which
-  says the link expired;
+* the conversation's backstop (the `REGISTRATION_BACKSTOP_S` setting, `backstop_timeout`) ends a flow the ladder
+  never closed, without a word, and reports it `expired`. The web-link card keeps its own timeout
+  (`WEB_LINK_CARD_TIMEOUT_S`), which says the link expired;
 * the ladder (`REGISTRATION_SPEC`, swept by `reminder_ladder.sweep`) reminds an idle sign-up
   (`send_registration_reminder`) at 3 h, 24 h and 48 h after the last answer, then closes it without a word
   (`quiet_close`). The language card is reminded in every language and never reported; a pending SMS code has
@@ -46,8 +46,7 @@ from i18n import i18n
 from keyboards import NudgeKeyboards, ProfileKeyboards
 from nudge_copy import language_step_text, phone_step_text, with_last_signup_line, with_why_prompt
 from reminder_ladder import LADDER_REGISTRATION, LadderSpec
-from shared import business_config
-from shared.business_config import ADDRESS_REMINDER_OFFSETS_HOURS
+from shared.settings import get_setting
 
 logger = logging.getLogger('bot')
 
@@ -127,9 +126,9 @@ def on_handled(update, context, state) -> None:
 async def backstop_timeout(update, context) -> int:
     """Registration's TIMEOUT handler.
 
-    While a web link waits for Yes, its own 10-minute timeout says the LINK expired and drops it (spec 2026-10-19
-    D15b): registration's "Send /start" would put an unknown Telegram on the language card, whose tap creates the
-    row that then blocks the link. The card is never reported, so its record just goes.
+    While a web link waits for Yes, its own timeout (WEB_LINK_CARD_TIMEOUT_S) says the LINK expired and drops it
+    (spec 2026-10-19 D15b): registration's "Send /start" would put an unknown Telegram on the language card, whose
+    tap creates the row that then blocks the link. The card is never reported, so its record just goes.
 
     Otherwise this is the backstop: the close is reported `expired` (while the record is still there), sign-up's
     keys and record are dropped, and nothing is sent. The share-contact keyboard stays up on purpose: a later tap on
@@ -212,7 +211,7 @@ async def send_registration_reminder(
         return False
 
     language = await i18n.get_user_language(user_id)
-    last = touch == len(ADDRESS_REMINDER_OFFSETS_HOURS)
+    last = touch == len(get_setting("ADDRESS_REMINDER_OFFSETS_HOURS"))
     why = touch == 2
     conv = registration_conversation(application)
     key = (chat_id, user_id)
@@ -265,7 +264,7 @@ REGISTRATION_SPEC = LadderSpec(
     conversation=registration_conversation,
     send_reminder=send_registration_reminder,
     close=quiet_close,
-    enabled=lambda: business_config.REGISTRATION_REMINDER_MODE == "on",
+    enabled=lambda: get_setting("REGISTRATION_REMINDER_MODE") == "on",
     reported=lambda state: state not in (SELECT_LANGUAGE, *SILENT_STATES),
     job_name="registration_sweep",
 )

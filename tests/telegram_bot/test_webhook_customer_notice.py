@@ -38,6 +38,7 @@ WebhookServer = ws_module.WebhookServer
 # AFTER the bot import (scripts/seed_backend_translations.py inserts /app at sys.path[0]).
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS  # noqa: E402
 from shared.redis_keyspace import RedisKeyspace  # noqa: E402
+from tests.settings_overrides import push_settings  # noqa: E402
 
 SECRET = "test-webhook-secret"
 ENVELOPE = {"notice_id", "kind", "telegram_id", "language"}
@@ -302,7 +303,7 @@ def _use_real_i18n(monkeypatch):
     back to the bot's reading of the customer would show itself."""
     real = type(ws_module.i18n)
     monkeypatch.setattr(ws_module.i18n, "get", types.MethodType(real.get, ws_module.i18n))
-    monkeypatch.setattr(ws_module.config.localization, "default_language", "uz")
+    push_settings(monkeypatch, DEFAULT_LANGUAGE="uz")  # the Settings-page default language, pinned to uz
     monkeypatch.setattr(
         ws_module.i18n,
         "translations",

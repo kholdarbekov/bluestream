@@ -33,6 +33,7 @@ from shared.enums import (
     PaymentMethod,
     FiscalizationStatus,
 )
+from shared.settings import get_setting
 from shared.payment_methods import (
     CUSTOMER_SELECTABLE_METHODS,
     ORDER_PAYMENT_METHODS,
@@ -44,6 +45,7 @@ from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from business_app.utils.payment_projection import (
     FISCALIZED_RAILS,
     PAY_REFUSAL_DEADLINE_PASSED,
+    PAY_REFUSAL_OUTSIDE_ZONE,
     get_payment_projection,
     is_online_rail,
     is_settled_prepayment,
@@ -51,10 +53,12 @@ from business_app.utils.payment_projection import (
     order_is_resolved,
     pay_refusal,
 )
+from business_app.utils.geo_validation import order_address_outside_zone_error
 from business_app.utils.translations import get_translation
 from business_app.services.card_token_service import CardTokenService
 from business_app.services.customer_links import channel_for_order
 from business_app.services.customer_order_actions import money_value
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.providers.payme_provider import PaymeProvider, payme_checkout_in_progress
 from business_app.services.providers.webhook_signature import WebhookSignatureVerifier
@@ -129,9 +133,10 @@ class PaymentService:
 
         # Click configuration + handlers are owned by ClickPaymentProviderService (ARCH-002 PR 4).
 
-        # Webhook replay protection configuration
-        self.webhook_tolerance_seconds = current_app.config.get("WEBHOOK_TIMESTAMP_TOLERANCE", 300)  # 5 minutes
-        self.webhook_nonce_ttl = current_app.config.get("WEBHOOK_NONCE_TTL", 3600)  # 1 hour
+        # Webhook replay protection (Settings > Payments > Callbacks). Read per instance: PaymentService is built per
+        # request (ServiceFactory caches it on `g`) and per task, so an admin change applies to the next one.
+        self.webhook_tolerance_seconds = get_setting("WEBHOOK_TIMESTAMP_TOLERANCE")
+        self.webhook_nonce_ttl = get_setting("WEBHOOK_NONCE_TTL")
 
         # Initialize Redis for nonce tracking
         try:
@@ -284,12 +289,16 @@ class PaymentService:
         date after a failed delivery (no deadline binds either, spec 2026-10-27 §4.4), came back already past a
         deadline counted from when it first became payable, and the next sweep cancelled the order staff had kept.
 
-        An unpaid online order is one the one Pay rule refuses for nothing but its deadline (`pay_refusal` is None or
-        `deadline_passed`). A paid, partly paid, zero-total, closed or offline-rail order is left as it is.
+        An unpaid online order is one the one Pay rule refuses for nothing but its deadline or its address
+        (`pay_refusal` is None, `deadline_passed` or `outside_delivery_zone`). A paid, partly paid, zero-total, closed
+        or offline-rail order is left as it is. The window is only the deadline clock: it mints no link and shows no
+        Pay. An out-of-zone order (the CARD rule) keeps Pay refused and Click PREPARE refused, but its clock still
+        restarts, so the deadline sweep does not cancel, at its old deadline, an order whose stop staff kept for the
+        drivers (owner decision 4 of 2026-12-14).
 
         Called by `OrderScheduleService.reschedule` (every staff re-date) and `StaffService.return_delivery_to_pool`,
         under the locks they hold. True when it opened a window; the caller commits."""
-        if pay_refusal(order, now=now) not in (None, PAY_REFUSAL_DEADLINE_PASSED):
+        if pay_refusal(order, now=now) not in (None, PAY_REFUSAL_DEADLINE_PASSED, PAY_REFUSAL_OUTSIDE_ZONE):
             return False
         cls.open_click_payment_window(order, now=now)
         return True
@@ -555,10 +564,16 @@ class PaymentService:
 
         Returns:
             Dictionary with payment URL and other details
+
+        Raises the coded zone refusal (`order_address_outside_zone_error`, nothing written) for an order whose
+        address is outside the delivery zone (the CARD rule, `OrderZoneService.card_payment_refused`, owner decision
+        1 of 2026-12-14): THE minting choke point of every Click and Payme link, so it is the backstop of every caller.
         """
         payment: Payment = Payment.query.get(payment_id)
         if not payment:
             raise NotFoundError(get_translation("error.not_found"))
+        if payment.order is not None and OrderZoneService.card_payment_refused(payment.order):
+            raise order_address_outside_zone_error()
 
         if payment.payment_method == PaymentMethod.PAYME:
             return self._create_payme_link(payment)
@@ -587,8 +602,8 @@ class PaymentService:
         5. the payment, on Click whatever rail the order is on (a legacy Payme or card order moves to Click). A
            Click payment whose PREPARE has passed and whose COMPLETE has not arrived is left as it is: rebuilding
            it would wipe what PREPARE recorded, and that COMPLETE must still settle the order (Review Focus 3);
-        6. its link, returning to `channel`. The link writes only `payment_link`, `payment_link_expires_at`,
-           `callback_url` and `provider_data.click.checkout_*`.
+        6. its link, returning to `channel`. The link writes only `payment_link`, `callback_url` and
+           `provider_data.click.checkout_*`.
 
         Returns `{"payment", "payment_link", "payment_url"}` and commits. Nothing is written when a check refuses.
         """
@@ -1333,10 +1348,22 @@ class PaymentService:
             and status_value == "pending"
             and not AgentOrderApprovalService.is_awaiting(order.id)
         ):
-            from .order_service import OrderService
+            # Zone refusal (owner 2026-12-14): money that completes for an order the zone holds (its PREPARE passed
+            # before the deploy or before a polygon change) is recorded, and the order stays PENDING. The
+            # auto-confirm sweep flags it to an admin; everything below (paid projection, grocery settlement, the
+            # customer's "payment received") still runs.
+            if OrderZoneService.zone_hold(order):
+                current_app.logger.warning(
+                    "payment %s completed for order %s outside the delivery zone; left pending",
+                    payment.id,
+                    order.id,
+                    extra={"flow": "order_zone_hold", "step": "paid_left_pending", "order_id": order.id},
+                )
+            else:
+                from .order_service import OrderService
 
-            order_service = OrderService()
-            order_service.update_order_status(order.id, OrderStatus.CONFIRMED)
+                order_service = OrderService()
+                order_service.update_order_status(order.id, OrderStatus.CONFIRMED)
 
         # Award purchase AquaCoins if this payment completes an order that was
         # already delivered (e.g. a prepaid payment settled after delivery). The

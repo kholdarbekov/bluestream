@@ -11,7 +11,8 @@ gross ``Payment.outstanding_amount`` sum. Gating on gross where a prepayment
 reservation exists tells a customer they owe money they have already handed
 over, and is the documented cause of a prior production incident.
 
-Pure module: no Flask, no SQLAlchemy, no service imports. Every surface that
+Pure module: no Flask, no SQLAlchemy, no service imports (the two limits come from
+``shared.settings``, which works in every process). Every surface that
 offers cash and every guard that accepts it calls THIS, so a widened offer and
 the write path that must honour it can never drift apart.
 """
@@ -19,7 +20,7 @@ the write path that must honour it can never drift apart.
 from decimal import Decimal
 from typing import Any, Dict
 
-from shared.business_config import COD_ACTIVE_DEBT_LIMIT, COD_DEBT_AMOUNT_THRESHOLD
+from shared.settings import get_setting
 
 
 def cod_cap_reached(debt_count: int, net_debt_total: Decimal) -> bool:
@@ -29,9 +30,11 @@ def cod_cap_reached(debt_count: int, net_debt_total: Decimal) -> bool:
     read surfaces publish money as ``float`` and a binary-float comparison
     against the threshold is not the comparison this rule means.
     """
-    if int(debt_count or 0) < COD_ACTIVE_DEBT_LIMIT:
+    # Both limits are Settings > Payments values, read now (never at import) so an admin's change applies to the
+    # very next offer and the very next write guard alike.
+    if int(debt_count or 0) < get_setting("COD_ACTIVE_DEBT_LIMIT"):
         return False
-    return Decimal(str(net_debt_total or 0)) > Decimal(COD_DEBT_AMOUNT_THRESHOLD)
+    return Decimal(str(net_debt_total or 0)) > Decimal(get_setting("COD_DEBT_AMOUNT_THRESHOLD"))
 
 
 # The one key `CashCollectionService.get_cod_restriction_context` publishes

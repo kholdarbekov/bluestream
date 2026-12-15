@@ -8,7 +8,8 @@ import { useTranslation } from 'react-i18next';
 
 import adminService from '../services/adminService';
 import { useAuthStore } from '../stores/authStore';
-import { DEFAULT_PAGE_SIZE, LAPSED_CUSTOMERS_SUMMARY_KEY } from '../utils/constants';
+import { LAPSED_CUSTOMERS_SUMMARY_KEY } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import { formatDate } from '../utils/dateUtils';
 import { formatMoneyUZS } from '../utils/formatMoney';
@@ -61,6 +62,7 @@ const publishedValue = (published, code) => {
  * chips or pages re-reads only the rows.
  */
 const LapsedCustomers = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
   const { hasPermission } = useAuthStore();
@@ -86,7 +88,7 @@ const LapsedCustomers = () => {
 
   const listQuery = useQuery({
     queryKey: ['lapsedCustomers', 'episodes', tab, flag, search, page],
-    queryFn: () => adminService.listReorderReminderEpisodes({ tab, flag, search, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => adminService.listReorderReminderEpisodes({ tab, flag, search, page, perPage: defaultPageSize }),
     enabled: canManage,
     placeholderData: keepPreviousData,
     // *Needs follow-up* reads every escalated row's facts, so a window refocus must not re-run it.
@@ -484,7 +486,7 @@ const LapsedCustomers = () => {
         locale={{ emptyText: t('ui.lapsed.empty', 'Nothing here.') }}
         pagination={{
           current: page,
-          pageSize: DEFAULT_PAGE_SIZE,
+          pageSize: defaultPageSize,
           total: listing?.meta?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

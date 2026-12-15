@@ -4,7 +4,7 @@ This file should be placed in business_app/api/auth.py
 """
 
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Optional
 from flask import Blueprint, request, current_app
 from flask_jwt_extended import (
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 
 @auth_bp.route("/register", methods=["POST"])
-@rate_limit(10, 3600)  # 10 registrations per hour
+@rate_limit("REGISTER_RATE_LIMIT", 3600)  # per hour per address
 @validate_json(["password", "first_name"])  # Only password and first_name always required
 @handle_exceptions
 @log_request
@@ -90,7 +90,7 @@ def register():
               example: user@example.com
             password:
               type: string
-              minLength: 8
+              description: At least PASSWORD_MIN_LENGTH characters (Settings > Security)
               example: SecurePass123
             phone:
               type: string
@@ -203,7 +203,7 @@ def register():
 
 
 @auth_bp.route("/login", methods=["POST"])
-@rate_limit(20, 3600)  # 20 login attempts per hour
+@rate_limit("LOGIN_RATE_LIMIT", 3600)  # per hour per address
 @validate_json(["identifier", "password"])
 @handle_exceptions
 @log_request
@@ -306,7 +306,7 @@ def login():
 
 
 @auth_bp.route("/phone/register/init", methods=["POST"])
-@rate_limit(3, 600)  # 3 requests per 10 minutes per IP
+@rate_limit("PHONE_SIGNUP_RATE_LIMIT", 600)  # per 10 minutes per address
 @validate_json(["phone"])
 @handle_exceptions
 @log_request
@@ -396,7 +396,7 @@ def phone_register_init():
 
 
 @auth_bp.route("/phone/register/verify", methods=["POST"])
-@rate_limit(10, 600)  # 10 requests per 10 minutes per IP
+@rate_limit("PHONE_SIGNUP_VERIFY_RATE_LIMIT", 600)  # per 10 minutes per address
 @validate_json(["phone", "otp_code", "first_name", "password"])
 @handle_exceptions
 @log_request
@@ -434,7 +434,7 @@ def phone_register_verify():
               example: Doe
             password:
               type: string
-              minLength: 8
+              description: At least PASSWORD_MIN_LENGTH characters (Settings > Security)
               example: SecurePass123!
             referral_code:
               type: string
@@ -551,7 +551,7 @@ def phone_register_verify():
 
 
 @auth_bp.route("/phone/resend-otp", methods=["POST"])
-@rate_limit(3, 300)  # 3 requests per 5 minutes per IP
+@rate_limit("PHONE_SIGNUP_RESEND_RATE_LIMIT", 300)  # per 5 minutes per address
 @validate_json(["phone"])
 @handle_exceptions
 @log_request
@@ -659,7 +659,7 @@ def _code_still_valid_response(still_valid: SmsCodeStillValid, phone_masked: Opt
 @auth_bp.route("/send-otp", methods=["POST"])
 @validate_json(["phone"])
 @jwt_required()
-@rate_limit(3, 60)  # 3 OTP requests per minute
+@rate_limit("SMS_CODE_RATE_LIMIT", 60, per="user")  # per minute per account (the bot sends all from one address)
 @handle_exceptions
 @log_request
 def send_otp():
@@ -707,7 +707,7 @@ def send_otp():
         description: >
           The code already sent to this number is still valid (data.error_code RESEND_COOLDOWN, data.phone_masked;
           data.expires_in and data.resend_available_in are its seconds left; it stays the code to enter), or the
-          per-address rate limit
+          per-account rate limit
       500:
         description: The SMS provider did not take the code; no code is kept, so asking again sends a new one
     """
@@ -735,9 +735,8 @@ def send_otp():
         )
         return error_response(message=get_translation("api.auth.phone_already_registered"), status_code=409)
 
-    # Store pending phone number in Redis for verification
-    pending_phone_key = f"pending_phone:{user_id}"
-    auth_service.redis_client.setex(pending_phone_key, 1800, phone)  # 30 minutes expiry
+    # Hold the number for verification (PENDING_PHONE_TTL_SECONDS)
+    auth_service.hold_pending_phone(user_id, phone)
 
     phone_masked = _mask_phone(phone)
 
@@ -918,7 +917,7 @@ def verify_email():
 @auth_bp.route("/verify-phone", methods=["POST"])
 @auth_bp.route("/verify-otp", methods=["POST"])  # Alias for backwards compatibility
 @jwt_required()
-@rate_limit(30, 3600)
+@rate_limit("PHONE_VERIFY_RATE_LIMIT", 3600, per="user")  # per hour per account (the bot sends all from one address)
 @validate_json(["otp"])
 @handle_exceptions
 @log_request
@@ -1055,7 +1054,7 @@ def verify_phone():
 
 @auth_bp.route("/resend-email-verification", methods=["POST"])
 @jwt_required()
-@rate_limit(5, 3600)  # 5 resends per hour
+@rate_limit("VERIFICATION_RESEND_RATE_LIMIT", 3600)  # per hour per address
 @handle_exceptions
 @log_request
 def resend_email_verification():
@@ -1079,7 +1078,7 @@ def resend_email_verification():
 
 @auth_bp.route("/resend-sms-verification", methods=["POST"])
 @jwt_required()
-@rate_limit(5, 3600)  # 5 resends per hour
+@rate_limit("VERIFICATION_RESEND_RATE_LIMIT", 3600)  # per hour per address
 @handle_exceptions
 @log_request
 def resend_sms_verification():
@@ -1119,7 +1118,7 @@ def resend_sms_verification():
 
 
 @auth_bp.route("/forgot-password", methods=["POST"])
-@rate_limit(5, 3600)  # 5 password reset requests per hour
+@rate_limit("PASSWORD_RESET_RATE_LIMIT", 3600)  # per hour per address
 @validate_json(["identifier"])
 @handle_exceptions
 @log_request
@@ -1181,7 +1180,7 @@ def reset_password():
               example: abc123def456
             new_password:
               type: string
-              minLength: 8
+              description: At least PASSWORD_MIN_LENGTH characters (Settings > Security)
               example: NewSecurePass123
     responses:
       200:
@@ -1231,7 +1230,7 @@ def change_password():
               example: CurrentPass123
             new_password:
               type: string
-              minLength: 8
+              description: At least PASSWORD_MIN_LENGTH characters (Settings > Security)
               example: NewSecurePass123
     responses:
       200:
@@ -1808,7 +1807,7 @@ def update_profile():
 @auth_bp.route("/change-phone", methods=["POST"])
 @jwt_required()
 @validate_json(["new_phone"])
-@rate_limit(5, 3600)  # 5 phone change requests per hour
+@rate_limit("PHONE_CHANGE_RATE_LIMIT", 3600)  # per hour per address
 @handle_exceptions
 @log_request
 def change_phone():
@@ -1876,9 +1875,8 @@ def change_phone():
         )
         return error_response(message=get_translation("api.auth.email_already_exists"), status_code=409)
 
-    # Store pending phone number change request with audit
-    pending_phone_key = f"pending_phone:{user_id}"
-    auth_service.redis_client.setex(pending_phone_key, 1800, new_phone)  # 30 minutes expiry
+    # Hold the new number until its code is entered (PENDING_PHONE_TTL_SECONDS)
+    pending_seconds = auth_service.hold_pending_phone(user_id, new_phone)
 
     # As /send-otp: a number whose code is still valid gets no new one, and that code stays the one to enter
     try:
@@ -1906,7 +1904,7 @@ def change_phone():
             data={
                 "current_phone": user.phone,
                 "new_phone_masked": _mask_phone(new_phone),
-                "expires_in": 1800,  # 30 minutes
+                "expires_in": pending_seconds,
             },
             message=get_translation("success.sent"),
         )
@@ -1965,7 +1963,7 @@ def cancel_phone_change():
 
 @auth_bp.route("/telegram-link", methods=["POST"])
 @jwt_required()
-@rate_limit(10, 600, per="user")
+@rate_limit("TELEGRAM_LINK_RATE_LIMIT", 600, per="user")  # per 10 minutes per account
 @handle_exceptions
 def request_telegram_link():
     """
@@ -2019,7 +2017,7 @@ def request_telegram_link():
 
 @auth_bp.route("/telegram-login", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(100, 3600)  # 100 per hour PER TELEGRAM USER (not shared IP)
+@rate_limit_by_telegram_id("BOT_LOGIN_RATE_LIMIT", 3600)  # per hour PER TELEGRAM USER (not shared IP)
 @validate_json(["telegram_id"])
 @handle_exceptions
 @log_request
@@ -2133,7 +2131,7 @@ def telegram_login():
 
 @auth_bp.route("/telegram-register", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(30, 3600)  # 30 per hour PER TELEGRAM USER (not shared container IP)
+@rate_limit_by_telegram_id("BOT_SIGNUP_RATE_LIMIT", 3600)  # per hour PER TELEGRAM USER (not shared container IP)
 @validate_json(["telegram_id"])
 @handle_exceptions
 @log_request
@@ -2274,7 +2272,7 @@ def telegram_register():
 
 @auth_bp.route("/check-phone-availability", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(30, 3600)  # 30 per hour per telegram user
+@rate_limit_by_telegram_id("BOT_SIGNUP_RATE_LIMIT", 3600)  # per hour per telegram user
 @validate_json(["phone", "telegram_id"])
 @handle_exceptions
 @log_request
@@ -2339,7 +2337,7 @@ def check_phone_availability():
 
 @auth_bp.route("/link-phone-account/send-otp", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(5, 3600)  # 5 OTP requests per hour per telegram user
+@rate_limit_by_telegram_id("BOT_PHONE_LINK_CODE_RATE_LIMIT", 3600)  # per hour per telegram user
 @validate_json(["phone", "telegram_id"])
 @handle_exceptions
 @log_request
@@ -2396,7 +2394,7 @@ def link_phone_send_otp():
 
 @auth_bp.route("/link-phone-account/verify", methods=["POST"])
 @verify_webhook_signature()
-@rate_limit_by_telegram_id(10, 3600)  # 10 verification attempts per hour
+@rate_limit_by_telegram_id("BOT_PHONE_LINK_VERIFY_RATE_LIMIT", 3600)  # per hour per telegram user
 @validate_json(["telegram_id", "otp"])
 @handle_exceptions
 @log_request
@@ -2442,7 +2440,7 @@ def link_phone_verify():
 
 
 @auth_bp.route("/admin/create-user", methods=["POST"])
-@rate_limit(10, 3600)
+@rate_limit("STAFF_CREATE_USER_RATE_LIMIT", 3600)  # per hour per address
 @validate_json(["email", "password", "first_name", "last_name", "role"])
 @swag_from(
     {
@@ -2760,7 +2758,7 @@ def sync_platform_data():
 
 @auth_bp.route("/export-data", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=2, window_seconds=3600, per="user")  # 2 data exports per hour per user
+@rate_limit("ACCOUNT_EXPORT_RATE_LIMIT", 3600, per="user")  # per hour per account
 @handle_exceptions
 def export_account_data():
     """The customer's own account data as a JSON download (the cabinet's "Download my account data"); the document
@@ -2871,7 +2869,7 @@ def revoke_session(session_id):
     current_session_id = get_jwt().get("session_id")
 
     try:
-        from business_app.services.token_service import TokenService
+        from business_app.services.token_service import TokenService, token_lifetime
 
         token_service = TokenService()
 
@@ -2889,10 +2887,10 @@ def revoke_session(session_id):
 
         # Blacklist tokens for this session with proper expiry
         if "access_token_jti" in target_session:
-            access_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+            access_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
             token_service.blacklist_token(target_session["access_token_jti"], expires_delta=access_expires)
         if "refresh_token_jti" in target_session:
-            refresh_expires = current_app.config.get("JWT_REFRESH_TOKEN_EXPIRES", timedelta(days=30))
+            refresh_expires = token_lifetime("JWT_REFRESH_TOKEN_EXPIRES")
             token_service.blacklist_token(target_session["refresh_token_jti"], expires_delta=refresh_expires)
 
         # Remove session info

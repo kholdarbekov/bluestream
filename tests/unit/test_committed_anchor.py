@@ -296,7 +296,7 @@ class TestCommittedAnchor:
             # by `_sum_route_metrics`, unaffected by the separate driver ->
             # committed leg added afterward (that leg is travel only, no new
             # stop is being serviced).
-            service_minutes = 2 * app.config.get("ROUTE_SERVICE_TIME_MINUTES", 4.0)
+            service_minutes = 2 * app.config["ROUTE_SERVICE_TIME_MINUTES"]
             expected_minutes = round((tail_only_km + leg_km) * 2.4 + service_minutes)
             assert route.estimated_duration_minutes == expected_minutes
 
@@ -308,7 +308,7 @@ class TestCommittedAnchor:
         it just stops anchoring the route. The anchor rule must fall back to
         GPS — not to the stale stop — and the stale stop must still be routed
         as an ordinary, unpinned tail stop, never dropped."""
-        max_age_hours = app.config.get("COMMITTED_STOP_MAX_AGE_HOURS", 12)
+        max_age_hours = app.config["COMMITTED_STOP_MAX_AGE_HOURS"]
         stale = _make_delivery(
             db, customer.id, driver.id, "ORD-ANCH-H", 41.310, 69.260, DeliveryStatus.IN_TRANSIT
         )

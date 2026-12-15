@@ -251,6 +251,8 @@ def test_each_row_names_the_driver_who_failed_not_the_admin_who_marked_it(
                 "failed_at": ensure_utc(failure.changed_at).isoformat(),
                 "reschedule_min_date": today.isoformat(),
                 "reschedule_max_date": (today + timedelta(days=MAX_SCHEDULE_HORIZON_DAYS)).isoformat(),
+                # The backend's re-dispatch answer (zone refusal plan 2026-12-14 §4.8): None, the stop is in zone.
+                "redispatch_block_code": None,
             }
         ],
         "total": 1,
@@ -310,6 +312,8 @@ def test_a_delivery_below_the_page_gets_its_own_row_with_its_contract_cut_and_th
             "failed_at": last_touched.isoformat(),
             "reschedule_min_date": today.isoformat(),
             "reschedule_max_date": (today + timedelta(days=3)).isoformat(),
+            # The backend's re-dispatch answer (zone refusal plan 2026-12-14 §4.8): None, the stop is in zone.
+            "redispatch_block_code": None,
         }
     }
 

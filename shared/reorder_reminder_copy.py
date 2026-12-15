@@ -34,12 +34,16 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from shared.i18n_rendering import SUPPORTED_LANGUAGES, base_language, plural_key
+from shared.settings import get_setting
 
 Render = Callable[..., str]
 
-# Spec §7.3: "Up to 2 lines {name, qty} from that order". The backend payload and the email
-# take their slice from here too.
-MAX_ITEMS = 2
+
+def max_items() -> int:
+    """How many order lines a reminder quotes (spec §7.3, default 2): the admin's REORDER_REMINDER_MAX_ITEMS, read
+    now. The backend payload, the email and the bot's composer all take their slice from here."""
+    return get_setting("REORDER_REMINDER_MAX_ITEMS")
+
 
 # The languages every reminder string is seeded in: the ones `i18n_rendering.reminder_language`
 # can answer. A payload item carries its product name in each of them (master amendment 13:
@@ -91,7 +95,7 @@ def item_name(item: Mapping[str, Any], language: str) -> str:
 def printable(item: Mapping[str, Any]) -> bool:
     """Can this order line be printed? The ONE rule, asked by `items_text` here and by the backend
     payload (`business_app/services/reorder_reminders/messaging.py`), which drops a refused line
-    before it takes its MAX_ITEMS, so such a line never costs the customer one of theirs.
+    before it takes its `max_items()`, so such a line never costs the customer one of theirs.
 
     Both must hold: `qty` is an int above 0 (a bool is not a quantity), and the item has a
     non-blank name in at least one of LANGUAGES. `item_name` falls back across every one of them,
@@ -105,18 +109,19 @@ def printable(item: Mapping[str, Any]) -> bool:
 
 
 def items_text(render: Render, language: str, items: Sequence[Mapping[str, Any]]) -> str:
-    """Up to MAX_ITEMS order lines in `language`, joined with ", ", or the plain word for water.
+    """Up to `max_items()` order lines in `language`, joined with ", ", or the plain word for water.
 
     A line `printable` refuses (no positive whole quantity, or no name in any language) is left
-    out and does not use up one of the MAX_ITEMS slots, so "1 × ", "0 × ..." and "None × ..." are
+    out and does not use up one of the `max_items()` slots, so "1 × ", "0 × ..." and "None × ..." are
     never printed.
     """
+    limit = max_items()
     lines: list[str] = []
     for item in list(items or ()):
         if not printable(item):
             continue
         lines.append(render("telegram.reorder_reminder.item", qty=item["qty"], name=item_name(item, language)))
-        if len(lines) == MAX_ITEMS:
+        if len(lines) == limit:
             break
     if not lines:
         return render("telegram.reorder_reminder.items_fallback")

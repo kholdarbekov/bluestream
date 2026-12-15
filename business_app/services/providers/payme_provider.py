@@ -21,7 +21,7 @@ from __future__ import annotations
 import base64
 import hmac
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 import requests
@@ -40,6 +40,7 @@ from shared.enums import (
 )
 from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.helpers import to_ms
+from shared.settings import get_setting
 
 # The transaction type CreateTransaction records a Payme Merchant API charge as; it stays "pending" until
 # PerformTransaction or CancelTransaction (or Payme's window) closes it.
@@ -51,7 +52,7 @@ def payme_transaction_timed_out(transaction: PaymentTransaction) -> bool:
     PerformTransaction can no longer complete it. The one expression of that rule: CreateTransaction,
     PerformTransaction and `payme_checkout_in_progress` all read it."""
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    return (now_ms - to_ms(transaction.created_at)) > current_app.config.get("PAYME_TIMEOUT_MS", 43200000)
+    return (now_ms - to_ms(transaction.created_at)) > current_app.config["PAYME_TIMEOUT_MS"]
 
 
 def payme_checkout_in_progress(payment) -> bool:
@@ -97,7 +98,9 @@ class PaymeProvider:
 
             payload = {"method": method, "params": params, "id": random.randint(1, 1000000), "jsonrpc": "2.0"}
 
-            response = requests.post(self.payme_endpoint, json=payload, headers=headers, timeout=30)
+            response = requests.post(
+                self.payme_endpoint, json=payload, headers=headers, timeout=get_setting("PAYME_REQUEST_TIMEOUT_SECONDS")
+            )
 
             return response.json()
         except Exception as e:
@@ -125,8 +128,8 @@ class PaymeProvider:
         except ImportError:
             lang = "en"
 
-        bot_username = current_app.config.get("TELEGRAM_BOT_USERNAME", "BlueStreamWaterBot")
-        return_url = f"https://t.me/{bot_username}"
+        # Back to the customer bot after paying: the one bot link (Settings, COMPANY_TELEGRAM_BOT_URL).
+        return_url = current_app.config["COMPANY_TELEGRAM_BOT_URL"]
 
         amount_tiyin = int(payment.amount * 100)
 
@@ -140,15 +143,12 @@ class PaymeProvider:
         payment_url = f"{base_url}/{encoded_params}"
 
         payment.payment_link = payment_url
-        payment.payment_link_expires_at = datetime.now(timezone.utc) + timedelta(hours=12)
+        # No link expiry is stamped: `payment_link_expires_at` is no longer written or shown (Payme's own 12 h
+        # transaction window, PAYME_TIMEOUT_MS, is `payme_transaction_timed_out`).
         payment.callback_url = return_url
         db.session.commit()
 
-        return {
-            "payment_url": payment_url,
-            "reference": payment.payment_id,
-            "expires_at": payment.payment_link_expires_at.isoformat(),
-        }
+        return {"payment_url": payment_url, "reference": payment.payment_id}
 
     # ------------------------------------------------------------------
     # Webhook signature (Basic auth)

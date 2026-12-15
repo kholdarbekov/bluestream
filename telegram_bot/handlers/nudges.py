@@ -33,7 +33,7 @@ from registration_reminders import (
     HELP_CAPTURED_KEY, REGISTRATION_ACTIVITY_KEY, REGISTRATION_SPEC, drop_signup_keys,
 )
 from reminder_ladder import CALLBACK_LADDERS, LADDER_REGISTRATION
-from shared.business_config import REMINDER_LATER_FLOOR_HOURS
+from shared.settings import get_setting
 from utils import get_auth_token
 
 logger = logging.getLogger(__name__)
@@ -142,13 +142,15 @@ def _support_prefix(target_label: str, step: Optional[str], cart_lines: Sequence
 
 def _move_registration_record(update: Update, context: ContextTypes.DEFAULT_TYPE, code: str) -> None:
     """A reason tapped inside an open sign-up moves its ladder record: `later` holds the next reminder until
-    `REMINDER_LATER_FLOOR_HOURS` after the tap, `just_looking` skips every remaining one (the quiet close still comes)
-    and reports the flow `declined`. The series is never restarted: `last_answer_at` and `reminders_sent` stay."""
+    `REMINDER_LATER_FLOOR_HOURS` (the Settings-page value) after the tap, `just_looking` skips every remaining one
+    (the quiet close still comes) and reports the flow `declined`. The series is never restarted: `last_answer_at` and `reminders_sent` stay."""
     user_data = context.user_data
     record = user_data.get(REGISTRATION_ACTIVITY_KEY)
     if code == 'later':
         if isinstance(record, dict):
-            user_data[REGISTRATION_ACTIVITY_KEY] = reminder_ladder.held_until(record, REMINDER_LATER_FLOOR_HOURS)
+            user_data[REGISTRATION_ACTIVITY_KEY] = reminder_ladder.held_until(
+                record, get_setting("REMINDER_LATER_FLOOR_HOURS")
+            )
     elif code == 'just_looking':
         if isinstance(record, dict):
             user_data[REGISTRATION_ACTIVITY_KEY] = reminder_ladder.declined(record)

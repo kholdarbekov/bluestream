@@ -23,14 +23,12 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from flask import current_app
-
 from business_app import db
 from business_app.models.price_change import PriceChange, PriceChangeStatus
 from business_app.models.product import Product
 from business_app.services.price_change.courtesy import build_courtesy_list
+from business_app.services.product_service import clear_cached_product_lists
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
-from business_app.utils.decorators import invalidate_cache
 from business_app.utils.exceptions import ValidationError
 from business_app.utils.service_factory import get_subscription_service
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
@@ -67,7 +65,7 @@ def apply_due_price_changes(now: Optional[datetime] = None) -> List[int]:
         applied_ids.append(applied.price_change_id)
 
     if applied_ids:
-        _clear_cached_product_responses()
+        clear_cached_product_lists()
     return applied_ids
 
 
@@ -140,10 +138,3 @@ def _audit(applied: _Applied) -> None:
             "subscriptions_refreshed": applied.subscriptions_refreshed,
         },
     )
-
-
-def _clear_cached_product_responses() -> None:
-    """The cached featured and popular product lists, in every language and query, so neither serves the old price."""
-    prefix = current_app.config["API_PREFIX"]
-    invalidate_cache(f"response:*:{prefix}/products/featured*")
-    invalidate_cache(f"response:*:{prefix}/products/popular*")

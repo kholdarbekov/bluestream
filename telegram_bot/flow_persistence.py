@@ -10,8 +10,9 @@ and callback data are not stored.
   that write and everyone else's is saved.
 * Keys come from `shared.redis_keyspace.RedisKeyspace` (tier CACHE). Each value also carries its own id (the user
   id, the conversation key), so loading reads ids from values and never parses a key back. Every write refreshes
-  the key's TTL (7 days), so abandoned entries clean themselves up. `namespace` prefixes every key; only tests set
-  it.
+  the key's TTL (the `USER_DATA_TTL_SECONDS` setting, bound when the persistence is built, i.e. at the bot's
+  start after the settings snapshot: it moves together with the sign-up backstop, REGISTRATION_BACKSTOP_S, which
+  must never outlive it), so abandoned entries clean themselves up. `namespace` prefixes every key; only tests set it.
 * Fail-open. Redis down at startup: the bot starts empty. A failed write: a WARNING, the shared throttled alert
   (`shared.redis_failure.report_redis_failure`, tier cache), and
   the bot keeps serving — only restart survival is lost. Nothing here raises into PTB.
@@ -29,6 +30,7 @@ from telegram.ext import BasePersistence, PersistenceInput
 
 from shared.redis_failure import report_redis_failure
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger('bot')
 
@@ -36,9 +38,6 @@ _TUPLE = "__tuple__"
 _DICT = "__dict__"  # a dict whose keys are not all plain strings (or one that uses a tag as a key)
 _TAGS = frozenset({_TUPLE, _DICT})
 _SCALARS = (str, int, float, bool, type(None))
-
-USER_DATA_TTL_SECONDS = 7 * 24 * 3600
-
 
 class UnencodableValue(TypeError):
     """A value the codec cannot store. The message names its place (key names) and its type, never the value."""
@@ -92,7 +91,6 @@ class RedisFlowPersistence(BasePersistence[dict, dict, dict]):
         *,
         namespace: str = "",
         update_interval: float = 5,
-        ttl_seconds: int = USER_DATA_TTL_SECONDS,
     ):
         super().__init__(
             store_data=PersistenceInput(user_data=True, chat_data=False, bot_data=False, callback_data=False),
@@ -100,7 +98,9 @@ class RedisFlowPersistence(BasePersistence[dict, dict, dict]):
         )
         self._redis_url = redis_url
         self._prefix = f"{namespace}:" if namespace else ""
-        self._ttl_seconds = ttl_seconds
+        # Bound once, like the conversation timeouts built in the same `initialize()`; read live, a shorter life would
+        # apply before the restart that shortens the sign-up backstop it must cover.
+        self._ttl_seconds = get_setting("USER_DATA_TTL_SECONDS")
         self._client: Optional[aioredis.Redis] = None
 
     # -- Redis ----------------------------------------------------------------

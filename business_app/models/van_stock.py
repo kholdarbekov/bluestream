@@ -28,7 +28,6 @@ from business_app import db
 from business_app.models.sales import _quoted
 from business_app.models.vehicle import OneClockTimestamps
 from business_app.utils import timezone_utils
-from shared.business_config import STOCK_UNANSWERED_DIGEST_HOURS
 from shared.enums import (
     STOCK_CASE_DECISIONS,
     StockCaseKind,
@@ -41,6 +40,7 @@ from shared.enums import (
     StockPlace,
     StockTransferStatus,
 )
+from shared.settings import get_setting
 
 
 def _values(enum_cls):
@@ -172,7 +172,7 @@ class StockCount(db.Model, OneClockTimestamps):
         if self.answer is not None:
             return self.answer == StockCountAnswer.AGREED.value
         waited = timezone_utils.get_utc_now() - timezone_utils.ensure_utc(self.counted_at)
-        return waited >= timedelta(hours=STOCK_UNANSWERED_DIGEST_HOURS)
+        return waited >= timedelta(hours=get_setting("STOCK_UNANSWERED_DIGEST_HOURS"))
 
 
 class StockCountLine(db.Model):

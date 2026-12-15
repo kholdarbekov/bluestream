@@ -55,6 +55,9 @@ SKIP_COD_DEBT_LIMIT = "cod_debt_limit"
 # Bank Transfer to an address no company contract covers (spec 2026-12-07 §4): the admin unbound it after the
 # subscription was set up. Refused, not retried: the next run would be refused the same way.
 SKIP_ADDRESS_NOT_COVERED = "address_not_covered"
+# The delivery address is outside the delivery zone (owner 2026-12-14): `create_order` never places an order there, so
+# the delivery is skipped with the notice and the clock advances, never retried; the customer chooses another address.
+SKIP_OUTSIDE_DELIVERY_ZONE = "outside_delivery_zone"
 
 # The `OrderService.create_order` error codes that are §2.8 refusals. Only these, a product that no longer
 # exists (`refusal_reason`), the customer-barred pre-check and a passed date skip a delivery. Any other failure
@@ -67,6 +70,7 @@ REFUSAL_REASONS = {
     "ORDER_MIN_AMOUNT": SKIP_BELOW_MINIMUM,
     "ORDER_ITEM_BELOW_MIN_QUANTITY": SKIP_BELOW_MINIMUM,
     "BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED": SKIP_ADDRESS_NOT_COVERED,
+    "ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE": SKIP_OUTSIDE_DELIVERY_ZONE,
 }
 
 

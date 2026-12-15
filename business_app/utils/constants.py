@@ -4,8 +4,6 @@ Application constants for the Water Business Platform
 
 from enum import Enum
 
-from shared.constants import DISPLAY_TIMEZONE
-
 
 class PaymentMethodType(Enum):
     """Payment method type enumeration"""
@@ -272,20 +270,9 @@ class PaymeErrors:
     JSON_VALIDATION_ERROR = -32600
 
 
-DELIVERY_ZONES = {
-    "CENTRAL": {"name": "Central Tashkent", "fee": 0, "radius": 5},
-    "INNER": {"name": "Inner Districts", "fee": 3000, "radius": 10},
-    "OUTER": {"name": "Outer Districts", "fee": 5000, "radius": 20},
-}
-
-
 # Pagination Constants
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
-
-# File Upload Constants
-MAX_FILE_SIZE = 16 * 1024 * 1024  # 16MB
-ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
 
 # The order source a sales agent's order carries. One constant for the writer
 # (`visit_service.place_order`), the staff-source guard (`STAFF_ORDER_SOURCES`) and pay
@@ -316,15 +303,4 @@ PATTERNS = {
     # Keep the alternation in step with ORDER_SOURCE_PREFIXES above.
     "ORDER_NUMBER": r"^(TG|WB|CC|AD|AP|MB|SA)_\d{6}_\d{2}$",  # e.g., TG_000042_26
     "TRACKING_CODE": r"^TR[A-Z0-9]{8}$",
-}
-
-# Default Values
-DEFAULTS = {
-    "LANGUAGE": "en",
-    "CURRENCY": "UZS",
-    "TIMEZONE": DISPLAY_TIMEZONE,
-    "PAGE_SIZE": DEFAULT_PAGE_SIZE,
-    # DELIVERY_FEE and LOYALTY_POINTS_RATIO removed — both live in
-    # shared/business_config.py (single source of truth).
-    "SESSION_DURATION": 3600,
 }

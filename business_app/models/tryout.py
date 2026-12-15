@@ -106,6 +106,15 @@ class TrialContactAddress(db.Model, TimestampMixin):
         }
 
 
+# SSOT backstop (owner decision 2026-12-14: a try-out is allowed only inside TASHKENT_POLYGON): never persist a
+# try-out pin outside the zone, the same listeners UserAddress and Outlet register. `TryoutService` refuses first, with
+# the coded 400 `TRYOUT_ADDRESS_OUTSIDE_ZONE`; a legacy out-of-zone row stays editable for every other column (the
+# update listener fires only when a coordinate changes). Imported here because geo_validation must not import models.
+from business_app.utils.geo_validation import register_delivery_zone_listeners  # noqa: E402
+
+register_delivery_zone_listeners(TrialContactAddress)
+
+
 class ProductTryout(db.Model, TimestampMixin):
     __tablename__ = "product_tryouts"
     __table_args__ = (

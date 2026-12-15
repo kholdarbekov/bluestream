@@ -10,110 +10,16 @@ import secrets
 import string
 
 from business_app.utils.user_types import VALID_USER_TYPE_VALUES
-from shared import business_config
 
 
 class SecurityValidator:
     """Centralized security validation class for all sensitive data."""
-
-    # Common weak passwords to reject
-    WEAK_PASSWORDS = [
-        "password",
-        "123456",
-        "qwerty",
-        "admin",
-        "user",
-        "test",
-        "password123",
-        "admin123",
-        "12345678",
-        "welcome",
-        "login",
-        "root",
-        "toor",
-        "pass",
-        "guest",
-        "demo",
-        "111111",
-        "000000",
-    ]
 
     # Valid roles in the system
     VALID_ROLES = ["customer", "admin", "manager", "delivery_driver", "operator", "sales_agent"]
 
     # Valid user statuses
     VALID_STATUSES = ["active", "inactive", "banned", "pending_verification"]
-
-    # Valid languages
-    VALID_LANGUAGES = ["en", "uz", "ru", "tr"]
-
-    # Valid currencies
-    VALID_CURRENCIES = ["UZS", "USD", "EUR", "RUB"]
-
-    # Valid timezones
-    VALID_TIMEZONES = [
-        "Asia/Tashkent",
-        "Europe/Moscow",
-        "UTC",
-        "Europe/London",
-        "America/New_York",
-        "Asia/Dubai",
-        "Asia/Istanbul",
-    ]
-
-    @staticmethod
-    def validate_password_strength(password: str) -> Tuple[bool, str]:
-        """
-        Validate password meets security requirements.
-
-        Args:
-            password: The password to validate
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
-        if not password:
-            return False, "Password is required"
-
-        if len(password) < business_config.PASSWORD_MIN_LENGTH:
-            return False, f"Password must be at least {business_config.PASSWORD_MIN_LENGTH} characters long"
-
-        if len(password) > 128:
-            return False, "Password must be less than 128 characters"
-
-        if not re.search(r"[A-Z]", password):
-            return False, "Password must contain at least one uppercase letter"
-
-        if not re.search(r"[a-z]", password):
-            return False, "Password must contain at least one lowercase letter"
-
-        if not re.search(r"[0-9]", password):
-            return False, "Password must contain at least one digit"
-
-        if not re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
-            return False, "Password must contain at least one special character"
-
-        # Check for common weak patterns
-        password_lower = password.lower()
-        for weak in SecurityValidator.WEAK_PASSWORDS:
-            if weak in password_lower:
-                return False, f"Password contains weak pattern: {weak}"
-
-        # Check for sequential characters
-        if re.search(r"(012|123|234|345|456|567|678|789|890)", password):
-            return False, "Password contains sequential numbers"
-
-        if re.search(
-            r"(abc|bcd|cde|def|efg|fgh|ghi|hij|ijk|jkl|klm|lmn|mno|nop|opq|pqr|qrs|rst|stu|tuv|uvw|vwx|wxy|xyz)",
-            password_lower,
-        ):  # noqa: E501
-            return False, "Password contains sequential letters"
-
-        # Check for repeated characters
-        if re.search(r"(.)\1{2,}", password):
-            return False, "Password contains too many repeated characters"
-
-        return True, "Password is strong"
 
     @staticmethod
     def validate_email(email: str) -> Tuple[bool, str]:
@@ -467,24 +373,6 @@ class SecurityValidator:
 
 
 # Validation decorators for API endpoints
-def validate_password_strength(func):
-    """Decorator to validate password strength in API endpoints."""
-
-    def wrapper(*args, **kwargs):
-        from flask import request, jsonify
-
-        data = request.get_json()
-        if data and "password" in data:
-            is_valid, message = SecurityValidator.validate_password_strength(data["password"])
-            if not is_valid:
-                return jsonify({"error": f"Password validation failed: {message}"}), 400
-
-        return func(*args, **kwargs)
-
-    wrapper.__name__ = func.__name__
-    return wrapper
-
-
 def validate_user_data(func):
     """Decorator to validate user data in API endpoints."""
 

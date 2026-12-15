@@ -134,8 +134,7 @@ def neutralise_braces(value: str | None) -> str | None:
 SUPPORTED_LANGUAGES = ("uz", "ru", "en")
 # Spelled-out names a stored language field has held; the bots' `normalize_language` reads the same.
 _LANGUAGE_ALIASES = {"english": "en", "uzbek": "uz", "russian": "ru"}
-# The system default when the environment names none it supports: the backend's own
-# `BaseConfig.DEFAULT_LANGUAGE` (business_app/config/base.py).
+# The system default when the environment names none it supports.
 _SYSTEM_FALLBACK_LANGUAGE = "uz"
 
 
@@ -150,11 +149,20 @@ def supported_language(value: Optional[str]) -> Optional[str]:
     return code if code in SUPPORTED_LANGUAGES else None
 
 
-def system_default_language() -> str:
-    """The system DEFAULT_LANGUAGE: the environment setting every service reads (the customer
-    bot's own fallback, `localization.default_language`, is this variable; .env sets uz), else uz,
-    the backend's `BaseConfig.DEFAULT_LANGUAGE`."""
+def env_default_language() -> str:
+    """The DEFAULT_LANGUAGE the environment names (.env sets uz), else uz: the Settings-page value
+    DEFAULT_LANGUAGE before the admin saves one, and `BaseConfig.DEFAULT_LANGUAGE`. Read the live
+    value through `system_default_language()`."""
     return supported_language(os.environ.get("DEFAULT_LANGUAGE")) or _SYSTEM_FALLBACK_LANGUAGE
+
+
+def system_default_language() -> str:
+    """The system default language now: the Settings-page value DEFAULT_LANGUAGE (backend, Celery
+    and both bots read this one value). The backend's `current_app.config["DEFAULT_LANGUAGE"]`
+    serves the same value."""
+    from shared.settings import get_setting  # call-time: shared.settings' defs import this module
+
+    return get_setting("DEFAULT_LANGUAGE")
 
 
 def reminder_language(stored: Optional[str]) -> str:

@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import adminService from '../../services/adminService';
 import SharedPlaceCaseDetail, { driverSaidText } from './SharedPlaceCaseDetail';
 import { formatLocaleDateTime } from '../../utils/dateUtils';
-import { DEFAULT_PAGE_SIZE, SHARED_PLACE_CASES_KEY } from '../../utils/constants';
+import { SHARED_PLACE_CASES_KEY } from '../../utils/constants';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const STATUS_COPY = new Map([
   ['awaiting_driver', ['ui.users.shared_place_reports.status_awaiting_driver', 'Waiting for the driver', 'gold']],
@@ -29,6 +30,7 @@ const statusText = (t, status) => {
  * the Slack alert's link (`/users?tab=driver-reports&case=<id>`) opens it.
  */
 export default function SharedPlaceReportsPanel({ onViewUser }) {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('users');
   const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useState('open');
@@ -47,7 +49,7 @@ export default function SharedPlaceReportsPanel({ onViewUser }) {
 
   const listQuery = useQuery({
     queryKey: [...SHARED_PLACE_CASES_KEY, 'list', status, page],
-    queryFn: () => adminService.listSharedPlaceCases({ status, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => adminService.listSharedPlaceCases({ status, page, perPage: defaultPageSize }),
     placeholderData: keepPreviousData,
   });
   const list = listQuery.data;
@@ -125,7 +127,7 @@ export default function SharedPlaceReportsPanel({ onViewUser }) {
           onRow={(row) => ({ onClick: () => setCaseParam(row.id), style: { cursor: 'pointer' } })}
           pagination={{
             current: page,
-            pageSize: DEFAULT_PAGE_SIZE,
+            pageSize: defaultPageSize,
             total: list?.total || 0,
             showSizeChanger: false,
             onChange: setPage,

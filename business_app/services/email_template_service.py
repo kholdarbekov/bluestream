@@ -8,10 +8,11 @@ import os
 import logging
 from typing import Dict, Any, Optional
 from datetime import datetime, UTC
-from flask import current_app
+from flask import current_app, has_app_context
 from jinja2 import Environment, FileSystemLoader, TemplateNotFound
 
-from shared.i18n_rendering import base_language
+from business_app.utils.company_address import company_address_line
+from shared.i18n_rendering import base_language, system_default_language
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +246,6 @@ class EmailTemplateService:
     }
 
     SUPPORTED_LANGUAGES = ["uz", "en", "ru"]
-    DEFAULT_LANGUAGE = "en"
     FALLBACK_CHAIN = ["uz", "en", "ru"]
 
     def __init__(self):
@@ -285,35 +285,25 @@ class EmailTemplateService:
         Get common template context variables.
         These are available in all email templates.
         """
-        try:
-            company_name = current_app.config.get("COMPANY_NAME", "BlueStream")
-            company_phone = current_app.config.get("COMPANY_PHONE", "")
-            company_email = current_app.config.get("COMPANY_EMAIL", "")
-            company_address = current_app.config.get("COMPANY_ADDRESS", "")
-            company_website = current_app.config.get("COMPANY_WEBSITE", "")
-            company_telegram_bot_url = current_app.config["COMPANY_TELEGRAM_BOT_URL"]
-        except RuntimeError:
-            # Outside Flask context
-            company_name = os.environ.get("COMPANY_NAME", "BlueStream")
-            company_phone = os.environ.get("COMPANY_PHONE", "")
-            company_email = os.environ.get("COMPANY_EMAIL", "")
-            company_address = os.environ.get("COMPANY_ADDRESS", "")
-            company_website = os.environ.get("COMPANY_WEBSITE", "")
-            # The config class's own value, so the link is never built a second way.
+        if has_app_context():
+            # Per render, so an admin Settings save is in the next email (the config serves the override).
+            config = current_app.config
+        else:
+            # Outside Flask (a bare script): the config class's own values, so no value is ever built a second way.
             from business_app.config.base import BaseConfig
 
-            company_telegram_bot_url = BaseConfig.COMPANY_TELEGRAM_BOT_URL
+            config = vars(BaseConfig)
 
         return {
-            "company_name": company_name,
-            "company_phone": company_phone,
-            "company_email": company_email,
-            "company_address": company_address,
-            "company_website": company_website,
+            "company_name": config["COMPANY_NAME"],
+            "company_phone": config["COMPANY_PHONE"],
+            "company_email": config["COMPANY_EMAIL"],
+            "company_address": company_address_line(config),
+            "company_website": config["COMPANY_WEBSITE"],
             # Where a customer email sends a question (F16): the bot chat, whose replies land in
             # the admin Support Inbox. In the common context, so every render has it, hand-built
             # data included.
-            "company_telegram_bot_url": company_telegram_bot_url,
+            "company_telegram_bot_url": config["COMPANY_TELEGRAM_BOT_URL"],
             "current_year": datetime.now(UTC).year,
         }
 
@@ -330,7 +320,9 @@ class EmailTemplateService:
         return self.TEMPLATE_MAPPING.get(notification_type, notification_type)
 
     def resolve_language(self, language: Optional[str]) -> str:
-        """The ONE language an email renders in: a supported code, else DEFAULT_LANGUAGE.
+        """The ONE language an email renders in: a supported code, else the system default language
+        (the Settings page's DEFAULT_LANGUAGE, Uzbek unless an admin changes it: the fallback every
+        other surface uses, owner decision 40(d) 2026-12-14).
 
         A regional or upper-case code reads as its base language ("ru-RU", "ru_RU" and "RU" are
         ru) by `shared.i18n_rendering.base_language`, the rule the plural choice and the reminder
@@ -339,7 +331,7 @@ class EmailTemplateService:
         subject, the body and the copy inside it can never be in different languages.
         """
         code = base_language(language)
-        return code if code in self.SUPPORTED_LANGUAGES else self.DEFAULT_LANGUAGE
+        return code if code in self.SUPPORTED_LANGUAGES else system_default_language()
 
     def get_subject(self, template_name: str, language: str, template_data: Dict[str, Any]) -> str:
         """
@@ -356,7 +348,9 @@ class EmailTemplateService:
         language = self.resolve_language(language)
 
         subjects = self.EMAIL_SUBJECTS.get(template_name, {})
-        subject_template = subjects.get(language) or subjects.get(self.DEFAULT_LANGUAGE, "")
+        subject_template = subjects.get(language) or next(
+            (subjects[fallback] for fallback in self.FALLBACK_CHAIN if subjects.get(fallback)), ""
+        )
 
         # Merge with common context for company_name
         context = {**self.get_common_context(), **template_data}

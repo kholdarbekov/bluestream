@@ -3,8 +3,7 @@ Configuration settings for the Telegram Bot
 """
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional
-from shared.constants import DISPLAY_TIMEZONE
+from typing import List, Optional
 
 # Import secrets manager for secure secret retrieval
 # Temporarily use fallback for development/testing
@@ -68,18 +67,14 @@ class TelegramConfig:
     webhook_ssl_cert: Optional[str] = None
     webhook_ssl_priv: Optional[str] = None
 
-    # Rate limiting
+    # The per-customer message limit and the SMS code limit are Settings-page values (TELEGRAM_RATE_LIMIT_REQUESTS,
+    # _WINDOW, _REDIS_RETRY_SECONDS, TELEGRAM_OTP_RATE_LIMIT_*), read per update in utils.py.
+    # Their kill switch and Redis-down mode stay in the env, kept off the page like the backend's RATELIMIT_ENABLED
+    # (docs/settings_exclusions.md §2.3).
     rate_limit_enabled: bool = True
-    rate_limit_requests: int = 30
-    rate_limit_window: int = 60  # seconds
     # Behaviour when Redis is unavailable. "closed" = deny (fail closed, audit BOT-005
     # default); "open" = allow all traffic with critical alert (preserves UX, weakens defense).
     rate_limit_fail_mode: str = 'closed'
-    # How long to wait between Redis reconnect attempts after a failure (seconds).
-    rate_limit_redis_retry_seconds: int = 30
-
-    # Support settings
-    support_chat_id: Optional[int] = None
 
     # Polling/network resilience settings
     polling_timeout: int = 30
@@ -113,19 +108,13 @@ class DatabaseConfig:
     """Database configuration"""
     url: str
     pool_size: int = 20
-    max_overflow: int = 30
     pool_timeout: int = 30
-    pool_recycle: int = 3600
 
 
 @dataclass
 class RedisConfig:
     """Redis configuration"""
     url: str
-    encoding: str = "utf-8"
-    decode_responses: bool = True
-    socket_timeout: int = 5
-    socket_connect_timeout: int = 5
 
 
 @dataclass
@@ -133,98 +122,25 @@ class BusinessAPIConfig:
     """Business API configuration"""
     base_url: str
     timeout: int = 30
-    max_retries: int = 3
-    retry_delay: float = 1.0
+    # Retries, their pause and the circuit breaker are Settings-page values (BUSINESS_API_MAX_RETRIES,
+    # BUSINESS_API_RETRY_DELAY_SECONDS, BOT_API_CIRCUIT_BREAKER_*), read per call in api_client.py.
 
     # SSL configuration
     ssl_verify: bool = True  # Enable SSL verification by default
     ssl_cert_path: Optional[str] = None  # Path to custom SSL certificate
 
-    # API endpoints
-    auth_endpoint: str = "/api/v1/auth"
-    products_endpoint: str = "/api/v1/products"
-    orders_endpoint: str = "/api/v1/orders"
-    payments_endpoint: str = "/api/v1/payments"
-    delivery_endpoint: str = "/api/v1/delivery"
-    subscriptions_endpoint: str = "/api/v1/subscriptions"
-    loyalty_endpoint: str = "/api/v1/loyalty"
-    analytics_endpoint: str = "/api/v1/analytics"
-
-
-@dataclass
-class PaymentConfig:
-    """Payment providers configuration"""
-    # Payme
-    payme_merchant_id: Optional[str] = None
-    payme_secret_key: Optional[str] = None
-    payme_test_mode: bool = True
-
-    # Click
-    click_merchant_id: Optional[str] = None
-    click_service_id: Optional[str] = None
-    click_secret_key: Optional[str] = None
-    click_test_mode: bool = True
-
-    # Supported currencies
-    supported_currencies: List[str] = None
-
-    def __post_init__(self):
-        if self.supported_currencies is None:
-            self.supported_currencies = ['UZS', 'USD']
-
 
 @dataclass
 class LocalizationConfig:
     """Multi-language configuration"""
-    default_language: str = "en"
     supported_languages: List[str] = None
-    fallback_language: str = "en"
+    # The default language is the Settings-page value DEFAULT_LANGUAGE (shared.i18n_rendering.system_default_language),
+    # read per lookup in i18n.py.
+    # The fallback language is the Settings-page value FALLBACK_LANGUAGE, read per lookup in i18n.py.
 
     def __post_init__(self):
         if self.supported_languages is None:
             self.supported_languages = ["en", "uz", "ru"]
-
-
-@dataclass
-class TimezoneConfig:
-    """Timezone configuration"""
-    default_timezone: str = DISPLAY_TIMEZONE
-    display_format_uz: str = "%d.%m.%Y, %H:%M"
-    display_format_ru: str = "%d.%m.%Y, %H:%M"
-    display_format_en: str = "%m/%d/%Y, %I:%M %p"
-
-
-@dataclass
-class FeatureConfig:
-    """Feature flags configuration"""
-    # Core features
-    enable_registration: bool = True
-    enable_guest_orders: bool = True
-    enable_voice_messages: bool = True
-    enable_location_sharing: bool = True
-
-    # Payment features
-    enable_cash_on_delivery: bool = True
-    enable_online_payments: bool = True
-    enable_business_accounts: bool = True
-
-    # Delivery features
-    enable_express_delivery: bool = True
-    enable_scheduled_delivery: bool = True
-    enable_delivery_tracking: bool = True
-    enable_live_location: bool = True
-
-    # Advanced features
-    enable_subscriptions: bool = True
-    enable_loyalty_program: bool = True
-    enable_referrals: bool = True
-    enable_analytics: bool = True
-    enable_admin_panel: bool = True
-
-    # AI features
-    enable_ai_recommendations: bool = True
-    enable_chatbot_mode: bool = True
-    enable_smart_reorder: bool = True
 
 
 @dataclass
@@ -236,32 +152,6 @@ class SecurityConfig:
     # (auth tokens) and WEBHOOK_SECRET (staff_bot trust boundary) — sharing
     # them across boundaries collapses three trust domains into one.
     webhook_secret: Optional[str] = None
-    jwt_expiry_hours: int = 24
-    jwt_refresh_expiry_days: int = 30
-
-    # Rate limiting
-    max_login_attempts: int = 5
-    login_lockout_duration: int = 300  # seconds
-
-    # Data encryption
-    encrypt_personal_data: bool = True
-    encryption_key: Optional[str] = None
-
-
-@dataclass
-class SentryConfig:
-    """Sentry error tracking configuration"""
-    dsn: Optional[str] = None
-    environment: str = "development"
-    traces_sample_rate: float = 1.0
-    profiles_sample_rate: float = 1.0
-    send_default_pii: bool = False
-    debug: bool = False
-
-    @property
-    def enabled(self) -> bool:
-        """Check if Sentry is enabled (DSN is configured)"""
-        return bool(self.dsn)
 
 
 class BotConfig:
@@ -294,10 +184,7 @@ class BotConfig:
             get_updates_retry_backoff_seconds=float(os.getenv('TELEGRAM_GET_UPDATES_RETRY_BACKOFF_SECONDS', '0.75')),
             get_updates_retry_max_backoff_seconds=float(os.getenv('TELEGRAM_GET_UPDATES_RETRY_MAX_BACKOFF_SECONDS', '5')),
             rate_limit_enabled=os.getenv('TELEGRAM_RATE_LIMIT_ENABLED', 'true').lower() == 'true',
-            rate_limit_requests=int(os.getenv('TELEGRAM_RATE_LIMIT_REQUESTS', '30')),
-            rate_limit_window=int(os.getenv('TELEGRAM_RATE_LIMIT_WINDOW', '60')),
             rate_limit_fail_mode=os.getenv('TELEGRAM_RATE_LIMIT_FAIL_MODE', 'closed').lower(),
-            rate_limit_redis_retry_seconds=int(os.getenv('TELEGRAM_RATE_LIMIT_REDIS_RETRY_SECONDS', '30')),
         )
 
         self.database = DatabaseConfig(
@@ -314,33 +201,9 @@ class BotConfig:
             ssl_verify=os.getenv('BUSINESS_API_SSL_VERIFY', 'true').lower() == 'true',
             ssl_cert_path=os.getenv('BUSINESS_API_SSL_CERT_PATH'),
             timeout=int(os.getenv('BUSINESS_API_TIMEOUT', '30')),
-            max_retries=int(os.getenv('BUSINESS_API_MAX_RETRIES', '3')),
         )
 
-        self.payments = PaymentConfig(
-            payme_merchant_id=os.getenv('PAYME_MERCHANT_ID'),
-            payme_secret_key=get_secret('payme_secret_key', 'PAYME_SECRET_KEY', required=False),
-            payme_test_mode=os.getenv('PAYME_TEST_MODE', 'true').lower() == 'true',
-            click_merchant_id=os.getenv('CLICK_MERCHANT_ID'),
-            click_service_id=os.getenv('CLICK_SERVICE_ID'),
-            click_secret_key=get_secret('click_secret_key', 'CLICK_SECRET_KEY', required=False),
-            click_test_mode=os.getenv('CLICK_TEST_MODE', 'true').lower() == 'true',
-        )
-
-        self.localization = LocalizationConfig(
-            default_language=os.getenv('DEFAULT_LANGUAGE', 'en'),
-            # Read from the environment rather than left at the dataclass
-            # default: the fallback decides what a customer reads when their
-            # own language has no row, and it was previously impossible to
-            # deploy anything other than English.
-            fallback_language=os.getenv('FALLBACK_LANGUAGE', 'en'),
-        )
-
-        self.features = FeatureConfig()
-
-        self.timezone = TimezoneConfig(
-            default_timezone=os.getenv('DISPLAY_TIMEZONE', DISPLAY_TIMEZONE),
-        )
+        self.localization = LocalizationConfig()
 
         self.security = SecurityConfig(
             jwt_secret_key=os.environ.get('JWT_SECRET_KEY') or os.environ.get('SECRET_KEY'),
@@ -350,16 +213,6 @@ class BotConfig:
             # the root cause of the 401 "Invalid webhook signature" rejection
             # of payment-success webhooks.
             webhook_secret=os.environ.get('BOT_WEBHOOK_SECRET'),
-            encryption_key=os.environ.get('ENCRYPTION_KEY'),
-        )
-
-        self.sentry = SentryConfig(
-            dsn=os.environ.get('SENTRY_DSN'),
-            environment=os.environ.get('SENTRY_ENVIRONMENT', os.environ.get('FLASK_ENV', 'development')),
-            traces_sample_rate=float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')),
-            profiles_sample_rate=float(os.environ.get('SENTRY_PROFILES_SAMPLE_RATE', '1.0')),
-            send_default_pii=os.environ.get('SENTRY_SEND_DEFAULT_PII', 'false').lower() == 'true',
-            debug=os.environ.get('SENTRY_DEBUG', 'false').lower() == 'true',
         )
 
         # Validate required configuration

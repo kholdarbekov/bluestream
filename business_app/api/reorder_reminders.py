@@ -24,18 +24,18 @@ reorder_reminders_bp = Blueprint("reorder_reminders", __name__)
 # itself (spec §8 table). A request body can never claim another route.
 STOP_VIA = "telegram_button"
 
-# Remind-me-later taps per customer per hour. A lapse sends at most two reminders, so a few taps is
+# Remind-me-later taps per customer per hour: REORDER_REMINDER_LATER_TAPS_PER_HOUR, a Settings-page
+# value read on every request (default 20). A lapse sends at most two reminders, so a few taps is
 # every real use; the budget only stops a runaway client. It is per LOGIN (`per="user"`), never per
 # IP: the bot calls from one address for every customer. Stop has NO budget: an opt-out must always
 # work (spec §7.3: Stop never refuses; §14 sets no limit). A repeat tap changes no setting (D20), but
 # it is not free: every tap still writes a `stop` event and a `setting_changed` / `already_off` event.
-MAX_LATER_TAPS_PER_HOUR = 20
 
 
 @reorder_reminders_bp.route("/<int:episode_id>/later", methods=["POST"])
 @handle_api_exception
 @jwt_required()
-@rate_limit(max_requests=MAX_LATER_TAPS_PER_HOUR, window_seconds=3600, per="user")
+@rate_limit(max_requests="REORDER_REMINDER_LATER_TAPS_PER_HOUR", window_seconds=3600, per="user")
 def snooze_reorder_reminder(episode_id):
     """Remind me later: push reminder 2 out by REORDER_REMINDER_SNOOZE_DAYS (D13). The bot sends no body."""
     snooze_days = ReorderReminderActions.snooze(int(get_jwt_identity()), episode_id)

@@ -5,10 +5,12 @@ This file contains Pydantic models for authentication-related data serialization
 
 from typing import Optional
 from pydantic import BaseModel, Field, field_validator, ConfigDict
+from pydantic_core import PydanticCustomError
 from pydantic.alias_generators import to_camel
 
 from business_app.utils.validators import validate_uzbekistan_phone
 from shared import business_config
+from shared.settings import get_setting
 
 
 class PhoneRegistrationInitRequest(BaseModel):
@@ -38,18 +40,6 @@ class PhoneRegistrationInitRequest(BaseModel):
         return v
 
 
-class PhoneRegistrationInitResponse(BaseModel):
-    """Response schema for phone registration init"""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-
-    phone_masked: str = Field(..., description="Masked phone number for display")
-    expires_in: int = Field(default=business_config.PHONE_OTP_EXPIRY, description="OTP expiry time in seconds")
-    resend_available_in: int = Field(
-        default=business_config.PHONE_OTP_RESEND_COOLDOWN, description="Seconds until resend is available"
-    )
-
-
 class PhoneRegistrationVerifyRequest(BaseModel):
     """Schema for verifying phone and completing registration - Step 2"""
 
@@ -64,7 +54,9 @@ class PhoneRegistrationVerifyRequest(BaseModel):
     )
     first_name: str = Field(..., min_length=1, max_length=100, description="User first name")
     last_name: Optional[str] = Field(default=None, max_length=100, description="User last name")
-    password: str = Field(..., min_length=business_config.PASSWORD_MIN_LENGTH, description="User password")
+    # Length: the admin's PASSWORD_MIN_LENGTH, checked per request in `validate_password_length` (a Field bound
+    # would freeze it at import).
+    password: str = Field(..., description="User password")
     referral_code: Optional[str] = Field(default=None, description="Optional referral code")
 
     @field_validator("phone")
@@ -84,6 +76,19 @@ class PhoneRegistrationVerifyRequest(BaseModel):
             raise ValueError("OTP must contain only digits")
         if len(v) != business_config.OTP_CODE_LENGTH:
             raise ValueError(f"OTP must be exactly {business_config.OTP_CODE_LENGTH} digits")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_length(cls, v: str) -> str:
+        """The error pydantic's own `min_length` gave, against the length the admin set now."""
+        min_length = get_setting("PASSWORD_MIN_LENGTH")
+        if len(v) < min_length:
+            raise PydanticCustomError(
+                "string_too_short",
+                "String should have at least {min_length} characters",
+                {"min_length": min_length},
+            )
         return v
 
     @field_validator("first_name")

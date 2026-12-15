@@ -38,7 +38,7 @@ import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
 import { usePermissions } from '../components/common/PermissionGuard';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { formatDateTimeSeconds } from '../utils/dateUtils';
 import { describeAllocationScope } from '../utils/cashScopeDisplay';
 import { resolveCollectScope } from '../utils/codCollectScope';
@@ -87,12 +87,13 @@ const RESOLVE_REASON_OPTIONS = [
 ];
 
 const DeliveryReports = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation(['staff', 'common']);
   const queryClient = useQueryClient();
   const { getUserRole, isAdmin } = usePermissions();
   const isSuperAdmin = getUserRole() === 'super_admin';
   const [range, setRange] = useState(null);
-  const [sessionPagination, setSessionPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [sessionPagination, setSessionPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [statusFilter, setStatusFilter] = useState('all');
   const [blockedOnly, setBlockedOnly] = useState(false);
   const [warningOnly, setWarningOnly] = useState(false);
@@ -418,7 +419,7 @@ const DeliveryReports = () => {
       key: 'mismatch_session_count',
     },
     {
-      title: t('staff:warning_sessions', '7+ Day Warnings'),
+      title: t('staff:warning_sessions', 'Open too long'),
       dataIndex: 'warning_session_count',
       key: 'warning_session_count',
     },
@@ -828,7 +829,7 @@ const DeliveryReports = () => {
               }}
             >
               {warningOnly
-                ? t('staff:showing_warning_only', '7+ day warnings')
+                ? t('staff:showing_warning_only', 'Open too long only')
                 : t('staff:filter_warning', 'Filter warnings')}
             </Button>
             <Button icon={<ReloadOutlined />} onClick={() => refetch()}>
@@ -882,7 +883,7 @@ const DeliveryReports = () => {
         <Col xs={24} sm={12} md={4}>
           <Card>
             <Statistic
-              title={t('staff:warning_sessions', '7+ Day Warnings')}
+              title={t('staff:warning_sessions', 'Open too long')}
               value={summary.warning_session_count || 0}
               prefix={<ClockCircleOutlined />}
               valueStyle={{ color: '#fa8c16' }}
@@ -939,7 +940,7 @@ const DeliveryReports = () => {
           style={{ marginBottom: 16 }}
           message={t(
             'staff:delivery_reports_admin_hint',
-            'Submitted sessions are ready for cashier/admin verification. 7+ day sessions are warnings only; mismatch sessions still block COD until resolved.'
+            'Submitted sessions are ready for cashier/admin verification. Sessions open too long are warnings only; mismatch sessions still block COD until resolved.'
           )}
         />
         <Table

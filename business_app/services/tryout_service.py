@@ -34,7 +34,9 @@ from shared.enums import (
     TryoutTaskStatus,
     TryoutTaskType,
 )
+from shared.settings import get_setting
 from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from business_app.utils.geo_validation import TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE, ensure_within_delivery_zone
 from business_app.utils.translations import get_translation
 from business_app.utils.validators import normalize_phone_number
 
@@ -44,8 +46,6 @@ logger = logging.getLogger(__name__)
 class TryoutService:
     """Business logic for try-outs and bottle custody."""
 
-    DEFAULT_RETURN_DUE_DAYS = 14
-    DUE_SOON_DAYS = 2
     TRANSFER_NOTE = "Bottles moved to customer balance"
 
     @staticmethod
@@ -180,7 +180,76 @@ class TryoutService:
         return contact
 
     @staticmethod
-    def _create_or_update_address(contact: TrialContact, payload: Dict[str, Any]) -> TrialContactAddress:
+    def _address_pin(payload: Dict[str, Any], *, editing: Optional[ProductTryout] = None) -> Tuple[Any, Any]:
+        """The pin a try-out address payload is saved with, zone-checked BEFORE anything is written (owner decision
+        2026-12-14: a try-out is allowed only inside TASHKENT_POLYGON).
+
+        The payload's own pin. A pinless (or half-pinned) payload takes the geocoder's reading of its written line
+        when the geocoder places it (`_geocoded_pin`), else it stays as sent: a pinless try-out is allowed, like a
+        saved customer address without a pin. A pin outside the zone, placed or geocoded, is refused with the save-time
+        refusal customers see (`ensure_within_delivery_zone`) under `TRYOUT_ADDRESS_OUTSIDE_ZONE` -- a geocoded one
+        too, as the operator bot refuses a typed line the geocoder places outside. `editing` is the try-out an edit
+        saves: its own pin re-sent on its own written line is not a new pin when the address row the write touches
+        still holds it, so a legacy out-of-zone try-out stays editable for its other fields (the model backstop allows
+        the same unchanged row pin, `_is_kept_pin`).
+        """
+        latitude, longitude = payload.get("latitude"), payload.get("longitude")
+        if latitude is None or longitude is None:
+            geocoded = TryoutService._geocoded_pin(payload.get("full_address"), payload.get("city"))
+            if geocoded is not None:
+                latitude, longitude = geocoded
+        if not TryoutService._is_kept_pin(editing, payload.get("full_address"), latitude, longitude):
+            ensure_within_delivery_zone(latitude, longitude, error_code=TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE)
+        return latitude, longitude
+
+    @staticmethod
+    def _is_kept_pin(
+        editing: Optional[ProductTryout], full_address: Optional[str], latitude: Any, longitude: Any
+    ) -> bool:
+        """True when an edit re-sends the try-out's current pin on its current written line AND the contact's address
+        row for that line (the row `_create_or_update_address` writes) still holds that pin, so the write leaves the
+        row's pin unchanged. A row another try-out has since moved would be moved back: that is a new pin."""
+        kept = (editing.address_snapshot or {}) if editing is not None else {}
+        line = (full_address or "").strip()
+        pin = (latitude, longitude)
+        if not kept or line != (kept.get("full_address") or "").strip():
+            return False
+        if not TryoutService._same_point(pin, (kept.get("latitude"), kept.get("longitude"))):
+            return False
+        row = TrialContactAddress.query.filter_by(trial_contact_id=editing.trial_contact_id, full_address=line).first()
+        return row is not None and TryoutService._same_point(pin, (row.latitude, row.longitude))
+
+    @staticmethod
+    def _same_point(a: Tuple[Any, Any], b: Tuple[Any, Any]) -> bool:
+        """Two complete pins equal to 6 decimal places (a stored Numeric and a JSON float of it compare equal)."""
+        if None in (*a, *b):
+            return False
+        try:
+            return tuple(round(float(value), 6) for value in a) == tuple(round(float(value), 6) for value in b)
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _geocoded_pin(full_address: Optional[str], city: Optional[str]) -> Optional[Tuple[Any, Any]]:
+        """The geocoder's pin for a written line, or None when it cannot place it (or is down)."""
+        if not full_address or not full_address.strip():
+            return None
+        try:
+            result = MapsService().geocode_address(full_address.strip(), city=city or "Tashkent")
+        except Exception:
+            return None
+
+        latitude = result.get("latitude") if isinstance(result, dict) else None
+        longitude = result.get("longitude") if isinstance(result, dict) else None
+        if latitude is None or longitude is None:
+            return None
+        return latitude, longitude
+
+    @staticmethod
+    def _create_or_update_address(
+        contact: TrialContact, payload: Dict[str, Any], pin: Tuple[Any, Any]
+    ) -> TrialContactAddress:
+        """Write the try-out's address with `pin`, the zone-checked pin `_address_pin` resolved for `payload`."""
         if not payload.get("full_address"):
             raise ValidationError("Try-out address is required")
 
@@ -206,30 +275,14 @@ class TryoutService:
         address.full_address = full_address
         address.district = payload.get("district")
         address.city = payload.get("city") or "Tashkent"
-        address.latitude = payload.get("latitude")
-        address.longitude = payload.get("longitude")
+        # The same pin re-sent (a JSON float of the stored Numeric) is no change, so the zone backstop does not
+        # re-judge a legacy row's own pin.
+        if not TryoutService._same_point((address.latitude, address.longitude), pin):
+            address.latitude, address.longitude = pin
         address.delivery_notes = payload.get("delivery_notes")
         address.is_default = bool(payload.get("is_default", True))
-        if address.latitude is None or address.longitude is None:
-            TryoutService._populate_missing_coordinates(address)
         db.session.flush()
         return address
-
-    @staticmethod
-    def _populate_missing_coordinates(address: TrialContactAddress) -> None:
-        if not address.full_address or (address.latitude is not None and address.longitude is not None):
-            return
-
-        try:
-            result = MapsService().geocode_address(address.full_address, city=address.city or "Tashkent")
-        except Exception:
-            return
-
-        latitude = result.get("latitude") if isinstance(result, dict) else None
-        longitude = result.get("longitude") if isinstance(result, dict) else None
-        if latitude is not None and longitude is not None:
-            address.latitude = latitude
-            address.longitude = longitude
 
     @staticmethod
     def _build_address_snapshot(contact: TrialContact, address: TrialContactAddress) -> Dict[str, Any]:
@@ -624,7 +677,7 @@ class TryoutService:
         now = datetime.now(UTC)
         if return_due_at < now:
             return "overdue"
-        if return_due_at <= now + timedelta(days=TryoutService.DUE_SOON_DAYS):
+        if return_due_at <= now + timedelta(days=get_setting("TRYOUT_DUE_SOON_DAYS")):
             return "due_soon"
         return "not_due"
 
@@ -864,8 +917,10 @@ class TryoutService:
 
     @staticmethod
     def create_tryout(payload: Dict[str, Any], actor_user_id: Optional[int], *, source: str = "admin") -> ProductTryout:
+        # First: a pin the zone refuses leaves nothing behind (no contact, address, try-out or task).
+        address_pin = TryoutService._address_pin(payload["address"])
         contact = TryoutService._get_or_create_contact(payload["trial_contact"])
-        address = TryoutService._create_or_update_address(contact, payload["address"])
+        address = TryoutService._create_or_update_address(contact, payload["address"], address_pin)
         built_items = TryoutService._validate_and_build_items(payload["items"])
 
         tryout = ProductTryout(
@@ -935,7 +990,7 @@ class TryoutService:
         already_applied = tryout.handoff_completed_at is not None
         tryout.handoff_completed_at = handoff_at
         if not tryout.return_due_at:
-            tryout.return_due_at = handoff_at + timedelta(days=TryoutService.DEFAULT_RETURN_DUE_DAYS)
+            tryout.return_due_at = handoff_at + timedelta(days=get_setting("TRYOUT_RETURN_DUE_DAYS"))
 
         if not already_applied:
             # Product rows before the trip tally below, in id order (spec 2026-11-18 §6.2), and re-read under the
@@ -1268,13 +1323,15 @@ class TryoutService:
         tryout = TryoutService._load_tryout(tryout_id)
         contact_updated = False
         address_updated = False
+        # Before any write: a moved pin the zone refuses changes nothing (the try-out's own pin re-sent is kept).
+        address_pin = TryoutService._address_pin(payload["address"], editing=tryout) if payload.get("address") else None
 
         if payload.get("trial_contact"):
             TryoutService._update_trial_contact(tryout.trial_contact, payload["trial_contact"])
             contact_updated = True
 
         if payload.get("address"):
-            address = TryoutService._create_or_update_address(tryout.trial_contact, payload["address"])
+            address = TryoutService._create_or_update_address(tryout.trial_contact, payload["address"], address_pin)
             tryout.address_snapshot = TryoutService._build_address_snapshot(tryout.trial_contact, address)
             address_updated = True
         if payload.get("items") is not None:
@@ -1382,6 +1439,14 @@ class TryoutService:
                 details={"outlet_id": tryout.outlet_id},
             )
 
+        # Also before any account is created: a try-out pin the zone refuses (a row older than the try-out zone
+        # guard, owner decision 2026-12-14) would be refused as the account's address anyway, after the account
+        # was made. The coded 400 asks for the pin to be moved (Edit) first.
+        snapshot = tryout.address_snapshot or {}
+        ensure_within_delivery_zone(
+            snapshot.get("latitude"), snapshot.get("longitude"), error_code=TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE
+        )
+
         contact = tryout.trial_contact
         normalized_contact_phone = normalize_phone_number(contact.phone)
         if not normalized_contact_phone:
@@ -1398,7 +1463,6 @@ class TryoutService:
                 created_by_admin_id=actor_user_id,
             )
             action = "created_user"
-        snapshot = tryout.address_snapshot or {}
         address_id = TryoutService._upsert_converted_user_address(
             user.id,
             snapshot,

@@ -1,31 +1,38 @@
-"""
-Fine-Grained Rate Limiting Configuration
-Provides custom rate limit decorators for different endpoint categories
+"""Flask-Limiter helpers: limits that are Settings-page values, the client-address key and the exemption decorator.
+
+No import of `business_app` at module level: `business_app/__init__.py` imports `setting_limit` to build `limiter`.
 """
 
-from functools import wraps
+from functools import cache
+from typing import Callable
+
 from flask import request
-from flask_jwt_extended import verify_jwt_in_request, get_jwt_identity
-from business_app import limiter
+
+from shared.settings import REGISTRY, get_setting
 
 
-def get_user_identifier():
+@cache
+def setting_limit(key: str) -> Callable[[], str]:
+    """A Flask-Limiter limit that is the admin's setting `key`, read on every request (spec 2026-12-13 §4).
+
+        @limiter.limit(setting_limit("REMINDERS_UNSUBSCRIBE_RATE_LIMIT"))
+
+    Flask-Limiter calls a callable `limit_value` per request, so a Settings-page change applies to the next request
+    with no restart. The def is a "str" whose `validate` is `shared.settings.validators.rate_limit_string`. An
+    unregistered key fails here, at import, not on the first request.
+
+    One callable per key (cached): the global `limiter` keeps a route's limits in a set of `LimitGroup`s, which compare
+    by their limit callable and key function. The /uploads route is decorated inside `create_app`, so a second
+    `create_app` in one process (the test suite builds many) re-adds its limit; with the same callable and the
+    module-level `get_ip_address` the group is equal and the set keeps one, instead of one more per app built.
     """
-    Get user identifier for rate limiting
-    - For authenticated requests: use user ID
-    - For anonymous requests: use IP address
-    """
-    try:
-        # Try to get JWT user ID if available
-        verify_jwt_in_request(optional=True)
-        user_id = get_jwt_identity()
-        if user_id:
-            return f"user:{user_id}"
-    except Exception:
-        pass
+    REGISTRY[key]  # noqa: B018 - a KeyError at decoration time names the typo
 
-    # Fallback to IP address
-    return request.remote_addr
+    def limit() -> str:
+        return str(get_setting(key))
+
+    limit.__name__ = f"setting_limit_{key.lower()}"
+    return limit
 
 
 def get_ip_address():
@@ -33,300 +40,28 @@ def get_ip_address():
     return request.remote_addr
 
 
-# Rate limit configurations for different endpoint categories
-RATE_LIMITS = {
-    # Authentication endpoints
-    "auth.register": ["5/hour", "20/day"],  # Very restrictive
-    "auth.login": ["10/minute", "100/hour"],  # Prevent brute force
-    "auth.forgot_password": ["3/hour", "10/day"],  # Prevent email bombing
-    "auth.reset_password": ["5/hour", "20/day"],  # Prevent abuse
-    "auth.refresh": ["30/hour"],  # Token refresh
-    "auth.logout": ["100/hour"],  # Normal usage
-    "auth.verify_email": ["10/hour"],  # Email verification
-    # Profile and user endpoints
-    "user.read": ["1000/hour"],  # GET profile, list users
-    "user.write": ["100/hour"],  # PUT/PATCH profile updates
-    "user.delete": ["10/hour"],  # DELETE operations
-    # Product endpoints
-    "products.read": ["2000/hour"],  # GET products list/detail
-    "products.search": ["500/hour"],  # Search queries
-    "products.write": ["200/hour"],  # Admin create/update products
-    # Cart endpoints
-    "cart.operations": ["500/hour"],  # All cart operations
-    # Order endpoints
-    "orders.create": ["20/hour", "100/day"],  # Create order
-    "orders.read": ["500/hour"],  # View orders
-    "orders.update": ["50/hour"],  # Update order status
-    # Payment endpoints
-    "payments.all": ["50/hour"],  # All payment operations
-    "payments.webhook": ["1000/hour"],  # Payment gateway webhooks
-    # Delivery endpoints
-    "delivery.tracking": ["200/hour"],  # Track deliveries
-    "delivery.update": ["100/hour"],  # Update delivery status
-    # Notification endpoints
-    "notifications.send": ["100/hour"],  # Send notifications
-    "notifications.read": ["500/hour"],  # Read notifications
-    # Loyalty endpoints
-    "loyalty.operations": ["200/hour"],  # Loyalty program operations
-    # Subscription endpoints
-    "subscriptions.operations": ["100/hour"],  # Subscription management
-    # Admin endpoints
-    "admin.read": ["1000/hour"],  # Admin read operations
-    "admin.write": ["500/hour"],  # Admin write operations
-    "admin.delete": ["100/hour"],  # Admin delete operations
-    # Analytics endpoints
-    "analytics.query": ["200/hour"],  # Analytics queries
-    # Blog endpoints
-    "blog.read": ["1000/hour"],  # Read blog posts
-    "blog.write": ["100/hour"],  # Create/update blog posts
-    # File upload endpoints
-    "upload.image": ["50/hour", "200/day"],  # Image uploads
-    "upload.file": ["30/hour", "100/day"],  # File uploads
-    # Static files - very high limit
-    "static.files": ["5000/hour"],  # Static file serving
-    # Default fallback
-    "default": ["100/hour"],
-}
-
-
-class RateLimitDecorators:
-    """
-    Collection of rate limit decorators for different endpoint types
-    """
-
-    @staticmethod
-    def auth_register(func):
-        """Rate limit for registration endpoints"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["auth.register"],
-            key_func=get_ip_address,
-            error_message="Too many registration attempts. Please try again later.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def auth_login(func):
-        """Rate limit for login endpoints"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["auth.login"],
-            key_func=get_ip_address,
-            error_message="Too many login attempts. Please try again later.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def auth_password_reset(func):
-        """Rate limit for password reset endpoints"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["auth.forgot_password"],
-            key_func=get_ip_address,
-            error_message="Too many password reset requests. Please try again later.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def auth_refresh(func):
-        """Rate limit for token refresh"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["auth.refresh"], key_func=get_user_identifier, error_message="Too many token refresh requests."
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def user_read(func):
-        """Rate limit for user read operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["user.read"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def user_write(func):
-        """Rate limit for user write operations"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["user.write"], key_func=get_user_identifier, error_message="Too many profile update requests."
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def products_read(func):
-        """Rate limit for product read operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["products.read"], key_func=get_ip_address)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def cart_operations(func):
-        """Rate limit for cart operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["cart.operations"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def orders_create(func):
-        """Rate limit for order creation"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["orders.create"],
-            key_func=get_user_identifier,
-            error_message="Too many order creation requests. Please contact support if you need assistance.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def orders_read(func):
-        """Rate limit for order read operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["orders.read"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def payments(func):
-        """Rate limit for payment operations"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["payments.all"],
-            key_func=get_user_identifier,
-            error_message="Too many payment requests. Please wait before trying again.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def payment_webhook(func):
-        """Rate limit for payment webhooks (more lenient)"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["payments.webhook"], key_func=get_ip_address)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def admin_read(func):
-        """Rate limit for admin read operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["admin.read"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def admin_write(func):
-        """Rate limit for admin write operations"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["admin.write"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def upload_image(func):
-        """Rate limit for image uploads"""
-
-        @wraps(func)
-        @limiter.limit(
-            RATE_LIMITS["upload.image"],
-            key_func=get_user_identifier,
-            error_message="Too many image uploads. Please wait before uploading more files.",
-        )
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def analytics(func):
-        """Rate limit for analytics queries"""
-
-        @wraps(func)
-        @limiter.limit(RATE_LIMITS["analytics.query"], key_func=get_user_identifier)
-        def wrapper(*args, **kwargs):
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    @staticmethod
-    def custom(limits, key_func=None, error_message=None):
-        """
-        Custom rate limit decorator with specified limits
-
-        Args:
-            limits: List of rate limit strings (e.g., ['10/minute', '100/hour'])
-            key_func: Function to get the rate limit key (default: get_user_identifier)
-            error_message: Custom error message
-        """
-
-        def decorator(func):
-            @wraps(func)
-            @limiter.limit(
-                limits, key_func=key_func or get_user_identifier, error_message=error_message or "Rate limit exceeded."
-            )
-            def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
-
-            return wrapper
-
-        return decorator
-
-
 # Convenience function to exempt endpoints from rate limiting
 def exempt_from_rate_limit(func):
     """Exempt an endpoint from rate limiting (e.g., health checks)"""
+    from business_app import limiter  # imported here: business_app/__init__.py builds `limiter` with setting_limit
+
     return limiter.exempt(func)
 
 
-# Export commonly used decorators
-rate_limit = RateLimitDecorators()
+def exempt_from_default_limit(func):
+    """Exempt a route from Flask-Limiter's fallback limit only (RATELIMIT_DEFAULT, Settings > Security > General
+    request limits); its `rate_limit` counts (business_app/utils/decorators.py) still apply. Not for a route with a
+    `@limiter.limit` of its own: Flask-Limiter drops a route's own limits too once it is exempt in any scope.
+
+    Put it right under the route decorator. Used by:
+    * the admin panel's auto-refreshing reads (each one's ADMIN_*_POLL_SECONDS, Settings > System > Admin panel): they
+      need an admin login, and every admin in one office shares one address, so at today's refresh speeds the
+      support inbox alone would spend most of the hourly fallback limit (owner decision 4, 2026-12-14);
+    * the payment providers' webhook, whose own two limits answer 503 + Retry-After: a 429 would make Click or Payme
+      stop retrying a payment confirmation (owner decision 1, 2026-12-14).
+    """
+    from flask_limiter import ExemptionScope
+
+    from business_app import limiter  # imported here: business_app/__init__.py builds `limiter` with setting_limit
+
+    return limiter.exempt(flags=ExemptionScope.DEFAULT)(func)

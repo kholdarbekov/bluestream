@@ -74,9 +74,9 @@ ACCESSORIES_ICON = "🚰"
 # ─── Geographic Constants ───────────────────────────────────────────────
 TASHKENT_COORDINATES = {"latitude": 41.2995, "longitude": 69.2401}
 
-# Tashkent City Polygon Boundary — SINGLE SOURCE OF TRUTH for the delivery
-# coverage zone. Every address entry point (backend, bots, admin UI, web
-# wizard) validates coordinates against this polygon via is_within_tashkent().
+# Tashkent City Polygon Boundary — the SHIPPED delivery coverage zone: the default of the admin setting
+# TASHKENT_POLYGON (Settings page, group Delivery). Every address entry point (backend, bots, admin UI, web
+# wizard) validates coordinates against the zone in force via is_within_tashkent() / delivery_zone().
 # Define the precise delivery area polygon (lat, lng pairs)
 TASHKENT_POLYGON = [
     [41.29572219157228, 69.06029803371433],
@@ -374,9 +374,26 @@ def point_in_polygon(point: tuple, polygon: list) -> bool:
     return odd_nodes
 
 
+def delivery_zone() -> list:
+    """The delivery zone in force: the admin setting ``TASHKENT_POLYGON`` (Settings page, group Delivery), whose
+    default is the ``TASHKENT_POLYGON`` vertex list above. Imported lazily: the settings defs import this module."""
+    from shared.settings import get_setting
+
+    return get_setting("TASHKENT_POLYGON")
+
+
+def map_center() -> dict:
+    """Where maps open: the admin settings ``MAP_CENTER_LATITUDE`` / ``MAP_CENTER_LONGITUDE`` (default
+    ``TASHKENT_COORDINATES``). Only a view hint: the delivery-range origin and the placeholder-pin check keep
+    ``TASHKENT_COORDINATES``."""
+    from shared.settings import get_setting
+
+    return {"latitude": get_setting("MAP_CENTER_LATITUDE"), "longitude": get_setting("MAP_CENTER_LONGITUDE")}
+
+
 def is_within_tashkent(latitude: float, longitude: float) -> bool:
-    """Check if coordinates are within Tashkent city bounds using polygon"""
-    return point_in_polygon((latitude, longitude), TASHKENT_POLYGON)
+    """Whether the point lies inside the delivery zone (:func:`delivery_zone`)."""
+    return point_in_polygon((latitude, longitude), delivery_zone())
 
 
 def get_geo_config(language: str = "en") -> dict:
@@ -386,8 +403,8 @@ def get_geo_config(language: str = "en") -> dict:
     ``center`` is only a map-centering hint.
     """
     return {
-        "center": TASHKENT_COORDINATES,
-        "polygon": TASHKENT_POLYGON,
+        "center": map_center(),
+        "polygon": delivery_zone(),
         "districts": get_all_districts(language),
     }
 
@@ -439,7 +456,7 @@ def get_delivery_statement(language: str = "en") -> tuple[str, str, str]:
 def get_delivery_coverage(language: str = "en") -> dict:
     """Single source of truth for the *published* delivery coverage zone.
 
-    Reuses TASHKENT_POLYGON (the enforced boundary) and TASHKENT_DISTRICTS, and
+    Reuses the delivery zone (the enforced boundary) and TASHKENT_DISTRICTS, and
     adds short multilingual summary/region-note copy so non-DB callers stay
     accurate. Flask-free and bot-importable.
     """
@@ -458,18 +475,18 @@ def get_delivery_coverage(language: str = "en") -> dict:
             }
             for key, data in TASHKENT_DISTRICTS.items()
         ],
-        "center": TASHKENT_COORDINATES,
-        "polygon": TASHKENT_POLYGON,
+        "center": map_center(),
+        "polygon": delivery_zone(),
     }
 
 
 def get_geoshape_polygon() -> str:
-    """TASHKENT_POLYGON as a schema.org GeoShape ``polygon`` value.
+    """The delivery zone (:func:`delivery_zone`) as a schema.org GeoShape ``polygon`` value.
 
     schema.org GeoShape.polygon is a single string of space-separated
     ``lat,lng`` pairs.
     """
-    return " ".join(f"{lat},{lng}" for lat, lng in TASHKENT_POLYGON)
+    return " ".join(f"{lat},{lng}" for lat, lng in delivery_zone())
 
 
 # The "What stopped you?" reason codes of the unfinished sign-up/address/checkout reminders (spec §8/D21).

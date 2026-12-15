@@ -45,9 +45,22 @@ subscriptions_bp = Blueprint("subscriptions", __name__)
 _INVALID_BODY = "api.subscriptions.error.validation_failed"
 
 
+def _refusal_data(exc):
+    """A refusal's code for the client, `{"error_code": ...}` (the customer order routes' `data.error_code`), or None
+    when it carries none. The bot and the website map a coded refusal (e.g. ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE)."""
+    error_code = getattr(exc, "error_code", None)
+    return {"error_code": error_code} if error_code else None
+
+
+def _validation_refused(exc, status_code: int = 400):
+    """A ValidationError's answer: its translated message, and its code in `data.error_code` (`_refusal_data`)."""
+    return error_response(get_translation(exc.message), status_code=status_code, data=_refusal_data(exc))
+
+
 def _refused(exc):
     """A refused request: nothing it changed stays, and it answers the translated reason (404 not found,
-    409 conflict, otherwise 400). A stale screen answers 409 STATE_CHANGED (spec 2026-10-27 §16 M2)."""
+    409 conflict, otherwise 400 with the refusal's code in `data.error_code`). A stale screen answers 409
+    STATE_CHANGED (spec 2026-10-27 §16 M2)."""
     db.session.rollback()
     if isinstance(exc, StateChangedError):
         return state_changed_response()
@@ -55,7 +68,7 @@ def _refused(exc):
         return not_found_response(get_translation(exc.message))
     if isinstance(exc, ConflictError):
         return conflict_response(get_translation(exc.message))
-    return error_response(get_translation(exc.message), status_code=400)
+    return _validation_refused(exc)
 
 
 def _page_args(default_per_page: int = 20, max_per_page: int = 50):
@@ -100,7 +113,7 @@ def get_subscriptions():
         )
 
     except ValidationError as e:
-        return error_response(get_translation(e.message), status_code=400)
+        return _validation_refused(e)
     except Exception as e:
         current_app.logger.error(f"Get subscriptions error: {e}")
         return internal_error_response(get_translation("api.subscriptions.error.get_failed"))
@@ -185,7 +198,7 @@ def create_subscription():
     except ValidationError as e:
         db.session.rollback()
         current_app.logger.warning(f"Create subscription validation error: {e}")
-        return error_response(get_translation(e.message), status_code=400)
+        return _validation_refused(e)
     except ValueError as e:
         db.session.rollback()
         current_app.logger.warning(f"Create subscription validation error: {e}")
@@ -446,7 +459,7 @@ def get_subscription_history(subscription_id):
     except NotFoundError as e:
         return not_found_response(get_translation(e.message))
     except ValidationError as e:
-        return error_response(get_translation(e.message), status_code=400)
+        return _validation_refused(e)
     except Exception as e:
         current_app.logger.error(f"Get subscription history error: {e}")
         return internal_error_response(get_translation("api.subscriptions.error.get_failed"))
@@ -479,7 +492,7 @@ def preview_subscription():
     except NotFoundError as e:
         return not_found_response(get_translation(e.message))
     except ValidationError as e:
-        return error_response(get_translation(e.message), status_code=400)
+        return _validation_refused(e)
     except ValueError as e:
         current_app.logger.warning(f"Preview subscription validation error: {e}")
         return error_response(get_translation("api.subscriptions.error.validation_failed"), status_code=400)
@@ -559,8 +572,9 @@ def skip_next_delivery(subscription_id):
     except (ValidationError, ConflictError) as e:
         # A refusal (400), or another conflict (409). Nothing written.
         db.session.rollback()
-        status_code = 409 if isinstance(e, ConflictError) else 400
-        return error_response(get_translation(e.message), status_code=status_code)
+        if isinstance(e, ConflictError):
+            return error_response(get_translation(e.message), status_code=409)
+        return _validation_refused(e)
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Skip next delivery error: {e}")

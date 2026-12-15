@@ -26,6 +26,7 @@ from business_app.serializers.review_serializers import ReviewSerializer
 
 from business_app.utils.decorators import validate_json, cache_response
 from business_app import db
+from shared.settings import get_setting
 
 # Import API response helpers
 from business_app.utils.api_responses import (
@@ -41,9 +42,14 @@ from business_app.utils.api_responses import (
 
 products_bp = Blueprint("products", __name__)
 
+# POST /products/bulk always takes at least this many products (the fixed cap it had before the Settings page). A cart
+# kept in the browser is not capped when a product is added, so lowering MAX_CART_ITEMS must not stop the cart page
+# from showing (and letting the customer remove) the lines it already holds.
+_BULK_LOOKUP_FLOOR = 50
+
 
 @products_bp.route("/categories", methods=["GET"])
-@cache_response(300)  # Cache for 5 minutes
+@cache_response("API_CACHE_CATEGORIES_SECONDS")
 def get_categories():
     """The active product categories, each with its `kind` and `has_active_products` (spec 2026-11-18 §6.9). Cached;
     a write that changes either clears it at commit (`utils/category_cache_dispatch.py`)."""
@@ -61,7 +67,7 @@ def get_categories():
 
 
 @products_bp.route("/categories/<int:category_id>", methods=["GET"])
-@cache_response(300)
+@cache_response("API_CACHE_CATEGORIES_SECONDS")
 def get_category(category_id):
     """Get specific category"""
     try:
@@ -295,7 +301,7 @@ def add_product_review(product_id):
 
 
 @products_bp.route("/featured", methods=["GET"])
-@cache_response(600)  # Cache for 10 minutes
+@cache_response("API_CACHE_FEATURED_PRODUCTS_SECONDS")
 def get_featured_products():
     """Get featured products"""
     try:
@@ -348,8 +354,13 @@ def get_products_bulk():
         if len(product_ids) == 0:
             return success_response(data={"products": []})
 
-        if len(product_ids) > 50:
-            return validation_error_response(errors={"product_ids": "Maximum 50 products can be fetched at once"})
+        # The cart and checkout pages ask for their cart's products, so one lookup takes a full cart: the Settings-page
+        # value MAX_CART_ITEMS (orders group), read per request, but never fewer than _BULK_LOOKUP_FLOOR.
+        max_products = max(_BULK_LOOKUP_FLOOR, get_setting("MAX_CART_ITEMS"))
+        if len(product_ids) > max_products:
+            return validation_error_response(
+                errors={"product_ids": f"Maximum {max_products} products can be fetched at once"}
+            )
 
         language = get_current_language()
 
@@ -449,7 +460,7 @@ def get_search_suggestions():
 
 
 @products_bp.route("/popular", methods=["GET"])
-@cache_response(1800)  # Cache for 30 minutes
+@cache_response("API_CACHE_POPULAR_PRODUCTS_SECONDS")
 def get_popular_products():
     """Get popular products based on sales and views"""
     try:

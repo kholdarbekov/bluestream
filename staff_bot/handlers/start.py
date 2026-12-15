@@ -138,7 +138,7 @@ class StartHandler(BaseHandler):
         """Best guess at a language for a staff member who has not chosen one.
 
         Order: a language already captured this session -> the Telegram client
-        locale -> `config.localization.default_language`. `normalize_language`
+        locale -> the Settings-page DEFAULT_LANGUAGE. `normalize_language`
         maps locale variants ('ru-RU', 'uz-Latn') onto supported codes and
         returns the configured default for anything it cannot place.
         """

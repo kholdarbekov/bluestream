@@ -46,7 +46,7 @@ def test_the_checkout_windows_are_translated(app, db, sample_user, language):
 
 
 def test_checkout_js_adds_the_times_the_server_publishes():
-    """Since review checkout-r10 the windows' times are the server's (`delivery_window.CHECKOUT_WINDOWS`, published as
+    """Since review checkout-r10 the windows' times are the server's (the `CHECKOUT_WINDOWS` admin setting, published by `delivery_window.checkout_windows` as
     page data `schedule.windows`; asserted rendered in tests/integration/test_web_checkout_flow.py): checkout.js keeps
     no table of its own and labels each tile with the published bounds."""
     source = (ROOT / "business_app/static/js/pages/checkout.js").read_text("utf-8")

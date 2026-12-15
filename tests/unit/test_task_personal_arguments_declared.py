@@ -42,7 +42,6 @@ DECLARED = {
     "business_app.tasks.notification_tasks.send_loyalty_notification_task": {"data": personal},
     "business_app.tasks.notification_tasks.send_bulk_notification_task": {"template_data": personal},
     "business_app.tasks.payment_tasks.process_payment_verification": {"verification_data": personal},
-    "business_app.tasks.order_tasks.process_bulk_order_updates": {"order_updates": personal},
     # Secrets, declared before Q9
     "business_app.tasks.notification_tasks.send_verification_email_task": {"verification_token": hidden},
     "business_app.tasks.notification_tasks.send_registration_otp_task": {
@@ -54,7 +53,6 @@ DECLARED = {
         "phone_number": mask_phone_number,
     },
     "business_app.tasks.notification_tasks.send_password_reset_email_task": {"reset_token": hidden},
-    "business_app.tasks.payment_tasks.process_payment_webhook": {"webhook_data": hidden},
     "business_app.tasks.payment_tasks.handle_payment_webhook": {"webhook_metadata": hidden},
     # A `token` by name: the dedupe key a cash collection's confirmation is sent under
     "business_app.tasks.notification_tasks.send_payment_confirmation_task": {"collection_state_token": hidden},

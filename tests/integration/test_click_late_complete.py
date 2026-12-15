@@ -143,7 +143,8 @@ class TestDuplicateChargeAutoReversal:
     def test_kill_switch_disables_auto_reversal_but_keeps_record(
         self, matrix_client, matrix_app, db, order_with_address, no_fiscalization, monkeypatch
     ):
-        matrix_app.config["CLICK_DUPLICATE_AUTO_REVERSAL_ENABLED"] = False
+        # setitem, not a plain write: the app is session-scoped and the switch must not stay off for later tests.
+        monkeypatch.setitem(matrix_app.config, "CLICK_DUPLICATE_AUTO_REVERSAL_ENABLED", False)
         order = order_with_address
         payment = seed_click_payment(db, order)
         _post_complete(matrix_client, order, payment, click_trans_id="920011", click_paydoc_id="777011")

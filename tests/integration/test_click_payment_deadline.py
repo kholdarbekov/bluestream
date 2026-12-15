@@ -70,6 +70,7 @@ from tests.integration.pg_race_harness import finish
 from tests.integration.test_customer_cancel_races_pg import DRIVER_STATUS_URL, _world  # plain helpers, safe to import
 from tests.integration.tier_discount_factory import post_order, verify_phone
 from tests.notification_send_fakes import BREVO_URL, live_send_path
+from tests.zone_address_builders import in_zone_address
 
 pytestmark = pytest.mark.integration
 
@@ -128,9 +129,11 @@ def _click_order(
     """An unpaid order on `method` (Click unless named), as `create_order` leaves one before the customer pays.
 
     Its payment window opened at `online_payable_since`: when it was created unless named, None for an order nothing
-    stamped (an old-code worker's, during a rolling deploy)."""
+    stamped (an old-code worker's, during a rolling deploy). Its address is inside the delivery zone: Pay is refused
+    for an order the zone refuses (the CARD rule, zone refusal plan 2026-12-14 §5), and these tests ask the deadline."""
     order = Order(
         user_id=user.id,
+        delivery_address_id=in_zone_address(db, user.id).id,
         status=status,
         subtotal=Decimal("30000.00"),
         total_amount=Decimal("30000.00"),

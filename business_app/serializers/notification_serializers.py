@@ -7,7 +7,7 @@ from datetime import datetime, UTC
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
-from pydantic import BaseModel, Field, field_validator, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict
 from pydantic.alias_generators import to_camel
 
 
@@ -204,30 +204,6 @@ class NotificationAnalyticsSchema(BaseModel):
     hourly_distribution: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-class SendNotificationRequest(BaseModel):
-    """Send notification request schema"""
-
-    user_id: Optional[int] = None
-    user_ids: Optional[List[int]] = None
-    notification_type: NotificationType
-    category: NotificationCategory = Field(default=NotificationCategory.SYSTEM)
-    priority: Priority = Field(default=Priority.NORMAL)
-    subject: Optional[str] = None
-    message: str = Field(..., min_length=1, max_length=5000)
-    data: Optional[Dict[str, Any]] = None
-    template_id: Optional[int] = None
-    template_variables: Optional[Dict[str, Any]] = None
-    scheduled_at: Optional[datetime] = None
-    expires_at: Optional[datetime] = None
-
-    @field_validator("user_ids")
-    @classmethod
-    def validate_user_ids(cls, v):
-        if v and len(v) > 1000:  # Limit bulk notifications
-            raise ValueError("Maximum 1000 users per notification")
-        return v
-
-
 class CreateTemplateRequest(BaseModel):
     """Create notification template request"""
 
@@ -276,30 +252,6 @@ class MarkAsReadRequest(BaseModel):
     notification_ids: List[int] = Field(..., min_items=1, max_items=100)
 
 
-class BulkNotificationRequest(BaseModel):
-    """Bulk notification request schema"""
-
-    name: str = Field(..., min_length=3, max_length=100)
-    description: Optional[str] = Field(None, max_length=500)
-    notification_type: NotificationType
-    category: NotificationCategory = Field(default=NotificationCategory.PROMOTION)
-    template_id: int
-    target_users: str = Field(..., pattern=r"^(all|active|segment|specific)$")
-    user_segment_id: Optional[int] = None
-    specific_user_ids: Optional[List[int]] = None
-    template_variables: Optional[Dict[str, Any]] = None
-    scheduled_at: Optional[datetime] = None
-
-    @field_validator("specific_user_ids")
-    @classmethod
-    def validate_specific_user_ids(cls, v, info):
-        if info.data.get("target_users") == "specific" and (not v or len(v) == 0):
-            raise ValueError('specific_user_ids is required when target_users is "specific"')
-        if v and len(v) > 10000:
-            raise ValueError("Maximum 10000 users for bulk notifications")
-        return v
-
-
 class NotificationResponseSchema(BaseModel):
     """Standard notification response schema"""
 
@@ -318,11 +270,9 @@ __all__ = [
     "NotificationPreferencesSchema",
     "BulkNotificationSchema",
     "NotificationAnalyticsSchema",
-    "SendNotificationRequest",
     "CreateTemplateRequest",
     "UpdatePreferencesRequest",
     "MarkAsReadRequest",
-    "BulkNotificationRequest",
     "NotificationResponseSchema",
     "NotificationType",
     "NotificationStatus",

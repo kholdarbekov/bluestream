@@ -23,6 +23,7 @@ from database import db_manager, BotUserRepository
 from i18n import i18n
 from config import config
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger('utils')
 
@@ -82,7 +83,26 @@ def _should_log_network_warning() -> bool:
     return False
 
 
-class RateLimiter:
+class _RedisLimiterSettings:
+    """What both bot limiters read per call: what to do while Redis is down (TELEGRAM_RATE_LIMIT_FAIL_MODE, env only:
+    config.telegram.rate_limit_fail_mode), and from the Settings page (live) how long to wait between reconnect tries
+    (TELEGRAM_RATE_LIMIT_REDIS_RETRY_SECONDS) and how often the same Redis failure may be alerted
+    (REDIS_FAILURE_ALERT_COOLDOWN_SECONDS, the interval `shared.redis_failure` uses too)."""
+
+    @property
+    def _fail_mode(self) -> str:
+        return (config.telegram.rate_limit_fail_mode or 'closed').lower()
+
+    @property
+    def _retry_seconds(self) -> int:
+        return get_setting('TELEGRAM_RATE_LIMIT_REDIS_RETRY_SECONDS')
+
+    @property
+    def _fail_alert_cooldown_seconds(self) -> int:
+        return get_setting('REDIS_FAILURE_ALERT_COOLDOWN_SECONDS')
+
+
+class RateLimiter(_RedisLimiterSettings):
     """Redis-backed sliding window rate limiter for bot requests.
 
     Fails closed when Redis is unavailable (audit BOT-005 default) so multi-replica
@@ -91,13 +111,7 @@ class RateLimiter:
     of defense — every denial in that mode emits a critical Sentry alert.
     """
 
-    _FAIL_ALERT_COOLDOWN_SECONDS = 300  # throttle repeated Sentry alerts
-
     def __init__(self):
-        self.max_requests = config.telegram.rate_limit_requests
-        self.window_seconds = config.telegram.rate_limit_window
-        self._fail_mode = (config.telegram.rate_limit_fail_mode or 'closed').lower()
-        self._retry_seconds = max(5, int(config.telegram.rate_limit_redis_retry_seconds or 30))
         self._redis: Optional[aioredis.Redis] = None
         self._redis_available = False
         self._last_connect_attempt: Optional[datetime] = None
@@ -135,7 +149,7 @@ class RateLimiter:
         now = datetime.now(timezone.utc)
         if (
             self._last_fail_alert_at is not None
-            and (now - self._last_fail_alert_at).total_seconds() < self._FAIL_ALERT_COOLDOWN_SECONDS
+            and (now - self._last_fail_alert_at).total_seconds() < self._fail_alert_cooldown_seconds
         ):
             return
         self._last_fail_alert_at = now
@@ -155,7 +169,7 @@ class RateLimiter:
         """Return True if the user is within rate limits.
 
         Falls closed (returns False) when Redis is unavailable unless
-        ``TELEGRAM_RATE_LIMIT_FAIL_MODE=open`` is set.
+        TELEGRAM_RATE_LIMIT_FAIL_MODE is 'open'.
         """
         if not config.telegram.rate_limit_enabled:
             return True
@@ -174,18 +188,19 @@ class RateLimiter:
     async def _allow_request_redis(self, user_id: int) -> bool:
         """Sliding window counter via Redis sorted set."""
         key = RedisKeyspace.bot_rate_limit(user_id)
+        window_seconds = get_setting('TELEGRAM_RATE_LIMIT_WINDOW')
         now = datetime.now(timezone.utc).timestamp()
-        window_start = now - self.window_seconds
+        window_start = now - window_seconds
 
         pipe = self._redis.pipeline()
         pipe.zremrangebyscore(key, 0, window_start)
         pipe.zcard(key)
         pipe.zadd(key, {str(now): now})
-        pipe.expire(key, self.window_seconds)
+        pipe.expire(key, window_seconds)
         results = await pipe.execute()
 
         current_count = results[1]  # zcard result
-        return current_count < self.max_requests
+        return current_count < get_setting('TELEGRAM_RATE_LIMIT_REQUESTS')
 
 
 class UserCache:
@@ -193,12 +208,15 @@ class UserCache:
 
     MAX_SIZE = 10000
     CLEANUP_INTERVAL = 300  # 5 minutes
-    DEFAULT_CACHE_TIMEOUT = 300  # 5 minutes
 
     def __init__(self):
         self.cache: Dict[int, Dict[str, Any]] = {}
-        self.cache_timeout = self.DEFAULT_CACHE_TIMEOUT
         self._last_cleanup = datetime.now(timezone.utc)
+
+    @property
+    def cache_timeout(self) -> int:
+        """Seconds a cached profile is reused: the Settings-page value TELEGRAM_USER_CACHE_SECONDS (live)."""
+        return get_setting('TELEGRAM_USER_CACHE_SECONDS')
 
     def _periodic_cleanup(self):
         """Remove expired entries periodically"""
@@ -239,7 +257,7 @@ class UserCache:
             del self.cache[user_id]
 
 
-class OTPRateLimiter:
+class OTPRateLimiter(_RedisLimiterSettings):
     """Redis-backed rate limiter for OTP requests (stricter limits).
 
     Fails closed when Redis is unavailable — OTP is a brute-force target, so an
@@ -247,15 +265,9 @@ class OTPRateLimiter:
     Shares the fail_mode and retry cadence with ``RateLimiter`` (see BOT-005).
     """
 
-    MAX_OTP_REQUESTS = 3
-    OTP_WINDOW_SECONDS = 300  # 5 minutes
-    _FAIL_ALERT_COOLDOWN_SECONDS = 300
-
     def __init__(self):
         self._redis: Optional[aioredis.Redis] = None
         self._redis_available = False
-        self._fail_mode = (config.telegram.rate_limit_fail_mode or 'closed').lower()
-        self._retry_seconds = max(5, int(config.telegram.rate_limit_redis_retry_seconds or 30))
         self._last_connect_attempt: Optional[datetime] = None
         self._last_fail_alert_at: Optional[datetime] = None
 
@@ -288,7 +300,7 @@ class OTPRateLimiter:
         now = datetime.now(timezone.utc)
         if (
             self._last_fail_alert_at is not None
-            and (now - self._last_fail_alert_at).total_seconds() < self._FAIL_ALERT_COOLDOWN_SECONDS
+            and (now - self._last_fail_alert_at).total_seconds() < self._fail_alert_cooldown_seconds
         ):
             return
         self._last_fail_alert_at = now
@@ -319,18 +331,19 @@ class OTPRateLimiter:
 
     async def _allow_redis(self, user_id: int) -> bool:
         key = RedisKeyspace.bot_otp_rate_limit(user_id)
+        window_seconds = get_setting('TELEGRAM_OTP_RATE_LIMIT_WINDOW')
         now = datetime.now(timezone.utc).timestamp()
-        window_start = now - self.OTP_WINDOW_SECONDS
+        window_start = now - window_seconds
 
         pipe = self._redis.pipeline()
         pipe.zremrangebyscore(key, 0, window_start)
         pipe.zcard(key)
         pipe.zadd(key, {str(now): now})
-        pipe.expire(key, self.OTP_WINDOW_SECONDS)
+        pipe.expire(key, window_seconds)
         results = await pipe.execute()
 
         current_count = results[1]
-        return current_count < self.MAX_OTP_REQUESTS
+        return current_count < get_setting('TELEGRAM_OTP_RATE_LIMIT_REQUESTS')
 
 
 # Global instances
@@ -726,7 +739,7 @@ async def arm_location_request(context: ContextTypes.DEFAULT_TYPE,
     without a timestamp the flag would survive for the life of the process
     and a much later, unrelated pin would wrongly reopen address creation.
     `_route_address_location_entry` treats an arming older than
-    `AWAITING_LOCATION_STALE_MINUTES` as not armed at all.
+    the `AWAITING_LOCATION_STALE_MINUTES` setting as not armed at all.
 
     `touch_activity=False` for a prompt the bot sends on its own (an idle
     address form's reminder): the durable twin is written without stamping
@@ -831,18 +844,15 @@ class OtpShapedFilter(filters.MessageFilter):
         return otp_code_in(message.text) is not None
 
 
-# Owner decision 2026-12-08: a pin prompt stays valid for a day. A marker with
-# no time-based expiry would outlive the flow that armed it once event-based
-# teardown is skipped (no conversation ever started, so no cancel/timeout ever
-# fires), so it still expires — just on a customer-friendly clock.
-AWAITING_LOCATION_STALE_MINUTES = 24 * 60
-
-
 def is_awaiting_location_stale(armed_at_raw) -> bool:
-    """True when the `awaiting_location_at` stamp is missing/invalid or older
-    than `AWAITING_LOCATION_STALE_MINUTES`. Shared so bot.py's routing and any
-    test asserting staleness agree on one definition."""
-    return is_stamp_stale(armed_at_raw, AWAITING_LOCATION_STALE_MINUTES)
+    """True when a pin prompt's stamp (`awaiting_location_at`, or an Edit
+    location prompt's `armed_at`) is missing/invalid or older than the
+    `AWAITING_LOCATION_STALE_MINUTES` setting (a day today, owner decision
+    2026-12-08). A marker with no time-based expiry would outlive the flow that
+    armed it once event-based teardown is skipped (no conversation ever started,
+    so no cancel/timeout ever fires), so it still expires — just on a
+    customer-friendly clock. The one staleness rule for every pin prompt."""
+    return is_stamp_stale(armed_at_raw, get_setting('AWAITING_LOCATION_STALE_MINUTES'))
 
 
 async def validate_phone_number(phone: str) -> bool:
@@ -860,18 +870,6 @@ def normalize_phone_number(phone: str) -> Optional[str]:
 def chunk_list(lst: list, chunk_size: int) -> list:
     """Split list into chunks of specified size"""
     return [lst[i:i + chunk_size] for i in range(0, len(lst), chunk_size)]
-
-
-async def is_business_hours() -> bool:
-    """Check if current time is within business hours (display timezone)"""
-    tashkent_tz = ZoneInfo(DISPLAY_TIMEZONE)
-    now = datetime.now(tashkent_tz)
-    current_hour = now.hour
-
-    business_start = getattr(config.features, 'business_hours_start', 9)
-    business_end = getattr(config.features, 'business_hours_end', 21)
-
-    return business_start <= current_hour < business_end
 
 
 # One status -> label-key map for every customer screen that names an order's

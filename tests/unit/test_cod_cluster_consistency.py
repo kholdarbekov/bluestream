@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from business_app.services.cash_collection_service import CashCollectionService
+from shared.business_config import COD_ACTIVE_DEBT_LIMIT
 from tests.unit._scope_money_helpers import (
     delivered_cod_order,
     link_users,
@@ -29,7 +30,7 @@ from tests.unit._scope_money_helpers import (
     make_user,
 )
 
-_LIMIT = CashCollectionService.COD_ACTIVE_DEBT_LIMIT
+_LIMIT = COD_ACTIVE_DEBT_LIMIT
 
 
 # ---------------------------------------------------------------------------

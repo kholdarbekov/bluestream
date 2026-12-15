@@ -8,10 +8,11 @@ many bottles, and where a driver's route has it, is decided here, once. Three se
   OUT_FOR_DELIVERY, so this set reaches past the pool's order statuses;
 - dated orders held for release: the sweep's candidate shape (`OrderScheduleService.held_order_candidates_filter()`)
   while `is_awaiting_release(order, now=now)` still says the release is to come. They have no delivery row, or a
-  RESCHEDULED one, and are planned on their date, never before `release_at`.
+  RESCHEDULED one, and are planned on their date, never before `release_at`. One with no delivery row that the
+  delivery zone holds (`OrderZoneService.zone_hold`) is not: the release sweep never gives it a delivery row.
 
-Not demand: PENDING orders, rows awaiting a new date (a FAILED delivery), and pool-status rows on any other order
-status.
+Not demand: PENDING orders, rows awaiting a new date (a FAILED delivery), pool-status rows on any other order
+status, and dated orders the delivery zone holds.
 
 `pool_rank` is one total order over every stop that is not driver-held, pool rows and dated ones alike: the drivers'
 own pool sort (`StaffService.pool_order_by()`) with the order id after it, so a stop with no delivery row has a place
@@ -39,6 +40,7 @@ from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.dispatch_service import DispatchService
 from business_app.services.eta_plan.scope import driver_held_rows_filter
 from business_app.services.order_schedule_service import OrderScheduleService
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.route_optimization_service import RouteOptimizationService
 from business_app.services.staff_service import StaffService
 from business_app.utils.delivery_window import window_edge_utc
@@ -146,12 +148,14 @@ def _waiting_orders(now: datetime) -> List[Order]:
         .all()
     )
     # A pool row stays. A held candidate stays only while its release is still to come: once it has passed, the sweep
-    # gives the order a delivery row and it is a pool row from then on.
+    # gives the order a delivery row and it is a pool row from then on. One the delivery zone holds never gets that
+    # row (the sweep skips it, owner decision 3 of 2026-12-14), so it is never a stop either. A RESCHEDULED row is
+    # never zone-held: an existing delivery row is honoured (decision 4).
     return [
         order
         for order in rows
         if (order.delivery is not None and StaffService.is_delivery_claimable(order.delivery))
-        or OrderScheduleService.is_awaiting_release(order, now=now)
+        or (OrderScheduleService.is_awaiting_release(order, now=now) and not OrderZoneService.zone_hold(order))
     ]
 
 

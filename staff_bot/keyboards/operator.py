@@ -4,10 +4,15 @@ Operator-related keyboards for Staff Bot
 from datetime import date, timedelta
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from typing import List, Dict
+from typing import Dict, List, Optional
 
 from staff_bot.i18n import i18n
 from staff_bot.utils.accessories import OUT_OF_STOCK_KEY, accessory_name
+
+# The tap a saved address the delivery zone refuses answers (`CreateOrderHandler.address_outside_zone`): an alert,
+# nothing else. It carries no id, so it never matches the picker's `^staff_op_addr_\d+$` (zone-refusal plan
+# 2026-12-14 §3).
+ADDRESS_OUTSIDE_ZONE_CALLBACK = "staff_op_addr_out"
 
 
 class OperatorKeyboards:
@@ -123,14 +128,29 @@ class OperatorKeyboards:
         return addr.get('display_label') or i18n.get('staff.operator.address', language)
 
     @staticmethod
+    def address_button(addr: Dict, language: str, label: str) -> InlineKeyboardButton:
+        """One saved address offered to an order, the picker's and the duplicate screen's "Use" alike.
+
+        In the delivery zone (the backend's `in_delivery_zone`, `UserAddress.to_dict()`): `📍 {label}` sending
+        `staff_op_addr_<id>`. Refused by it (`in_delivery_zone is False`): `🚫 {name} — {outside delivery area}`
+        sending `ADDRESS_OUTSIDE_ZONE_CALLBACK`, whose tap only explains, because the backend refuses an order
+        there. The bot reads the field, never the coordinates; a row without it is offered as before.
+        """
+        if addr.get('in_delivery_zone') is False:
+            tag = i18n.get('staff.operator.address_outside_zone_tag', language)
+            return InlineKeyboardButton(
+                f"🚫 {OperatorKeyboards.address_name(addr, language)} — {tag}",
+                callback_data=ADDRESS_OUTSIDE_ZONE_CALLBACK,
+            )
+        return InlineKeyboardButton(f"📍 {label}", callback_data=f"staff_op_addr_{addr['id']}")
+
+    @staticmethod
     def address_list(language: str, addresses: List[Dict], user_id: int) -> InlineKeyboardMarkup:
-        """Address selection for order"""
-        keyboard = []
-        for addr in addresses:
-            keyboard.append([InlineKeyboardButton(
-                f"📍 {OperatorKeyboards.address_name(addr, language)}",
-                callback_data=f"staff_op_addr_{addr['id']}"
-            )])
+        """Address selection for order; each row is `address_button`."""
+        keyboard = [
+            [OperatorKeyboards.address_button(addr, language, OperatorKeyboards.address_name(addr, language))]
+            for addr in addresses
+        ]
 
         keyboard.append([InlineKeyboardButton(
             f"➕ {i18n.get('staff.operator.add_address', language)}",
@@ -150,15 +170,15 @@ class OperatorKeyboards:
 
         "Use" sends the order picker's own `staff_op_addr_<id>`, so it is drawn only while the operator is placing
         an order for this customer (`offer_use`): the create-order conversation, parked at its address step, is
-        what claims that tap. Outside an order nothing would.
+        what claims that tap. Outside an order nothing would. Each "Use" is `address_button`, so a saved row the
+        delivery zone refuses is the same tagged, refused button as in the picker.
         """
         keyboard = []
         if offer_use:
             use = i18n.get('staff.operator.address_duplicate_use', language)
             for addr in candidates:
-                keyboard.append([InlineKeyboardButton(
-                    f"📍 {use}: {OperatorKeyboards.address_name(addr, language)[:24]}",
-                    callback_data=f"staff_op_addr_{addr['id']}"
+                keyboard.append([OperatorKeyboards.address_button(
+                    addr, language, f"{use}: {OperatorKeyboards.address_name(addr, language)[:24]}",
                 )])
 
         keyboard.append([InlineKeyboardButton(
@@ -217,22 +237,31 @@ class OperatorKeyboards:
         ])
 
     @staticmethod
-    def redispatch_card(delivery_id: int, origin: int, language: str) -> InlineKeyboardMarkup:
+    def redispatch_card(
+        delivery_id: int, origin: int, language: str, *, block_code: Optional[str] = None
+    ) -> Optional[InlineKeyboardMarkup]:
         """A failed delivery's card: a list card (`origin=0`) or the failure alert (`origin=1`).
 
         `origin` rides in every date-step callback, so Back can redraw the card
         a tap came from without asking the backend (F12).
+
+        `block_code` is the row's published `redispatch_block_code` (`StaffService.failed_delivery_card`): when the
+        backend would refuse a new date (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE: the order's address is outside the
+        delivery zone), there is no 📅 Pick a new date; the card names the reason instead
+        (`redispatch.redispatch_block_line`). A list card left with no button has no keyboard (None).
         """
-        rows = [[InlineKeyboardButton(
-            f"📅 {i18n.get('staff.redispatch.button', language)}",
-            callback_data=f"staff_redispatch_do_{delivery_id}_{origin}"
-        )]]
+        rows = []
+        if block_code is None:
+            rows.append([InlineKeyboardButton(
+                f"📅 {i18n.get('staff.redispatch.button', language)}",
+                callback_data=f"staff_redispatch_do_{delivery_id}_{origin}"
+            )])
         if origin == 1:
             rows.append([InlineKeyboardButton(
                 f"📋 {i18n.get('staff.redispatch.all_failed', language)}",
                 callback_data="staff_redispatch_failed_new"
             )])
-        return InlineKeyboardMarkup(rows)
+        return InlineKeyboardMarkup(rows) if rows else None
 
     @staticmethod
     def redispatch_date_step(

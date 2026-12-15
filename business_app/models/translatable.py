@@ -106,13 +106,11 @@ class TranslatableMixin:
         # Get original value from the column
         original_value = getattr(self, field_name, None)
 
-        # If the requested language is the default language (uz),
+        # If the requested language is the default language (DEFAULT_LANGUAGE, uz unless the admin changed it),
         # prioritize the original column value over fallbacks
-        # This prevents English translations from overriding the Uzbek default value
-        # stored in the column when no explicit Uzbek translation exists.
-        default_language = "uz"  # Default fallback
-        if hasattr(current_app, "config"):
-            default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+        # This prevents English translations from overriding the default-language value
+        # stored in the column when no explicit translation in that language exists.
+        default_language = current_app.config["DEFAULT_LANGUAGE"]
 
         if language == default_language and original_value:
             self._translation_cache[cache_key] = original_value

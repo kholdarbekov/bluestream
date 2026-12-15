@@ -23,7 +23,7 @@
     var PAGE_DATA = getPageData();
     var I18N = PAGE_DATA.i18n || {};
     var MIN_ORDER_AMOUNT = Number(PAGE_DATA.min_order_amount) || 0;
-    var MAX_QTY = parseInt(PAGE_DATA.max_qty, 10) || 100;
+    var MAX_QTY = parseInt(PAGE_DATA.max_qty, 10); // MAX_QUANTITY_PER_ITEM (Settings page), always in the page data
     var DELIVERY_FEE = Number(PAGE_DATA.delivery_fee) || 0;
     var isAuthenticated = !!window.CURRENT_USER;
 

@@ -131,7 +131,7 @@ def test_the_command_prints_the_status_and_exits_by_it(app, db, monkeypatch, cap
 
 def test_switched_off_the_command_says_how_to_switch_it_on(app, db, capsys, posts):
     assert submit_all(dry_run=False) == 2
-    assert "INDEXNOW_ENABLED=true" in capsys.readouterr().out
+    assert "Switch it on in the admin Settings page (Company, Search)" in capsys.readouterr().out
     assert posts == []
 
 

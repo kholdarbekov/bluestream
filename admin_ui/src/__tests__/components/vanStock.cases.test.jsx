@@ -118,6 +118,7 @@ const wire = (answers = {}) => {
     'get /admin/van-stock/counts': page([]),
     'get /admin/van-stock/transfers': page([]),
     'get /admin/van-stock/handovers': page([]),
+    'get /admin/settings/client': {}, // the admin panel's own settings: none saved
     ...answers,
   };
   api.defaults.adapter = (config) => {

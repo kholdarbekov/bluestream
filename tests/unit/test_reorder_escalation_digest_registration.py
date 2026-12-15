@@ -220,15 +220,18 @@ def test_every_flag_label_is_seeded_trilingual():
         ("ru-RU", "ru"),
         ("uz_UZ", "uz"),
         ("EN", "en"),
+        # No stored language: `NotificationService._normalize_language_code` reads it as en before the email.
         (None, "en"),
         ("", "en"),
-        ("de", "en"),
+        # A stored but unsupported code: the system DEFAULT_LANGUAGE (uz here), never English (decision 40(d)).
+        ("de", "uz"),
     ],
 )
-def test_a_recipient_gets_the_digest_in_their_own_language(db, live_send, admin_user, stored, language):
+def test_a_recipient_gets_the_digest_in_their_own_language(db, live_send, admin_user, monkeypatch, stored, language):
     """D15 through the real send path. The recipient's stored `preferred_language` is read as it
     is stored; the ONE rule (`EmailTemplateService.resolve_language`) turns it into uz/ru/en, so
     the subject, the body and the reason labels agree, with no raw key or `{placeholder}`."""
+    monkeypatch.setenv("DEFAULT_LANGUAGE", "uz")
     admin_user.preferred_language = stored
     db.session.commit()
 

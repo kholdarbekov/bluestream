@@ -12,11 +12,11 @@ import FilterSelect from './FilterSelect';
 import { listParams, useVanOptions } from './filterOptions';
 import { useCountWords } from './countWords';
 import { vanLabel } from './vanLabel';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
 export const HANDOVERS_KEY = ['vanStock', 'handovers'];
-const PER_PAGE = 20;
 
 /**
  * The Handovers tab (spec 2026-11-18 §6.18, §6.23): the trips on a van whose previous trip had another driver, newest
@@ -25,12 +25,13 @@ const PER_PAGE = 20;
  * asked).
  */
 const HandoversTab = () => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const words = useCountWords();
   const vanOptions = useVanOptions();
   const [vehicleId, setVehicleId] = useState(undefined);
   const [page, setPage] = useState(1);
-  const params = listParams(page, PER_PAGE, { vehicle_id: vehicleId });
+  const params = listParams(page, perPage, { vehicle_id: vehicleId });
   const list = useQuery({
     queryKey: [...HANDOVERS_KEY, params],
     queryFn: () => vanStockService.handovers(params),
@@ -77,7 +78,7 @@ const HandoversTab = () => {
         }}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: list.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

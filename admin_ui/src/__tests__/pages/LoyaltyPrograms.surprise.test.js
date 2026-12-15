@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import LoyaltyPrograms from '../../pages/LoyaltyPrograms';
@@ -53,6 +53,8 @@ describe('LoyaltyPrograms page — Surprise Reward config', () => {
     adminService.getLoyaltyPrograms.mockResolvedValue({
       items: [{ id: 1, name: 'Default', is_default: true, is_active: true, member_count: 0, tier_count: 0 }],
       total: 1,
+      // The list publishes a new program's defaults; Create Program stays disabled until it has them.
+      meta: { new_program_defaults: { is_active: true, is_default: false, surprise_enabled: false } },
     });
     adminService.getLoyaltyTiers.mockResolvedValue({ items: [] });
     adminService.getLoyaltyStreakRules.mockResolvedValue({ streak_rules: [], streak_rule_count: 0 });
@@ -63,7 +65,10 @@ describe('LoyaltyPrograms page — Surprise Reward config', () => {
 
     expect(await screen.findByText('Total Programs')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Create Program'));
+    // Create Program waits for the list (it carries the new-program defaults).
+    const createButton = screen.getByRole('button', { name: /Create Program/ });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    fireEvent.click(createButton);
 
     expect(await screen.findByText('Surprise Rewards')).toBeInTheDocument();
     expect(screen.getByText('Surprise Rewards Enabled')).toBeInTheDocument();

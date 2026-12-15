@@ -23,6 +23,7 @@ from flask import current_app
 
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 
 SignatureFn = Callable[[Dict[str, Any]], bool]
@@ -38,16 +39,17 @@ class WebhookSignatureVerifier:
         redis_client: Optional[Any],
         verify_payme_signature: SignatureFn,
         verify_click_signature: SignatureFn,
-        tolerance_seconds: int = 300,
-        nonce_ttl_seconds: int = 3600,
+        tolerance_seconds: int,
+        nonce_ttl_seconds: int,
         payme_allowed_ips_provider: Optional[IPsProvider] = None,
         click_allowed_ips_provider: Optional[IPsProvider] = None,
     ):
         self._redis = redis_client
         self._verify_payme = verify_payme_signature
         self._verify_click = verify_click_signature
-        self._tolerance = int(tolerance_seconds or 300)
-        self._nonce_ttl = int(nonce_ttl_seconds or 3600)
+        # WEBHOOK_TIMESTAMP_TOLERANCE / WEBHOOK_NONCE_TTL (Settings > Payments), read by the caller.
+        self._tolerance = int(tolerance_seconds)
+        self._nonce_ttl = int(nonce_ttl_seconds)
         self._payme_ips_provider = payme_allowed_ips_provider or _default_payme_ips
         self._click_ips_provider = click_allowed_ips_provider or _default_click_ips
 
@@ -224,8 +226,10 @@ class WebhookSignatureVerifier:
 
 
 def _default_payme_ips() -> Iterable[str]:
-    return current_app.config.get("PAYME_WEBHOOK_IPS", []) or []
+    """Settings > Payments > Callbacks; empty = no address check. Read per callback."""
+    return get_setting("PAYME_WEBHOOK_IPS")
 
 
 def _default_click_ips() -> Iterable[str]:
-    return current_app.config.get("CLICK_CALLBACK_ALLOWLIST") or current_app.config.get("CLICK_WEBHOOK_IPS", []) or []
+    """Settings > Payments > Callbacks (env CLICK_CALLBACK_ALLOWLIST by default); empty = no address check."""
+    return current_app.config["CLICK_CALLBACK_ALLOWLIST"]

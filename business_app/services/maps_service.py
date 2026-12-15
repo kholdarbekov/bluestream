@@ -36,7 +36,8 @@ class MapsService:
     """Service for map-related operations"""
 
     def __init__(self):
-        self.provider = current_app.config.get("MAPS_PROVIDER", "google").lower()
+        # The admin Settings page (Delivery > Maps) can override it; config always defines the key.
+        self.provider = current_app.config["MAPS_PROVIDER"].lower()
         self.google_api_key = current_app.config.get("GOOGLE_MAPS_API_KEY")
         self.yandex_api_key = current_app.config.get("YANDEX_MAPS_API_KEY")
 
@@ -306,34 +307,6 @@ class MapsService:
                 return self._osm_find_nearby(latitude, longitude, place_type, radius)
         except Exception as e:
             raise ExternalServiceError(f"Nearby search failed: {e}")
-
-    def get_delivery_zones(self, center_lat: float, center_lon: float) -> List[Dict[str, Any]]:
-        """
-        Get delivery zones around a center point
-
-        Args:
-            center_lat: Center latitude
-            center_lon: Center longitude
-
-        Returns:
-            List of delivery zones with boundaries
-        """
-        from business_app.utils.constants import DELIVERY_ZONES
-
-        zones = []
-        for zone_name, zone_info in DELIVERY_ZONES.items():
-            # Create circular zone
-            zone = {
-                "name": zone_name,
-                "display_name": zone_info["name"],
-                "radius_km": zone_info["radius"],
-                "delivery_fee": zone_info["fee"],
-                "center": {"latitude": center_lat, "longitude": center_lon},
-                "boundary_points": self._generate_circle_points(center_lat, center_lon, zone_info["radius"]),
-            }
-            zones.append(zone)
-
-        return zones
 
     # Google Maps implementations
     def _google_geocode(self, address: str) -> Dict[str, Any]:
@@ -810,24 +783,3 @@ class MapsService:
         # This would require integration with Overpass API
         # Simplified implementation for now
         return []
-
-    def _generate_circle_points(
-        self, center_lat: float, center_lon: float, radius_km: float, num_points: int = 36
-    ) -> List[Dict[str, float]]:
-        """Generate points around a circle for zone boundaries"""
-        import math
-
-        points = []
-        for i in range(num_points):
-            angle = 2 * math.pi * i / num_points
-
-            # Convert radius from km to degrees (approximation)
-            lat_offset = radius_km / 111.0  # 1 degree lat ≈ 111 km
-            lon_offset = radius_km / (111.0 * math.cos(math.radians(center_lat)))
-
-            lat = center_lat + lat_offset * math.cos(angle)
-            lon = center_lon + lon_offset * math.sin(angle)
-
-            points.append({"latitude": lat, "longitude": lon})
-
-        return points

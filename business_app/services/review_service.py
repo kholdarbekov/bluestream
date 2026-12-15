@@ -4,7 +4,6 @@ Handles all product review-related business logic including creation, moderation
 """
 
 import logging
-from datetime import datetime, UTC
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy import func
 
@@ -37,7 +36,6 @@ class ReviewService:
         self.min_rating = 1
         self.max_rating = 5
         self.max_photos = 5
-        self.review_edit_window_hours = 24
         self.auto_approve_threshold = 3  # Auto-approve after 3 approved reviews
 
     @log_service_call(operation_type="review_create", track_performance=True)
@@ -144,81 +142,6 @@ class ReviewService:
         self._track_review_analytics(review, verified_purchase)
 
         logger.info(f"Review created: ID={review.id}, Product={product_id}, User={user_id}, Rating={rating}")
-
-        return review
-
-    @log_service_call(operation_type="review_update", track_performance=True)
-    @log_business_event(event_type="updated", entity_type="review")
-    def update_review(
-        self,
-        review_id: int,
-        user_id: int,
-        rating: Optional[int] = None,
-        title: Optional[str] = None,
-        comment: Optional[str] = None,
-        photos: Optional[List[str]] = None,
-    ) -> Review:
-        """
-        Update an existing review
-
-        Args:
-            review_id: ID of review to update
-            user_id: ID of user updating review
-            rating: Updated rating
-            title: Updated title
-            comment: Updated comment
-            photos: Updated photos
-
-        Returns:
-            Updated Review object
-
-        Raises:
-            NotFoundError: If review not found
-            ForbiddenError: If user doesn't own review or edit window expired
-            ValidationError: If data is invalid
-        """
-        review = Review.query.get(review_id)
-        if not review:
-            raise NotFoundError(f"Review with ID {review_id} not found")
-
-        # Check ownership
-        if review.user_id != user_id:
-            raise ForbiddenError("You can only edit your own reviews")
-
-        # Check edit window
-        if review.created_at:
-            hours_since_creation = (datetime.now(UTC) - review.created_at).total_seconds() / 3600
-            if hours_since_creation > self.review_edit_window_hours:
-                raise ForbiddenError(f"Reviews can only be edited within {self.review_edit_window_hours} hours")
-
-        # Update fields
-        if rating is not None:
-            if not (self.min_rating <= rating <= self.max_rating):
-                raise ValidationError(f"Rating must be between {self.min_rating} and {self.max_rating}")
-            review.rating = rating
-
-        if title is not None:
-            review.title = title
-
-        if comment is not None:
-            review.comment = comment
-
-        if photos is not None:
-            if len(photos) > self.max_photos:
-                raise ValidationError(f"Maximum {self.max_photos} photos allowed")
-            review.photos = photos
-
-        # Reset approval if content changed significantly
-        if rating is not None or comment is not None:
-            review.is_approved = False
-
-        db.session.commit()
-
-        # Update product rating if rating changed
-        if rating is not None:
-            self._update_product_rating(review.product_id)
-
-        logger.info(f"Review updated: ID={review_id}, User={user_id}")
 
         return review
 

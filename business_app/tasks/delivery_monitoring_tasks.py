@@ -18,7 +18,6 @@ from typing import Any, Dict, Optional
 
 from celery import shared_task
 from celery.utils.log import get_task_logger
-from flask import current_app
 
 from business_app import db
 from business_app.models.delivery import Delivery
@@ -26,12 +25,9 @@ from business_app.models.order import Order
 from business_app.utils.prometheus_metrics import set_stranded_deliveries
 from business_app.utils.state_validators import DELIVERY_DRIVERLESS_STATES
 from shared.enums import DeliveryStatus
+from shared.settings import get_setting
 
 logger = get_task_logger(__name__)
-
-# A driverless pool delivery older than this (minutes) is re-offered for
-# auto-assignment. Below it, the creation-time auto_assign is still in flight.
-STALE_POOL_REENQUEUE_MINUTES_DEFAULT = 10
 
 
 @shared_task(time_limit=120, soft_time_limit=90)
@@ -114,9 +110,8 @@ def reenqueue_stale_pool_deliveries() -> Dict[str, Any]:
     """
     from business_app.tasks.delivery_tasks import auto_assign_delivery_task
 
-    threshold_minutes = int(
-        current_app.config.get("STALE_POOL_REENQUEUE_MINUTES", STALE_POOL_REENQUEUE_MINUTES_DEFAULT)
-    )
+    # A driverless pool delivery older than this is re-offered; below it the creation-time auto-assign is in flight.
+    threshold_minutes = get_setting("STALE_POOL_REENQUEUE_MINUTES")
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=threshold_minutes)
 
     stale = _unassigned_pool_rows(created_before=cutoff)

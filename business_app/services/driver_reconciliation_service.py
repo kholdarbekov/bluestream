@@ -31,6 +31,7 @@ from shared.enums import (
     DriverCashSessionStatus,
     UserRole,
 )
+from shared.settings import get_setting
 from shared.staff_constants import RECONCILIATION_RISK_FLAGS
 from business_app.utils.exceptions import ConflictError, NotFoundError, StateChangedError, ValidationError
 from business_app.utils.local_windows import parse_date_range
@@ -167,8 +168,7 @@ class DriverReconciliationService:
         return value.astimezone(UTC)
 
     def _warning_days(self) -> int:
-        days = int(current_app.config.get("COD_RECONCILIATION_WARNING_DAYS", 7) or 7)
-        return max(days, 1)
+        return int(current_app.config["COD_RECONCILIATION_WARNING_DAYS"])  # Settings > Payments, 1-60
 
     def _build_warning_due_at(self, session_started_at: Optional[datetime]) -> datetime:
         started_at = self._as_aware_utc(session_started_at) or self._now_utc()
@@ -223,7 +223,8 @@ class DriverReconciliationService:
         elif on_hand >= warning_threshold:
             flags.append("cash_on_hand_warning")
 
-        rolling_window_start = self._now_utc() - timedelta(days=7)
+        # "Repeated mismatches": this many MISMATCH trips started within the window (admin settings).
+        rolling_window_start = self._now_utc() - timedelta(days=get_setting("DRIVER_CASH_MISMATCH_WINDOW_DAYS"))
         mismatch_count = (
             db.session.query(func.count(DriverCashSession.id))
             .filter(
@@ -234,7 +235,7 @@ class DriverReconciliationService:
             .scalar()
             or 0
         )
-        if mismatch_count >= 2:
+        if mismatch_count >= get_setting("DRIVER_CASH_MISMATCH_MIN_SESSIONS"):
             flags.append("repeated_mismatch_pattern")
 
         if self._status_value(session.status) == DriverCashSessionStatus.OVERDUE.value:
@@ -1368,7 +1369,7 @@ class DriverReconciliationService:
         are sent with none held.
         """
         reference_time = self._as_aware_utc(reference_time) or self._now_utc()
-        interval_minutes = int(current_app.config.get("COD_REMINDER_INTERVAL_MINUTES", 60))
+        interval_minutes = int(current_app.config["COD_REMINDER_INTERVAL_MINUTES"])
 
         due_sessions: List[Tuple[DriverCashSession, str]] = []
         for session_id in self._session_ids_in(self.REMINDED_STATUSES):

@@ -19,9 +19,10 @@ import pytest
 # (tests/telegram_bot/test_agent_order_callbacks.py explains the sys.path side effect of importing the seed).
 import bot as bot_module  # noqa: F401
 from handlers.profile import ADDRESS_TITLE, PIN_REFUSAL_COPY
-from utils import AWAITING_LOCATION_STALE_MINUTES
 
+from shared.settings import get_setting
 from tests.integration.address_row_builders import address_row, possible_duplicate_body
+from tests.settings_overrides import push_settings
 from tests.telegram_bot.menu_keyboard_helpers import menu_sends, seeded
 from tests.telegram_bot.ptb_harness import DEFAULT_USER_ID, backend_failure
 from tests.telegram_bot.test_address_duplicate_prompt_journey import acks_seen_by
@@ -222,7 +223,7 @@ async def test_the_prompt_survives_a_restart_and_the_pin_moves_the_right_address
 
 async def test_a_stale_prompt_says_it_expired_and_neither_moves_nor_adds(bot, user):
     await ask_for_the_new_pin(bot, user)
-    age_the_prompt(bot, AWAITING_LOCATION_STALE_MINUTES + 1)
+    age_the_prompt(bot, get_setting("AWAITING_LOCATION_STALE_MINUTES") + 1)
 
     await bot.send(user.location(LAT, LNG))
 
@@ -230,6 +231,25 @@ async def test_a_stale_prompt_says_it_expired_and_neither_moves_nor_adds(bot, us
     assert bot.telegram.last_shown().text == seeded("telegram.address.location_edit_expired")
     assert "awaiting_input" not in bot_state(bot)
     assert state(bot) is None and "temp_address_data" not in user_data(bot), "never Add address"
+
+
+async def test_the_prompts_life_is_the_admins_settings_value(bot, user, monkeypatch):
+    """AWAITING_LOCATION_STALE_MINUTES is read per pin: the admin's 60 minutes expire a prompt today's day keeps."""
+    await ask_for_the_new_pin(bot, user)
+    age_the_prompt(bot, 90)
+    push_settings(monkeypatch, AWAITING_LOCATION_STALE_MINUTES=60)
+
+    await bot.send(user.location(LAT, LNG))
+
+    assert moves(bot) == [] and creates(bot) == [] and support_posts(bot) == []
+    assert bot.telegram.last_shown().text == seeded("telegram.address.location_edit_expired")
+
+    push_settings(monkeypatch)  # the admin resets it: a day again
+    let_the_dedup_window_lapse()  # the same two taps again
+    await ask_for_the_new_pin(bot, user)
+    age_the_prompt(bot, 90)
+    await bot.send(user.location(LAT, LNG))
+    assert [call.endpoint for call in moves(bot)] == ["/api/v1/auth/addresses/91/move"]
 
 
 async def test_a_menu_tap_disarms_it_and_the_next_pin_goes_to_support(bot, user):
@@ -674,7 +694,7 @@ async def test_typed_text_while_armed_asks_for_the_pin_and_stays_armed(bot, user
 
 async def test_typed_text_after_the_prompt_went_stale_says_it_expired(bot, user):
     await ask_for_the_new_pin(bot, user)
-    age_the_prompt(bot, AWAITING_LOCATION_STALE_MINUTES + 1)
+    age_the_prompt(bot, get_setting("AWAITING_LOCATION_STALE_MINUTES") + 1)
 
     await bot.send(user.text("Chilonzor 5"))
 

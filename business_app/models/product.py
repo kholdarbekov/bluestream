@@ -22,6 +22,7 @@ from sqlalchemy.orm import relationship
 from business_app import db
 from business_app.utils.constants import PriceRuleType
 from shared.enums import MarkingCodeStatus, ProductCategoryKind
+from shared.settings import get_setting
 from business_app.models import TimestampMixin
 from business_app.models.translatable import TranslatableMixin, translatable
 import enum
@@ -110,7 +111,8 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
     track_inventory = Column(Boolean, default=True)
     stock_quantity = Column(Integer, default=0)
     min_stock_level = Column(Integer, default=0)
-    max_stock_level = Column(Integer, default=1000)
+    # A new product's full stock level, the reorder suggestion's target: the setting PRODUCT_DEFAULT_MAX_STOCK_LEVEL.
+    max_stock_level = Column(Integer, default=lambda: get_setting("PRODUCT_DEFAULT_MAX_STOCK_LEVEL"))
     is_tryout_eligible = Column(Boolean, nullable=False, default=True, index=True)
     tracks_returnable_bottles = Column(Boolean, nullable=False, default=False, index=True)
     returnable_bottles_per_unit = Column(Numeric(precision=12, scale=2), nullable=False, default=Decimal("0.00"))
@@ -121,7 +123,9 @@ class Product(db.Model, TimestampMixin, TranslatableMixin):
     # Counted on the driver's bottle trip as a one-way unit (loaded, delivered, returned) with no return leg.
     # Admin Products page toggle; refused for a returnable bottle (TRIP_UNIT_ON_RETURNABLE).
     counted_on_bottle_trip = Column(Boolean, nullable=False, default=False, server_default=sa.false())
-    expire_days = Column(Integer, nullable=True, default=180)
+    # Shelf life reported to the Tax Committee. NULL (what the admin Products page creates) follows the setting at
+    # utilisation time; a row made elsewhere stores the setting's value when it is created.
+    expire_days = Column(Integer, nullable=True, default=lambda: get_setting("TAX_COMMITTEE_DEFAULT_EXPIRE_DAYS"))
     # Sold for cash only (no card rail, no subscription). Never published on customer payloads.
     cash_only = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     # Offered as an add-on at checkout. Never published on customer payloads.

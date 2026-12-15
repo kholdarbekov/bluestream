@@ -24,7 +24,7 @@ import LoyaltyRewards from './pages/LoyaltyRewards';
 import Notifications from './pages/Notifications';
 import Analytics from './pages/Analytics';
 import Translations from './pages/Translations';
-import Settings from './pages/Settings';
+import SettingsPage from './pages/settings/SettingsPage';
 import Blog from './pages/Blog';
 import TimeSlots from './pages/TimeSlots';
 import DeliveryPersons from './pages/DeliveryPersons';
@@ -141,7 +141,15 @@ function App() {
                   <Route path="/analytics" element={<Analytics />} />
                   <Route path="/blog" element={<Blog />} />
                   <Route path="/translations" element={<Translations />} />
-                  <Route path="/settings" element={<Settings />} />
+                  {/* Settings spec 2026-12-13 §7: admins only (`can_manage_settings`). */}
+                  <Route
+                    path="/settings"
+                    element={(
+                      <PermissionGuard permission="can_manage_settings" fallback={<Navigate to="/dashboard" replace />}>
+                        <SettingsPage />
+                      </PermissionGuard>
+                    )}
+                  />
                   {/* D24: the sales module lives under /sales from phase 3. The old paths stay as
                       replace-redirects so a bookmark, a browser history entry or a link in an old
                       email still lands, and Back does not bounce forward again. */}

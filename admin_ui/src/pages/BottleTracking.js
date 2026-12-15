@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_PAGE_SIZE, TRYOUT_LINK_PARAM } from '../utils/constants';
+import { TRYOUT_LINK_PARAM } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Alert,
   Badge,
@@ -76,9 +77,8 @@ const EVENT_TYPE_LABELS = {
 
 // Page sizes for the two place-ledger drawers. They are part of each drawer's
 // query key (same endpoint, same place, different page size ⇒ different cache
-// entry), so they must stay named constants, not inline literals.
+// entry). The place detail drawer shows the default page size (usePageSize).
 const LEDGER_DRAWER_PAGE_SIZE = 50;
-const PLACE_DETAIL_PAGE_SIZE = 20;
 
 const FINE_STATUS_COLORS = {
   pending: 'orange',
@@ -414,6 +414,7 @@ const resolveLinesOf = (transfer) => {
 };
 
 const BottleTracking = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('bottle_tracking');
   // eslint-disable-next-line security/detect-object-injection
   const eventTypeLabel = (val) => t(`event_${val}`, { defaultValue: EVENT_TYPE_LABELS[val] || val });
@@ -446,18 +447,18 @@ const BottleTracking = () => {
   // Balances state
   const [balanceSearch, setBalanceSearch] = useState('');
   const [balanceMinBalance, setBalanceMinBalance] = useState();
-  const [balancePagination, setBalancePagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [balancePagination, setBalancePagination] = useState({ page: 1, per_page: defaultPageSize });
 
   // Ledger state
   const [ledgerEventType, setLedgerEventType] = useState();
-  const [ledgerPagination, setLedgerPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [ledgerPagination, setLedgerPagination] = useState({ page: 1, per_page: defaultPageSize });
 
   // Fines state
   const [fineStatus, setFineStatus] = useState();
-  const [finePagination, setFinePagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [finePagination, setFinePagination] = useState({ page: 1, per_page: defaultPageSize });
 
   // Sessions state
-  const [sessionPagination, setSessionPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [sessionPagination, setSessionPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [sessionStatusFilter, setSessionStatusFilter] = useState();
   const [sessionOnlyDiscrepancies, setSessionOnlyDiscrepancies] = useState(false);
   const [sessionDetailOpen, setSessionDetailOpen] = useState(false);
@@ -467,7 +468,7 @@ const BottleTracking = () => {
   const [forceCloseForm] = Form.useForm();
 
   // Transfers state
-  const [transferPagination, setTransferPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [transferPagination, setTransferPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [transferStatusFilter, setTransferStatusFilter] = useState();
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolveTarget, setResolveTarget] = useState(null);
@@ -638,11 +639,11 @@ const BottleTracking = () => {
   // it heads a cluster-scoped table with a place total, so for unlinked
   // coworkers it showed "7 at this place" above a ledger that summed to 6.
   const { data: placeLedgerData, isLoading: placeLedgerLoading } = useQuery({
-    queryKey: ['bottle-place-ledger', placeDetailTarget?.address_id, PLACE_DETAIL_PAGE_SIZE],
+    queryKey: ['bottle-place-ledger', placeDetailTarget?.address_id, defaultPageSize],
 
     queryFn: () => adminService.getPlaceBottleLedger(
       placeDetailTarget.address_id,
-      { per_page: PLACE_DETAIL_PAGE_SIZE }
+      { per_page: defaultPageSize }
     ),
 
     enabled: Boolean(placeDetailOpen && placeDetailTarget?.address_id),

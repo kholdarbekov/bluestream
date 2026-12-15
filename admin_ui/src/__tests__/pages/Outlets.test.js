@@ -533,6 +533,27 @@ it('lists the outlet\'s recent visits in the drawer, from the same route the Vis
   expect(within(drawer).getByText('The latest 20 visits in the last 90 days.')).toBeInTheDocument();
 });
 
+it('takes the drawer visits window from the admin setting SALES_OUTLET_VISITS_WINDOW_DAYS', async () => {
+  // GET /admin/settings/client publishes the Settings page's value; the tab asks for that many inclusive days and
+  // its caption says so. Every other GET keeps the beforeEach answer.
+  const districts = await api.get();
+  api.get.mockImplementation(async (url) => (url === '/admin/settings/client'
+    ? { data: { success: true, data: { SALES_OUTLET_VISITS_WINDOW_DAYS: 30 } } }
+    : districts));
+  salesService.getVisits.mockResolvedValue({
+    visits: [], meta: { page: 1, per_page: 20, total: 0, pages: 0, has_next: false, has_prev: false },
+    start_date: day(29), end_date: day(0),
+  });
+  render(<Outlets />, { wrapper: createWrapper() });
+  const drawer = await openDrawer();
+  fireEvent.click(within(drawer).getByRole('tab', { name: 'Visits' }));
+
+  await waitFor(() => expect(salesService.getVisits).toHaveBeenCalledWith({
+    outlet_id: 5, start_date: day(29), end_date: day(0), page: 1, per_page: 20,
+  }));
+  expect(within(drawer).getByText('The latest 20 visits in the last 30 days.')).toBeInTheDocument();
+});
+
 it('shows the house error alert when the drawer visits query fails, never an empty table', async () => {
   // The same defect Task 9's fix round repaired on the page this tab was copied from: with only
   // `isLoading` and `data` read, a failure paints antd's "No data" directly under a caption

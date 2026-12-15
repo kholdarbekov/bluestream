@@ -9,9 +9,10 @@ from telegram.ext import ContextTypes, ConversationHandler
 from i18n import i18n
 from keyboards import (
     SubscriptionKeyboards, MenuKeyboards, ProductKeyboards,
-    address_confirm_callback, address_method_callback, items_save_callback, parse_address_confirm_callback,
+    address_confirm_callback, address_method_callback, address_zone_refused, items_save_callback,
+    parse_address_confirm_callback,
     parse_address_method_callback, parse_items_save_callback, parse_payment_save_callback, parse_schedule_callback,
-    payment_save_callback, schedule_callback,
+    payment_save_callback, schedule_callback, zone_refused_button,
 )
 from api_client import api_client
 from flow_exit import ITEM_MANAGEMENT_KEYS, SUBSCRIPTION_CREATION_KEYS, UPDATE_ITEM_KEYS
@@ -1806,7 +1807,11 @@ class SubscriptionHandlers(BaseHandler):
             def label(address):
                 return address.get('display_label') or i18n.get('telegram.common.address', language)
 
+            # An address the delivery zone refuses is tagged and only explains (`zone_refused_address`): the backend
+            # refuses a subscription there.
             rows = [
+                [InlineKeyboardButton(**zone_refused_button(label(address), language))]
+                if address_zone_refused(address) else
                 [InlineKeyboardButton(label(address), callback_data=f"subaddr_{address['id']}_{sub_id}")]
                 for address in saved if address['id'] != current
             ]
@@ -2137,11 +2142,14 @@ class SubscriptionHandlers(BaseHandler):
 
     def _build_address_keyboard(self, addresses, language):
         """Build keyboard for address selection: each address by the backend's `display_label` (its title, else its
-        street line)."""
+        street line). An address the delivery zone refuses is the tagged `zone_refused_button`, never `addr_<id>`."""
         keyboard = []
         address_fallback = i18n.get('telegram.common.address', language)
         for addr in addresses:
             button_text = addr.get('display_label') or address_fallback
+            if address_zone_refused(addr):
+                keyboard.append([InlineKeyboardButton(**zone_refused_button(button_text, language))])
+                continue
             if addr.get('is_default'):
                 button_text = f"⭐ {button_text}"
             keyboard.append([InlineKeyboardButton(

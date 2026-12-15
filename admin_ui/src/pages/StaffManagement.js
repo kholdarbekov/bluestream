@@ -14,20 +14,22 @@ import staffService from '../services/staffService';
 import { holdsStockRefusalText } from '../components/vanStock/refusalText';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
 const { TabPane } = Tabs;
 const { Option } = Select;
 
 const StaffManagement = () => {
+  const defaultPageSize = usePageSize();
     const { t } = useTranslation(['staff', 'common']);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
 
     const [activeTab, setActiveTab] = useState('overview');
     const [cashRange, setCashRange] = useState(null);
-    const [cashPagination, setCashPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+    const [cashPagination, setCashPagination] = useState({ page: 1, per_page: defaultPageSize });
     const [inviteUserId, setInviteUserId] = useState(undefined);
     const [inviteRole, setInviteRole] = useState('delivery_driver');
     const [inviteLink, setInviteLink] = useState('');

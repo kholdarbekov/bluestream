@@ -6,7 +6,7 @@ from typing import Optional
 from telegram import Update
 from telegram.ext import ContextTypes, ConversationHandler
 
-from shared import business_config
+from shared.settings import get_setting
 from staff_bot.api_client import api_client
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.i18n import i18n
@@ -22,9 +22,6 @@ logger = logging.getLogger(__name__)
 COLLECTION_AMOUNT_INPUT = 104
 COLLECTION_NOTE_INPUT = 105
 COLLECTION_OVERPAYMENT_CONFIRM = 106
-
-COD_DEBTORS_PER_PAGE = 10
-
 
 def _still_owed(item: dict) -> float:
     """A statement row's net amount still owed (reserved balance netted out)."""
@@ -147,7 +144,7 @@ class CashCollectionHandler(BaseHandler):
 
         Returns a ``0.0`` total — "nothing to widen" — in three cases:
 
-        * the gate ``PLACE_COD_COLLECTION_ENABLED`` is off (ships dark);
+        * the gate ``PLACE_COD_COLLECTION_ENABLED`` (admin Settings page, group Delivery) is off;
         * ``_resolve_scope_address_id`` refused to guess between two places, so
           the collection would post CLUSTER/PERSONAL scope and any surplus would
           land as this payer's prepaid credit rather than settling the place;
@@ -172,7 +169,7 @@ class CashCollectionHandler(BaseHandler):
         closes the Q5 state at its source.)
         """
         address_id = cls._resolve_scope_address_id(statement)
-        if not business_config.PLACE_COD_COLLECTION_ENABLED or address_id is None:
+        if not get_setting("PLACE_COD_COLLECTION_ENABLED") or address_id is None:
             return address_id, 0.0
         return address_id, cls._place_total_for_address(statement, address_id)
 
@@ -193,7 +190,7 @@ class CashCollectionHandler(BaseHandler):
         ``None``), or when the address names no place carrying open delivered
         COD debt.
         """
-        if not business_config.PLACE_COD_COLLECTION_ENABLED or address_id is None:
+        if not get_setting("PLACE_COD_COLLECTION_ENABLED") or address_id is None:
             return 0.0
         for place in (statement.get('places') or []):
             if place.get('address_id') == address_id:
@@ -356,7 +353,7 @@ class CashCollectionHandler(BaseHandler):
         try:
             async with api_client as client:
                 response = await client.get_cod_debtors(
-                    token, page=page, per_page=COD_DEBTORS_PER_PAGE
+                    token, page=page, per_page=get_setting("STAFF_BOT_COD_DEBTORS_PAGE_SIZE")
                 )
 
             if not response.success:

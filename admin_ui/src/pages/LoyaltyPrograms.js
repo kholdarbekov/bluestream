@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode } from '../utils/apiError';
 import {
   Button,
@@ -41,13 +41,14 @@ import EmptyState from '../components/common/EmptyState';
 const { TextArea } = Input;
 
 const LoyaltyPrograms = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation('loyalty');
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState('programs');
   const [searchText, setSearchText] = useState('');
   const [statusFilter, setStatusFilter] = useState();
   const [selectedProgramId, setSelectedProgramId] = useState();
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [programModal, setProgramModal] = useState({ open: false, program: null });
   const [tierModal, setTierModal] = useState({ open: false, tier: null });
   const [streakModal, setStreakModal] = useState({ open: false, rule: null });
@@ -72,6 +73,8 @@ const LoyaltyPrograms = () => {
 
   const programs = programsQuery.data?.items || [];
   const totalPrograms = programsQuery.data?.total || 0;
+  // Null until the list has loaded: Create Program waits for it, so the form never opens empty.
+  const newProgramDefaults = programsQuery.data?.meta?.new_program_defaults || null;
 
   useEffect(() => {
     if (!selectedProgramId && programs.length > 0) {
@@ -746,24 +749,12 @@ const LoyaltyPrograms = () => {
                       <Button
                         type="primary"
                         icon={<PlusOutlined />}
+                        disabled={!newProgramDefaults}
                         onClick={() => {
                           setProgramModal({ open: true, program: null });
                           programForm.resetFields();
-                          programForm.setFieldsValue({
-                            is_active: true,
-                            is_default: false,
-                            uzs_per_point: 250,
-                            signup_bonus: 100,
-                            referral_bonus: 50,
-                            birthday_bonus: 25,
-                            points_expiry_days: 365,
-                            min_redemption_points: 100,
-                            surprise_enabled: true,
-                            surprise_chance_percent: 5,
-                            surprise_amounts: '50,100,200',
-                            surprise_cooldown_days: 7,
-                            surprise_daily_cap: 5,
-                          });
+                          // A new program's settings are the backend's column defaults, published with the list.
+                          programForm.setFieldsValue(newProgramDefaults);
                         }}
                       >
                         {t('ui.loyalty.create_program', { defaultValue: 'Create Program' })}

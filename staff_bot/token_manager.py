@@ -13,8 +13,8 @@ from typing import Optional, Dict, Any
 
 from shared.redis_failure import report_redis_failure
 from shared.redis_keyspace import RedisKeyspace
-from shared import business_config
-from shared.bot_token_recovery import TokenOwners
+from shared.settings import get_setting
+from shared.bot_token_recovery import REFRESH_LOCK_TTL_SECONDS, TokenOwners
 
 logger = logging.getLogger(__name__)
 
@@ -29,18 +29,8 @@ class TokenManager:
     - Falls back to full re-authentication only when necessary
     """
 
-    # Token lifecycle constants — single source of truth in shared.business_config
-    # (shared by telegram_bot + staff_bot).
-    REFRESH_BUFFER_SECONDS = business_config.TOKEN_REFRESH_BUFFER_SECONDS
-    REFRESH_TOKEN_LIFETIME_DAYS = business_config.REFRESH_TOKEN_LIFETIME_DAYS
-    DEFAULT_TTL_SECONDS = REFRESH_TOKEN_LIFETIME_DAYS * 24 * 3600
-    # Redis TTL for the per-user refresh lock. The previous 10s was too tight
-    # for a slow backend round-trip — when refresh exceeded the TTL the lock
-    # silently expired and a second concurrent caller could acquire it,
-    # producing the very double-refresh the lock exists to prevent. 30s gives
-    # the longest sane refresh time enough headroom while still releasing the
-    # lock in a reasonable window if the holder crashes mid-flight.
-    REFRESH_LOCK_TTL_SECONDS = 30
+    # How early a token is refreshed is the Settings-page value TOKEN_REFRESH_BUFFER_SECONDS (read at each check,
+    # `needs_refresh`); how long the cache entry lives is the refresh token's own exp (`store_tokens`).
     # When another caller holds the refresh lock we poll the token cache for
     # the freshly-stored result. 30 polls × 100 ms = 3 s ceiling — well under
     # Telegram's 60 s callback-query timeout, well over the typical refresh
@@ -160,8 +150,10 @@ class TokenManager:
             return False
         try:
             now = int(datetime.now(timezone.utc).timestamp())
+            # Each token's own exp claim, set by the backend from its JWT lifetimes; an undecodable token is
+            # trusted for expires_in (the API response's access lifetime) only.
             access_expires = self._decode_jwt_expiry(access_token) or (now + expires_in)
-            refresh_expires = self._decode_jwt_expiry(refresh_token) or (now + 30 * 24 * 3600)
+            refresh_expires = self._decode_jwt_expiry(refresh_token) or (now + expires_in)
 
             token_data = {
                 'access_token': access_token,
@@ -172,7 +164,8 @@ class TokenManager:
             }
 
             key = self._get_cache_key(telegram_id)
-            await self.redis.setex(key, self.DEFAULT_TTL_SECONDS, json.dumps(token_data))
+            # Cached as long as the refresh token can still renew the login, no longer.
+            await self.redis.setex(key, max(refresh_expires - now, 1), json.dumps(token_data))
             self._token_owners.remember(access_token, telegram_id)
             logger.info(f"Cached tokens for staff user {telegram_id}")
             return True
@@ -204,7 +197,7 @@ class TokenManager:
     def needs_refresh(self, tokens: Dict[str, Any]) -> bool:
         """Check if access token should be refreshed."""
         now = int(datetime.now(timezone.utc).timestamp())
-        return now >= (tokens.get('access_expires_at', 0) - self.REFRESH_BUFFER_SECONDS)
+        return now >= (tokens.get('access_expires_at', 0) - get_setting("TOKEN_REFRESH_BUFFER_SECONDS"))
 
     def is_refresh_token_valid(self, tokens: Dict[str, Any]) -> bool:
         """Check if refresh token is still valid."""
@@ -241,7 +234,7 @@ class TokenManager:
             try:
                 redis_lock_acquired = bool(
                     await self.redis.set(
-                        lock_key, "1", nx=True, ex=self.REFRESH_LOCK_TTL_SECONDS
+                        lock_key, "1", nx=True, ex=REFRESH_LOCK_TTL_SECONDS
                     )
                 )
             except Exception as e:
@@ -280,7 +273,7 @@ class TokenManager:
                 if self._connected and self.redis is not None:
                     await self.redis.delete(lock_key)
             except Exception:
-                # Lock will expire on its own via REFRESH_LOCK_TTL_SECONDS.
+                # Lock will expire on its own via REFRESH_LOCK_TTL_SECONDS (shared/bot_token_recovery.py).
                 logger.debug("Failed to release Redis refresh lock", exc_info=True)
 
     async def _wait_for_concurrent_refresh(

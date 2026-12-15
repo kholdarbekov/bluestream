@@ -39,6 +39,8 @@ from scripts.seed_web_ui_home_translations import TRANSLATIONS as HOME
 from scripts.seed_web_ui_info_translations import CATEGORY, TRANSLATIONS as INFO
 from scripts.seed_web_ui_shell_translations import TRANSLATIONS as SHELL
 from shared.constants import TASHKENT_POLYGON, get_delivery_coverage, get_delivery_statement
+from shared.settings import get_setting
+from tests.settings_overrides import push_settings
 from tests.integration.public_page_builders import (  # noqa: F401 -- `offer_skus` is a fixture
     faqpage_jsonld_answer,
     flat,
@@ -75,12 +77,12 @@ def contact_copy(app, db, monkeypatch):
     for key, value in (
         ("COMPANY_OPENING_HOURS", OPENING_HOURS),
         ("COMPANY_TELEGRAM_BOT_URL", BOT_URL),
-        ("COMPANY_TELEGRAM_CHANNEL_URL", CHANNEL_URL),
-        ("COMPANY_INSTAGRAM_URL", INSTAGRAM_URL),
         ("COMPANY_EMAIL", COMPANY_EMAIL),
         ("COMPANY_PHONE", COMPANY_PHONE),
     ):
         monkeypatch.setitem(app.config, key, value)
+    # Not Flask config keys: the admin Settings values (shared/settings/defs/company.py).
+    push_settings(monkeypatch, COMPANY_TELEGRAM_CHANNEL_URL=CHANNEL_URL, COMPANY_INSTAGRAM_URL=INSTAGRAM_URL)
     seed_copy(db)
     present = set(db.session.query(Translation.key, Translation.language).all())
     for rows_by_lang in (SHELL, INFO, CONTENT, HOME):
@@ -159,6 +161,13 @@ def test_contact_lists_the_channels_from_config_and_has_no_dead_form(app, db, of
         ("email", f"mailto:{COMPANY_EMAIL}"),
     ]
     assert COMPANY_EMAIL in _text(channels[2])
+    # Each @handle is read from the link it sits next to (no handle of its own to drift).
+    assert _text(bot.select_one(".info-bot__handle")) == "@aqua_info_contact_test_bot"
+    assert [_text(a.select_one(".info-channel__handle")) for a in channels] == [
+        "@aqua_info_contact_test_channel",
+        "@aqua_info_contact_test",
+        COMPANY_EMAIL,
+    ]
     # Working hours are the footer's own rows, so the two never disagree.
     hours = [_text(li) for li in main.select("[data-contact-hours] li")]
     footer_hours = [_text(li) for li in soup.select(".ae-footer__hours li")]
@@ -185,7 +194,10 @@ def test_contact_jsonld_names_the_same_channels(app, db, offer_skus, contact_cop
     org = page["mainEntity"]
     assert org["@type"] == "Organization" and org["@id"].endswith("#organization")
     assert (org["email"], org["telephone"]) == (COMPANY_EMAIL, COMPANY_PHONE)
-    assert org["sameAs"] == [INSTAGRAM_URL, CHANNEL_URL]
+    # Every brand link, the Instagram and channel links first: the same list as every page's Organization block.
+    [organization] = jsonld(soup, "Organization")
+    assert org["sameAs"] == organization["sameAs"]
+    assert org["sameAs"][:2] == [INSTAGRAM_URL, CHANNEL_URL]
     assert org["contactPoint"] == {
         "@type": "ContactPoint",
         "contactType": "customer support",
@@ -320,10 +332,13 @@ def test_pins_count_apart_from_geocoded_addresses(app, monkeypatch):
     assert [g.limit_provider for name in wired for g in limiter.limit_manager._decorated_limits[name]] == [
         routes._check_delivery_rate_limit
     ]
-    assert routes.CHECK_DELIVERY_ADDRESS_RATE_LIMIT == "60/hour"  # the geocoded checks keep their limit
+    assert get_setting("CHECK_DELIVERY_ADDRESS_RATE_LIMIT") == "60/hour"  # the geocoded checks keep their limit
+    assert get_setting("CHECK_DELIVERY_COORDINATES_RATE_LIMIT") == "600/hour"
 
-    monkeypatch.setattr(routes, "CHECK_DELIVERY_ADDRESS_RATE_LIMIT", "2/hour")
-    monkeypatch.setattr(routes, "CHECK_DELIVERY_COORDINATES_RATE_LIMIT", "3/hour")
+    # Small limits as the admin's saved values (the store serves them to the route's limit callable).
+    push_settings(
+        monkeypatch, CHECK_DELIVERY_ADDRESS_RATE_LIMIT="2/hour", CHECK_DELIVERY_COORDINATES_RATE_LIMIT="3/hour"
+    )
     probe = Flask("check_delivery_buckets")
     probe.config.update(RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI="memory://")
     live = Limiter(key_func=get_remote_address, app=probe)

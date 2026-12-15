@@ -23,6 +23,7 @@ class _FakeRedis:
     def __init__(self):
         self.data = {}
         self.locks = set()
+        self.lock_ttls = []
 
     async def get(self, key):
         return self.data.get(key)
@@ -36,7 +37,8 @@ class _FakeRedis:
         self.locks.discard(key)
         return 1
 
-    async def set(self, key, value, nx=True, ex=10):
+    async def set(self, key, value, nx=True, ex=None):
+        self.lock_ttls.append(ex)
         if nx and key in self.locks:
             return False
         self.locks.add(key)
@@ -111,6 +113,30 @@ class TestTokenManager:
             "good-refresh", telegram_id=2020, token_manager=manager
         )
         manager.store_tokens.assert_awaited_once_with(2020, "new-access", "good-refresh", 3600)
+
+    async def test_the_refresh_lock_lives_as_long_as_the_staff_bots(self):
+        """Owner decision 40g: 30 s, both bots' one value (10 s let a slow refresh lose the lock to a second one)."""
+        from shared.bot_token_recovery import REFRESH_LOCK_TTL_SECONDS
+
+        manager = TokenManager("redis://localhost:6379/1")
+        manager._connected = True
+        manager.redis = _FakeRedis()
+        now = int(datetime.now(timezone.utc).timestamp())
+        manager.get_cached_tokens = AsyncMock(
+            return_value={
+                "access_token": "old-access",
+                "refresh_token": "good-refresh",
+                "access_expires_at": now + 60,  # within refresh buffer
+                "refresh_expires_at": now + 3600,
+            }
+        )
+        manager.store_tokens = AsyncMock(return_value=True)
+        api_client = AsyncMock()
+        api_client.refresh_token = AsyncMock(return_value={"access_token": "new-access", "expires_in": 3600})
+
+        assert await manager.get_valid_token(telegram_id=2121, api_client=api_client) == "new-access"
+
+        assert manager.redis.lock_ttls == [30] == [REFRESH_LOCK_TTL_SECONDS]
 
     async def test_get_valid_token_invalidates_when_both_tokens_expired(self):
         manager = TokenManager("redis://localhost:6379/1")

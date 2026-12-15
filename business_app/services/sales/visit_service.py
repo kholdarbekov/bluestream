@@ -52,6 +52,7 @@ from business_app.utils.exceptions import (
     NotFoundError,
     ValidationError,
 )
+from business_app.utils.geo_validation import address_in_delivery_zone, ensure_address_in_delivery_zone
 from business_app.utils.helpers import calculate_distance
 from business_app.utils.local_windows import window_bounds
 from business_app.utils.telegram_tokens import get_staff_bot_token
@@ -427,12 +428,17 @@ class VisitService:
         """Why an agent cannot order for this outlet right now, or None (B-43).
 
         `not_active` is `_not_active`, the rule `_assert_orderable` raises SALES_OUTLET_NOT_ACTIVE
-        from; `no_payment_method` is an empty `payment_methods` menu, which is an ANSWER (200 + [])
+        from; `outside_delivery_zone` is an outlet address the delivery zone refuses
+        (`address_in_delivery_zone`, owner 2026-12-14), which `_assert_orderable` refuses with
+        ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE (legacy outlets only: outlet pins are zone-guarded on
+        save); `no_payment_method` is an empty `payment_methods` menu, which is an ANSWER (200 + [])
         and never a refusal. Published as `can_order` / `order_blocked_reason` on
         `/visits/current`, so the bot hides *Order* instead of finding out on the tap.
         """
         if VisitService._not_active(outlet):
             return "not_active"
+        if not address_in_delivery_zone(outlet.address):
+            return "outside_delivery_zone"
         if not VisitService.payment_methods(outlet):
             return "no_payment_method"
         return None
@@ -441,7 +447,9 @@ class VisitService:
     def _assert_orderable(outlet: Outlet) -> None:
         """An outlet can only buy once approval gave it a customer account AND an address.
 
-        One guard, so the menu, the quote and the order agree about what "active" means.
+        One guard, so the menu, the quote and the order agree about what "active" means. Then the
+        delivery zone (owner 2026-12-14): an outlet whose address the zone refuses cannot buy (the
+        coded ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE 400), as `order_block` publishes.
         """
         if VisitService._not_active(outlet):
             raise ValidationError(
@@ -449,6 +457,7 @@ class VisitService:
                 details={"outlet_id": outlet.id, "stage": outlet.stage},
                 error_code="SALES_OUTLET_NOT_ACTIVE",
             )
+        ensure_address_in_delivery_zone(outlet.address)
 
     @staticmethod
     def _assert_line_quantities(items: List[Dict[str, Any]]) -> None:

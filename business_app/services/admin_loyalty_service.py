@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Dict, Optional
 
 from sqlalchemy import case, func, or_
@@ -476,8 +476,13 @@ class AdminLoyaltyService:
         program_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Return loyalty analytics payload for the main analytics page."""
+        from business_app.utils.service_factory import get_analytics_service
+
         end_dt = AdminLoyaltyService._parse_datetime(end_date) or datetime.now(UTC)
-        start_dt = AdminLoyaltyService._parse_datetime(start_date) or (end_dt - timedelta(days=30))
+        # No start date: the dashboard period (ADMIN_DASHBOARD_DEFAULT_DAYS), like the other admin analytics.
+        start_dt = AdminLoyaltyService._parse_datetime(start_date) or get_analytics_service().default_period_start(
+            end_dt
+        )
 
         account_query = LoyaltyPoints.query
         reward_query = LoyaltyReward.query

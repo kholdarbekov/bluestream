@@ -50,7 +50,7 @@ def _validation_error_key_for_gift(message: str) -> str:
 
 
 @loyalty_bp.route("/tiers", methods=["GET"])
-@cache_response(3600)
+@cache_response("API_CACHE_LOYALTY_SECONDS")
 def get_membership_tiers():
     """Get all membership tier configurations."""
     try:
@@ -61,7 +61,7 @@ def get_membership_tiers():
                 "tier_count": len(tiers),
                 # Each tier's `discount_percentage` applies to orders the
                 # customer places in the bot or on the website and pays on
-                # delivery. This route is unauthenticated and 3600 s cached, and
+                # delivery. This route is unauthenticated and cached, and
                 # /my-loyalty renders the rate straight from it — publishing the
                 # number without the condition promises a discount checkout
                 # refuses on Click/Payme/card and staff never apply.
@@ -300,7 +300,7 @@ def get_redemption_history():
 
 
 @loyalty_bp.route("/programs", methods=["GET"])
-@cache_response(3600)
+@cache_response("API_CACHE_LOYALTY_SECONDS")
 def get_loyalty_programs():
     """Get available loyalty programs."""
     try:

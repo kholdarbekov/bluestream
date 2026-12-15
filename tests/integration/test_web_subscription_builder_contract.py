@@ -395,7 +395,8 @@ BUILDER_WORDS = {
         "load_failed", "sign_in", "create_failed",
     )},
     **{f"address_{name}": f"{_CS}address.{name}" for name in (
-        "none_title", "none_body", "add", "add_elsewhere", "apartment",
+        # outside_zone: the tile of a saved address the delivery zone refuses (plan 2026-12-14 §3).
+        "none_title", "none_body", "add", "add_elsewhere", "apartment", "outside_zone",
     )},
     **{f"review_{name}": f"{_CS}review.{name}" for name in (
         "name_title", "name_label", "name_placeholder", "name_hint", "products_title", "quantity", "schedule_title",

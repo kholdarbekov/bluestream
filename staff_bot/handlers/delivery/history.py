@@ -7,6 +7,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.common import CommonKeyboards
@@ -40,7 +41,7 @@ class HistoryHandler(BaseHandler):
             page = context.user_data.get('history_page', 1)
             async with api_client as client:
                 response = await client.get_delivery_history(
-                    token, params={'page': page, 'per_page': 10}
+                    token, params={'page': page, 'per_page': get_setting("STAFF_BOT_HISTORY_PAGE_SIZE")}
                 )
 
             if not response.success:

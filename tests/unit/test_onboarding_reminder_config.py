@@ -12,15 +12,14 @@ from pathlib import Path
 import pytest
 
 from business_app.services.onboarding_reminders.config import (
-    ACTIVE_NOW_MINUTES,
-    REASON_RETENTION_DAYS,
-    REGISTRATION_CLOSED_IDLE_HOURS,
-    SPACING_HOURS,
-    TOUCH_OFFSETS_HOURS,
     NudgeConfig,
     current_nudge_config,
+    knob_error,
+    touch_offsets,
+    touch_offsets_error,
 )
 from shared import business_config
+from shared.settings import get_setting, store
 
 pytestmark = pytest.mark.unit
 
@@ -35,7 +34,7 @@ NUDGE_CONSTANTS = {  # name -> (spec default, exact type); DATA from spec ยง6, ย
     "NUDGE_HOLDOUT_UNTIL": ("", str),
 }
 BASE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "business_app" / "config" / "base.py"
-RESTORED = sorted(NUDGE_CONSTANTS) + ["REGISTRATION_REMINDER_MODE", "REMINDER_LATER_FLOOR_HOURS"]
+RESTORED = sorted(NUDGE_CONSTANTS) + ["REGISTRATION_REMINDER_MODE"]
 
 
 @pytest.fixture
@@ -116,29 +115,77 @@ def test_registration_reminder_mode_is_on_or_off_and_a_typo_reads_on(
         assert "REGISTRATION_REMINDER_MODE" in _logged(caplog)
 
 
-def test_later_floor_is_24_hours():
-    assert business_config.REMINDER_LATER_FLOOR_HOURS == 24
+@pytest.fixture
+def pushed_settings(monkeypatch):
+    """`pushed_settings({KEY: value})`: the admin's overrides as a bot process holds them (no pull loader)."""
+    monkeypatch.setattr(store, "_loader", None)
+    return store.set_snapshot
 
 
-def test_ladder_open_bound_is_last_offset_plus_close_after_last_plus_one_night(monkeypatch):
+def test_later_floor_is_24_hours_with_nothing_saved(pushed_settings):
+    pushed_settings({})
+    assert get_setting("REMINDER_LATER_FLOOR_HOURS") == 24
+    assert not hasattr(business_config, "REMINDER_LATER_FLOOR_HOURS")  # the Settings-page def is its one home
+
+
+def test_ladder_open_bound_is_last_offset_plus_close_after_last_plus_one_night(pushed_settings):
+    pushed_settings({})
     assert business_config.ladder_open_bound_hours() == 96  # 48 + 24 + 24
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_OFFSETS_HOURS", (3, 24, 60))
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS", 30)
-    assert business_config.ladder_open_bound_hours() == 114  # read at call time, not frozen at import
+    pushed_settings({"ADDRESS_REMINDER_OFFSETS_HOURS": [3, 24, 60], "ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS": 30})
+    assert business_config.ladder_open_bound_hours() == 114  # the admin's values, read at call time
 
 
-def test_ladder_open_bound_is_never_below_the_form_close_plus_one_night(monkeypatch):
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_OFFSETS_HOURS", (3, 24, 30))
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS", 24)
-    monkeypatch.setattr(business_config, "ADDRESS_FORM_CLOSE_HOURS", 72)
+def test_ladder_open_bound_is_never_below_the_form_close_plus_one_night(pushed_settings):
+    pushed_settings({"ADDRESS_REMINDER_OFFSETS_HOURS": [3, 24, 30], "ADDRESS_FORM_CLOSE_HOURS": 72})
     assert business_config.ladder_open_bound_hours() == 96  # max(30 + 24, 72) + 24
 
 
-def test_ladder_open_bound_with_no_offsets_falls_back_to_close_after_last(monkeypatch):
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_OFFSETS_HOURS", ())
-    monkeypatch.setattr(business_config, "ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS", 24)
-    monkeypatch.setattr(business_config, "ADDRESS_FORM_CLOSE_HOURS", 10)
+def test_ladder_open_bound_with_no_offsets_falls_back_to_close_after_last(pushed_settings):
+    pushed_settings({"ADDRESS_REMINDER_OFFSETS_HOURS": [], "ADDRESS_FORM_CLOSE_HOURS": 10})
     assert business_config.ladder_open_bound_hours() == 48  # max(0 + 24, 10) + 24
+
+
+@pytest.mark.parametrize(
+    "offsets, form_close, min_gap, error",
+    [
+        ((3, 24, 48), 72, 12, None),  # today's ladder
+        ((), 10, 12, None),  # no reminders at all
+        ((0, 1, 2), 72, 0, None),  # the runbook's quick dev ladder
+        ((3,), 4, 72, None),  # one reminder: no gap to respect
+        ((3, 24, 48, 60, 70, 71), 72, 0, "At most 5 reminders"),
+        ((3, 24, 24), 72, 0, "The reminder hours must rise, for example 3, 24, 48"),
+        ((24, 3), 72, 0, "The reminder hours must rise, for example 3, 24, 48"),
+        ((3, 24, 48), 48, 12, "The form must close after the last reminder: more than 48 hours"),
+        (
+            (3, 24, 48),
+            72,
+            22,
+            "The minimum gap between reminders must be at most 21 hours, the smallest step between them",
+        ),
+    ],
+)
+def test_the_address_ladder_rule_the_settings_page_refuses_a_save_by(offsets, form_close, min_gap, error):
+    assert business_config.address_ladder_error(offsets, form_close, min_gap) == error
+
+
+@pytest.mark.parametrize(
+    "key, raw, error",
+    [
+        ("NUDGE_CART_MODE", "dry_run", None),
+        ("NUDGE_ADDRESS_MODE", "loud", "Must be one of off, dry_run, on"),
+        ("NUDGE_CART_MAX_AGE_HOURS", 1, None),
+        ("NUDGE_CART_MAX_AGE_HOURS", 0, "Must be a whole number of hours, at least 1"),
+        ("NUDGE_HOLDOUT_PERCENT", 0, None),
+        ("NUDGE_HOLDOUT_PERCENT", 100, None),
+        ("NUDGE_HOLDOUT_PERCENT", 101, "Must be a whole number from 0 to 100"),
+        ("NUDGE_HOLDOUT_UNTIL", "", None),
+        ("NUDGE_HOLDOUT_UNTIL", "2027-03-24", None),
+        ("NUDGE_HOLDOUT_UNTIL", "soon", "Must be a date as YYYY-MM-DD, or empty for no end date"),
+    ],
+)
+def test_knob_error_is_the_rule_the_settings_page_refuses_a_save_by(key, raw, error):
+    """The same rule `from_mapping` applies leniently (the range tests below): one statement of each knob's range."""
+    assert knob_error(key, raw) == error
 
 
 def test_defaults_build_the_shipped_config():
@@ -187,11 +234,29 @@ def test_current_nudge_config_reads_the_running_app(app, monkeypatch):
     assert current_nudge_config().modes["address"] == "dry_run"
 
 
-def test_rule_constants():
+def test_the_ladder_timing_defaults_are_the_former_rule_constants():
+    """With nothing saved on the Settings page the ladder keeps the values it had as code constants."""
     assert (
-        TOUCH_OFFSETS_HOURS,
-        REGISTRATION_CLOSED_IDLE_HOURS,
-        SPACING_HOURS,
-        ACTIVE_NOW_MINUTES,
-        REASON_RETENTION_DAYS,
-    ) == ((24, 72), 72, 24, 10, 365)
+        touch_offsets("address"),
+        touch_offsets("cart"),
+        touch_offsets("registration_closed"),
+        get_setting("NUDGE_REGISTRATION_CLOSED_IDLE_HOURS"),
+        get_setting("NUDGE_SPACING_HOURS"),
+        get_setting("NUDGE_ACTIVE_NOW_MINUTES"),
+        get_setting("NUDGE_REASON_RETENTION_DAYS"),
+    ) == ((24, 72), (24, 72), (0,), 72, 24, 10, 365)
+
+
+@pytest.mark.parametrize(
+    "offsets, error",
+    [
+        ([24, 72], None),
+        ([48], None),
+        ([], "Give 1 to 2 reminder times"),
+        ([24, 48, 96], "Give 1 to 2 reminder times"),
+        ([72, 24], "The reminder hours must rise, for example 24, 72"),
+        ([24, 24], "The reminder hours must rise, for example 24, 72"),
+    ],
+)
+def test_touch_offsets_error(offsets, error):
+    assert touch_offsets_error(offsets) == error

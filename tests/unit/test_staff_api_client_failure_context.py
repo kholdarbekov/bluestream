@@ -6,8 +6,10 @@ bottles") never reached the bot. Real httpx client, MockTransport backend.
 import asyncio
 
 import httpx
+import pytest
 
 from staff_bot.api_client import StaffAPIClient, TRANSPORT_AMBIGUOUS_ERROR_CODE
+from tests.settings_overrides import push_settings
 
 CAPACITY_BODY = {
     "error": "VALIDATION_ERROR",
@@ -18,10 +20,14 @@ CAPACITY_BODY = {
 }
 
 
+@pytest.fixture(autouse=True)
+def one_try(monkeypatch):
+    """BUSINESS_API_MAX_RETRIES at 0: one try, no retry, no pause."""
+    push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=0, BUSINESS_API_RETRY_DELAY_SECONDS=0)
+
+
 def _client_answering(status: int, body):
     client = StaffAPIClient()
-    client.max_retries = 1
-    client.retry_delay = 0
     client._client = httpx.AsyncClient(
         base_url="http://backend",
         transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body)),
@@ -74,8 +80,6 @@ def test_a_body_that_is_not_an_object_yields_nothing():
 
 def test_a_transport_failure_has_no_server_message():
     client = StaffAPIClient()
-    client.max_retries = 1
-    client.retry_delay = 0
 
     def _boom(request):
         raise httpx.ReadTimeout("lost", request=request)

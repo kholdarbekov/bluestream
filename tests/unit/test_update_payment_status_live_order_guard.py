@@ -55,7 +55,7 @@ from shared.enums import MarkingCodeStatus, OrderStatus, PaymentMethod, PaymentS
 
 
 @pytest.fixture
-def click_payment_holding_a_code(db, sample_order, sample_product):
+def click_payment_holding_a_code(db, sample_order, sample_product, user_address):
     """A PENDING Click payment on ``sample_order`` that really holds a RESERVED
     marking code, reserved through the PRODUCTION reservation path.
 
@@ -66,6 +66,8 @@ def click_payment_holding_a_code(db, sample_order, sample_product):
     no ledger event would be invisible to the release, and the scope-boundary
     cell below would pass vacuously.
     """
+    # In the zone: card payment is refused for an order the zone refuses (zone refusal plan 2026-12-14 §5).
+    sample_order.delivery_address_id = user_address.id
     sample_order.payment_method = PaymentMethod.CLICK
     sample_order.delivery_fee = Decimal("0.00")
     sample_order.subtotal = Decimal("15000.00")

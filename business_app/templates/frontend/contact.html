@@ -13,7 +13,6 @@
 
 {% block extra_meta %}
 {%- set site = company_website|default('https://aqua-element.uz', true) -%}
-{%- set same_as = [company_instagram_url, company_telegram_channel_url]|select|list -%}
 {%- set contact_page_schema = {
     "@context": "https://schema.org",
     "@type": "ContactPage",
@@ -26,7 +25,7 @@
         "url": site,
         "email": company_email,
         "telephone": company_phone,
-        "sameAs": same_as,
+        "sameAs": seo.same_as_links,
         "contactPoint": {
             "@type": "ContactPoint",
             "contactType": "customer support",

@@ -572,13 +572,8 @@ services:
         VITE_API_URL: ${VITE_API_URL:-/api/v1}
     ports:
       - "127.0.0.1:3000:80"
-    environment:
-      # `REACT_APP_*` env vars were a Create-React-App leftover and are
-      # never read by the Vite bundle; the only build-time value that
-      # actually reaches the JS is `VITE_API_URL` above. Runtime vars below
-      # are kept for any future server-side use by the admin_ui nginx.
-      - REACT_APP_ENVIRONMENT=${ENVIRONMENT:-development}
-      - REACT_APP_TIMEZONE_OFFSET=${DISPLAY_TIMEZONE_OFFSET:-+05:00}
+    # No runtime env: the only value that reaches the Vite bundle is the
+    # `VITE_API_URL` build arg above (nginx serves static files only).
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:80/health" ]
       interval: 30s

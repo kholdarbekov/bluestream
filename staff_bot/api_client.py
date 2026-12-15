@@ -14,6 +14,7 @@ import os
 
 from staff_bot.config import config
 from shared.bot_token_recovery import sign_in_again
+from shared.settings import get_setting
 
 # Retry policy: the failure-phase rule (RFC 9110 section 9.2.2) lives in
 # shared/http_retry_safety.py, one rule for both bots. Re-exported here, so the staff bot's
@@ -116,12 +117,27 @@ class CircuitBreaker:
     OPEN = 'open'
     HALF_OPEN = 'half_open'
 
-    def __init__(self, failure_threshold: int = 5, recovery_timeout: float = 30.0):
-        self.failure_threshold = failure_threshold
-        self.recovery_timeout = recovery_timeout
+    def __init__(self, failure_threshold: Optional[int] = None, recovery_timeout: Optional[float] = None):
+        # None: the Settings-page value, read at each check (BOT_API_CIRCUIT_BREAKER_FAILURES / _RECOVERY_SECONDS).
+        self._failure_threshold = failure_threshold
+        self._recovery_timeout = recovery_timeout
         self._state = self.CLOSED
         self._failure_count = 0
         self._last_failure_time: Optional[datetime] = None
+
+    @property
+    def failure_threshold(self) -> int:
+        """Consecutive failures that open the breaker."""
+        if self._failure_threshold is not None:
+            return self._failure_threshold
+        return get_setting("BOT_API_CIRCUIT_BREAKER_FAILURES")
+
+    @property
+    def recovery_timeout(self) -> float:
+        """Seconds an open breaker fails fast before it lets one probe through (OPEN -> HALF_OPEN)."""
+        if self._recovery_timeout is not None:
+            return self._recovery_timeout
+        return get_setting("BOT_API_CIRCUIT_BREAKER_RECOVERY_SECONDS")
 
     @property
     def state(self) -> str:
@@ -173,10 +189,8 @@ class StaffAPIClient:
     def __init__(self):
         self.base_url = config.business_api.base_url
         self.timeout = config.business_api.timeout
-        self.max_retries = config.business_api.max_retries
-        self.retry_delay = config.business_api.retry_delay
         self._client = None
-        self._circuit_breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=30.0)
+        self._circuit_breaker = CircuitBreaker()
         # The bot's TokenManager, attached at startup (bot.py): a staff token the backend refuses
         # is replaced through it (`_sign_in_again`).
         self.token_manager = None
@@ -352,7 +366,10 @@ class StaffAPIClient:
             else:
                 logger.error("sign=True but config.security.webhook_secret is unset; login will 401")
 
-        total_attempts = max(1, self.max_retries)
+        # Settings-page values, read once per call (live, no restart): BUSINESS_API_MAX_RETRIES is the tries after the
+        # first, as in the customer bot (owner decision 40f).
+        total_attempts = get_setting("BUSINESS_API_MAX_RETRIES") + 1
+        retry_delay_seconds = get_setting("BUSINESS_API_RETRY_DELAY_SECONDS")
         # Sticky: once any attempt failed in a phase where the request may have
         # been applied, the terminal response says so — even if a later attempt
         # fails in a provably-never-delivered phase.
@@ -502,7 +519,7 @@ class StaffAPIClient:
                     if self._records_circuit_failure(exc):
                         self._circuit_breaker.record_failure()
                     if attempt < total_attempts - 1:
-                        await asyncio.sleep(self.retry_delay * (attempt + 1))
+                        await asyncio.sleep(retry_delay_seconds * (attempt + 1))
                 except AMBIGUOUS_PHASE_ERRORS as exc:
                     # Read/write phase: the request may already be applied.
                     # Retry idempotent verbs only (RFC 9110 §9.2.2).
@@ -522,7 +539,7 @@ class StaffAPIClient:
                         )
                         break
                     if attempt < total_attempts - 1:
-                        await asyncio.sleep(self.retry_delay * (attempt + 1))
+                        await asyncio.sleep(retry_delay_seconds * (attempt + 1))
                 except Exception as e:
                     logger.error(f"Request error: {e}")
                     self._circuit_breaker.record_failure()

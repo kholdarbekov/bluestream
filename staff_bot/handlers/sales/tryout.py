@@ -20,7 +20,7 @@ from staff_bot.api_client import api_client
 from staff_bot.handlers.sales.hub import SalesHubHandler, format_outlet_card
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.common import CommonKeyboards
-from staff_bot.keyboards.sales import TRYOUT_QTY_CHOICES, SalesKeyboards
+from staff_bot.keyboards.sales import SalesKeyboards, tryout_qty_choices
 from staff_bot.permissions import require_auth, require_sales_agent
 from staff_bot.utils.formatters import escape_html
 
@@ -45,6 +45,9 @@ STAGE_ERROR_CODE = 'SALES_TRYOUT_STAGE_INVALID'
 # An empty basket, or a product the backend will not lend. The basket is the
 # only screen a quantity can be changed on, so that is where this lands.
 ITEMS_ERROR_CODE = 'SALES_TRYOUT_ITEMS_INVALID'
+# The shop's location is outside the delivery zone (owner decision 2026-12-14: a try-out only inside it). Nothing on
+# this screen can move a shop, so it ends the same way the phone and stage refusals do.
+OUTSIDE_ZONE_ERROR_CODE = 'SALES_TRYOUT_OUTSIDE_ZONE'
 
 
 def tryout_eligible(product: Dict) -> bool:
@@ -323,10 +326,10 @@ class TryoutFromFieldHandler(SalesHubHandler):
         if len(parts) != 2 or not all(part.isdigit() for part in parts):
             return await self._stay(update, T_QTY)
         product_id, quantity = int(parts[0]), int(parts[1])
-        # TRYOUT_QTY_CHOICES is the grid `SalesKeyboards.tryout_quantity` draws;
+        # `tryout_qty_choices()` is the grid `SalesKeyboards.tryout_quantity` draws;
         # the registered pattern is `\\d+_\\d+`, wider than the grid, so the
-        # value is checked HERE against the same tuple the button came from.
-        if quantity not in TRYOUT_QTY_CHOICES or not self._knows(flow, product_id):
+        # value is checked HERE against the same setting the button came from.
+        if quantity not in tryout_qty_choices() or not self._knows(flow, product_id):
             return await self._stay(update, T_QTY)
         flow.setdefault('items', {})[str(product_id)] = quantity
         return await self._render_products(update, flow, language)
@@ -424,6 +427,13 @@ class TryoutFromFieldHandler(SalesHubHandler):
                 # The outlet card, one tap away, is drawn fresh and no longer offers the try-out.
                 context.user_data.pop(FLOW_KEY, None)
                 await self._say(update, i18n.get('staff.sales.error.tryout_stage', language),
+                                SalesKeyboards.tryout_outlet_link(language, outlet_id))
+                return ConversationHandler.END
+            if error_code == OUTSIDE_ZONE_ERROR_CODE:
+                # The same shape again: the shop's location is outside the delivery zone, which nothing on this
+                # screen can change, so a live Confirm could only be refused the same way.
+                context.user_data.pop(FLOW_KEY, None)
+                await self._say(update, i18n.get('staff.sales.error.tryout_outside_zone', language),
                                 SalesKeyboards.tryout_outlet_link(language, outlet_id))
                 return ConversationHandler.END
             if error_code == ITEMS_ERROR_CODE:

@@ -2,7 +2,7 @@
 
 A basket whose paid lines hold a cash-only product (a pump) may only be written on a cash rail (`is_cod_rail`).
 `basket_rules.assert_method_allowed_for_basket` refuses every other method with `PAYMENT_METHOD_NOT_OFFERED_FOR_ITEMS`
-on the customer's order and emergency (W1, with `data.error_code`, [C14]), the bot's and the web's quotes (W3),
+on the customer's order (W1, with `data.error_code`, [C14]), the bot's and the web's quotes (W3),
 the operator's phone order, its quote and its retry (W2), the admin create and quote, the sales agent's order and quote
 (W1/W2) and subscription billing (W1). The admin's payment-method change lists `cash_only_items` (W4). A late Click
 debit on such an order is logged as an error and never refused (W7). The PSP cash rescue is the cash rail by
@@ -48,7 +48,6 @@ from tests.integration.trip_unit_builders import order_with_lines
 pytestmark = pytest.mark.integration
 
 ORDERS = "/api/v1/orders/"
-EMERGENCY = "/api/v1/orders/emergency"
 REPEAT = "/api/v1/orders/repeat/{}"
 RESCUE = "/api/v1/orders/{}/retry-with-cash"
 QUOTE = "/api/v1/orders/cart/estimate"
@@ -180,12 +179,6 @@ def _customer_post_orders(ctx, method):
     return ctx.client.post(ORDERS, json=_bot_order(ctx.ali, ctx.basket, method), headers=ctx.ali.headers)
 
 
-def _emergency(ctx, method):
-    ctx.ali.user.is_premium = True  # emergency orders are a premium perk
-    ctx.db.session.commit()
-    return ctx.client.post(EMERGENCY, json=_bot_order(ctx.ali, ctx.basket, method), headers=ctx.ali.headers)
-
-
 def _cart_estimate(ctx, method):
     return ctx.client.post(QUOTE, json=_bot_quote(ctx.ali, ctx.basket, method), headers=ctx.ali.headers)
 
@@ -246,7 +239,6 @@ PATHS = {
     "customer_post_orders": (_customer_post_orders, "click", True),
     "customer_post_orders_card_alias": (_customer_post_orders, "card", True),
     "customer_post_orders_business_account": (_customer_post_orders, "business_account", True),
-    "emergency": (_emergency, "click", True),
     "cart_estimate": (_cart_estimate, "click", False),
     "web_cart_estimate": (_web_cart_estimate, "click", False),
     "phone_create": (_phone_create, "click", False),
@@ -295,7 +287,7 @@ def test_a_non_cod_method_with_a_pump_is_refused(
     assert (response.status_code, _code(response)) == (400, REFUSED), response.get_json()
     if customer_envelope:
         assert response.get_json()["data"]["error_code"] == REFUSED
-    if path.startswith(("customer_", "emergency", "cart_", "web_")):
+    if path.startswith(("customer_", "cart_", "web_")):
         # The customer reads the seeded perk-toned sentence: never a reason, never "cash".
         message = response.get_json()["message"]
         with app.app_context():
@@ -523,16 +515,14 @@ def test_the_admin_method_change_to_click_lists_cash_only_items(
 
 
 def test_post_orders_stock_refusal_carries_its_code(client, db, ali, pump, sample_product):
-    """No unit of the pump is for sale: the order and the emergency order each say which refusal it is. The repeat
-    copies the water only (Task 28), so it says it when the water is out."""
+    """No unit of the pump is for sale: the order says which refusal it is. The repeat copies the water only
+    (Task 28), so it says it when the water is out."""
     basket = [(sample_product, 2), (pump, 1)]
-    ali.user.is_premium = True
     # SETUP ONLY: an earlier delivered order of the same basket.
     original = order_with_lines(db, ali.user, basket, status=OrderStatus.DELIVERED)
 
     responses = [
         client.post(ORDERS, json=_bot_order(ali, basket, "cash"), headers=ali.headers),
-        client.post(EMERGENCY, json=_bot_order(ali, basket, "cash"), headers=ali.headers),
     ]
     sample_product.stock_quantity = 0  # SETUP ONLY: the water runs out before the repeat
     db.session.commit()

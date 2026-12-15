@@ -20,9 +20,12 @@ from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.models.order import OrderItem
 from business_app.models.product import Product
 from business_app.models.user import UserAddress
-from business_app.serializers.order_serializers import ORDER_ITEMS_SUMMARY_LIMIT
 from business_app.services.dispatch_service import DispatchService
 from shared.enums import DeliveryStatus, OrderStatus
+from shared.settings import REGISTRY
+
+# Zero rows: the summary shows the Settings page default of ORDER_ITEMS_SUMMARY_LIMIT.
+ORDER_ITEMS_SUMMARY_LIMIT = REGISTRY["ORDER_ITEMS_SUMMARY_LIMIT"].default()
 
 
 def make_order(db, sample_user, sample_order, *, lat=41.31, lng=69.25, number="ORD-ITEMS-1"):

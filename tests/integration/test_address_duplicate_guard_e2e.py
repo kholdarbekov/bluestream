@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from business_app import db
 from business_app.models.delivery import Delivery
@@ -22,6 +23,7 @@ from business_app.services.address_guard_service import pin_move_refusal
 from business_app.services.delivery_service import DeliveryService
 from business_app.tasks import staff_tasks
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity
+from business_app.utils.geo_validation import TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE
 from shared.constants import TASHKENT_COORDINATES, TASHKENT_DISTRICTS, is_within_tashkent
 from shared.enums import DeliveryStatus as S
 from shared.enums import OrderStatus
@@ -1192,8 +1194,11 @@ def test_every_route_that_can_refuse_names_the_code_in_the_body(
 ADMIN_TRYOUTS = "/api/v1/admin/tryouts"
 
 
-def _converted(client, headers, user, product, *, point, line, notes=None, outlet=None):
-    """Create a try-out for `user` the way the admin form does, then POST its convert; returns the convert response."""
+def _converted(client, headers, user, product, *, point, line, notes=None, outlet=None, legacy_point=None):
+    """Create a try-out for `user` the way the admin form does, then POST its convert; returns the convert response.
+
+    `legacy_point` moves the saved try-out's pin there by SQL before the convert: the shape of a try-out saved before
+    the try-out zone guard (owner decision 2026-12-14), which no request can create any more."""
     address = {
         "label": "Try-out",
         "full_address": line,
@@ -1223,6 +1228,16 @@ def _converted(client, headers, user, product, *, point, line, notes=None, outle
     tryout_id = created.get_json()["data"]["tryout"]["id"]
     if outlet is not None:
         db.session.get(ProductTryout, tryout_id).outlet_id = outlet.id
+        db.session.commit()
+    if legacy_point is not None:
+        db.session.execute(
+            text("UPDATE trial_contact_addresses SET latitude = :lat, longitude = :lng"),
+            {"lat": legacy_point[0], "lng": legacy_point[1]},
+        )
+        tryout = db.session.get(ProductTryout, tryout_id)
+        tryout.address_snapshot = {
+            **tryout.address_snapshot, "latitude": legacy_point[0], "longitude": legacy_point[1]
+        }
         db.session.commit()
     return client.post(f"{ADMIN_TRYOUTS}/{tryout_id}/convert", json={}, headers=headers)
 
@@ -1293,18 +1308,27 @@ def test_a_pinless_exact_text_match_in_a_cross_customer_place_group_still_conver
 def test_an_out_of_zone_first_pin_refuses_the_conversion_before_anything_is_written(
     client, admin_claim_headers, sample_user, sample_product, uy
 ):
-    """A pinless exact-text match takes the snapshot's pin as its first pin, and a try-out's own pin is never
-    zone-checked: out of the zone, the conversion is refused (400) before the matched address is renamed, given the
+    """A pinless exact-text match takes the snapshot's pin as its first pin. A try-out pin outside the zone is refused
+    when the try-out is saved (owner decision 2026-12-14), so only a try-out saved before that guard still holds one:
+    its conversion is refused (400 TRYOUT_ADDRESS_OUTSIDE_ZONE) before the matched address is renamed, given the
     try-out's notes or made the default, and the try-out stays unconverted."""
     pinless = _saved(sample_user, None, title="Ofis", full_address="Guruh uyi 5")
     point = at(40_000)
     assert not is_within_tashkent(*point)
 
     response = _converted(
-        client, admin_claim_headers, sample_user, sample_product, point=point, line="Guruh uyi 5", notes="Domofon 14"
+        client,
+        admin_claim_headers,
+        sample_user,
+        sample_product,
+        point=at(300),
+        line="Guruh uyi 5",
+        notes="Domofon 14",
+        legacy_point=point,
     )
 
     assert response.status_code == 400, response.get_data(as_text=True)
+    assert response.get_json()["error_code"] == TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE
     db.session.expire_all()
     kept = db.session.get(UserAddress, pinless.id)
     assert (kept.title, kept.latitude, kept.is_default, kept.delivery_instructions) == ("Ofis", None, False, None)

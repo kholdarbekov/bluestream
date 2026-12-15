@@ -286,6 +286,31 @@ async def test_the_picker_notice_for_a_restricted_customer_never_names_cash(
     assert_no_swallowed_crash(bot)
 
 
+async def test_the_person_notice_names_the_admins_debt_amount(bot, shop, user, monkeypatch):
+    """Settings > Payments: the amount the person notice prints is the admin's COD_DEBT_AMOUNT_THRESHOLD, the one the
+    backend's cap enforces, read when the picker is drawn (no restart)."""
+    from tests.settings_overrides import push_settings
+
+    push_settings(monkeypatch, COD_DEBT_AMOUNT_THRESHOLD=75000)
+    add_address(bot, 900, "Uy", "Chilonzor 15")
+    shop.available_methods = [{"method": "click", "is_active": True}]
+    shop.payment_restrictions = {
+        "cod_restricted": True,
+        "restriction_scope": "person",
+        "active_cod_debt_count": 3,
+        "cluster_net_open_cod_debt_total": 455000,
+    }
+
+    await fill_cart(bot, user, BOTTLE_19L, quantity=3)
+    await reach_payment_picker(bot, user, 900)
+
+    notice = PREPAYMENT_TRANSLATIONS["telegram.orders.cod_restricted_person"]["uz"].format(
+        net_debt_total="455,000", threshold="75,000"
+    )
+    assert bot.telegram.last_shown().text.endswith("\n\n" + notice)
+    assert_no_swallowed_crash(bot)
+
+
 async def _empty_menu_then_edit(bot, shop, user):
     add_address(bot, 900, "Uy", "Chilonzor 15")
     shop.available_methods = []

@@ -4,7 +4,6 @@ Configuration settings for the Staff Bot
 import os
 from dataclasses import dataclass
 from typing import List, Optional
-from shared.constants import DISPLAY_TIMEZONE
 
 # Import secrets manager for secure secret retrieval
 # Temporarily use fallback for development/testing
@@ -59,11 +58,6 @@ class TelegramConfig:
     webhook_port: int = 8443
     webhook_listen: str = "0.0.0.0"
 
-    # Rate limiting
-    rate_limit_enabled: bool = True
-    rate_limit_requests: int = 60
-    rate_limit_window: int = 60  # seconds
-
     # Polling/network resilience settings
     polling_timeout: int = 30
     poll_interval: float = 0.0
@@ -94,19 +88,13 @@ class DatabaseConfig:
     """Database configuration"""
     url: str
     pool_size: int = 10
-    max_overflow: int = 20
     pool_timeout: int = 30
-    pool_recycle: int = 3600
 
 
 @dataclass
 class RedisConfig:
     """Redis configuration"""
     url: str
-    encoding: str = "utf-8"
-    decode_responses: bool = True
-    socket_timeout: int = 5
-    socket_connect_timeout: int = 5
 
 
 @dataclass
@@ -114,8 +102,8 @@ class BusinessAPIConfig:
     """Business API configuration"""
     base_url: str
     timeout: int = 30
-    max_retries: int = 3
-    retry_delay: float = 1.0
+    # Retries, their pause and the circuit breaker are Settings-page values (BUSINESS_API_MAX_RETRIES,
+    # BUSINESS_API_RETRY_DELAY_SECONDS, BOT_API_CIRCUIT_BREAKER_*), read per call in api_client.py.
 
     # SSL configuration
     ssl_verify: bool = True
@@ -130,9 +118,10 @@ class BusinessAPIConfig:
 @dataclass
 class LocalizationConfig:
     """Multi-language configuration"""
-    default_language: str = "en"
     supported_languages: List[str] = None
-    fallback_language: str = "en"
+    # The default language is the Settings-page value DEFAULT_LANGUAGE (shared.i18n_rendering.system_default_language),
+    # read per lookup in i18n.py.
+    # The fallback language is the Settings-page value FALLBACK_LANGUAGE, read per lookup in i18n.py.
 
     def __post_init__(self):
         if self.supported_languages is None:
@@ -140,48 +129,10 @@ class LocalizationConfig:
 
 
 @dataclass
-class TimezoneConfig:
-    """Timezone configuration"""
-    default_timezone: str = DISPLAY_TIMEZONE
-    display_format_uz: str = "%d.%m.%Y, %H:%M"
-    display_format_ru: str = "%d.%m.%Y, %H:%M"
-    display_format_en: str = "%m/%d/%Y, %I:%M %p"
-
-
-@dataclass
 class SecurityConfig:
     """Security configuration"""
     jwt_secret_key: str
     webhook_secret: Optional[str] = None
-    jwt_expiry_hours: int = 24
-    jwt_refresh_expiry_days: int = 30
-
-
-@dataclass
-class StaffConfig:
-    """Staff-specific settings"""
-    new_order_notification_enabled: bool = True
-    location_update_interval_seconds: int = 30
-    # DEPRECATED: kept for backward compat with existing env files; the
-    # historical concurrent-deliveries cap was dropped when implicit route
-    # optimization shipped — drivers now claim freely and the optimizer orders.
-    max_active_deliveries_per_person: int = 3
-    order_pool_refresh_seconds: int = 60
-
-
-@dataclass
-class SentryConfig:
-    """Sentry error tracking configuration"""
-    dsn: Optional[str] = None
-    environment: str = "development"
-    traces_sample_rate: float = 1.0
-    profiles_sample_rate: float = 1.0
-    send_default_pii: bool = False
-    debug: bool = False
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.dsn)
 
 
 class StaffBotConfig:
@@ -334,36 +285,13 @@ class StaffBotConfig:
             ssl_verify=os.getenv('BUSINESS_API_SSL_VERIFY', 'true').lower() == 'true',
             ssl_cert_path=os.getenv('BUSINESS_API_SSL_CERT_PATH'),
             timeout=int(os.getenv('BUSINESS_API_TIMEOUT', '30')),
-            max_retries=int(os.getenv('BUSINESS_API_MAX_RETRIES', '3')),
         )
 
-        self.localization = LocalizationConfig(
-            default_language=os.getenv('DEFAULT_LANGUAGE', 'en'),
-        )
-
-        self.timezone = TimezoneConfig(
-            default_timezone=os.getenv('DISPLAY_TIMEZONE', DISPLAY_TIMEZONE),
-        )
+        self.localization = LocalizationConfig()
 
         self.security = SecurityConfig(
             jwt_secret_key=os.environ.get('JWT_SECRET_KEY') or os.environ.get('SECRET_KEY'),
             webhook_secret=os.environ.get('WEBHOOK_SECRET'),
-        )
-
-        self.staff = StaffConfig(
-            new_order_notification_enabled=os.getenv('STAFF_NEW_ORDER_NOTIFY', 'true').lower() == 'true',
-            location_update_interval_seconds=int(os.getenv('STAFF_LOCATION_INTERVAL', '30')),
-            max_active_deliveries_per_person=int(os.getenv('STAFF_MAX_ACTIVE_DELIVERIES', '3')),
-            order_pool_refresh_seconds=int(os.getenv('STAFF_POOL_REFRESH', '60')),
-        )
-
-        self.sentry = SentryConfig(
-            dsn=os.environ.get('SENTRY_DSN'),
-            environment=os.environ.get('SENTRY_ENVIRONMENT', os.environ.get('FLASK_ENV', 'development')),
-            traces_sample_rate=float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')),
-            profiles_sample_rate=float(os.environ.get('SENTRY_PROFILES_SAMPLE_RATE', '1.0')),
-            send_default_pii=os.environ.get('SENTRY_SEND_DEFAULT_PII', 'false').lower() == 'true',
-            debug=os.environ.get('SENTRY_DEBUG', 'false').lower() == 'true',
         )
 
         self._validate_config()

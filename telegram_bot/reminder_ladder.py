@@ -8,9 +8,10 @@ reminder looks, how the flow closes, whether it is switched on — is its `Ladde
   "reminders_sent": int, "last_reminder_at": ISO | None, "line_failures": int, "not_before": ISO | None,
   "declined": bool, "declined_reason": str | None}`, persisted with the rest of `user_data`. Every field but
   `last_answer_at` is read with a default, so a record written before a field existed still reads;
-* `next_action`, the schedule (Asia/Tashkent, the `ADDRESS_REMINDER_*` knobs in `shared/business_config.py`):
+* `next_action`, the schedule (Asia/Tashkent, the `ADDRESS_REMINDER_*` settings, read through `get_setting` at each
+  call so the admin's Settings-page values apply at the next sweep; the defaults are in `shared/business_config.py`):
   reminders at last answer + 3 h, 24 h, 48 h, never within 12 h of the previous one, never before `not_before`,
-  only inside the `IN_CONVERSATION` window (a due time outside it moves to the next 10:00; a reminder already due is
+  only inside the `in_conversation_window()` (a due time outside it moves to the next 10:00; a reminder already due is
   held while the sweep's own clock is outside it, after an outage say); `declined` skips every remaining reminder.
   The close at last answer + 72 h, never sooner than 24 h after the last reminder, at any hour (it sends nothing);
 * `sweep`, the repeating JobQueue job (`schedule`): walks the conversation's OPEN keys — PTB's own state is the
@@ -45,13 +46,8 @@ from telegram.ext import Application, CallbackContext
 from api_client import api_client
 from flow_conversation import FlowConversationHandler
 from keyboards import NUDGE_HELP_PATTERN, NUDGE_WHY_PATTERN, REM_STOP_PATTERN
-from shared.business_config import (
-    ADDRESS_FORM_CLOSE_HOURS,
-    ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS,
-    ADDRESS_REMINDER_MIN_GAP_HOURS,
-    ADDRESS_REMINDER_OFFSETS_HOURS,
-)
-from shared.send_windows import IN_CONVERSATION, TASHKENT, in_window, into_window
+from shared.send_windows import TASHKENT, in_conversation_window, in_window, into_window
+from shared.settings import get_setting
 from utils import get_auth_token
 
 logger = logging.getLogger('bot')
@@ -60,16 +56,9 @@ logger = logging.getLogger('bot')
 LADDER_REGISTRATION, LADDER_ADDRESS_FORM = "registration", "address_form"
 CALLBACK_LADDERS = {"reg": LADDER_REGISTRATION, "addr": LADDER_ADDRESS_FORM}
 
-SWEEP_INTERVAL_SECONDS = 600
+# The sweep runs every `REMINDER_LADDER_SWEEP_INTERVAL_SECONDS` (a setting, bound when `schedule` runs); the first
+# run this long after start.
 SWEEP_FIRST_SECONDS = 60
-
-# Failed sends of the reminder (anything but Forbidden) in a row, one per sweep, after which the flow is closed
-# quietly, as for a blocked bot.
-REMINDER_LINE_FAILURES_TO_CLOSE = 3
-
-# Tries and the pause between them for one report to the backend (`deliver_report`).
-REPORT_ATTEMPTS = 3
-REPORT_RETRY_DELAY_S = 2
 
 REMIND = "remind"
 CLOSE = "close"
@@ -119,12 +108,13 @@ def is_ladder_tap(update: Update) -> bool:
 async def deliver_report(
     spec: LadderSpec, user_id: int, action: str, *, last_answer_at: Optional[datetime], reason: Optional[str] = None,
 ) -> None:
-    """Tell the backend what happened to a ladder's flow: up to `REPORT_ATTEMPTS` tries, `REPORT_RETRY_DELAY_S`
-    apart. A report that never lands is logged and dropped; never raises."""
+    """Tell the backend what happened to a ladder's flow: up to `REMINDER_LADDER_REPORT_ATTEMPTS` tries,
+    `REMINDER_LADDER_REPORT_RETRY_DELAY_S` apart (settings). A report that never lands is logged and dropped; never
+    raises."""
     error = None
-    for attempt in range(REPORT_ATTEMPTS):
+    for attempt in range(get_setting("REMINDER_LADDER_REPORT_ATTEMPTS")):
         if attempt:
-            await asyncio.sleep(REPORT_RETRY_DELAY_S)
+            await asyncio.sleep(get_setting("REMINDER_LADDER_REPORT_RETRY_DELAY_S"))
         try:
             async with api_client as client:
                 response = await client.reminder_ladder(
@@ -202,7 +192,7 @@ async def send_line_then_prompt(
     * The line refused with Forbidden: False (the bot is blocked), and nothing more is sent.
     * The line refused with any other Telegram error: it propagates; the sweep logs it at WARNING, counts the
       failure (not a reminder) and tries again at its next run, closing the flow after
-      `REMINDER_LINE_FAILURES_TO_CLOSE` in a row.
+      `REMINDER_LINE_FAILURES_TO_CLOSE` (a setting) in a row.
     * Once the line is delivered, the reminder COUNTS AS SENT, whatever happens to the prompt: the customer has the
       reminder and its buttons, and sending it again would repeat it. The prompt refused with Forbidden: False (the
       bot was blocked in between). With any other Telegram error: logged at WARNING. With anything else (a
@@ -285,18 +275,19 @@ def next_action(activity: dict, now: datetime) -> tuple[str, datetime]:
     sent = int(activity.get("reminders_sent") or 0)
     last_reminder = _parse(activity.get("last_reminder_at"))
 
-    if not activity.get("declined") and sent < len(ADDRESS_REMINDER_OFFSETS_HOURS):
-        due = last_answer + timedelta(hours=ADDRESS_REMINDER_OFFSETS_HOURS[sent])
+    offsets = get_setting("ADDRESS_REMINDER_OFFSETS_HOURS")
+    if not activity.get("declined") and sent < len(offsets):
+        due = last_answer + timedelta(hours=offsets[sent])
         if last_reminder is not None:
-            due = max(due, last_reminder + timedelta(hours=ADDRESS_REMINDER_MIN_GAP_HOURS))
+            due = max(due, last_reminder + timedelta(hours=get_setting("ADDRESS_REMINDER_MIN_GAP_HOURS")))
         not_before = _parse(activity.get("not_before"))
         if not_before is not None:
             due = max(due, not_before)
-        return REMIND, into_window(IN_CONVERSATION, due)
+        return REMIND, into_window(in_conversation_window(), due)
 
-    due = last_answer + timedelta(hours=ADDRESS_FORM_CLOSE_HOURS)
+    due = last_answer + timedelta(hours=get_setting("ADDRESS_FORM_CLOSE_HOURS"))
     if last_reminder is not None:
-        due = max(due, last_reminder + timedelta(hours=ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS))
+        due = max(due, last_reminder + timedelta(hours=get_setting("ADDRESS_REMINDER_CLOSE_AFTER_LAST_HOURS")))
     return CLOSE, due.astimezone(TASHKENT)
 
 
@@ -334,7 +325,7 @@ async def _sweep_one(application: Application, spec: LadderSpec, conv: FlowConve
             report(application, spec, user_id, "closed", reason=close_reason(activity))
         await spec.close(application, conv, key, state, False)
         return
-    if not in_window(IN_CONVERSATION, now):
+    if not in_window(in_conversation_window(), now):
         return  # due, but night: the first sweep inside the window sends it
 
     welcome_coins = None
@@ -359,7 +350,7 @@ async def _sweep_one(application: Application, spec: LadderSpec, conv: FlowConve
         sent = await spec.send_reminder(application, chat_id, user_id, state, touch, welcome_coins)
     except TelegramError as error:
         failures = int(activity.get("line_failures") or 0) + 1
-        if failures >= REMINDER_LINE_FAILURES_TO_CLOSE:
+        if failures >= get_setting("REMINDER_LINE_FAILURES_TO_CLOSE"):
             logger.warning("%s reminder for %s failed %d times in a row; closing the flow: %s",
                            spec.name, user_id, failures, error)
             if reported:
@@ -407,12 +398,14 @@ async def _run_sweep(context: CallbackContext) -> None:
 
 
 def schedule(application: Application, spec: LadderSpec) -> None:
-    """Run `spec`'s sweep on the bot's JobQueue every `SWEEP_INTERVAL_SECONDS`, the first in `SWEEP_FIRST_SECONDS`."""
+    """Run `spec`'s sweep on the bot's JobQueue every `REMINDER_LADDER_SWEEP_INTERVAL_SECONDS` (read once, here:
+    the setting applies on a restart), the first in `SWEEP_FIRST_SECONDS`."""
+    interval = get_setting("REMINDER_LADDER_SWEEP_INTERVAL_SECONDS")
     application.job_queue.run_repeating(
-        _run_sweep, interval=SWEEP_INTERVAL_SECONDS, first=SWEEP_FIRST_SECONDS, name=spec.job_name, data=spec,
+        _run_sweep, interval=interval, first=SWEEP_FIRST_SECONDS, name=spec.job_name, data=spec,
     )
     # The line the deploy runbook tells the operator to look for.
     logger.info(
         "%s sweep %s scheduled: every %s s, first run in %s s",
-        spec.name.replace("_", "-").capitalize(), spec.job_name, SWEEP_INTERVAL_SECONDS, SWEEP_FIRST_SECONDS,
+        spec.name.replace("_", "-").capitalize(), spec.job_name, interval, SWEEP_FIRST_SECONDS,
     )

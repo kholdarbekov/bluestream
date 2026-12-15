@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any, Iterable, Optional, Tuple
+from flask import current_app
 from sqlalchemy import or_, func, desc, literal, exists
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import selectinload
@@ -25,6 +26,7 @@ from business_app.services.stock_ownership import (
     stock_status_clause,
 )
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
+from business_app.utils.decorators import invalidate_cache
 from business_app.utils.exceptions import ConflictError, ValidationError, NotFoundError
 from business_app.utils.service_logging import log_service_call, log_database_query
 from business_app import db
@@ -34,6 +36,7 @@ from shared.enums import (
     ProductCategoryKind,
     SubscriptionStatus,
 )
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +154,19 @@ def resolve_returnable_bottle_config(data, *, current_tracks=False, current_per_
     return tracks, per_unit
 
 
+def clear_cached_product_lists() -> None:
+    """THE clear of the cached featured and popular product lists (`cache_response` on GET /products/featured and
+    /products/popular), in every language and query, so neither shows a product as it was before a save (owner rule:
+    public prices always live). Called after an admin or scheduled product write commits: the admin product save
+    (create and update), the admin delete, the bulk product actions, the admin stock edit and inventory adjustment, and
+    the price-change switch. Stock moved by orders or derived from marking codes does not clear: the lists' own
+    lifetime bounds that. Best effort: a Redis failure is logged by `invalidate_cache` and the entries expire on their
+    own lifetime."""
+    prefix = current_app.config["API_PREFIX"]
+    invalidate_cache(f"response:*:{prefix}/products/featured*")
+    invalidate_cache(f"response:*:{prefix}/products/popular*")
+
+
 class ProductService:
     """
     Service for managing products, categories, pricing, and product-related business logic
@@ -166,9 +182,7 @@ class ProductService:
     """
 
     def __init__(self):
-        self.default_per_page = 20
         self.max_per_page = 100
-        self.cache_ttl = 300  # 5 minutes
 
     @staticmethod
     def facts_before(product: Product) -> ProductFactsBefore:
@@ -483,6 +497,7 @@ class ProductService:
         if is_new and "translations" in data:
             product.set_translations(data["translations"])
             db.session.commit()
+        clear_cached_product_lists()
         return product
 
     @staticmethod
@@ -568,7 +583,7 @@ class ProductService:
             counted_on_bottle_trip=False,
             stock_quantity=0,
             min_stock_level=0,
-            max_stock_level=1000,
+            max_stock_level=get_setting("PRODUCT_DEFAULT_MAX_STOCK_LEVEL"),
             min_order_quantity=1,
             images=[],
             nutrition_facts={},

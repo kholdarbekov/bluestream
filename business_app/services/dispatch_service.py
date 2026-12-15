@@ -42,6 +42,7 @@ from business_app.models.order import Order, OrderItem
 from business_app.models.user import User, UserAddress
 from business_app.serializers.order_serializers import summarize_order_items
 from business_app.services.order_schedule_service import OrderScheduleService
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.route_optimization_service import (
     ACTIVE_DELIVERY_STATUSES,
     COMMITTED_STATUSES,
@@ -180,7 +181,9 @@ class DispatchService:
         for order in rows:
             if not OrderScheduleService.is_awaiting_release(order):
                 continue
-            release_at = OrderScheduleService.release_at(order)
+            # `published_release_at`, not `release_at`: a zone-held order (owner 2026-12-14) is never released,
+            # so it carries no release time, only `delivery_zone_hold` (the red tag).
+            release_at = OrderScheduleService.published_release_at(order)
             scheduled.append(
                 {
                     "order_id": order.id,
@@ -188,6 +191,7 @@ class DispatchService:
                     "delivery_date": order.delivery_date.isoformat() if order.delivery_date else None,
                     "delivery_window": format_delivery_window(order.delivery_window_start, order.delivery_window_end),
                     "release_at": release_at.isoformat() if release_at else None,
+                    **cls._zone_fields(order),
                 }
             )
 
@@ -418,7 +422,17 @@ class DispatchService:
             "customer_phone": order.user.phone if order.user else "",
             "address_label": cls._address_label(address),
             "reason": reason,
+            **cls._zone_fields(order),
         }
+
+    @staticmethod
+    def _zone_fields(order: Order) -> Dict[str, Any]:
+        """`delivery_zone_hold`, the field the admin Orders payloads publish under the same name
+        (`order_zone_fields`): `OrderZoneService.zone_hold(order)`, an open order with no delivery row whose address
+        the zone refuses. It is never released to drivers; the board draws the red "Outside delivery zone" tag from
+        this field and never re-derives it. Reads the status, delivery and address `get_snapshot` already eager-loads,
+        so it adds no query per row."""
+        return {"delivery_zone_hold": OrderZoneService.zone_hold(order)}
 
     @classmethod
     def _order_entry(
@@ -442,6 +456,7 @@ class DispatchService:
             # `delivery_status`. `get_snapshot` eager-loads the delivery, so this adds
             # no query.
             "awaiting_new_date": OrderScheduleService.awaiting_new_date(order),
+            **cls._zone_fields(order),
             "lat": float(address.latitude) if address and address.latitude is not None else None,
             "lng": float(address.longitude) if address and address.longitude is not None else None,
             "address_label": cls._address_label(address),

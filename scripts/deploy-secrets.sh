@@ -278,7 +278,6 @@ REDIS_DB=0
 COMPANY_NAME=Aqua Element
 COMPANY_PHONE=+998901234567
 COMPANY_EMAIL=info@aqua-element.uz
-COMPANY_ADDRESS=Tashkent, Uzbekistan
 
 # Payment Configuration
 PAYME_MERCHANT_ID=your_payme_merchant_id

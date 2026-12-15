@@ -18,7 +18,6 @@ from datetime import timedelta
 import pytest
 
 import nudge_copy
-import reminder_ladder
 from flow_exit import PHONE_FLOW_KEYS
 from handlers.conversation_states import WEB_LINK_CONFIRM
 from handlers.profile import (
@@ -36,6 +35,7 @@ from registration_reminders import (
     REGISTRATION_ACTIVITY_KEY, REGISTRATION_SPEC, SILENT_STATES, send_registration_reminder,
 )
 from reminder_ladder import LADDER_REGISTRATION
+from shared.settings import get_setting
 from shared import business_config
 from shared.business_config import ADDRESS_FORM_CLOSE_HOURS, ADDRESS_REMINDER_OFFSETS_HOURS
 from shared.constants import NUDGE_REASON_CODES
@@ -56,6 +56,7 @@ from tests.telegram_bot.test_registration_journey_dispatcher import (  # noqa: F
     make_bot,
 )
 from tests.telegram_bot.test_web_link_journey_dispatcher import TOKEN, link_bot  # noqa: F401  (fixture)
+from tests.settings_overrides import push_settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -85,7 +86,7 @@ def served_copy(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
 
 
 @pytest.fixture
@@ -588,7 +589,7 @@ async def test_production_bot_schedules_the_registration_sweep(monkeypatch, capl
 
     (job,) = application.job_queue.get_jobs_by_name("registration_sweep")
     assert job.data is REGISTRATION_SPEC
-    assert job.job.trigger.interval == timedelta(seconds=reminder_ladder.SWEEP_INTERVAL_SECONDS)
+    assert job.job.trigger.interval == timedelta(seconds=get_setting("REMINDER_LADDER_SWEEP_INTERVAL_SECONDS"))
     assert "Registration sweep registration_sweep scheduled: every 600 s, first run in 60 s" in [
         record.getMessage() for record in caplog.records
     ]

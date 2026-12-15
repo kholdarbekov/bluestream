@@ -15,6 +15,7 @@ import {
   buildSavePayload, clampPins, isDirty, togglePin,
 } from '../components/dispatch/dispatchLogic';
 import adminService from '../services/adminService';
+import { usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { Text, Title } = Typography;
 
@@ -54,13 +55,14 @@ const Dispatch = () => {
   const [conflicts, setConflicts] = useState({});
 
   const anyDirtyDraft = Object.keys(drafts).length > 0;
+  const dispatchPollMs = usePollInterval('ADMIN_DISPATCH_POLL_SECONDS');
 
   const { data, isLoading } = useQuery({
     queryKey: ['dispatchSnapshot', day.format('YYYY-MM-DD')],
     queryFn: () => adminService.getDispatchSnapshot({ date: day.format('YYYY-MM-DD') }),
     // A refetch mid-drag would clobber the draft the admin is building, so
     // polling stops while anything is unsaved and resumes on save or discard.
-    refetchInterval: anyDirtyDraft ? false : 30000,
+    refetchInterval: anyDirtyDraft ? false : dispatchPollMs,
   });
   const snapshot = data?.data || {};
   const routes = snapshot.routes || [];
@@ -396,6 +398,12 @@ const Dispatch = () => {
                         <Space size={8} wrap>
                           <Text>{item.order_number} · {item.customer_name}</Text>
                           <Tag data-testid={`unmapped-reason-${item.order_id}`}>{reasonLabel}</Tag>
+                          {/* The backend's `delivery_zone_hold`, as on the map pin and the Orders page. */}
+                          {item.delivery_zone_hold && (
+                            <Tag color="red" data-testid={`zone-hold-${item.order_id}`}>
+                              {t('ui.orders.zone_hold_tag', 'Outside delivery zone')}
+                            </Tag>
+                          )}
                         </Space>
                       </List.Item>
                     );

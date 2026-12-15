@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 
 ENTER_TRYOUT_PHONE, ENTER_TRYOUT_NAME, ENTER_TRYOUT_ADDRESS = range(90, 93)
 
+# The backend's refusal of a try-out pin outside the delivery zone (owner decision 2026-12-14), the code
+# `business_app.utils.geo_validation.TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE` raises. The driver's Confirm answers it with a
+# way back to the address step (`restart_create_address`), the phone, name and products kept.
+TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE = 'TRYOUT_ADDRESS_OUTSIDE_ZONE'
+
 
 class TryoutHandler(BaseHandler):
     """List and execute try-out tasks for delivery drivers."""
@@ -522,6 +527,14 @@ class TryoutHandler(BaseHandler):
         async with api_client as client:
             response = await client.create_tryout(token, request_payload)
         if not response.success:
+            if getattr(response, 'error_code', None) == TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE:
+                # Nothing was written. The summary becomes the refusal, with the way back to the address step:
+                # a pin the driver shares, or a typed line the backend's geocoder placed outside the zone.
+                await query.edit_message_text(
+                    i18n.get('staff.tryout.outside_delivery_area', language),
+                    reply_markup=TryoutKeyboards.address_refused(language),
+                )
+                return ConversationHandler.END
             await self._handle_api_response_error(update, response, language)
             return ConversationHandler.END
 
@@ -533,6 +546,32 @@ class TryoutHandler(BaseHandler):
             reply_markup=CommonKeyboards.back_button(language, "staff_tryout_active"),
         )
         return ConversationHandler.END
+
+    @require_auth
+    @require_delivery_driver
+    async def restart_create_address(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """`staff_tryout_readdress`: back to the address step after the backend refused the try-out's pin as outside
+        the delivery zone. The phone, the name and the chosen products are kept; only the refused address is dropped,
+        so the next Confirm cannot send it again."""
+        flow = await self._require_flow(update, context, 'new_tryout')
+        if flow is None:
+            return ConversationHandler.END
+        language = await self._get_language(update, context)
+        for key in ('full_address', 'latitude', 'longitude', 'district', 'city'):
+            flow.pop(key, None)
+
+        query = update.callback_query
+        await self._ack(query)
+        # The refusal stays readable; its buttons go, so the same tap cannot restart the step twice.
+        await query.edit_message_reply_markup(reply_markup=None)
+        await query.message.reply_text(
+            i18n.get('staff.tryout.enter_address_or_location', language),
+            reply_markup=CommonKeyboards.location_request(
+                language,
+                i18n.get('staff.tryout.send_location', language),
+            ),
+        )
+        return ENTER_TRYOUT_ADDRESS
 
     @require_auth
     @require_delivery_driver

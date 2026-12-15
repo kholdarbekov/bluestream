@@ -12,9 +12,9 @@ from shared.constants import NUDGE_REASON_CODES, ACCESSORIES_ICON, ORDER_STATUS_
 from shared import reorder_reminder_copy
 from shared.telegram_login import subscription_target
 from website_links import open_on_website_url
+from shared.settings import get_setting
 
 
-MAX_DISPLAYED_ADDRESSES = 5
 # The longest saved-address label a duplicate-prompt button carries before it is cut with "…".
 DUPLICATE_BUTTON_LABEL_MAX = 24
 
@@ -22,6 +22,32 @@ DUPLICATE_BUTTON_LABEL_MAX = 24
 def duplicate_candidate_label(row: Dict[str, Any], language: str) -> str:
     """How the duplicate prompt, its buttons and its answers name a saved address: the backend's `display_label`."""
     return row.get('display_label') or i18n.get('telegram.common.address', language)
+
+
+# ---------------------------------------------------------------------------
+# A saved address the delivery zone refuses (zone-refusal plan 2026-12-14 §3).
+#
+# The backend publishes the answer on every address row it sends (`UserAddress.to_dict()`'s `in_delivery_zone`), and
+# refuses an order, a subscription or an address change to such an address with ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE.
+# Every picker that offers an address draws such a row as one tagged button whose tap only explains (an alert,
+# `OrderHandlers.zone_refused_address`): the bot reads the field, never the coordinates.
+# ---------------------------------------------------------------------------
+
+# Carries no id, so it can never reach a handler that acts on an address (`^address_`, `^addr_`, `^adup_use_`,
+# `^subaddr_`).
+ZONE_REFUSED_ADDRESS_CALLBACK = 'zone_refused_address'
+
+
+def address_zone_refused(address: Dict[str, Any]) -> bool:
+    """True when the backend said no order may go to this address (`in_delivery_zone` is False). A row without the
+    field (a backend from before it) is offered as before; the backend still refuses the order."""
+    return address.get('in_delivery_zone') is False
+
+
+def zone_refused_button(label: str, language: str) -> Dict[str, str]:
+    """The tagged `🚫 {label} — {outside delivery area}` button an out-of-zone address is drawn as, in every picker."""
+    tag = i18n.get('telegram.orders.address_outside_zone_tag', language)
+    return {'text': f"🚫 {label} — {tag}", 'callback_data': ZONE_REFUSED_ADDRESS_CALLBACK}
 
 
 # ---------------------------------------------------------------------------
@@ -675,8 +701,6 @@ class ProductKeyboards:
 
         return KeyboardBuilder.build_inline_keyboard(buttons)
 
-    QUANTITY_PRESET_OFFSETS = (3, 6, 10, 13, 18)
-
     @staticmethod
     def _build_quantity_presets(min_order_qty: int, max_quantity: int) -> List[int]:
         """Build preset quantity values as offsets above the per-product minimum.
@@ -693,9 +717,11 @@ class ProductKeyboards:
         rendered buttons up to min+18 for water that does not exist. A ceiling
         below the floor yields no presets at all, which is the honest screen.
 
+        The jumps are the admin's ``TELEGRAM_QUANTITY_PRESET_OFFSETS`` (today 3, 6, 10, 13, 18).
+
         Returned list is deduplicated and sorted.
         """
-        candidates = [min_order_qty + offset for offset in ProductKeyboards.QUANTITY_PRESET_OFFSETS]
+        candidates = [min_order_qty + offset for offset in get_setting("TELEGRAM_QUANTITY_PRESET_OFFSETS")]
         # Keep only values strictly above min (presets are shortcuts, not the floor)
         # and at-or-below the cap.
         presets = [v for v in candidates if min_order_qty < v <= max_quantity]
@@ -846,13 +872,17 @@ class OrderKeyboards:
 
     @staticmethod
     def delivery_addresses(addresses: List[Dict], language: str = 'en') -> InlineKeyboardMarkup:
-        """Delivery address selection"""
+        """Delivery address selection. An address the delivery zone refuses is the tagged `zone_refused_button`."""
         buttons = []
 
         for address in addresses:
+            label = address.get('display_label') or i18n.get('telegram.common.address', language)
+            if address_zone_refused(address):
+                buttons.append([zone_refused_button(label, language)])
+                continue
             # The backend's name for it (title, else street line); the street excerpt only under a title, where
             # it is not the name already.
-            text = f"📍 {address.get('display_label') or i18n.get('telegram.common.address', language)}"
+            text = f"📍 {label}"
             if address.get('title'):
                 text += f" - {(address.get('full_address') or '')[:30]}..."
             buttons.append([{
@@ -888,12 +918,15 @@ class OrderKeyboards:
         Quick Order case. Without it that customer can only accept the
         auto-selected address or add another one, never pick one they already
         have.
+
+        An address the delivery zone refuses (`address_zone_refused`) gets no
+        Yes button: the card is only [Add new address][Back] (and Change, when
+        asked for), because no order may go there.
         """
-        address_id = address['id']
-        buttons = [
-            [{'text': i18n.get('telegram.checkout.deliver_here', language),
-              'callback_data': f'address_{address_id}'}],
-        ]
+        buttons = []
+        if not address_zone_refused(address):
+            buttons.append([{'text': i18n.get('telegram.checkout.deliver_here', language),
+                             'callback_data': f"address_{address['id']}"}])
 
         if show_change:
             buttons.append([{'text': i18n.get('telegram.checkout.change_address', language),
@@ -1195,9 +1228,6 @@ class OrderKeyboards:
 class SubscriptionKeyboards:
     """Subscription-related keyboards"""
 
-    # The 1/2/3/4/5/10 ladder, as steps above the product's minimum order quantity.
-    QUANTITY_LADDER_OFFSETS = (0, 1, 2, 3, 4, 9)
-
     @staticmethod
     def subscription_frequency(
         language: str = 'en',
@@ -1476,11 +1506,14 @@ class SubscriptionKeyboards:
         below it is one billing's `create_order` refuses every cycle. The fixed
         1/2/3/4/5/10 keyboard let a customer subscribe to 1 of a product whose
         minimum is 2 (prod subscription 8, 2026-10-04).
+
+        The buttons are the admin's ``TELEGRAM_SUBSCRIPTION_QUANTITY_OFFSETS`` above the minimum (today 0, 1, 2, 3,
+        4, 9: the 1/2/3/4/5/10 ladder); the setting's rule keeps 0 first. Three on the first row, the rest below.
         """
-        quantities = [min_order_qty + offset for offset in SubscriptionKeyboards.QUANTITY_LADDER_OFFSETS]
+        quantities = [min_order_qty + offset for offset in get_setting("TELEGRAM_SUBSCRIPTION_QUANTITY_OFFSETS")]
+        rows = [quantities[:3], quantities[3:]]
         buttons = [
-            [{'text': str(qty), 'callback_data': f'sub_qty_{qty}'} for qty in quantities[:3]],
-            [{'text': str(qty), 'callback_data': f'sub_qty_{qty}'} for qty in quantities[3:]],
+            *([{'text': str(qty), 'callback_data': f'sub_qty_{qty}'} for qty in row] for row in rows if row),
             [{
                 'text': i18n.get('telegram.back', language),
                 'callback_data': back_callback or 'back_to_product_selection',
@@ -1721,7 +1754,7 @@ class ProfileKeyboards:
         buttons = []
 
         # Add individual address buttons
-        for address in addresses[:MAX_DISPLAYED_ADDRESSES]:
+        for address in addresses[:get_setting("TELEGRAM_MAX_DISPLAYED_ADDRESSES")]:
             status = "🏠" if address.get('is_default') else "📍"
             title = address.get('display_label') or i18n.get('telegram.common.address', language)
             buttons.append([{
@@ -1911,13 +1944,15 @@ class ProfileKeyboards:
 
         `candidates` and `move_address_id` are the backend's 409 `details`, as they came. Move is drawn only when
         the backend offered it. Each label is cut at DUPLICATE_BUTTON_LABEL_MAX characters so a long title cannot
-        push the button past what Telegram shows.
+        push the button past what Telegram shows. A candidate the delivery zone refuses (`address_zone_refused`)
+        is not offered for Use, which would hand it to checkout: its row is the tagged `zone_refused_button`.
         """
         def label(row: Dict[str, Any]) -> str:
             text = duplicate_candidate_label(row, language)
             return text if len(text) <= DUPLICATE_BUTTON_LABEL_MAX else text[:DUPLICATE_BUTTON_LABEL_MAX] + '…'
 
         buttons = [
+            [zone_refused_button(label(row), language)] if address_zone_refused(row) else
             [{'text': i18n.get('telegram.address.duplicate_use_button', language, label=label(row)),
               'callback_data': f"adup_use_{row['id']}"}]
             for row in candidates

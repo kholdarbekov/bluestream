@@ -103,6 +103,25 @@ class TryoutKeyboards:
         ])
 
     @staticmethod
+    def address_refused(language: str) -> InlineKeyboardMarkup:
+        """Under the backend's refusal of a try-out address outside the delivery zone: back to the address step
+        (`staff_tryout_readdress`, the products kept) or cancel."""
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    f"📍 {i18n.get('staff.tryout.reenter_address', language)}",
+                    callback_data="staff_tryout_readdress",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    f"❌ {i18n.get('staff.cancel', language)}",
+                    callback_data="staff_back_to_main",
+                )
+            ],
+        ])
+
+    @staticmethod
     def task_actions(language: str, task: dict) -> InlineKeyboardMarkup:
         buttons = []
         task_id = task.get('id')

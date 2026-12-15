@@ -9,6 +9,8 @@ on a CONFIRMED, unpaid, out-for-delivery order was diverted to floating customer
 credit, and the order was delivered unpaid and un-fiscalized.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from business_app.utils.payment_projection import (
@@ -22,10 +24,17 @@ from business_app.utils.payment_projection import (
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus
 
 
+# A pin inside the delivery zone. `order_is_payable_online` also asks the CARD rule (zone refusal plan 2026-12-14 §5:
+# no card money for an order whose address the zone refuses), so the duck-typed order carries an in-zone address and
+# these tests keep asking only the order-status half of the rule.
+_IN_ZONE_ADDRESS = SimpleNamespace(latitude=41.2995, longitude=69.2401)
+
+
 class _Order:
     def __init__(self, status, is_paid=False):
         self.status = status
         self.is_paid = is_paid
+        self.delivery_address = _IN_ZONE_ADDRESS
 
 
 @pytest.mark.parametrize("status", sorted(LIVE_ORDER_STATUSES, key=lambda s: s.value))

@@ -121,7 +121,7 @@ FROM base AS celery_beat
 COPY business_app/ ./business_app/
 
 # Start command will be overridden in docker-compose
-CMD ["celery", "-A", "business_app.tasks.celery_app", "beat", "--loglevel=info"]
+CMD ["celery", "-A", "business_app.tasks.celery_app", "beat", "--loglevel=info", "-S", "business_app.tasks.db_scheduler:DBBackedScheduler"]
 
 # Development Stage (for local development)
 FROM base AS development

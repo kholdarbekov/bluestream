@@ -12,7 +12,6 @@ from datetime import datetime, UTC, timedelta
 
 from business_app.utils.service_factory import (
     get_order_service,
-    get_delivery_service,
     get_notification_service,
     get_analytics_service,
     get_cart_service,
@@ -29,7 +28,6 @@ from business_app.serializers.order_serializers import (
     serialize_order,
     serialize_reorder_info,
     serialize_order_delivery,
-    serialize_delivery_slot,
     serialize_order_payment,
     CreateOrderRequest,
     OrderFeedbackRequest,
@@ -42,8 +40,8 @@ from business_app.services.sales.agent_order_confirmation_service import AgentOr
 from business_app.utils.decorators import validate_json, rate_limit
 from business_app.utils.delivery_window import schedule_date_bounds
 from business_app.services.order_service import ADMIN_REASON_REQUIRED_STATUSES, OrderService
-from business_app.utils.constants import NotificationType
 from shared.enums import OrderStatus
+from shared.settings import get_setting
 from shared.status_transitions import order_transitions_as_strings
 from business_app.utils.validation_helpers import validate_list_request_params
 from business_app.utils.error_handlers import handle_api_exception
@@ -67,7 +65,6 @@ from business_app.utils.api_responses import (
     state_changed_response,
     price_changed_response,
 )
-from business_app.tasks.delivery_tasks import auto_assign_delivery_task
 from business_app import db
 from pydantic import ValidationError as PydanticValidationError
 
@@ -201,115 +198,17 @@ def get_order(order_id):
         return internal_error_response(message=get_translation("error.server_error"))
 
 
-@orders_bp.route("/emergency", methods=["POST"])
-@jwt_required()
-@rate_limit(max_requests=3, window_seconds=3600, per="user")  # 3 emergency orders per hour per user
-def create_emergency_order():
-    """Create an emergency order with priority delivery"""
-    try:
-        current_user_id = get_jwt_identity()
-
-        # Validate request with Pydantic
-        try:
-            request_data = CreateOrderRequest(**request.get_json())
-        except PydanticValidationError as e:
-            return validation_error_response(e.errors())
-
-        context = get_order_service().validate_user_emergency_order_access(current_user_id)
-        user = context["user"]
-        _, address = get_order_service().get_user_and_address_for_order(
-            current_user_id,
-            request_data.delivery_address_id,
-        )
-        if not address:
-            return error_response(
-                message=get_translation("api.addresses.not_found"),
-                status_code=400,
-            )
-
-        # Emergency orders may carry an additional fee (env-driven; 0 by default
-        # since delivery is currently free).
-        emergency_fee = current_app.config["EMERGENCY_DELIVERY_FEE"]
-
-        # Create order with emergency flag.
-        order_data = {
-            "items": request_data.items,
-            "delivery_address": {
-                "delivery_address_id": address.id,
-                "street": address.street_address,
-                "latitude": address.latitude,
-                "longitude": address.longitude,
-            },
-            "delivery_notes": request_data.delivery_notes,
-            "is_urgent": True,
-            "payment_method": request_data.payment_method,
-            "order_source": request_data.source,
-            "emergency_fee": emergency_fee,
-        }
-
-        # Set delivery for within 2 hours
-        emergency_delivery_time = datetime.now(UTC) + timedelta(hours=2)
-        # Deliberately NO delivery_date: an emergency order must reach drivers
-        # immediately. Dating it today would put it through the release gate, and
-        # an emergency placed at 06:00 would be HELD until the 08:00 shift opens —
-        # the exact opposite of what "emergency" means. A dateless order releases
-        # at once, which is precisely today's behaviour.
-        order_data["delivery_date"] = None
-
-        order = get_order_service().create_order(current_user_id, order_data)
-
-        # Create priority delivery
-        delivery = get_delivery_service().create_emergency_delivery(order)
-
-        # Immediate driver assignment
-        auto_assign_delivery_task.apply_async(args=[delivery.id], countdown=30)
-
-        # Notification failures should not fail order creation.
-        try:
-            get_notification_service().send_notification(
-                user.id,
-                NotificationType.ORDER_UPDATE,
-                template_data={
-                    "order_number": order.order_number,
-                    "estimated_delivery": emergency_delivery_time.strftime("%H:%M"),
-                },
-            )
-        except Exception as notification_error:
-            current_app.logger.error(f"Emergency order notification failed: {notification_error}")
-
-        return created_response(
-            data={
-                "order": serialize_order(order, include_items=True),
-                "emergency_fee": emergency_fee,
-                "estimated_delivery_time": emergency_delivery_time.isoformat(),
-            },
-            message=get_translation("api.orders.created"),
-        )
-
-    except NotFoundError:
-        return not_found_response(message=get_translation("error.not_found"))
-    except ForbiddenError:
-        return forbidden_response(message=get_translation("error.forbidden"))
-    except ConflictError:
-        return error_response(message=get_translation("error.forbidden"), status_code=429)
-    except ValidationError as e:
-        return _refusal_response(e)
-    except PydanticValidationError as e:
-        return validation_error_response(e.errors())
-    except Exception as e:
-        _rollback_session()
-        current_app.logger.error(f"Create emergency order error: {e}")
-        return internal_error_response(message=get_translation("error.server_error"))
-
-
 @orders_bp.route("/quick-reorder", methods=["GET"])
 @jwt_required()
 def get_quick_reorder_suggestions():
     """Get quick reorder suggestions based on order history"""
     try:
         current_user_id = get_jwt_identity()
-        limit = min(int(request.args.get("limit", 5)), 10)
-        period_days = int(request.args.get("period_days", 90))
+        # A value the client leaves out is the service's (history days: the Settings page); the service caps the count.
+        limit = request.args.get("limit")
+        period_days = request.args.get("period_days")
+        limit = int(limit) if limit is not None else None
+        period_days = int(period_days) if period_days is not None else None
 
         # Use CartService to get quick reorder suggestions
         cart_service = get_cart_service()
@@ -591,7 +490,8 @@ def create_order():
                 # Pool covered the order — no wait, the bot delivers the link instantly.
                 payment_ready_at = pre_utilization_at
             else:
-                wait_seconds = int(current_app.config.get("PRE_PAYMENT_UTILISATION_WAIT_SECONDS", 45) or 45)
+                # Settings > Payments > Fiscalization.
+                wait_seconds = int(current_app.config["PRE_PAYMENT_UTILISATION_WAIT_SECONDS"])
                 payment_ready_at = pre_utilization_at + timedelta(seconds=wait_seconds)
             # The wait as the backend counts it, the one field the clients read: they keep it and never work it
             # out from an instant, so neither instant is published.
@@ -843,37 +743,6 @@ def estimate_cart():
         return internal_error_response(message=get_translation("error.server_error"))
 
 
-@orders_bp.route("/delivery-slots", methods=["GET"])
-@jwt_required()
-def get_delivery_slots():
-    """Get available delivery time slots"""
-    try:
-        delivery_date = request.args.get("delivery_date")
-
-        if not delivery_date:
-            return error_response(message=get_translation("error.validation.required_field"), status_code=400)
-
-        try:
-            target_date = datetime.fromisoformat(delivery_date).date()
-        except ValueError:
-            return error_response(message=get_translation("error.validation.invalid_date"), status_code=400)
-
-        # Get available time slots
-        slots = get_delivery_service().get_available_time_slots(target_date)
-
-        return success_response(
-            data={
-                "delivery_date": delivery_date,
-                "available_slots": [serialize_delivery_slot(slot, target_date) for slot in slots],
-            },
-            message=get_translation("success.saved"),
-        )
-
-    except Exception as e:
-        current_app.logger.error(f"Get delivery slots error: {e}")
-        return internal_error_response(message=get_translation("error.server_error"))
-
-
 @orders_bp.route("/promo-code/validate", methods=["POST"])
 @jwt_required()
 @validate_json(["promo_code"])
@@ -1034,7 +903,7 @@ def track_order(order_id):
 
 @orders_bp.route("/bulk-action", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=5, window_seconds=300, per="user")  # 5 bulk actions per 5 minutes per user
+@rate_limit("ORDER_BULK_ACTION_RATE_LIMIT", 300, per="user")
 def bulk_order_action():
     """Perform bulk action on multiple orders"""
     try:
@@ -1044,7 +913,7 @@ def bulk_order_action():
         action = data.get("action")
         order_ids = data.get("order_ids")
 
-        if not isinstance(order_ids, list) or len(order_ids) > 100:
+        if not isinstance(order_ids, list) or len(order_ids) > get_setting("ORDER_BULK_ACTION_MAX_ORDERS"):
             return error_response(message=get_translation("error.forbidden"), status_code=400)
 
         valid_actions = ["confirm", "cancel", "mark_priority", "assign_delivery"]
@@ -1067,7 +936,7 @@ def bulk_order_action():
 
 @orders_bp.route("/export", methods=["POST"])
 @jwt_required()
-@rate_limit(max_requests=3, window_seconds=600, per="user")  # 3 exports per 10 minutes per user
+@rate_limit("ORDER_EXPORT_RATE_LIMIT", 600, per="user")
 def export_orders():
     """Export orders to CSV/Excel"""
     try:

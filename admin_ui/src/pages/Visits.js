@@ -12,7 +12,9 @@ import staffService from '../services/staffService';
 import OperationsMap from '../components/OperationsMap';
 import VisitPhotoThumb from '../components/sales/VisitPhotoThumb';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { useClientSetting } from '../hooks/useClientSettings';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { extractApiErrorMessage } from '../utils/apiError';
 
 const { Title, Text } = Typography;
@@ -23,8 +25,9 @@ const { RangePicker } = DatePicker;
 // `types` with every page, so the feed's vocabulary stays one expression, on the server.
 const VISIT_OUTCOMES = ['order_placed', 'no_order', 'closed', 'owner_absent', 'refused'];
 
-// R12's default window, mirrored only so the picker OPENS on the seven days the backend would
-// have defaulted to. The 92-day cap is NOT re-checked here — a refused range is the backend's
+// The window the page opens on is the admin setting SALES_REPORT_DEFAULT_DAYS (useClientSetting), the same days the
+// backend gives a sales report asked for with no dates. This fallback (equal to the setting's default) holds only
+// until GET /admin/settings/client answers. The range cap is NOT re-checked here — a refused range is the backend's
 // answer (SALES_DATE_RANGE_INVALID) and is shown as its own message.
 const DEFAULT_WINDOW_DAYS = 7;
 
@@ -43,6 +46,7 @@ const renderDetail = (detail) => {
 };
 
 const Visits = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation(['sales_agents', 'common']);
   const queryClient = useQueryClient();
   const location = useLocation();
@@ -53,14 +57,20 @@ const Visits = () => {
   const [tab, setTab] = useState(() => (
     new URLSearchParams(location.search).get('tab') === 'exceptions' ? 'exceptions' : 'visits'
   ));
-  const [range, setRange] = useState([dayjs().subtract(DEFAULT_WINDOW_DAYS - 1, 'day'), dayjs()]);
+  const defaultDays = useClientSetting('SALES_REPORT_DEFAULT_DAYS', DEFAULT_WINDOW_DAYS);
+  // Null until the operator picks dates: the default window follows the setting, even when it arrives after mount.
+  const [pickedRange, setRange] = useState(null);
+  const range = useMemo(
+    () => pickedRange || [dayjs().subtract(defaultDays - 1, 'day'), dayjs()],
+    [pickedRange, defaultDays],
+  );
   const [agentId, setAgentId] = useState();
   const [outcome, setOutcome] = useState();
   const [inRadius, setInRadius] = useState();
   const [photoFilter, setPhotoFilter] = useState();
   const [exceptionType, setExceptionType] = useState();
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
-  const [exceptionPagination, setExceptionPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
+  const [exceptionPagination, setExceptionPagination] = useState({ page: 1, per_page: defaultPageSize });
 
   // Outlets.js:60 — a narrower filter usually has fewer pages than the one being viewed, which
   // renders an empty table beside a non-zero total. Both tables go back to page 1.

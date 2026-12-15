@@ -19,7 +19,7 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from shared import business_config
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.i18n import i18n
@@ -35,8 +35,6 @@ QUESTION_FETCH_TIMEOUT_S = 5
 
 PENDING_NOTE_KEY = "pending_shared_place_note"
 REFUSED_ERROR_CODE = "SHARED_PLACE_ANSWER_REFUSED"
-# The backend refuses a longer note too; one value for both.
-NOTE_MAX_CHARS = business_config.SHARED_PLACE_DRIVER_NOTE_MAX_CHARS
 # A candidate's index is 0..2 (at most three places are offered): the bound the tap regex below routes back.
 MAX_CANDIDATE_INDEX = 2
 _TAP = re.compile(r"^staff_sp_(\d+)_(p[0-2]|none|skip|done)$")
@@ -228,12 +226,14 @@ class SharedPlaceHandler(BaseHandler):
         try:
             language = await self._get_language(update, context)
             note = (message.text or "").strip()
-            if len(note) > NOTE_MAX_CHARS:
+            # The backend refuses a longer note too; one setting for both.
+            max_chars = get_setting("SHARED_PLACE_DRIVER_NOTE_MAX_CHARS")
+            if len(note) > max_chars:
                 await message.reply_text(
                     i18n.get(
                         "staff.delivery.shared_place.note_too_long",
                         language,
-                        max=NOTE_MAX_CHARS,
+                        max=max_chars,
                     )
                 )
                 return

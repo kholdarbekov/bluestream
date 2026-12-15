@@ -36,6 +36,7 @@ from tests.integration.test_redispatch_reschedules_to_today import (
 )
 from tests.integration.test_redispatch_reschedules_to_today import enqueued, rostered_driver  # noqa: F401 (fixtures)
 from tests.unit.test_delivery_service_business_rules import _task_spy
+from tests.zone_address_builders import in_zone_address
 
 pytestmark = pytest.mark.integration
 
@@ -57,6 +58,9 @@ def _row(db, user, number, status, *, order_status=OrderStatus.CONFIRMED, driver
         delivery_fee=Decimal("0.00"),
         total_amount=Decimal("15000.00"),
         payment_method=PaymentMethod.CASH,
+        # In the zone: a FAILED row at an address the zone refuses is never re-dispatched (zone refusal plan
+        # 2026-12-14 §4.8, owner decision 5); these rows ask the delivery-status half of the rule.
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.flush()

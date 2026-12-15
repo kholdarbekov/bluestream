@@ -20,29 +20,19 @@ from business_app.tasks import backup_tasks
 
 @pytest.mark.unit
 class TestOffsiteRetentionDays:
-    def test_db_default_is_90(self, app, monkeypatch):
-        monkeypatch.delenv("BACKUP_OFFSITE_RETENTION_DAYS_DB", raising=False)
-        with app.app_context():
-            app.config["BACKUP_OFFSITE_RETENTION_DAYS_DB"] = None
-            assert backup_tasks._offsite_retention_days("db") == 90
+    """Each window is its Settings-page key, read through the app config (default: BaseConfig, from the env)."""
 
-    def test_uploads_default_is_365(self, app, monkeypatch):
-        monkeypatch.delenv("BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS", raising=False)
+    def test_db_and_uploads_read_their_own_keys(self, app, monkeypatch):
+        monkeypatch.setitem(app.config, "BACKUP_OFFSITE_RETENTION_DAYS_DB", 30)
+        monkeypatch.setitem(app.config, "BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS", 200)
         with app.app_context():
-            app.config["BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS"] = None
-            assert backup_tasks._offsite_retention_days("uploads") == 365
-
-    def test_env_override_is_read_and_cast_to_int(self, app, monkeypatch):
-        monkeypatch.setenv("BACKUP_OFFSITE_RETENTION_DAYS_DB", "30")
-        with app.app_context():
-            app.config["BACKUP_OFFSITE_RETENTION_DAYS_DB"] = None
             assert backup_tasks._offsite_retention_days("db") == 30
+            assert backup_tasks._offsite_retention_days("uploads") == 200
 
     def test_unknown_kind_falls_back_to_db_window(self, app, monkeypatch):
-        monkeypatch.delenv("BACKUP_OFFSITE_RETENTION_DAYS_DB", raising=False)
+        monkeypatch.setitem(app.config, "BACKUP_OFFSITE_RETENTION_DAYS_DB", 30)
         with app.app_context():
-            app.config["BACKUP_OFFSITE_RETENTION_DAYS_DB"] = None
-            assert backup_tasks._offsite_retention_days("something-else") == 90
+            assert backup_tasks._offsite_retention_days("something-else") == 30
 
 
 @pytest.mark.unit
@@ -122,10 +112,10 @@ class TestBackupDatabaseTaskWiring:
         proc.returncode = 0
         return proc
 
-    def test_offsite_prune_invoked_when_remote_set(self, app, tmp_path):
+    def test_offsite_prune_invoked_when_remote_set(self, app, tmp_path, monkeypatch):
         app.config["BACKUP_LOCAL_DIR"] = str(tmp_path)
         app.config["BACKUP_RCLONE_REMOTE"] = "gdrive:bluestream-backups"
-        app.config["BACKUP_OFFSITE_RETENTION_DAYS_DB"] = "90"
+        monkeypatch.setitem(app.config, "BACKUP_OFFSITE_RETENTION_DAYS_DB", 90)
         app.config["DATABASE_URL"] = "postgresql://postgres:pw@db:5432/bluestream_db"
 
         with (
@@ -147,12 +137,12 @@ class TestBackupDatabaseTaskWiring:
         assert argv[2] == "gdrive:bluestream-backups/db"
         assert "90d" in argv and "db-*" in argv
 
-    def test_uploads_offsite_prune_invoked_when_remote_set(self, app, tmp_path):
+    def test_uploads_offsite_prune_invoked_when_remote_set(self, app, tmp_path, monkeypatch):
         uploads_dir = tmp_path / "uploads"
         uploads_dir.mkdir()
         app.config["BACKUP_LOCAL_DIR"] = str(tmp_path)
         app.config["BACKUP_RCLONE_REMOTE"] = "gdrive:bluestream-backups"
-        app.config["BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS"] = "365"
+        monkeypatch.setitem(app.config, "BACKUP_OFFSITE_RETENTION_DAYS_UPLOADS", 365)
         app.config["UPLOAD_FOLDER"] = str(uploads_dir)
 
         def fake_run(cmd, *args, **kwargs):

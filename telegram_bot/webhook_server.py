@@ -19,6 +19,7 @@ from config import config
 from database import db_manager
 from i18n import i18n
 from shared import reorder_reminder_copy
+from shared.business_config import NUDGE_MAX_TOUCHES
 from shared.constants import get_delivery_statement
 from shared.i18n_rendering import SUPPORTED_LANGUAGES
 from shared.redis_failure import report_redis_failure
@@ -242,14 +243,14 @@ def _customer_notice_problem(data: dict) -> Optional[str]:
 
 
 def _nudge_notice_problem(data: dict) -> Optional[str]:
-    """Why a nudge payload cannot be rendered, or None: a real nudge id, touch 1 or 2, a real boolean
+    """Why a nudge payload cannot be rendered, or None: a real nudge id, touch 1 to NUDGE_MAX_TOUCHES, a real boolean
     `last_touch`, a known step, the remaining steps as strings, for the sign-up reminder an integer or absent
     `welcome_coins`, and for the cart, well-formed items and an estimate that is a number or absent."""
     if _order_id_or_none(data.get('nudge_id')) is None:
         return f"nudge_id must be a positive integer, not {data.get('nudge_id')!r}"
     touch = data.get('touch')
-    if isinstance(touch, bool) or touch not in (1, 2):
-        return f"touch must be 1 or 2, not {touch!r}"
+    if isinstance(touch, bool) or touch not in range(1, NUDGE_MAX_TOUCHES + 1):
+        return f"touch must be 1 to {NUDGE_MAX_TOUCHES}, not {touch!r}"
     if not isinstance(data.get('last_touch'), bool):
         return f"last_touch must be true or false, not {data.get('last_touch')!r}"
     if data.get('step') not in _NUDGE_STEPS:

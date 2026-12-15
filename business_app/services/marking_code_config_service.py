@@ -1,7 +1,8 @@
 """Singleton service that owns the DB-backed marking-code task configuration.
 
 The service is the only writer to ``marking_code_task_config``. It seeds the
-row from env-var defaults on first read, validates updates, bumps the
+row from the model's column defaults (the utilisation switch and wait from env)
+on first read, validates updates, bumps the
 ``schedule_version`` whenever any schedule field changes (the custom Celery
 beat scheduler watches this version), and writes a settings-change audit log
 entry per save.
@@ -62,37 +63,47 @@ class MarkingCodeConfigService:
     # ------------------------------------------------------------------
 
     def get_config(self) -> MarkingCodeTaskConfig:
-        """Return the singleton row, seeding from env-var defaults if absent."""
+        """Return the singleton row, seeding it from the model's column defaults if absent (commits)."""
         row = MarkingCodeTaskConfig.query.get(1)
         if row is not None:
             return row
         return self._seed_default_row()
 
-    def _seed_default_row(self) -> MarkingCodeTaskConfig:
+    def read_config(self) -> MarkingCodeTaskConfig:
+        """The singleton row, or an unsaved row of the column defaults when it is missing. Writes nothing.
+
+        For readers inside a larger unit of work (payment fiscalization), where `get_config`'s seeding commit would
+        commit the caller's half-done changes with it.
+        """
+        row = MarkingCodeTaskConfig.query.get(1)
+        if row is not None:
+            return row
+        return self._default_row()
+
+    @staticmethod
+    def _default_row() -> MarkingCodeTaskConfig:
+        """An unsaved singleton carrying every scalar column default of the model (the one source of the defaults),
+        except the Tax Committee utilisation switch and wait: those start from env, as payment-time utilisation
+        reads them (`TAX_COMMITTEE_UTILISATION_*`)."""
+        values = {
+            column.key: column.default.arg
+            for column in MarkingCodeTaskConfig.__table__.columns
+            if column.default is not None and column.default.is_scalar
+        }
         cfg = current_app.config
-        row = MarkingCodeTaskConfig(
-            id=1,
-            schedule_type=MarkingCodeScheduleType.DAILY,
-            execution_hour=0,
-            execution_minute=0,
-            schedule_version=1,
-            target_min=int(cfg.get("MARKING_CODE_TARGET_MIN", 5) or 5),
-            target_max=int(cfg.get("MARKING_CODE_TARGET_MAX", 500) or 500),
-            trend_window_days=int(cfg.get("MARKING_CODE_TREND_WINDOW_DAYS", 7) or 7),
-            runway_days=int(cfg.get("MARKING_CODE_RUNWAY_DAYS", 1) or 1),
-            safety_multiplier=Decimal(str(cfg.get("MARKING_CODE_SAFETY_MULTIPLIER", 1.5) or 1.5)),
-            low_water_ratio=Decimal(str(cfg.get("MARKING_CODE_LOW_WATER_RATIO", 0.25) or 0.25)),
-            asl_belgisi_utilisation_api_chunk_size=int(cfg.get("MARKING_CODE_UTILISATION_BATCH_SIZE", 200) or 200),
-            tc_utilisation_enabled=bool(cfg.get("TAX_COMMITTEE_UTILISATION_ENABLED", True)),
-            tc_utilisation_delay_seconds=int(cfg.get("TAX_COMMITTEE_UTILISATION_DELAY_SECONDS", 120) or 120),
-        )
+        values["tc_utilisation_enabled"] = bool(cfg.get("TAX_COMMITTEE_UTILISATION_ENABLED", True))
+        values["tc_utilisation_delay_seconds"] = int(cfg.get("TAX_COMMITTEE_UTILISATION_DELAY_SECONDS", 120) or 120)
+        return MarkingCodeTaskConfig(id=1, **values)
+
+    def _seed_default_row(self) -> MarkingCodeTaskConfig:
+        row = self._default_row()
         db.session.add(row)
         db.session.commit()
         return row
 
     def get_effective_for_product(self, product: Product) -> Dict[str, Any]:
-        """Return the effective config for ``product`` (global + overrides)."""
-        cfg = self.get_config()
+        """Return the effective config for ``product`` (global + overrides). Read-only: runs inside fiscalization."""
+        cfg = self.read_config()
         effective = {
             "target_min": cfg.target_min,
             "target_max": cfg.target_max,

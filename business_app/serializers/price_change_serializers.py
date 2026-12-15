@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 from pydantic import BaseModel, ConfigDict
 
-from business_app.models.price_change import DEFAULT_COURTESY_DAYS, DEFAULT_REMINDER_LEAD_DAYS, PriceChange
+from business_app.models.price_change import PriceChange
 from business_app.serializers.sales_pay_serializers import to_wire
 from business_app.services.price_change.schedule import price_change_stage, row_actions
 
@@ -28,8 +28,9 @@ class PriceChangePayload(BaseModel):
 
     announce_on: date
     change_on: date
-    reminder_lead_days: int = DEFAULT_REMINDER_LEAD_DAYS
-    courtesy_days: int = DEFAULT_COURTESY_DAYS
+    # Absent: the Settings page's PRICE_CHANGE_DEFAULT_* (`PriceChangeService`, at save time). A sent null is refused.
+    reminder_lead_days: int = None
+    courtesy_days: int = None
     items: List[PriceChangeItemPayload]
 
 

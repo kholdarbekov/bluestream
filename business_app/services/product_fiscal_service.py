@@ -12,6 +12,7 @@ from business_app.models.audit import AuditEventType, AuditSeverity
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
 from business_app.utils.audit_logger import audit_logger
 from shared.enums import MarkingCodeStatus, PaymentMethod
+from shared.settings import get_setting
 from business_app.utils.exceptions import NotFoundError, ValidationError
 
 # Composite filter-only values for the admin Marking-codes dropdown. They are NOT
@@ -24,7 +25,6 @@ class ProductFiscalService:
     """Manage product fiscal metadata and marking-code inventory."""
 
     REQUIRED_FISCAL_FIELDS = ("spic",)
-    LOW_STOCK_THRESHOLD = 10
 
     # Single wording for the refusal, shared by every endpoint that can be asked
     # to set stock by hand, so the two admin routes cannot drift apart again.
@@ -267,7 +267,7 @@ class ProductFiscalService:
 
     def build_product_fiscal_snapshot(self, product: Product) -> Dict[str, Any]:
         counts = self.get_marking_code_counts(product.id)
-        low_stock_threshold = max(int(product.min_stock_level or 0), self.LOW_STOCK_THRESHOLD)
+        low_stock_threshold = max(int(product.min_stock_level or 0), get_setting("MARKING_CODE_LOW_STOCK_THRESHOLD"))
         available_count = counts.get(MarkingCodeStatus.AVAILABLE.value, 0)
         missing_fields = self.get_missing_required_fiscal_fields(product) if product.fiscal_profile else []
         return {

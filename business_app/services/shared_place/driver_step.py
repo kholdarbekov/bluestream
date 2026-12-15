@@ -13,12 +13,9 @@ from business_app.utils.exceptions import ConflictError, NotFoundError, Validati
 from business_app.utils.shared_place_case_dispatch import queue_case_alert
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.transactions import transactional
-from shared import business_config
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
-
-# The staff bot refuses a longer note before sending it, from the same value.
-NOTE_MAX_CHARS = business_config.SHARED_PLACE_DRIVER_NOTE_MAX_CHARS
 
 
 def _not_found() -> NotFoundError:
@@ -34,10 +31,12 @@ def _refused(message: str) -> ConflictError:
 
 
 def _clean_note(note: Optional[str]) -> str:
-    """The stripped note; 1-500 characters."""
+    """The stripped note; 1 to SHARED_PLACE_DRIVER_NOTE_MAX_CHARS characters (the staff bot refuses a longer one
+    before sending it, from the same setting)."""
     text = (note or "").strip()
-    if not text or len(text) > NOTE_MAX_CHARS:
-        raise _invalid(f"The note must be 1-{NOTE_MAX_CHARS} characters")
+    max_chars = get_setting("SHARED_PLACE_DRIVER_NOTE_MAX_CHARS")
+    if not text or len(text) > max_chars:
+        raise _invalid(f"The note must be 1-{max_chars} characters")
     return text
 
 

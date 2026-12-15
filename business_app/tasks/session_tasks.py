@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from celery import shared_task, current_task
 from business_app.services.session_cleanup_service import SessionCleanupService
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -123,18 +124,19 @@ def session_cleanup_health_check(self):
         expired_sessions = stats.get("expired_sessions", 0)
         old_expired_sessions = stats.get("old_expired_sessions", 0)
 
-        if total_sessions > 10000:
+        # Thresholds: Settings-page values (security group, cleanup), read on each run.
+        if total_sessions > get_setting("SESSION_HEALTH_MAX_SESSIONS"):
             warnings.append(f"High number of total sessions: {total_sessions}")
 
-        if expired_sessions > 1000:
+        if expired_sessions > get_setting("SESSION_HEALTH_MAX_EXPIRED_SESSIONS"):
             warnings.append(f"High number of expired sessions: {expired_sessions}")
 
-        if old_expired_sessions > 500:
+        if old_expired_sessions > get_setting("SESSION_HEALTH_MAX_OLD_EXPIRED_SESSIONS"):
             errors.append(f"Too many old expired sessions not cleaned: {old_expired_sessions}")
 
         # Check for inactive users needing cleanup
         users_needing_cleanup = stats.get("users_needing_cleanup", 0)
-        if users_needing_cleanup > 100:
+        if users_needing_cleanup > get_setting("SESSION_HEALTH_MAX_USERS_NEEDING_CLEANUP"):
             warnings.append(f"Many users need cleanup: {users_needing_cleanup}")
 
         health_status = {

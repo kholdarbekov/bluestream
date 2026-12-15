@@ -24,7 +24,6 @@ from business_app.models.user import User, UserAddress
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.cod_cap import cod_cap_reached
 from business_app.utils.decorators import has_admin_permission
-from shared import business_config
 from shared.enums import (
     CashCollectionSource,
     OrderStatus,
@@ -32,6 +31,7 @@ from shared.enums import (
     PaymentStatus,
     UserRole,
 )
+from shared.settings import get_setting
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.payment_projection import (
     MONEY_HELD_PAYMENT_STATUSES,
@@ -307,12 +307,6 @@ class PlaceCodExposureByGroup:
 
 class CashCollectionService:
     """COD receivable and cash collection service."""
-
-    # Re-exported from the business-config SSOT, never re-declared here: the
-    # literal lives once in shared/business_config.py. Kept as a class attribute
-    # because the breach-notification copy (staff_service.py:1534) and a number
-    # of tests read it from here.
-    COD_ACTIVE_DEBT_LIMIT = business_config.COD_ACTIVE_DEBT_LIMIT
 
     # Terminal, non-collectible order states.
     _TERMINAL_ORDER_STATUSES = frozenset({OrderStatus.CANCELLED, OrderStatus.RETURNED})
@@ -2932,14 +2926,15 @@ class CashCollectionService:
             # the SSOT threshold), never hardcoded, so this can never claim a
             # limit the engine does not actually enforce.
             net_total = context["cluster_net_open_cod_debt_total"] or 0
+            debt_limit = get_setting("COD_DEBT_AMOUNT_THRESHOLD")
             raise ValidationError(
                 f"Pay-on-delivery returns once your open balance of {net_total:,.0f} so'm is "
-                f"settled (limit: {business_config.COD_DEBT_AMOUNT_THRESHOLD:,} so'm). "
+                f"settled (limit: {debt_limit:,} so'm). "
                 "Card payment is ready for this order.",
                 error_code="COD_DEBT_LIMIT_REACHED",
                 details={
                     "debt_total": float(net_total),
-                    "debt_limit": float(business_config.COD_DEBT_AMOUNT_THRESHOLD),
+                    "debt_limit": float(debt_limit),
                 },
             )
         return context

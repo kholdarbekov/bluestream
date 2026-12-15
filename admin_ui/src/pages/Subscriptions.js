@@ -17,8 +17,8 @@ import {
 } from '../utils/subscriptionPayload';
 import { formatUpcomingDelivery } from '../utils/subscriptionDisplay';
 import { apiErrorCode } from '../utils/apiError';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
-const DEFAULT_PAGE = { page: 1, per_page: 20 };
 const STATUS_COLORS = { active: 'green', paused: 'orange', cancelled: 'red', expired: 'default', trial: 'blue' };
 const STATUS_OPTIONS = ['active', 'paused', 'cancelled', 'expired', 'trial'];
 const FREQUENCY_OPTIONS = ['daily', 'weekly', 'biweekly', 'monthly'];
@@ -41,7 +41,10 @@ const Subscriptions = () => {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState();
   const [frequencyFilter, setFrequencyFilter] = useState();
-  const [pagination, setPagination] = useState(DEFAULT_PAGE);
+  // The first page at the admin panel's default page size; the filters go back to it.
+  const defaultPageSize = usePageSize();
+  const firstPage = useMemo(() => ({ page: 1, per_page: defaultPageSize }), [defaultPageSize]);
+  const [pagination, setPagination] = useState(firstPage);
 
   const [modal, setModal] = useState({ open: false, subscription: null });
   const [drawerId, setDrawerId] = useState(null);
@@ -140,6 +143,18 @@ const Subscriptions = () => {
   const deliveryWeekdays = weekdaysQuery.data;
   const timeSlots = (slotsAskable && timeSlotsQuery.data) || [];
   const addresses = addressesQuery.data?.data?.addresses || addressesQuery.data?.addresses || [];
+  // The backend's `in_delivery_zone` answer (zone refusal, owner 2026-12-14): the create and an address change refuse
+  // an address outside the delivery zone, so it is offered greyed with the reason. A stored one stays selected on edit:
+  // the update re-checks the address only when it changes.
+  const addressOption = (a) => {
+    const label = a.display_label || `#${a.id}`;
+    if (a.in_delivery_zone !== false) return { value: a.id, label };
+    return {
+      value: a.id,
+      disabled: true,
+      label: `${label} — ${t('address_outside_zone', { defaultValue: 'outside the delivery area' })}`,
+    };
+  };
   const detail = detailQuery.data || {};
   const paymentMethods = paymentMethodsQuery.data || [];
 
@@ -371,12 +386,12 @@ const Subscriptions = () => {
         <Space style={{ marginBottom: 16, justifyContent: 'space-between', width: '100%' }} wrap>
           <Space wrap>
             <Input.Search allowClear placeholder={t('sub_search_placeholder', { defaultValue: 'Search number / name / customer' })}
-              style={{ width: 260 }} onSearch={(v) => { setSearch(v); setPagination(DEFAULT_PAGE); }} />
+              style={{ width: 260 }} onSearch={(v) => { setSearch(v); setPagination(firstPage); }} />
             <Select allowClear placeholder={t('sub_status', { defaultValue: 'Status' })} style={{ width: 150 }}
-              value={status} onChange={(v) => { setStatus(v); setPagination(DEFAULT_PAGE); }}
+              value={status} onChange={(v) => { setStatus(v); setPagination(firstPage); }}
               options={STATUS_OPTIONS.map((s) => ({ value: s, label: s }))} />
             <Select allowClear placeholder={t('frequency', { defaultValue: 'Frequency' })} style={{ width: 150 }}
-              value={frequencyFilter} onChange={(v) => { setFrequencyFilter(v); setPagination(DEFAULT_PAGE); }}
+              value={frequencyFilter} onChange={(v) => { setFrequencyFilter(v); setPagination(firstPage); }}
               options={FREQUENCY_OPTIONS.map((f) => ({ value: f, label: f }))} />
           </Space>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -521,7 +536,7 @@ const Subscriptions = () => {
             <Col span={8}>
               <Form.Item name="delivery_address_id" label={t('sub_address', { defaultValue: 'Delivery address' })} rules={[{ required: true }]}>
                 <Select loading={addressesQuery.isLoading} placeholder={t('select_address', { defaultValue: 'Select address' })}
-                  options={addresses.map((a) => ({ value: a.id, label: a.display_label || `#${a.id}` }))} />
+                  options={addresses.map(addressOption)} />
               </Form.Item>
             </Col>
             <Col span={8}>

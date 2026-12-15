@@ -21,6 +21,7 @@ from business_app.services.session_revocation_service import SessionRevocationSe
 from business_app.services.staff_service import StaffService
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
 from business_app.services.product_fiscal_service import ProductFiscalService
+from business_app.services.product_service import clear_cached_product_lists
 from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from shared.enums import OrderStatus, UserRole, UserStatus
 from shared.status_transitions import is_valid_order_transition
@@ -327,6 +328,9 @@ class AdminBulkActionService:
                 failed_count += 1
                 errors.append({"product_id": product_id, "error": str(e)})
                 current_app.logger.exception("Bulk product action '%s' failed for product_id=%s", action, product_id)
+
+        if success_count:
+            clear_cached_product_lists()
 
         return {
             "success_count": success_count,

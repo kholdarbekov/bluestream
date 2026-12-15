@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Button, DatePicker, Form, InputNumber, Modal, Select, Space, Tooltip, message } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 
 import adminService from '../../services/adminService';
+import { useClientSettings } from '../../hooks/useClientSettings';
 import MoneyInput from '../common/MoneyInput';
 import { apiErrorCode, extractApiErrorMessages } from '../../utils/apiError';
 import { PRICE_CHANGES_KEY } from '../../utils/constants';
@@ -12,13 +13,13 @@ import { formatMoneyUZS } from '../../utils/formatMoney';
 
 const DATE_FORMAT = 'YYYY-MM-DD';
 
-// Presentational starting values only: the backend validates whatever it receives, so these are not a second copy of
-// its defaults.
-const INITIAL_REMINDER_LEAD_DAYS = 7;
-const INITIAL_COURTESY_DAYS = 14;
+// A new change starts with the Settings page's PRICE_CHANGE_DEFAULT_* (group Orders, GET /admin/settings/client). These
+// are only the fallback until that answers, equal to the settings' defaults.
+export const DEFAULT_REMINDER_LEAD_DAYS = 7;
+export const DEFAULT_COURTESY_DAYS = 14;
 
-// The form's values for an existing change (edit) or an empty one (create).
-const toFormValues = (priceChange) => (priceChange ? {
+// The form's values for an existing change (edit) or an empty one (create, from `starting`).
+const toFormValues = (priceChange, starting) => (priceChange ? {
   announce_on: dayjs(priceChange.announce_on, DATE_FORMAT),
   change_on: dayjs(priceChange.change_on, DATE_FORMAT),
   reminder_lead_days: priceChange.reminder_lead_days,
@@ -27,7 +28,7 @@ const toFormValues = (priceChange) => (priceChange ? {
     product_id: item.product_id, new_price: item.new_price, courtesy_cap: item.courtesy_cap,
   })),
 } : {
-  reminder_lead_days: INITIAL_REMINDER_LEAD_DAYS, courtesy_days: INITIAL_COURTESY_DAYS, items: [{}],
+  ...starting, items: [{}],
 });
 
 // The one body create and edit send.
@@ -54,6 +55,18 @@ const PriceChangeFormModal = ({ open, priceChange, onClose, onSaved }) => {
   const [form] = Form.useForm();
   const [errors, setErrors] = useState([]);
   const invalidate = useInvalidatePriceChanges();
+  const { get, loaded } = useClientSettings();
+  const starting = {
+    reminder_lead_days: get('PRICE_CHANGE_DEFAULT_REMINDER_LEAD_DAYS', DEFAULT_REMINDER_LEAD_DAYS),
+    courtesy_days: get('PRICE_CHANGE_DEFAULT_COURTESY_DAYS', DEFAULT_COURTESY_DAYS),
+  };
+  // The settings may answer after a create form opened on the fallbacks: move the fields the admin has not touched.
+  useEffect(() => {
+    if (!open || priceChange || !loaded) return;
+    Object.entries(starting).forEach(([name, value]) => {
+      if (!form.isFieldTouched(name)) form.setFieldValue(name, value);
+    });
+  }, [open, priceChange, loaded, starting.reminder_lead_days, starting.courtesy_days]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: productsData } = useQuery({
     queryKey: ['products', 'price-change-form'],
     queryFn: () => adminService.getProducts({ per_page: 100, is_active: true, price_change_eligible: true }),
@@ -112,7 +125,7 @@ const PriceChangeFormModal = ({ open, priceChange, onClose, onSaved }) => {
         form={form}
         layout="vertical"
         preserve={false}
-        initialValues={toFormValues(priceChange)}
+        initialValues={toFormValues(priceChange, starting)}
         onFinish={(values) => { setErrors([]); mutation.mutate(toPayload(values)); }}
       >
         {errors.length > 0 && (

@@ -27,14 +27,15 @@ from business_app.services.session_revocation_service import SessionRevocationSe
 from business_app.services.token_service import TokenService
 from business_app.utils.timezone_utils import get_utc_now
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 from shared.telegram_login import TELEGRAM_LOGIN_FIELDS
 from shared.validators import is_merge_tombstone_email
 
-# Fresh means -FUTURE_SKEW_SECONDS <= now - auth_date <= MAX_AGE_SECONDS (a clock a little ahead of ours is allowed).
-MAX_AGE_SECONDS = 300
+# Fresh means -FUTURE_SKEW_SECONDS <= now - auth_date <= the Settings-page value TELEGRAM_LOGIN_MAX_AGE_SECONDS (a clock
+# a little ahead of ours is allowed).
 FUTURE_SKEW_SECONDS = 30
-# Sign-ins per Telegram account per hour (the route adds a per-IP limit).
-PER_TELEGRAM_ID_LIMIT = 10
+# Sign-ins per Telegram account per hour: the Settings-page value TELEGRAM_LOGIN_ACCOUNT_RATE_LIMIT (the route adds a
+# per-IP limit, TELEGRAM_LOGIN_IP_RATE_LIMIT).
 PER_TELEGRAM_ID_WINDOW_SECONDS = 3600
 
 # Telegram opened the button's URL with no auth fields at all: the customer declined its prompt (LoginUrl). A choice,
@@ -91,9 +92,9 @@ def verify_login(params: Mapping[str, str], *, now: Optional[datetime] = None) -
     `params` is the sign-in URL's query (`next` and anything else Telegram does not sign is ignored). In order:
     no hash and no Telegram field at all (declined: the customer declined Telegram's prompt), the hash (bad_hash for
     anything partial, malformed or altered; unavailable without a bot token), freshness (stale), single use
-    (replayed; unavailable when Redis is down), ten sign-ins an hour per Telegram account (rate_limited), exactly one
-    account that may sign in and is no merge tombstone (no_account), a customer's login (not_customer, the
-    storefront's one rule), and no session cut-off after the tap (revoked)."""
+    (replayed; unavailable when Redis is down), TELEGRAM_LOGIN_ACCOUNT_RATE_LIMIT sign-ins an hour per Telegram
+    account (rate_limited), exactly one account that may sign in and is no merge tombstone (no_account), a
+    customer's login (not_customer, the storefront's one rule), and no session cut-off after the tap (revoked)."""
     fields = {key: params[key] for key in TELEGRAM_LOGIN_FIELDS if key in params}
     if "hash" not in params and not fields:
         raise TelegramLoginRefused(REFUSED_DECLINED)
@@ -109,14 +110,15 @@ def verify_login(params: Mapping[str, str], *, now: Optional[datetime] = None) -
     telegram_id = int(fields["id"])
     auth_date = int(fields["auth_date"])
     age = (now or get_utc_now()).timestamp() - auth_date
-    if not -FUTURE_SKEW_SECONDS <= age <= MAX_AGE_SECONDS:
+    max_age = get_setting("TELEGRAM_LOGIN_MAX_AGE_SECONDS")
+    if not -FUTURE_SKEW_SECONDS <= age <= max_age:
         raise TelegramLoginRefused(REFUSED_STALE)
 
     hash_digest = hashlib.sha256(hash_hex.encode("ascii")).hexdigest()
     try:
         r = _redis()
         replay_mark = RedisKeyspace.telegram_login_hash(hash_digest)
-        if not r.set(replay_mark, 1, nx=True, ex=MAX_AGE_SECONDS + FUTURE_SKEW_SECONDS):
+        if not r.set(replay_mark, 1, nx=True, ex=max_age + FUTURE_SKEW_SECONDS):
             raise TelegramLoginRefused(REFUSED_REPLAYED)
         # One transaction, so the counter never lives on without its hour: the window starts at the first sign-in (NX).
         attempts_key = RedisKeyspace.telegram_login_attempts(telegram_id)
@@ -126,7 +128,7 @@ def verify_login(params: Mapping[str, str], *, now: Optional[datetime] = None) -
         attempts, _ = pipe.execute()
     except redis.RedisError:
         raise TelegramLoginRefused(REFUSED_UNAVAILABLE) from None
-    if attempts > PER_TELEGRAM_ID_LIMIT:
+    if attempts > get_setting("TELEGRAM_LOGIN_ACCOUNT_RATE_LIMIT"):
         raise TelegramLoginRefused(REFUSED_RATE_LIMITED)
 
     rows = User.query.filter(User.telegram_id == str(telegram_id)).limit(2).all()

@@ -22,6 +22,7 @@ from business_app.models.user import User
 from business_app.utils.password_security import hash_password
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from shared.enums import UserStatus
+from shared.settings import get_setting
 from tests.integration.test_web_auth_verify import NEW_PHONE, _browser, _post, no_rate_limits, verify_copy  # noqa: F401
 from tests.integration.test_web_phone_signup_e2e import captured_sms  # noqa: F401
 
@@ -75,7 +76,7 @@ def test_a_sent_code_publishes_its_whole_life_as_the_wait_for_a_new_one(
 
     assert sent.status_code == 200, sent.get_json()
     data = sent.get_json()["data"]
-    assert data["expires_in"] == data["resend_available_in"] == app.config["OTP_EXPIRY_SECONDS"]
+    assert data["expires_in"] == data["resend_available_in"] == get_setting("OTP_EXPIRY_SECONDS")
     assert _sms_numbers(captured_sms) == [NEW_PHONE.lstrip("+")]
 
 
@@ -123,7 +124,7 @@ def test_another_number_gets_its_code_at_once(
     sent = _post(browser, csrf, "/auth/send-otp", {"phone": OTHER_PHONE})
 
     assert sent.status_code == 200, sent.get_json()
-    assert sent.get_json()["data"]["resend_available_in"] == app.config["OTP_EXPIRY_SECONDS"]
+    assert sent.get_json()["data"]["resend_available_in"] == get_setting("OTP_EXPIRY_SECONDS")
     assert _sms_numbers(captured_sms) == [NEW_PHONE.lstrip("+"), OTHER_PHONE.lstrip("+")]
     # One code per account: the first number's code is gone, so going back to it gets a code at once too.
     no_rate_limits()
@@ -142,7 +143,7 @@ def test_once_the_code_expires_the_same_number_gets_a_new_one(
     sent = _post(browser, csrf, "/auth/send-otp", {"phone": NEW_PHONE})
 
     assert sent.status_code == 200, sent.get_json()
-    assert sent.get_json()["data"]["expires_in"] == app.config["OTP_EXPIRY_SECONDS"]
+    assert sent.get_json()["data"]["expires_in"] == get_setting("OTP_EXPIRY_SECONDS")
     assert _sms_numbers(captured_sms) == [NEW_PHONE.lstrip("+")] * 2
     assert _stored_code(app, customer) is not None
 
@@ -163,7 +164,7 @@ def test_the_wait_is_per_account_and_the_bot_meets_the_same_rule(
     assert first.status_code == 200, first.get_json()
     assert again.status_code == 429, again.get_json()
     assert again.get_json()["data"]["error_code"] == "RESEND_COOLDOWN"
-    assert 0 < again.get_json()["data"]["resend_available_in"] <= app.config["OTP_EXPIRY_SECONDS"]
+    assert 0 < again.get_json()["data"]["resend_available_in"] <= get_setting("OTP_EXPIRY_SECONDS")
     assert len(_sms_numbers(captured_sms)) == 2
 
 
@@ -201,7 +202,7 @@ def test_a_code_the_provider_did_not_take_is_not_kept_and_starts_no_wait(
     again = _post(browser, csrf, "/auth/send-otp", {"phone": NEW_PHONE})
 
     assert again.status_code == 200, again.get_json()
-    assert again.get_json()["data"]["resend_available_in"] == app.config["OTP_EXPIRY_SECONDS"]
+    assert again.get_json()["data"]["resend_available_in"] == get_setting("OTP_EXPIRY_SECONDS")
     assert _sms_numbers(captured_sms) == [NEW_PHONE.lstrip("+")] * 2
     confirmed = _post(browser, csrf, "/auth/verify-phone", {"otp": _stored_code(app, customer)})
     assert confirmed.status_code == 200, confirmed.get_json()

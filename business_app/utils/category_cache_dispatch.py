@@ -1,9 +1,10 @@
 """Clear the cached customer category list when what it says changes (spec 2026-11-18 §6.9).
 
-`GET /api/v1/products/categories` is cached for five minutes (`@cache_response`) and publishes each category's `kind`
-and `has_active_products`, which the customer bot draws the accessories row from. A product switched on or off and
-a category changed must reach it at once, from whichever route wrote them (the admin product save and Delete, the bulk
-actions, the category create/edit/delete pages). One detector here, rather than a clear in every one of those routes.
+`GET /api/v1/products/categories` is cached (`@cache_response`, API_CACHE_CATEGORIES_SECONDS) and publishes each
+category's `kind` and `has_active_products`, which the customer bot draws the accessories row from. A product
+switched on or off and a category changed must reach it at once, from whichever route wrote them (the admin product
+save and Delete, the bulk actions, the category create/edit/delete pages). One detector here, rather than a clear in
+every one of those routes.
 
 - The detector. One `before_flush` listener flags the session's transaction when the flush inserts or deletes a
   `Product` or a `ProductCategory`, changes `Product.is_active` / `Product.category_id`, or changes any column of a

@@ -71,7 +71,7 @@ class TestPlaceCodCap:
         Debts booked on account A must block a COD order placed from account B
         to B's own (ungrouped) address — the cap is per PERSON, not per row."""
         svc = CashCollectionService()
-        limit = svc.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         u1, u2 = make_user(db), make_user(db)
         link_users(db, [u1, u2])
         a1 = make_address(db, u1)
@@ -98,7 +98,7 @@ class TestPlaceCodCap:
         `restriction_scope` reads 'person' — see
         `test_person_cap_reported_as_person_scope`.)"""
         svc = CashCollectionService()
-        limit = svc.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         u1, u2, neighbour = make_user(db), make_user(db), make_user(db)
         link_users(db, [u1, u2])
         home1, home2 = make_address(db, u1), make_address(db, u2)
@@ -119,7 +119,7 @@ class TestPlaceCodCap:
         """The place arm must not OVER-block: a grouped place one debt short of
         the limit still lets a clean coworker order COD."""
         svc = CashCollectionService()
-        limit = svc.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         u1, u2 = make_user(db), make_user(db)
         a1, a2 = make_address(db, u1), make_address(db, u2)
         make_place_group(db, a1, a2)
@@ -136,7 +136,7 @@ class TestPlaceCodCap:
         address for an ungrouped id (callers gate on groupedness), and the
         context's place arm stays OFF for it."""
         svc = CashCollectionService()
-        limit = svc.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         owner, orderer = make_user(db), make_user(db)
         lone = make_address(db, owner)
         other = make_address(db, owner)  # ungrouped, same owner, different place

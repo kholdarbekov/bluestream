@@ -49,6 +49,7 @@ import pytest
 # Module-level, so `config`, `i18n`, `bot` and `handlers` resolve as the BOT's
 # versions before anything below touches them. See tests/telegram_bot/conftest.py.
 from config import config
+from shared.settings import get_setting
 from i18n import Translation, i18n as i18n_singleton
 from handlers import callback_dedup
 from handlers.profile import ADDRESS_LOCATION, ADDRESS_REGION, ADDRESS_TITLE
@@ -70,9 +71,10 @@ UZ, RU, EN = "uz", "ru", "en"
 SUPPORTED = list(config.localization.supported_languages)
 
 # What a customer with no usable `preferred_language` ends up reading. Also
-# read from config, because it is deployment-set (`DEFAULT_LANGUAGE`) and a
-# literal here would make this file pass on a laptop and fail on the Pi.
-DEFAULT_LANGUAGE = config.localization.default_language
+# read from the live setting, because it is deployment-set (the Settings-page
+# `DEFAULT_LANGUAGE`, its default the environment's) and a literal here would
+# make this file pass on a laptop and fail on the Pi.
+DEFAULT_LANGUAGE = get_setting("DEFAULT_LANGUAGE")
 
 # The pin from the traced production session; inside TASHKENT_POLYGON so the
 # real delivery-zone SSOT accepts it.

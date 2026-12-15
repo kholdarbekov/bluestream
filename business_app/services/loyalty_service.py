@@ -12,6 +12,10 @@ from flask import current_app, g, has_app_context
 from sqlalchemy import func, and_, or_, event
 
 from business_app.models.loyalty import (
+    DEFAULT_BIRTHDAY_BONUS,
+    DEFAULT_POINTS_EXPIRY_DAYS,
+    DEFAULT_REFERRAL_BONUS,
+    DEFAULT_UZS_PER_POINT,
     LoyaltyPoints,
     LoyaltyTransaction,
     LoyaltyReward,
@@ -43,6 +47,7 @@ from shared.enums import (
     UserType,
 )
 from shared.payment_methods import is_cod_rail
+from shared.settings import get_setting
 from business_app import db
 
 
@@ -153,6 +158,42 @@ def _request_memo(key: str) -> Optional[dict]:
 
 
 WELCOME_BONUS_DESCRIPTION = "Welcome bonus"
+
+
+def tier_qualifying_window_days() -> int:
+    """The rolling tier window in days (Settings > Engagement, owner decision 2026-06-14): points credited this far back
+    count toward a tier, and a tier reached is locked in for as long. Read at each use, so a saved value applies at
+    the next tier check and on the next page render."""
+    return get_setting("LOYALTY_TIER_QUALIFYING_WINDOW_DAYS")
+
+
+def tier_window_period() -> Dict[str, Any]:
+    """The tier window as customers read it: `{"count": 12, "unit": "months"}` for the 365-day window, else
+    `{"count": <days>, "unit": "days"}`. The one rule for the tier-downgrade message's label and the customer bot's
+    loyalty screen (published on `GET /api/v1/loyalty/points` as `qualifying_window`)."""
+    days = tier_qualifying_window_days()
+    if days == 365:
+        return {"count": 12, "unit": "months"}
+    return {"count": days, "unit": "days"}
+
+
+def referee_bonus_points(referral_bonus: int) -> int:
+    """The new customer's (referee's) share of a program's referral bonus: LOYALTY_REFEREE_BONUS_PERCENT of it, rounded
+    down. The one rule for the grant (`LoyaltyService.get_referee_bonus_points`) and the public guide's figure."""
+    return int(referral_bonus) * get_setting("LOYALTY_REFEREE_BONUS_PERCENT") // 100
+
+
+# What a program-level bonus pays when no program (or an empty column) answers: the model's column defaults.
+_PROGRAM_BONUS_FALLBACKS = {"referral_bonus": DEFAULT_REFERRAL_BONUS, "birthday_bonus": DEFAULT_BIRTHDAY_BONUS}
+
+
+def program_bonus(program: Optional[LoyaltyProgram], field: str) -> int:
+    """A program-level bonus amount (`referral_bonus`, `birthday_bonus`): the program's column, or the model's default
+    (50 / 25) when no program (or an empty column) answers. The one rule the grants and the public loyalty guide both
+    use, so the guide quotes what is really paid."""
+    value = getattr(program, field, None) if program else None
+    return int(value) if value is not None else _PROGRAM_BONUS_FALLBACKS[field]
+
 
 _TIER_LADDER_MEMO_KEY = "_loyalty_tier_ladder_memo"
 _QUALIFYING_POINTS_MEMO_KEY = "_loyalty_qualifying_points_memo"
@@ -399,11 +440,9 @@ class LoyaltyService:
             or LoyaltyProgram.query.filter_by(is_active=True).first()
         )
 
-    def _program_bonus(self, field: str, default: int) -> int:
+    def _program_bonus(self, field: str) -> int:
         """Read a bonus amount from the default LoyaltyProgram (single source of truth)."""
-        program = self._get_default_program()
-        value = getattr(program, field, None) if program else None
-        return int(value) if value is not None else default
+        return program_bonus(self._get_default_program(), field)
 
     def calculate_points_for_purchase(self, user_id: int, amount: int) -> int:
         """
@@ -437,11 +476,8 @@ class LoyaltyService:
         account = _get_cached_loyalty_account(user_id) or self._new_loyalty_account(user_id)
         program = db.session.get(LoyaltyProgram, account.program_id) if account.program_id else None
 
-        # Get uzs_per_point from LoyaltyProgram (primary source)
-        # Default: 250 UZS = 1 AquaCoin
-        uzs_per_point = 250
-        if program:
-            uzs_per_point = program.uzs_per_point or 250
+        # Get uzs_per_point from LoyaltyProgram (primary source); the model's default when no program answers.
+        uzs_per_point = (program.uzs_per_point if program else None) or DEFAULT_UZS_PER_POINT
 
         # Calculate base points (Floor division)
         base_points = amount // uzs_per_point
@@ -631,7 +667,7 @@ class LoyaltyService:
     def get_points_summary_for_user(self, user_id: int) -> Dict[str, Any]:
         """Get points summary payload for API.
 
-        ``qualifying_points`` is the trailing-365-day figure that actually
+        ``qualifying_points`` is the trailing tier-window figure that actually
         decides the tier; ``lifetime_earned`` is retained for the surfaces that
         still publish it. ``points_needed_to_keep`` is what a member must earn
         to clear their own tier's current floor.
@@ -647,6 +683,8 @@ class LoyaltyService:
             "current_balance": account.current_balance or 0,
             "lifetime_earned": account.total_earned or 0,
             "qualifying_points": qualifying_points,
+            # The period `qualifying_points` covers, as the customer bot labels it.
+            "qualifying_window": tier_window_period(),
             "tier": tier.name if tier else account.current_tier,
             "tier_discount_percentage": float(tier.discount_percentage or 0) if tier else 0.0,
             "next_tier": next_tier["tier"] if next_tier else None,
@@ -695,7 +733,7 @@ class LoyaltyService:
         )
 
         # Tier progress is measured against the qualifying-points basis (rolling
-        # 365-day EARNED+BONUS), NOT the spendable balance — so redeeming points
+        # tier-window EARNED+BONUS), NOT the spendable balance — so redeeming points
         # never appears to drop the customer's tier progress.
         qualifying_points = self.calculate_qualifying_points(user_id)
         if next_tier_config:
@@ -1012,7 +1050,7 @@ class LoyaltyService:
         # — not request.host_url, which over the bot's internal Docker call resolves
         # to an empty host (http:///register?ref=...). Bot clients build their own
         # t.me deep link from the code; this web link serves web/admin surfaces.
-        site = current_app.config.get("COMPANY_WEBSITE", "https://aqua-element.uz").rstrip("/")
+        site = current_app.config["COMPANY_WEBSITE"].rstrip("/")
 
         return {
             "referral_code": referral_code,
@@ -1214,7 +1252,9 @@ class LoyaltyService:
         # Set expiry date if not provided, using the program's configured window
         # (DB SSOT) — falling back to the bootstrap default only if unset.
         if expires_at is None:
-            expiry_days = (account.program.points_expiry_days if account.program else None) or 365
+            expiry_days = (
+                account.program.points_expiry_days if account.program else None
+            ) or DEFAULT_POINTS_EXPIRY_DAYS
             expires_at = datetime.now(timezone.utc) + timedelta(days=expiry_days)
 
         # Create transaction
@@ -1381,7 +1421,9 @@ class LoyaltyService:
             # Positive adjustment is a new spendable lot — it MUST carry an
             # expiry (same DB-driven window as awards) or the expiry job can
             # never sweep it and the points leak forever.
-            expiry_days = (account.program.points_expiry_days if account.program else None) or 365
+            expiry_days = (
+                account.program.points_expiry_days if account.program else None
+            ) or DEFAULT_POINTS_EXPIRY_DAYS
             txn = LoyaltyTransaction(
                 user_id=user_id,
                 transaction_type=LoyaltyTransactionType.ADJUSTMENT,
@@ -1798,7 +1840,9 @@ class LoyaltyService:
         refund = redemption.points_spent or 0
         if refund > 0:
             account = self.get_or_create_loyalty_account(redemption.user_id, commit=False)
-            expiry_days = (account.program.points_expiry_days if account.program else None) or 365
+            expiry_days = (
+                account.program.points_expiry_days if account.program else None
+            ) or DEFAULT_POINTS_EXPIRY_DAYS
             txn = LoyaltyTransaction(
                 user_id=redemption.user_id,
                 transaction_type=LoyaltyTransactionType.ADJUSTMENT,
@@ -1957,17 +2001,14 @@ class LoyaltyService:
         if self._expire_user_points(user_id) > 0:
             db.session.commit()
 
-    # Tier qualification window: 1 year (rolling). Owner decision 2026-06-14.
-    TIER_QUALIFYING_WINDOW_DAYS = 365
-
     def calculate_qualifying_points(self, user_id: int) -> int:
         """Points that count toward tier qualification.
 
         Single tier basis (owner decision 2026-06-14): all EARNED + BONUS points
-        credited in the trailing 365 days. Bonuses DO count; refund/clawback
+        credited in the trailing tier window (`tier_qualifying_window_days`). Bonuses DO count; refund/clawback
         ADJUSTMENT rows and EXPIRED rows do not.
         """
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=self.TIER_QUALIFYING_WINDOW_DAYS)
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=tier_qualifying_window_days())
 
         result = (
             db.session.query(func.sum(LoyaltyTransaction.points))
@@ -1986,11 +2027,11 @@ class LoyaltyService:
         """
         Check if user qualifies for tier upgrade or needs downgrade update.
         Logic:
-        1. Calculate Qualifying Points (rolling 365-day EARNED+BONUS window).
+        1. Calculate Qualifying Points (rolling tier-window EARNED+BONUS).
         2. Determine target tier based on Qualifying Points.
         3. Implementation of Rules:
-           - Upgrade: Immediate. Lock for 365 days.
-           - Requalify (same tier): refresh the 365-day lock so a continuously
+           - Upgrade: Immediate. Lock for the tier window.
+           - Requalify (same tier): refresh the tier-window lock so a continuously
              active customer is never downgraded mid-window.
            - Downgrade: Only IF tier_valid_until < Now AND Qualifying Points < Current Tier Threshold.
         """
@@ -2018,12 +2059,12 @@ class LoyaltyService:
 
         now = datetime.now(timezone.utc)
 
-        lock_until = now + timedelta(days=self.TIER_QUALIFYING_WINDOW_DAYS)
+        lock_until = now + timedelta(days=tier_qualifying_window_days())
 
         # CASE 1: Upgrade
         if target_weight > current_weight:
             account.current_tier = target_tier_name
-            account.tier_valid_until = lock_until  # Lock for 365 days
+            account.tier_valid_until = lock_until  # Lock for the tier window
 
             # Update points to next tier
             self._update_points_to_next_tier(account, target_tier_config)
@@ -2672,7 +2713,7 @@ class LoyaltyService:
         """Tell a member their tier changed, and why.
 
         A downgrade lowers the tier discount on the member's own bot and website
-        cash orders, so it states the trailing-365-day figure alongside the
+        cash orders, so it states the trailing tier-window figure alongside the
         threshold it fell short of.
         """
         from ..tasks.notification_tasks import send_loyalty_notification_task
@@ -2818,27 +2859,6 @@ class LoyaltyService:
                 return False
         return True
 
-    def get_action_points(self, action: str) -> int:
-        """Points for a given engagement action.
-
-        referral / birthday come from the LoyaltyProgram DB columns (single
-        source of truth). The remaining engagement actions are not modeled on
-        LoyaltyProgram, so they keep operational defaults.
-        """
-        if action == "referral_signup":
-            return self._program_bonus("referral_bonus", 50)
-        if action == "birthday_bonus":
-            return self._program_bonus("birthday_bonus", 25)
-
-        engagement_defaults = {
-            "social_share": 50,
-            "review_submitted": 100,
-            "survey_completed": 75,
-            "app_install": 100,
-            "newsletter_signup": 25,
-        }
-        return engagement_defaults.get(action, 0)
-
     def get_user_referral_code(self, user_id: int) -> str:
         """Get the user's persisted referral code, generating it once on first use."""
         user = User.query.get(user_id)
@@ -2913,11 +2933,11 @@ class LoyaltyService:
 
     def get_referrer_bonus_points(self) -> int:
         """Referrer bonus = LoyaltyProgram.referral_bonus (DB SSOT)."""
-        return self._program_bonus("referral_bonus", 50)
+        return self._program_bonus("referral_bonus")
 
     def get_referee_bonus_points(self) -> int:
-        """Referee bonus = half the referral bonus (DB SSOT)."""
-        return self._program_bonus("referral_bonus", 50) // 2
+        """Referee bonus = the referee's share of the referral bonus (`referee_bonus_points`)."""
+        return referee_bonus_points(self._program_bonus("referral_bonus"))
 
     # NOTE: get_tier_history and get_user_challenges were removed (loyalty SSOT,
     # Phase 2). Both were stubs with no backing model/table; the challenges API
@@ -3057,7 +3077,7 @@ class LoyaltyService:
         from zoneinfo import ZoneInfo
         from shared.constants import DISPLAY_TIMEZONE
 
-        bonus = self._program_bonus("birthday_bonus", 25)
+        bonus = self._program_bonus("birthday_bonus")
         if bonus <= 0:
             return {"granted": 0}
 
@@ -3106,16 +3126,24 @@ class LoyaltyService:
 
         return {"granted": granted}
 
-    def get_points_expiring_soon(self, days: int = 7) -> List[Dict[str, Any]]:
-        """Return users with positive earned points expiring soon."""
+    def get_points_expiring_soon(self, days: int) -> List[Dict[str, Any]]:
+        """The batches of earned coins still unspent and expiring within `days` (the caller passes
+        LOYALTY_POINTS_EXPIRING_SOON_DAYS): one row per customer and business-calendar expiry day, with
+        `expiring_points` the coins of that day's lots still left (each lot's FIFO `remaining_points`, a NULL legacy
+        remainder read as `points`, as the balance and the expiry sweep read it), `expiry_date` that day and
+        `days_left` the real days until it (0 = expires today). A lot already spent adds nothing, and a batch with
+        nothing left is not returned (owner 2b follow-up 4, 2026-12-14)."""
+        from business_app.utils.local_windows import local_date
+
         now = datetime.now(timezone.utc)
         end_window = now + timedelta(days=days)
+        unspent = func.coalesce(LoyaltyTransaction.remaining_points, LoyaltyTransaction.points)
 
         rows = (
             db.session.query(
                 LoyaltyTransaction.user_id,
-                func.sum(LoyaltyTransaction.points),
-                func.min(LoyaltyTransaction.expires_at),
+                unspent,
+                LoyaltyTransaction.expires_at,
             )
             .filter(
                 LoyaltyTransaction.transaction_type.in_(
@@ -3125,24 +3153,29 @@ class LoyaltyService:
                     ]
                 ),
                 LoyaltyTransaction.points > 0,
+                unspent > 0,
                 LoyaltyTransaction.is_expired.is_(False),
                 LoyaltyTransaction.expires_at.isnot(None),
                 LoyaltyTransaction.expires_at >= now,
                 LoyaltyTransaction.expires_at <= end_window,
             )
-            .group_by(
-                LoyaltyTransaction.user_id,
-            )
             .all()
         )
+
+        today = local_date(now)
+        batches: Dict[tuple, int] = {}
+        for user_id, left, expires_at in rows:
+            key = (user_id, local_date(expires_at))
+            batches[key] = batches.get(key, 0) + int(left or 0)
 
         return [
             {
                 "user_id": user_id,
-                "expiring_points": int(expiring_points or 0),
+                "expiring_points": expiring_points,
                 "expiry_date": expiry_date,
+                "days_left": (expiry_date - today).days,
             }
-            for user_id, expiring_points, expiry_date in rows
+            for (user_id, expiry_date), expiring_points in sorted(batches.items())
             if expiring_points
         ]
 

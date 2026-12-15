@@ -12,7 +12,8 @@ from business_app.services.delivery_service import DeliveryService
 from business_app.tasks import delivery_tasks, staff_tasks
 from business_app.utils.constants import DeliveryType
 from shared.enums import DeliveryStatus
-from business_app.utils.exceptions import DeliveryError, ValidationError
+from business_app.utils.exceptions import ValidationError
+from business_app.utils.geo_validation import ORDER_ADDRESS_OUTSIDE_ZONE_CODE, order_address_outside_zone_message
 
 
 def _patch_task_publish(monkeypatch, task, method, fake):
@@ -114,16 +115,37 @@ class TestDeliveryServiceBusinessRules:
         with pytest.raises(ValidationError, match="Delivery already exists"):
             delivery_service.create_delivery(order_with_address.id)
 
-    def test_create_delivery_rejects_out_of_range_address(self, delivery_service, order_with_address, monkeypatch):
-        monkeypatch.setattr(
-            "business_app.services.delivery_service.calculate_distance",
-            lambda *_args, **_kwargs: delivery_service.max_delivery_distance + 1,
+    @pytest.mark.parametrize(
+        "latitude, longitude",
+        [
+            (39.65, 66.96),  # Samarkand: a row saved before the zone guard, or outside a zone made smaller since
+            (None, None),  # no pin: refused, as the old distance check refused it (8,000+ km from (0, 0))
+            (41.3111, None),  # half a pin: the old distance check crashed on it
+        ],
+    )
+    def test_create_delivery_refuses_an_address_outside_the_zone_or_without_a_pin(
+        self, delivery_service, order_with_address, db, latitude, longitude
+    ):
+        # A core update: the ORM zone listener refuses such a write, which is why only legacy rows can hold one.
+        db.session.execute(
+            UserAddress.__table__.update()
+            .where(UserAddress.id == order_with_address.delivery_address_id)
+            .values(latitude=latitude, longitude=longitude)
         )
+        db.session.commit()
+        db.session.expire_all()
 
-        with pytest.raises(DeliveryError, match="outside our delivery range"):
+        with pytest.raises(ValidationError) as refused:
             delivery_service.create_delivery(order_with_address.id)
 
-    def test_create_delivery_succeeds_for_in_range_address(self, delivery_service, order_with_address, monkeypatch, db):
+        # THE order-address refusal (owner 2026-12-14): a plain coded ValidationError (400 on every route), the
+        # same one every creator, confirm and release answers; it used to be a 422 DeliveryError.
+        assert type(refused.value) is ValidationError
+        assert refused.value.error_code == ORDER_ADDRESS_OUTSIDE_ZONE_CODE
+        assert refused.value.message == order_address_outside_zone_message()
+        assert Delivery.query.filter_by(order_id=order_with_address.id).count() == 0
+
+    def test_create_delivery_succeeds_for_in_zone_address(self, delivery_service, order_with_address, monkeypatch, db):
         monkeypatch.setattr("business_app.services.delivery_service.calculate_distance", lambda *_a, **_k: 5.25)
         monkeypatch.setattr(delivery_service, "_schedule_delivery_assignment", lambda *_a, **_k: None)
 
@@ -195,29 +217,6 @@ class TestDeliveryServiceBusinessRules:
         assert delivery.scheduled_date.date() == date(2026, 9, 25)
         assert delivery.scheduled_time_slot == "until 10:00"
         assert delivery.estimated_delivery_time is not None
-
-    def test_get_available_time_slots_filters_by_capacity(self, delivery_service, monkeypatch):
-        monkeypatch.setattr(
-            "business_app.services.delivery_service.get_time_slots",
-            lambda: ["09:00-12:00", "14:00-17:00", "18:00-21:00"],
-        )
-        monkeypatch.setattr(
-            delivery_service,
-            "_check_slot_capacity",
-            lambda _date, slot: slot != "14:00-17:00",
-        )
-
-        slots = delivery_service.get_available_time_slots(datetime.now(UTC).date(), DeliveryType.STANDARD)
-
-        assert slots == ["09:00-12:00", "18:00-21:00"]
-
-    def test_get_delivery_zones_returns_normalized_structure(self, delivery_service):
-        zones = delivery_service.get_delivery_zones()
-        assert zones
-        assert all("name" in zone for zone in zones)
-        assert all("max_distance_km" in zone for zone in zones)
-        assert all("fee" in zone for zone in zones)
-        assert all("estimated_time_minutes" in zone for zone in zones)
 
     def test_update_delivery_status_rejects_invalid_transition(self, delivery_service, order_with_address, db):
         delivery = Delivery(

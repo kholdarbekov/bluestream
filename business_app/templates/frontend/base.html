@@ -501,13 +501,13 @@
         'money_template': 'web.display_labels.money' | t,
         'date_words': date_words,
         'image_placeholder': url_for('static', filename='images/product-placeholder.svg'),
+        'settings': website_settings(),
         'i18n': {
             'success': toast_titles.success,
             'error': toast_titles.error,
             'warning': toast_titles.warning,
             'info': toast_titles.info,
             'close': 'web.shell.close' | t,
-            'session_expired': 'landing.notification.session_expired' | t,
             'product_added': 'landing.notification.product_added_to_cart' | t,
         },
     }, element_id='base-page-data') }}

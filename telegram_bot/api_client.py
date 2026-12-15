@@ -20,6 +20,7 @@ from database import db_manager
 from shared.bot_token_recovery import sign_in_again
 from shared.http_retry_safety import IDEMPOTENT_METHODS, may_retry_automatically
 from shared.secret_scrub import hide_named
+from shared.settings import get_setting
 
 logger = logging.getLogger('api_client')
 
@@ -37,12 +38,27 @@ class CircuitBreaker:
     OPEN = 'open'
     HALF_OPEN = 'half_open'
 
-    def __init__(self, failure_threshold: int = 5, recovery_timeout: float = 30.0):
-        self.failure_threshold = failure_threshold
-        self.recovery_timeout = recovery_timeout  # seconds before OPEN -> HALF_OPEN
+    def __init__(self, failure_threshold: Optional[int] = None, recovery_timeout: Optional[float] = None):
+        # None: the Settings-page value, read at each check (BOT_API_CIRCUIT_BREAKER_FAILURES / _RECOVERY_SECONDS).
+        self._failure_threshold = failure_threshold
+        self._recovery_timeout = recovery_timeout
         self._state = self.CLOSED
         self._failure_count = 0
         self._last_failure_time: Optional[datetime] = None
+
+    @property
+    def failure_threshold(self) -> int:
+        """Consecutive failures that open the breaker."""
+        if self._failure_threshold is not None:
+            return self._failure_threshold
+        return get_setting("BOT_API_CIRCUIT_BREAKER_FAILURES")
+
+    @property
+    def recovery_timeout(self) -> float:
+        """Seconds an open breaker fails fast before it lets one probe through (OPEN -> HALF_OPEN)."""
+        if self._recovery_timeout is not None:
+            return self._recovery_timeout
+        return get_setting("BOT_API_CIRCUIT_BREAKER_RECOVERY_SECONDS")
 
     @property
     def state(self) -> str:
@@ -103,15 +119,13 @@ class BusinessAPIClient:
     def __init__(self):
         self.base_url = config.business_api.base_url
         self.timeout = config.business_api.timeout
-        self.max_retries = config.business_api.max_retries
-        self.retry_delay = config.business_api.retry_delay
         self._client = None
         # Guards start()/aclose() so concurrent handlers cannot build or close
         # the shared client twice. Created lazily-safe: asyncio.Lock binds to
         # the running loop on first await, and this object is constructed at
         # import time, before any loop exists.
         self._lifecycle_lock = asyncio.Lock()
-        self._circuit_breaker = CircuitBreaker(failure_threshold=5, recovery_timeout=30.0)
+        self._circuit_breaker = CircuitBreaker()
         # The bot's TokenManager, attached at startup (bot.py): a customer token the backend refuses
         # is replaced through it (`_sign_in_again`).
         self.token_manager = None
@@ -319,9 +333,12 @@ class BusinessAPIClient:
             else:
                 logger.error("sign=True but config.security.webhook_secret is unset; login will 401")
 
-        for attempt in range(self.max_retries + 1):
+        # Settings-page values, read once per call (live, no restart): the tries after the first, and the base pause.
+        max_retries = get_setting("BUSINESS_API_MAX_RETRIES")
+        retry_delay_seconds = get_setting("BUSINESS_API_RETRY_DELAY_SECONDS")
+        for attempt in range(max_retries + 1):
             try:
-                logger.debug(f"HTTP request attempt {attempt + 1}/{self.max_retries + 1}")
+                logger.debug(f"HTTP request attempt {attempt + 1}/{max_retries + 1}")
                 request_kwargs = {
                     'headers': request_headers,
                     'params': params,
@@ -428,8 +445,8 @@ class BusinessAPIClient:
                     )
                 else:
                     logger.error(f"Connection error (attempt {attempt + 1}): {e}")
-                    if attempt < self.max_retries:
-                        retry_delay = self.retry_delay * (attempt + 1)
+                    if attempt < max_retries:
+                        retry_delay = retry_delay_seconds * (attempt + 1)
                         logger.info(f"Retrying connection in {retry_delay} seconds...")
                         await asyncio.sleep(retry_delay)
                     else:
@@ -437,7 +454,7 @@ class BusinessAPIClient:
                         logger.error("=== CONNECTION FAILED - MAX RETRIES REACHED ===")
                         return APIResponse(
                             success=False,
-                            error=f"Connection failed after {self.max_retries} retries: {str(e)}"
+                            error=f"Connection failed after {max_retries} retries: {str(e)}"
                         )
 
             except httpx.TimeoutException as e:
@@ -448,8 +465,8 @@ class BusinessAPIClient:
                     self._circuit_breaker.record_failure()
                     logger.warning(f"Not retrying {method.upper()} {endpoint} after an ambiguous timeout")
                     return APIResponse(success=False, error="Request timed out; it may already have been applied")
-                if attempt < self.max_retries:
-                    retry_delay = self.retry_delay * (attempt + 1)
+                if attempt < max_retries:
+                    retry_delay = retry_delay_seconds * (attempt + 1)
                     logger.info(f"Retrying after timeout in {retry_delay} seconds...")
                     await asyncio.sleep(retry_delay)
                 else:
@@ -457,7 +474,7 @@ class BusinessAPIClient:
                     logger.error("=== REQUEST TIMEOUT - MAX RETRIES REACHED ===")
                     return APIResponse(
                         success=False,
-                        error=f"Request timed out after {self.max_retries} retries"
+                        error=f"Request timed out after {max_retries} retries"
                     )
 
             except Exception as e:
@@ -471,8 +488,8 @@ class BusinessAPIClient:
                     self._circuit_breaker.record_failure()
                     return APIResponse(success=False, error=str(e))
 
-                if attempt < self.max_retries:
-                    retry_delay = self.retry_delay * (attempt + 1)
+                if attempt < max_retries:
+                    retry_delay = retry_delay_seconds * (attempt + 1)
                     logger.info(f"Retrying in {retry_delay} seconds...")
                     await asyncio.sleep(retry_delay)
                 else:
@@ -877,12 +894,16 @@ class BusinessAPIClient:
 
     async def get_quick_reorder_suggestions(self, user_token: str,
                                             limit: int = 3,
-                                            period_days: int = 90) -> APIResponse:
-        """Get habitual product+quantity suggestions for Quick Order."""
+                                            period_days: Optional[int] = None) -> APIResponse:
+        """Get habitual product+quantity suggestions for Quick Order. With no `period_days` the backend reads the
+        Settings page's REORDER_SUGGESTION_HISTORY_DAYS."""
+        params: Dict[str, Any] = {'limit': limit}
+        if period_days is not None:
+            params['period_days'] = period_days
         return await self._make_request(
             'GET', '/api/v1/orders/quick-reorder',
             user_token=user_token,
-            params={'limit': limit, 'period_days': period_days},
+            params=params,
         )
 
     async def get_reorder_info(self, user_token: str) -> APIResponse:
@@ -1159,10 +1180,11 @@ class BusinessAPIClient:
                                        data={'items': items, 'expected_state': expected_state})
 
     async def get_subscription_history(self, user_token: str, subscription_id: int, page: int = 1) -> APIResponse:
-        """One page (5 rows) of the orders a subscription placed, its skipped dates among them: the website's
-        own history, with each order's published `customer_actions`."""
+        """One page (`TELEGRAM_SUBSCRIPTION_HISTORY_PAGE_SIZE` rows, today 5) of the orders a subscription placed,
+        its skipped dates among them: the website's own history, with each order's published `customer_actions`."""
+        per_page = get_setting("TELEGRAM_SUBSCRIPTION_HISTORY_PAGE_SIZE")
         return await self._make_request('GET', f'/api/v1/subscriptions/{subscription_id}/history',
-                                       user_token=user_token, params={"page": page, "per_page": 5})
+                                       user_token=user_token, params={"page": page, "per_page": per_page})
 
     async def get_subscription_products(self, user_token: str, language: Optional[str] = None) -> APIResponse:
         """Every product a subscription can take, each with its subscription price label (spec 2026-10-26 B10):

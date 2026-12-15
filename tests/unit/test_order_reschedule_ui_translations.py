@@ -83,6 +83,9 @@ RESCHEDULE_KEYS = {
     "ui.orders.reschedule_error.ORDER_RESCHEDULE_WINDOW_PASSED",
     # F11's same-day Save, refused under the lock because an operator re-dated it first.
     "ui.orders.reschedule_error.STAFF_DELIVERY_NOT_REDISPATCHABLE",
+    # Zone refusal (plan 2026-12-14 §4.8, owner decision 5): reschedule of an out-of-zone order is
+    # refused with "change the order's address first".
+    "ui.orders.reschedule_error.ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE",
 }
 
 ALL_KEYS = sorted(SCHEDULE_KEYS | RESCHEDULE_KEYS)

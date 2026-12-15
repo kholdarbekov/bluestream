@@ -25,6 +25,7 @@ from business_app.utils.exceptions import ConflictError, NotFoundError
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
 from shared.enums import PaymentMethod
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -87,34 +88,14 @@ class InventoryService:
 
     def __init__(self):
         self.redis_client = None
-        self._reservation_ttl = None
-        self._min_stock_level_percentage = None
 
-        # Redis client and config will be initialized lazily
+        # Redis client will be initialized lazily
 
     @property
-    def reservation_ttl(self):
-        """Get reservation TTL with lazy initialization"""
-        if self._reservation_ttl is None:
-            try:
-                from flask import current_app
-
-                self._reservation_ttl = current_app.config.get("INVENTORY_RESERVATION_TTL", 1800)  # 30 minutes
-            except RuntimeError:
-                self._reservation_ttl = 1800  # Default fallback
-        return self._reservation_ttl
-
-    @property
-    def min_stock_level_percentage(self):
-        """Get low stock threshold with lazy initialization"""
-        if self._min_stock_level_percentage is None:
-            try:
-                from flask import current_app
-
-                self._min_stock_level_percentage = current_app.config.get("min_stock_level_PERCENTAGE", 10)
-            except RuntimeError:
-                self._min_stock_level_percentage = 10  # Default fallback
-        return self._min_stock_level_percentage
+    def reservation_ttl(self) -> int:
+        """Seconds a new order's hold lasts: the Settings page's INVENTORY_RESERVATION_TTL (group Orders), read on
+        every use so a change reaches the next order without a restart."""
+        return get_setting("INVENTORY_RESERVATION_TTL")
 
     def _get_redis_client(self):
         """Get Redis client with lazy initialization"""

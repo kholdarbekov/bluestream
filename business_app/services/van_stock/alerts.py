@@ -38,10 +38,11 @@ from business_app.services.van_stock.ledger import StockBalances
 from business_app.services.van_stock_service import VanStockService, labels_by_id
 from business_app.utils import slack_alerts, timezone_utils
 from business_app.utils.local_windows import local_date
-from shared.business_config import STOCK_TRANSFER_ALERT_HOURS, STOCK_ZERO_ALERT_KEY_TTL_HOURS
+from shared.business_config import STOCK_ZERO_ALERT_KEY_TTL_HOURS
 from shared.constants import DISPLAY_TIMEZONE
 from shared.enums import StockCaseKind, StockCaseStatus, StockPlace, StockTransferStatus
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -404,12 +405,11 @@ class VanStockAlerts:
     def transfer_unanswered(transfer_id: int) -> bool:
         """The transfer is still unanswered `STOCK_TRANSFER_ALERT_HOURS` after it was sent (`van_stock.transfer_alerts`,
         once per transfer). Returns whether Slack accepted the post."""
+        hours = get_setting("STOCK_TRANSFER_ALERT_HOURS")
         return VanStockAlerts._post_transfer(
             transfer_id,
             "⏰ *Van stock transfer not answered*",
-            lambda receiver: (
-                f"No answer for {STOCK_TRANSFER_ALERT_HOURS} h: the units stay in transit until {receiver} answers"
-            ),
+            lambda receiver: f"No answer for {hours} h: the units stay in transit until {receiver} answers",
         )
 
     # --- Sold out (spec §6.21) --------------------------------------------------------------------------------------

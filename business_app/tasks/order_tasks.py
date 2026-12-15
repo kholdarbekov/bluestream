@@ -6,19 +6,18 @@ This file should be placed in business_app/tasks/order_tasks.py
 from celery import shared_task
 from celery.utils.log import get_task_logger
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List
 from flask import current_app
 
 from business_app.models.order import Order
 from business_app.models.user import User
 from business_app.services.order_service import PAYMENT_DEADLINE_STATUSES, OrderService
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.notification_service import NotificationService
-from business_app.tasks.secret_arguments import personal, secret_arguments
 from business_app.utils.payment_projection import is_online_rail
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, UserRole, UserStatus
 from business_app.utils.timezone_utils import get_utc_now
 from business_app import db
-from shared.business_config import CLICK_PAYMENT_WINDOW_HOURS
+from shared.settings import get_setting
 
 logger = get_task_logger(__name__)
 
@@ -27,44 +26,19 @@ logger = get_task_logger(__name__)
 _ONLINE_METHODS = [method for method in PaymentMethod if is_online_rail(method)]
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=600, time_limit=600, soft_time_limit=540)
-def auto_confirm_order_task(self, order_id: int):
-    """Automatically confirm order after specified time"""
-    try:
-        logger.info(f"Auto-confirming order {order_id}")
-
-        order = Order.query.get(order_id)
-        if not order:
-            logger.error(f"Order {order_id} not found")
-            return {"success": False, "error": "Order not found"}
-
-        # Check if order is still pending
-        if order.status != OrderStatus.PENDING:
-            logger.info(f"Order {order_id} is no longer pending, current status: {order.status.value}")
-            return {"success": False, "error": "Order no longer pending"}
-
-        # Auto-confirm the order
-        order_service = OrderService()
-        updated_order = order_service.update_order_status(
-            order_id, OrderStatus.CONFIRMED, notes="Auto-confirmed after timeout"
-        )
-
-        logger.info(f"Order {order_id} auto-confirmed successfully")
-        return {"success": True, "order_id": order_id, "new_status": updated_order.status.value}
-
-    except Exception as exc:
-        logger.error(f"Auto-confirmation failed for order {order_id}: {exc}")
-        raise self.retry(exc=exc)
-
-
 @shared_task(time_limit=600, soft_time_limit=540)
 def auto_confirm_pending_orders():
-    """Auto-confirm orders that have been pending for too long"""
+    """Confirm the paid or cash orders still Pending ORDER_AUTO_CONFIRM_AFTER_MINUTES after they were placed (Settings
+    page, group Orders; how often this runs is the beat setting SCHEDULE_AUTO_CONFIRM_ORDERS_EVERY_MINUTES).
+
+    A paid or cash order the delivery zone holds (`OrderZoneService.zone_hold`: its address is outside the zone and it
+    has no Delivery row, owner decision 2 of 2026-12-14) is skipped quietly, counted in `zone_held_count` and flagged
+    to an admin once a week (`OrderZoneService.alert_once`); no confirm is tried, so no ERROR repeats every tick.
+    Once an admin moves its address into the zone, the next run confirms it."""
     try:
         logger.info("Auto-confirming pending orders")
 
-        # Get orders pending for more than 15 minutes
-        cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=15)
+        cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=get_setting("ORDER_AUTO_CONFIRM_AFTER_MINUTES"))
 
         # Local import: the service imports the tasks package for its push hook.
         from business_app.services.sales.agent_order_confirmation_service import AgentOrderConfirmationService
@@ -82,6 +56,7 @@ def auto_confirm_pending_orders():
         order_service = OrderService()
         confirmed_count = 0
         failed_count = 0
+        zone_held_count = 0
 
         for order in pending_orders:
             try:
@@ -89,6 +64,11 @@ def auto_confirm_pending_orders():
                 if (order.payment and order.payment.status == PaymentStatus.COMPLETED) or (
                     order.payment and order.payment.payment_method.value == "cash"
                 ):
+                    if OrderZoneService.zone_hold(order):
+                        zone_held_count += 1
+                        OrderZoneService.alert_once(order, stage="pending")
+                        logger.info("Order %s not auto-confirmed: its address is outside the delivery zone", order.id)
+                        continue
 
                     order_service.update_order_status(
                         order.id, OrderStatus.CONFIRMED, notes="Auto-confirmed - payment verified"
@@ -125,8 +105,11 @@ def auto_confirm_pending_orders():
                 logger.exception(f"Failed to auto-confirm order {order.id}: {e}")
                 continue
 
-        logger.info(f"Auto-confirmed {confirmed_count} pending orders ({failed_count} failed)")
-        return {"confirmed_count": confirmed_count, "failed_count": failed_count}
+        logger.info(
+            f"Auto-confirmed {confirmed_count} pending orders ({failed_count} failed, "
+            f"{zone_held_count} held outside the delivery zone)"
+        )
+        return {"confirmed_count": confirmed_count, "failed_count": failed_count, "zone_held_count": zone_held_count}
 
     except Exception as e:
         logger.error(f"Failed to auto-confirm pending orders: {e}")
@@ -154,7 +137,7 @@ def cancel_abandoned_orders():
         logger.info("Cancelling abandoned orders")
 
         now = get_utc_now()
-        cutoff_time = now - timedelta(hours=CLICK_PAYMENT_WINDOW_HOURS)
+        cutoff_time = now - timedelta(hours=get_setting("CLICK_PAYMENT_WINDOW_HOURS"))
 
         # Local import: the service imports the tasks package for its push hook.
         from business_app.services.sales.agent_order_confirmation_service import AgentOrderConfirmationService
@@ -232,128 +215,6 @@ def send_payment_expired_notice_task(self, order_id: int):
         raise self.retry(exc=exc)
 
 
-@shared_task(time_limit=600, soft_time_limit=540, **secret_arguments(order_updates=personal))
-def process_bulk_order_updates(order_updates: List[Dict[str, Any]]):
-    """Process bulk order status updates"""
-    try:
-        logger.info(f"Processing {len(order_updates)} bulk order updates")
-
-        order_service = OrderService()
-        results = {"successful": 0, "failed": 0, "errors": []}
-
-        for update in order_updates:
-            try:
-                order_id = update["order_id"]
-                new_status = OrderStatus(update["status"])
-                notes = update.get("notes")
-                updated_by = update.get("updated_by")
-
-                order_service.update_order_status(order_id, new_status, updated_by, notes)
-                results["successful"] += 1
-
-            except Exception as e:
-                results["failed"] += 1
-                results["errors"].append({"order_id": update.get("order_id"), "error": str(e)})
-                logger.error(f"Failed to update order {update.get('order_id')}: {e}")
-                continue
-
-        logger.info(f"Bulk order updates completed: {results['successful']} successful, {results['failed']} failed")
-        return results
-
-    except Exception as e:
-        logger.error(f"Failed to process bulk order updates: {e}")
-        return {"error": str(e)}
-
-
-@shared_task(bind=True, max_retries=2, time_limit=600, soft_time_limit=540)
-def send_order_followup(self, order_id: int, days_after_delivery: int = 3):
-    """Send follow-up message after order delivery"""
-    try:
-        logger.info(f"Sending follow-up for order {order_id}")
-
-        order = Order.query.get(order_id)
-        if not order:
-            logger.error(f"Order {order_id} not found")
-            return {"success": False, "error": "Order not found"}
-
-        if order.status != OrderStatus.DELIVERED:
-            logger.info(f"Order {order_id} not delivered yet, skipping follow-up")
-            return {"success": False, "error": "Order not delivered"}
-
-        if not order.delivered_at:
-            logger.warning(f"Order {order_id} marked as delivered but no delivery timestamp")
-            return {"success": False, "error": "No delivery timestamp"}
-
-        # Check if enough time has passed since delivery
-        time_since_delivery = datetime.now(timezone.utc) - order.delivered_at
-        if time_since_delivery.days < days_after_delivery:
-            # Reschedule for later
-            eta = order.delivered_at + timedelta(days=days_after_delivery)
-            raise self.retry(eta=eta)
-
-        # Send follow-up notification
-        notification_service = NotificationService()
-
-        feedback_url = f"{current_app.config['COMPANY_WEBSITE']}/feedback/{order.id}"
-        reorder_url = f"{current_app.config['COMPANY_WEBSITE']}/reorder/{order.id}"
-
-        template_data = {
-            "order_number": order.order_number,
-            "delivery_date": order.delivered_at.strftime("%B %d, %Y"),
-            "customer_name": order.user.first_name,
-            "total_items": len(order.order_items),
-            "feedback_url": feedback_url,
-            "reorder_url": reorder_url,
-            "company_name": current_app.config["COMPANY_NAME"],
-        }
-
-        notification_service.send_notification(order.user_id, "order_followup", template_data=template_data)
-
-        logger.info(f"Follow-up sent for order {order_id}")
-        return {"success": True, "order_id": order_id, "days_after_delivery": days_after_delivery}
-
-    except Exception as exc:
-        logger.error(f"Failed to send order follow-up: {exc}")
-        raise self.retry(exc=exc)
-
-
-@shared_task(time_limit=600, soft_time_limit=540)
-def cleanup_old_orders():
-    """Archive old completed orders to optimize database performance"""
-    try:
-        logger.info("Cleaning up old orders")
-
-        # Archive orders older than 2 years
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=730)
-
-        old_orders = Order.query.filter(
-            Order.created_at < cutoff_date, Order.status.in_([OrderStatus.DELIVERED, OrderStatus.CANCELLED])
-        ).all()
-
-        archived_count = 0
-
-        for order in old_orders:
-            try:
-                # Mark as archived instead of deleting (for audit purposes)
-                order.is_archived = True
-                order.archived_at = datetime.now(timezone.utc)
-                archived_count += 1
-
-            except Exception as e:
-                logger.error(f"Failed to archive order {order.id}: {e}")
-                continue
-
-        db.session.commit()
-
-        logger.info(f"Archived {archived_count} old orders")
-        return {"archived_count": archived_count}
-
-    except Exception as e:
-        logger.error(f"Failed to cleanup old orders: {e}")
-        db.session.rollback()
-        return {"error": str(e)}
-
-
 @shared_task(time_limit=600, soft_time_limit=540)
 def monitor_order_anomalies():
     """Monitor for unusual order patterns that might indicate issues"""
@@ -372,8 +233,9 @@ def monitor_order_anomalies():
         for order in recent_orders:
             user_order_counts[order.user_id] = user_order_counts.get(order.user_id, 0) + 1
 
+        max_orders_per_hour = get_setting("ORDER_ANOMALY_MAX_ORDERS_PER_HOUR")
         for user_id, count in user_order_counts.items():
-            if count > 3:  # More than 3 orders in an hour
+            if count > max_orders_per_hour:
                 user = User.query.get(user_id)
                 anomalies.append(
                     {
@@ -451,6 +313,13 @@ def release_due_scheduled_orders():
     if the broker or worker restarts, whereas a sweep that matches
     `delivery_date <= today` self-heals — a day of downtime releases on the next
     tick instead of stranding orders forever.
+
+    A Confirmed or Preparing order with no Delivery row whose address the zone
+    refuses (`OrderZoneService.zone_hold`, owner decision 3 of 2026-12-14) is not
+    released: it stays as it is, is counted in `zone_held` and flagged to an admin
+    once a week (`OrderZoneService.alert_once`), with no retry and no ERROR. A held
+    `rescheduled` row is never zone-held (it has a Delivery row) and keeps
+    releasing (decision 4).
     """
     from business_app.models.delivery import Delivery
     from business_app.services.order_schedule_service import OrderScheduleService, get_utc_now
@@ -472,10 +341,17 @@ def release_due_scheduled_orders():
         .all()
     )
 
-    released = failed = awaiting = 0
+    released = failed = awaiting = zone_held = 0
     now = get_utc_now()
+    # Released later than this past its release time means beat skipped ticks (Settings page, group `system`).
+    late_after = timedelta(minutes=get_setting("SCHEDULED_RELEASE_LATE_WARNING_MINUTES"))
     for order in candidates:
         try:
+            if OrderZoneService.zone_hold(order):
+                zone_held += 1
+                OrderZoneService.alert_once(order, stage="confirmed")
+                logger.info("Order %s not released: its address is outside the delivery zone", order.id)
+                continue
             # The gate owns the decision; this loop must not re-test
             # `release_at <= now` itself. A second copy of that comparison is
             # exactly the two-places-deciding-one-thing failure mode.
@@ -488,7 +364,7 @@ def release_due_scheduled_orders():
             # this lookup — has completed without raising. If this block ever
             # did raise, the order must land in `failed` alone, not both.
             release_at = OrderScheduleService.release_at(order)
-            if release_at and (now - release_at).total_seconds() > 900:
+            if release_at and now - release_at > late_after:
                 logger.warning(
                     "Order %s released %.0f min late — check celery beat health",
                     order.id,
@@ -505,9 +381,10 @@ def release_due_scheduled_orders():
     # identical from the outside — this line is the only routine signal that
     # separates them, and it is what prod forensics query in Loki.
     logger.info(
-        "scheduled_order_release released=%d failed=%d awaiting=%d",
+        "scheduled_order_release released=%d failed=%d awaiting=%d zone_held=%d",
         released,
         failed,
         awaiting,
+        zone_held,
     )
-    return {"released": released, "failed": failed, "awaiting": awaiting}
+    return {"released": released, "failed": failed, "awaiting": awaiting, "zone_held": zone_held}

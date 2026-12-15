@@ -8,7 +8,8 @@ What goes out: the live escalations not yet digested (`digested_at IS NULL`; an 
 re-escalation clears the stamp, so it comes round again), as ONE email to every active admin and
 manager with a deliverable address. Each recipient reads it in their own language (the email path
 picks the template and the subject by `preferred_language`). The email names the count and the top
-five, in the worklist's own order (`follow_up_sort_key`), with a link to the page.
+REORDER_REMINDER_DIGEST_TOP (a Settings-page value, default five), in the worklist's own order
+(`follow_up_sort_key`), with a link to the page.
 
 The stamp. `digested_at` is set once at least one recipient's send succeeded, on every row the
 email counted. A row is stamped only if a successful send carried it, so:
@@ -49,10 +50,10 @@ from business_app.utils.service_factory import get_notification_service
 from business_app.utils.timezone_utils import ensure_utc
 from business_app.utils.translations import get_translation
 from shared.i18n_rendering import humanise_key, neutralise_braces
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
-DIGEST_TOP = 5
 # The admin UI route of the Lapsed customers page (admin_ui/src/App.js, no router basename).
 WORKLIST_PATH = "/lapsed-customers"
 _STAMP_CHUNK = 500
@@ -150,7 +151,7 @@ def _template_data(episodes: List[ReorderReminderEpisode], cfg: ReminderConfig, 
     today = local_windows.local_date(now)
     customers = customers_by_member((episode.user_id for episode in episodes), today)
     episodes.sort(key=lambda episode: follow_up_sort_key(episode, customers.get(episode.user_id), today))
-    top = episodes[:DIGEST_TOP]
+    top = episodes[: get_setting("REORDER_REMINDER_DIGEST_TOP")]
     users: Dict[int, User] = {
         user.id: user for user in User.query.filter(User.id.in_([episode.user_id for episode in top])).all()
     }

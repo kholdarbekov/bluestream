@@ -146,9 +146,11 @@ def test_the_terms_page_names_the_coverage_area_not_service_zones(app, db):
 
 def test_the_dead_cutoff_setting_is_gone(app, db, admin_claim_headers):
     client = app.test_client()
+    # The phantom /admin/system-settings surface (which carried the cutoff) is deleted; the Settings page replaced it.
     for url in ("/api/v1/admin/system-settings", "/api/v1/admin/system-settings/categories"):
-        response = client.get(url, headers=admin_claim_headers)
-        assert response.status_code == 200, response.get_data(as_text=True)[:300]
-        assert "cutoff" not in response.get_data(as_text=True).lower(), url
+        assert client.get(url, headers=admin_claim_headers).status_code == 404, url
+    response = client.get("/api/v1/admin/settings", headers=admin_claim_headers)
+    assert response.status_code == 200, response.get_data(as_text=True)[:300]
+    assert "same_day_delivery_cutoff" not in response.get_data(as_text=True).lower()
     source = (REPO / "business_app" / "api" / "admin.py").read_text(encoding="utf-8")
     assert "same_day_delivery_cutoff" not in source.lower()       # the PUT validation and the reset default

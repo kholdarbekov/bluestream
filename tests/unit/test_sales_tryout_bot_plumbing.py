@@ -26,10 +26,12 @@ import pytest
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.sales.tryout import tryout_eligible
 from staff_bot.keyboards.sales import (
-    TRYOUT_QTY_CHOICES,
     SalesKeyboards,
+    tryout_qty_choices,
 )
 from staff_bot.utils.flow_state import PENDING_FLOW_USER_DATA_KEYS
+from shared.settings import REGISTRY
+from tests.settings_overrides import push_settings
 
 pytestmark = pytest.mark.unit
 
@@ -199,12 +201,23 @@ class TestTheQuantityGrid:
     def test_the_grid_marks_the_current_value_and_offers_every_step(self):
         markup = SalesKeyboards.tryout_quantity("en", 11, 2)
         assert [d for d in _callbacks(markup) if d.startswith("staff_sales_t_qty_")] == [
-            f"staff_sales_t_qty_11_{step}" for step in TRYOUT_QTY_CHOICES
+            f"staff_sales_t_qty_11_{step}" for step in tryout_qty_choices()
         ]
         assert "• 2" in _labels(markup)
 
     def test_zero_is_on_the_grid_because_it_is_how_a_line_is_removed(self):
-        assert TRYOUT_QTY_CHOICES[0] == 0
+        assert tryout_qty_choices() == (0, 1, 2, 3, 4, 5, 6)  # today's grid, with no override
+        # The setting's own rule keeps it there: a grid without 0 is refused on save.
+        definition = REGISTRY["SALES_TRYOUT_QTY_CHOICES"]
+        assert definition.validate([1, 2, 3], {}) == "The list must start with 0"
+
+    def test_a_saved_grid_is_drawn_on_the_next_screen(self, monkeypatch):
+        push_settings(monkeypatch, SALES_TRYOUT_QTY_CHOICES=[0, 2, 4])
+        markup = SalesKeyboards.tryout_quantity("en", 11, 4)
+        assert [d for d in _callbacks(markup) if d.startswith("staff_sales_t_qty_")] == [
+            "staff_sales_t_qty_11_0", "staff_sales_t_qty_11_2", "staff_sales_t_qty_11_4",
+        ]
+        assert "• 4" in _labels(markup)
 
     def test_continue_appears_only_once_something_is_chosen(self):
         chosen = SalesKeyboards.tryout_products("en", TRYOUT_ROWS)

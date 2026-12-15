@@ -38,7 +38,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("indexnow_redis")
 
 ADMIN = "/api/v1/admin"
 MARKER = RedisKeyspace.indexnow_submit_scheduled()
-ONE_SUBMISSION = [60]  # INDEXNOW_COUNTDOWN_SECONDS
+ONE_SUBMISSION = [60]  # INDEXNOW_COUNTDOWN_SECONDS with no app_settings row (its def's default, as before)
 # The tests that make the dispatcher warn on purpose.
 WARNS_ON_PURPOSE = frozenset({"test_a_failing_detector_never_fails_the_save"})
 # A value different from `offer_skus.p19`'s for each watched column (the fixture's own value in the comment).

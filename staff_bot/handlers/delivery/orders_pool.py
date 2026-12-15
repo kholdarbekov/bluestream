@@ -6,6 +6,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.delivery import DeliveryKeyboards
@@ -31,7 +32,8 @@ class OrdersPoolHandler(BaseHandler):
     async def _fetch_pool_page(self, token, page):
         """Fetch a single page of the unassigned-order pool."""
         async with api_client as client:
-            return await client.get_order_pool(token, filters={'page': page, 'per_page': 10})
+            per_page = get_setting("STAFF_BOT_ORDER_POOL_PAGE_SIZE")
+            return await client.get_order_pool(token, filters={'page': page, 'per_page': per_page})
 
     @require_auth
     @require_delivery_driver

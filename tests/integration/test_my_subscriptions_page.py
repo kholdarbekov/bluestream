@@ -47,6 +47,7 @@ from scripts.seed_backend_translations import BACKEND_TRANSLATIONS, _category_fo
 from scripts.seed_web_ui_cabinet_translations import CATEGORY as CABINET_CATEGORY, TRANSLATIONS as CABINET_TRANSLATIONS
 from scripts.seed_web_ui_integration_translations import TRANSLATIONS as INTEGRATION_TRANSLATIONS
 from shared.enums import LIVE_SUBSCRIPTION_STATUSES, DeliveryStatus, OrderStatus, PaymentStatus, SubscriptionStatus
+from shared.settings import REGISTRY, default_value
 from tests.integration.test_subscription_action_guards import (  # noqa: F401  (fixtures)
     BASE,
     TASHKENT,
@@ -72,9 +73,11 @@ UPDATE = os.environ.get("UPDATE_WEB_SUBSCRIPTION_FIXTURES") == "1"
 LANGUAGES = ("en", "uz", "ru")
 
 API = "/api/v1"
-# The requests are the script's own: its list URL and its history page size, read from the shipped source.
+# The requests are the script's own: its list URL, read from the shipped source, and its history page size, the
+# Settings page's WEB_SUBSCRIPTION_HISTORY_PAGE_SIZE (base.html's `settings`) at its default (no saved value).
 LIST_PATH = re.search(r"var LIST_URL = '([^']+)'", SCRIPT.read_text("utf-8")).group(1)
-HISTORY_PAGE_SIZE = int(re.search(r"var HISTORY_PAGE_SIZE = (\d+)", SCRIPT.read_text("utf-8")).group(1))
+assert "var HISTORY_PAGE_SIZE = window.AE.settings.WEB_SUBSCRIPTION_HISTORY_PAGE_SIZE;" in SCRIPT.read_text("utf-8")
+HISTORY_PAGE_SIZE = default_value(REGISTRY["WEB_SUBSCRIPTION_HISTORY_PAGE_SIZE"])
 # The payment menu of a subscription the customer can still change (its address completes the URL).
 METHODS_PATH = re.search(r"var METHODS_URL = '([^']+)'", SCRIPT.read_text("utf-8")).group(1)
 COPY = "cabinet.subs."

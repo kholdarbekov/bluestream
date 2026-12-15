@@ -505,12 +505,13 @@ def test_the_guide_reads_as_sentences_in_the_visitors_language(app, db, copy_row
 
 def test_the_tier_window_is_the_tier_rule_not_the_points_expiry(app, db, copy_rows, program):
     """Review C-07: AquaCoins expire after the program's points_expiry_days; the tier counts the last
-    TIER_QUALIFYING_WINDOW_DAYS and locks a new tier for as long. Different settings, different numbers on the page."""
-    from business_app.services.loyalty_service import LoyaltyService
+    LOYALTY_TIER_QUALIFYING_WINDOW_DAYS and locks a new tier for as long. Different settings, different numbers on the
+    page."""
+    from business_app.services.loyalty_service import tier_qualifying_window_days
 
     program.points_expiry_days = 180
     db.session.commit()
-    window = LoyaltyService.TIER_QUALIFYING_WINDOW_DAYS
+    window = tier_qualifying_window_days()
     assert window != 180
     for lang in LANGS:
         soup = get_page(app, "/loyalty-guide", lang)

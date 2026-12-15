@@ -29,7 +29,6 @@ def test_orders_api_delegates_migrated_flows_to_order_service():
     delegated_methods = [
         "get_user_orders_paginated(",
         "get_order_details_for_user(",
-        "validate_user_emergency_order_access(",
         "get_user_order_statistics(",
         "submit_order_feedback_for_user(",
         "get_user_and_address_for_order(",
@@ -49,7 +48,6 @@ def test_orders_api_targeted_routes_do_not_contain_query_calls():
     functions = [
         "get_orders",
         "get_order",
-        "create_emergency_order",
         "get_order_statistics",
         "submit_order_feedback",
         "create_order",

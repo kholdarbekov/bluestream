@@ -77,8 +77,8 @@
 {% endblock %}
 
 {% block content %}
-{%- set gbp_url = config.get('COMPANY_GOOGLE_BUSINESS_URL', '') -%}
-{%- set yandex_url = config.get('COMPANY_YANDEX_BUSINESS_URL', '') -%}
+{%- set gbp_url = config['COMPANY_GOOGLE_BUSINESS_URL'] -%}
+{%- set yandex_url = config['COMPANY_YANDEX_BUSINESS_URL'] -%}
 {%- set has_identity = seo.wikidata_id or gbp_url or yandex_url -%}
 {#- The lead names only the third-party records this page actually lists (the proper names are not translated). -#}
 {%- set records = (['Wikidata'] if seo.wikidata_id else []) + (['Google'] if gbp_url else []) + (['Yandex'] if yandex_url else []) -%}

@@ -11,7 +11,9 @@ import salesService from '../services/salesService';
 import staffService from '../services/staffService';
 import api from '../services/api';
 import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { useClientSetting } from '../hooks/useClientSettings';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import OutletEditModal from '../components/sales/OutletEditModal';
 import OutletPinModal from '../components/sales/OutletPinModal';
@@ -34,14 +36,18 @@ const STAGE_LABELS = {
 const OUTLET_TYPES = ['grocery_store', 'workplace', 'individual'];
 const LOST_REASONS = ['price', 'has_supplier', 'no_space', 'owner_absent', 'low_footfall', 'payment_terms', 'quality', 'closed', 'not_reached', 'other'];
 
+// The outlet drawer's visit window until the client settings answer: the default of SALES_OUTLET_VISITS_WINDOW_DAYS.
+const OUTLET_VISITS_WINDOW_DAYS = 90;
+
 const Outlets = () => {
+  const defaultPageSize = usePageSize();
   const { t, i18n } = useTranslation(['sales_agents', 'common']);
   const queryClient = useQueryClient();
   const [rejectForm] = Form.useForm();
   const [lostForm] = Form.useForm();
   const [bulkForm] = Form.useForm();
 
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [search, setSearch] = useState('');
   const [stage, setStage] = useState();
   const [outletClass, setOutletClass] = useState();
@@ -111,18 +117,20 @@ const Outlets = () => {
   }, [detailFailed, selectedId]);
 
   // The drawer's *Visits* tab and the Visits page are the SAME route, narrowed by `outlet_id`
-  // (R11). 90 inclusive days is a UI choice that sits inside the backend's date-range cap
-  // (SALES_METRICS_MAX_RANGE_DAYS, default 92) — if that cap is ever lowered below 90, this
-  // window has to move with it or the tab answers 400.
+  // (R11). The window is the admin setting SALES_OUTLET_VISITS_WINDOW_DAYS (inclusive days, at most
+  // 90, the lowest SALES_METRICS_MAX_RANGE_DAYS allows, so the tab never asks for a refused range);
+  // the fallback holds until GET /admin/settings/client answers.
+  const outletVisitDays = useClientSetting('SALES_OUTLET_VISITS_WINDOW_DAYS', OUTLET_VISITS_WINDOW_DAYS);
   const outletVisitFilters = useMemo(() => ({
     outlet_id: selectedId,
-    start_date: dayjs().subtract(89, 'day').format('YYYY-MM-DD'),
+    start_date: dayjs().subtract(outletVisitDays - 1, 'day').format('YYYY-MM-DD'),
     end_date: dayjs().format('YYYY-MM-DD'),
     page: 1,
-    per_page: DEFAULT_PAGE_SIZE,
-  }), [selectedId]);
+    per_page: defaultPageSize,
+  }), [selectedId, outletVisitDays, defaultPageSize]);
 
-  // Keyed ['visits', 'outlet', selectedId] — one cache entry per outlet the session has opened,
+  // Keyed ['visits', 'outlet', selectedId, outletVisitDays, defaultPageSize] — one cache entry per outlet the session
+  // has opened (and per window / page-size setting, so a value that arrives after the first fetch asks again),
   // so re-opening a drawer paints from cache and two outlets never share a result. Keyed by the
   // outlet ID rather than by the whole filter object on purpose: `start_date` rolls at local
   // midnight and a filter-shaped key would mint a second entry per outlet per day. The page's
@@ -136,7 +144,7 @@ const Outlets = () => {
   // is fixed by passing arrays, `['visits']` will match this key by prefix, which is the
   // behaviour we want — nothing here needs to change for that.
   const outletVisitsQuery = useQuery({
-    queryKey: ['visits', 'outlet', selectedId],
+    queryKey: ['visits', 'outlet', selectedId, outletVisitDays, defaultPageSize],
     queryFn: () => salesService.getVisits(outletVisitFilters),
     enabled: Boolean(selectedId) && drawerTab === 'visits',
   });
@@ -365,9 +373,9 @@ const Outlets = () => {
               children: (
                 <Space direction="vertical" size="small" style={{ width: '100%' }}>
                   {/* What the tab SHOWS, not what it asked for: one unpaged page of the same
-                      route, capped at DEFAULT_PAGE_SIZE. "The last 90 days" alone was a claim
+                      route, capped at defaultPageSize. "The last 90 days" alone was a claim
                       about the field that an outlet with forty visits quietly contradicted. */}
-                  <Text type="secondary">{t('sales_agents:visits.drawer_window', 'The latest 20 visits in the last 90 days.')}</Text>
+                  <Text type="secondary">{t('sales_agents:visits.drawer_window', { defaultValue: 'The latest {{shown}} visits in the last {{days}} days.', shown: defaultPageSize, days: outletVisitDays })}</Text>
                   {/* A failed query clears `data` in react-query v5, so reading only `loading`
                       and `data` painted antd's empty state straight under that caption — an
                       assertion about the field built out of a request that never answered. The

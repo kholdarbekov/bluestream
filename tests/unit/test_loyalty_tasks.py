@@ -1,5 +1,6 @@
 """Task-level regressions for loyalty background jobs."""
 
+from datetime import date
 from unittest.mock import patch
 
 import pytest
@@ -65,9 +66,10 @@ class TestLoyaltyTasks:
             patch("business_app.tasks.loyalty_tasks.NotificationService") as notification_service_cls,
         ):
             loyalty_service_cls.return_value.get_points_expiring_soon.return_value = [
-                {"user_id": 11, "expiring_points": 75, "expiry_date": None},
+                {"user_id": 11, "expiring_points": 75, "expiry_date": date(2026, 12, 18), "days_left": 4},
             ]
             notification_service = notification_service_cls.return_value
+            notification_service.send_notification.return_value = {"telegram": {"success": True}}
 
             result = loyalty_tasks.send_points_expiring_soon_reminders.run()
 
@@ -78,8 +80,8 @@ class TestLoyaltyTasks:
             "points_expiring_soon",
             template_data={
                 "expiring_points": 75,
-                "expiry_date": None,
-                "days_remaining": 7,
+                "expiry_date": "2026-12-18",
+                "days_remaining": 4,
             },
         )
 

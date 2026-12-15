@@ -52,8 +52,8 @@ from business_app.services.van_stock_service import (
 from business_app.utils import timezone_utils
 from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from business_app.utils.transactions import transactional
-from shared.business_config import STOCK_TRANSFER_ALERT_HOURS
 from shared.enums import StockCaseKind, StockCaseStatus, StockMovementType, StockPlace, StockTransferStatus
+from shared.settings import get_setting
 from shared.staff_constants import StockTransferBlock
 
 logger = logging.getLogger(__name__)
@@ -527,7 +527,7 @@ class StockTransfers:
         due = (
             StockTransfer.query.filter(
                 StockTransfer.status == StockTransferStatus.PENDING.value,
-                StockTransfer.sent_at <= now - timedelta(hours=STOCK_TRANSFER_ALERT_HOURS),
+                StockTransfer.sent_at <= now - timedelta(hours=get_setting("STOCK_TRANSFER_ALERT_HOURS")),
                 StockTransfer.alert_sent_at.is_(None),
             )
             .order_by(StockTransfer.id)

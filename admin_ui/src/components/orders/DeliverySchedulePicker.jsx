@@ -2,6 +2,8 @@ import { DatePicker, Form, Segmented, Space, TimePicker } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 
+import { useWindowPresets } from './deliverySchedule';
+
 // The bounds arrive as the backend's ISO 'YYYY-MM-DD' strings (or a dayjs a caller already has).
 const asDay = (value) => (value ? dayjs(value) : null);
 
@@ -13,6 +15,8 @@ const asDay = (value) => (value ? dayjs(value) : null);
  * `buildSchedulePayload`, and seeds `window_preset` through its Form `initialValues`
  * (`presetFromWindow` for a stored schedule, 'anytime' for a new one).
  *
+ * The window presets are the admin setting CHECKOUT_WINDOWS, in its order (`useWindowPresets`), plus Custom.
+ *
  * The date range is the backend's (`minDate`/`maxDate`), never the browser clock's. Until both
  * bounds are known no day is offered at all. `allowClear={false}` is for a schedule that must
  * keep a date (a delivery already released to drivers, R10). There an empty field cannot mean
@@ -22,6 +26,14 @@ const DeliverySchedulePicker = ({ minDate, maxDate, allowClear = true }) => {
   const { t } = useTranslation('orders');
   const form = Form.useFormInstance();
   const preset = Form.useWatch('window_preset', form);
+  const presets = useWindowPresets();
+  // Static keys (not a template) so the i18n extractor sees every one; a key the setting may hold is one of these.
+  const presetLabels = new Map([
+    ['anytime', t('ui.orders.window_anytime', 'Anytime')],
+    ['morning', t('ui.orders.window_morning', 'Morning')],
+    ['afternoon', t('ui.orders.window_afternoon', 'Afternoon')],
+    ['evening', t('ui.orders.window_evening', 'Evening')],
+  ]);
   const min = asDay(minDate);
   const max = asDay(maxDate);
   const boundsKnown = Boolean(min && max);
@@ -43,10 +55,7 @@ const DeliverySchedulePicker = ({ minDate, maxDate, allowClear = true }) => {
         <Form.Item name="window_preset" noStyle>
           <Segmented
             options={[
-              { label: t('ui.orders.window_anytime', 'Anytime'), value: 'anytime' },
-              { label: t('ui.orders.window_morning', 'Morning'), value: 'morning' },
-              { label: t('ui.orders.window_afternoon', 'Afternoon'), value: 'afternoon' },
-              { label: t('ui.orders.window_evening', 'Evening'), value: 'evening' },
+              ...[...presets.keys()].map((key) => ({ label: presetLabels.get(key) || key, value: key })),
               { label: t('ui.orders.window_custom', 'Custom'), value: 'custom' },
             ]}
           />

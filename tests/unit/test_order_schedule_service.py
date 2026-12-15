@@ -6,7 +6,7 @@ import pytest
 
 from business_app.models.delivery import Delivery, DeliveryPerson, DeliveryStatusHistory
 from business_app.models.order import Order
-from business_app.models.user import User
+from business_app.models.user import User, UserAddress
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.utils.password_security import hash_password
 from shared.enums import DeliveryStatus, OrderStatus, UserRole
@@ -40,6 +40,15 @@ def _driver(db, *, shift_start, is_active=True, status="active", suffix="1"):
     return dp
 
 
+# A pin inside the delivery zone: an order the zone refuses is never rescheduled (zone refusal plan 2026-12-14 §4.8,
+# owner decision 5), so the orders here carry one and the tests keep asking only the status half of the rule.
+IN_ZONE = {"latitude": 41.2995, "longitude": 69.2401}
+
+
+def _in_zone_address(user_id=1):
+    return UserAddress(user_id=user_id, full_address="Chilonzor 12-kv", city="Tashkent", **IN_ZONE)
+
+
 def _confirmed_order(db, *, delivery_date, status=OrderStatus.CONFIRMED):
     order = Order(
         user_id=1,
@@ -47,6 +56,7 @@ def _confirmed_order(db, *, delivery_date, status=OrderStatus.CONFIRMED):
         total_amount=1000,
         delivery_date=delivery_date,
         order_source="admin",
+        delivery_address=_in_zone_address(),
     )
     db.session.add(order)
     db.session.commit()
@@ -499,7 +509,13 @@ _R2_MOVABLE_DELIVERY_STATUSES = {
 def test_only_a_live_order_can_be_rescheduled(app, order_status):
     """R1. No delivery row, so the order's own status is the whole answer.
     Built in memory: the rule reads two attributes and needs no table."""
-    order = Order(order_number=f"R1-{order_status.value}", user_id=1, status=order_status, total_amount=1000)
+    order = Order(
+        order_number=f"R1-{order_status.value}",
+        user_id=1,
+        status=order_status,
+        total_amount=1000,
+        delivery_address=_in_zone_address(),
+    )
 
     expected = None if order_status in _R1_LIVE_ORDER_STATUSES else "ORDER_NOT_RESCHEDULABLE"
     assert OrderScheduleService.reschedule_block_code(order) == expected
@@ -510,7 +526,11 @@ def test_every_delivery_status_has_a_reschedule_answer(app, delivery_status):
     """R2, over the whole enum rather than a sample, on a live (CONFIRMED)
     order so only the delivery can refuse."""
     order = Order(
-        order_number=f"R2-{delivery_status.value}", user_id=1, status=OrderStatus.CONFIRMED, total_amount=1000
+        order_number=f"R2-{delivery_status.value}",
+        user_id=1,
+        status=OrderStatus.CONFIRMED,
+        total_amount=1000,
+        delivery_address=_in_zone_address(),
     )
     order.delivery = Delivery(
         status=delivery_status,

@@ -4,7 +4,7 @@
     var currentPage = 1;
     var requestedPage = 1; // the page the last read asked for: Try again asks for it again
     var currentFilters = {};
-    var PER_PAGE = 10;
+    var PER_PAGE = window.AE.settings.WEB_ORDERS_PAGE_SIZE;  // Settings page (system > Website)
     var DAY_MS = 24 * 60 * 60 * 1000;
 
     // base.js's one copy (window.AE, loaded before every page script).
@@ -217,7 +217,7 @@
 
         try {
             var queryParams = new URLSearchParams(Object.assign(
-                { page: page, per_page: 10 },
+                { page: page, per_page: PER_PAGE },
                 currentFilters
             ));
 

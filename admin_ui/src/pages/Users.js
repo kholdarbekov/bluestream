@@ -1,6 +1,6 @@
 import React, { useState, useCallback, lazy, Suspense } from 'react';
 import dayjs from 'dayjs';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Table,
   Card,
@@ -109,6 +109,7 @@ const getUserTypeMeta = (t, userType) => {
 };
 
 const Users = () => {
+  const defaultPageSize = usePageSize();
   // Load users namespace for ui.users.* keys
   const { t } = useTranslation('users');
   const navigate = useNavigate();
@@ -138,7 +139,7 @@ const Users = () => {
   const [notificationReason, setNotificationReason] = useState('');
   const [districts, setDistricts] = useState([]);
   const [addressCoordinates, setAddressCoordinates] = useState(null);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   // The tab lives in the URL (`?tab=`, the SalesCompensation.js pattern), so a
   // tab is linkable: the Slack alert links `?tab=driver-reports&case=<id>`. A
   // tab this user is not shown falls back to List rather than a blank page.

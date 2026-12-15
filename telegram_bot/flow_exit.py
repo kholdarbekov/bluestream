@@ -175,8 +175,8 @@ PHONE_FLOW_KEYS = (
 SUBSCRIPTION_CREATION_KEYS = ('subscription_creation', 'current_product_id')
 ITEM_MANAGEMENT_KEYS = ('editing_subscription_id', 'adding_product_id')
 UPDATE_ITEM_KEYS = ('editing_subscription_id', 'editing_item_id')
-# Only the exit pops the union: an item flow timing out (`flow_timeouts.ITEM_MANAGEMENT_TIMEOUT_S`) must not drop
-# the basket a creation flow (`flow_timeouts.SUBSCRIPTION_CREATION_TIMEOUT_S`, longer) is still building.
+# Only the exit pops the union: an item flow timing out (the `ITEM_MANAGEMENT_TIMEOUT_S` setting) must not drop
+# the basket a creation flow (`SUBSCRIPTION_CREATION_TIMEOUT_S`, never shorter: its def's rule) is still building.
 SUBSCRIPTION_FLOW_KEYS = tuple(dict.fromkeys((*SUBSCRIPTION_CREATION_KEYS, *ITEM_MANAGEMENT_KEYS, *UPDATE_ITEM_KEYS)))
 ADDRESS_EDIT_KEYS = ('edit_address_id', 'edit_field')
 

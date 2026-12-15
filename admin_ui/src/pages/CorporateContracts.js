@@ -34,7 +34,8 @@ import ContractAddressesModal from '../components/corporate/ContractAddressesMod
 import { formatDateTimeShort } from '../utils/dateUtils';
 import { fetchAllPages } from '../utils/pagination';
 import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
-import { BULK_LOAD_PAGE_SIZE, DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Search, TextArea } = Input;
 const { Option } = Select;
@@ -77,12 +78,13 @@ const buildContractPayload = (values) => ({
 });
 
 const CorporateContracts = () => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation(['navigation', 'common']);
   const queryClient = useQueryClient();
 
   const [searchText, setSearchText] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [selectedContractId, setSelectedContractId] = useState(null);
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
   const [isTopupModalOpen, setIsTopupModalOpen] = useState(false);

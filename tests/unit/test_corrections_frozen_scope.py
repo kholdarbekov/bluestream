@@ -33,6 +33,7 @@ from business_app.models.payment import CashCollectionAllocation, Payment
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.order_cash_edit_service import OrderCashEditService
 from shared.enums import CashCollectionSource, EntitySubtype, OrderStatus, UserType
+from shared.settings import get_setting
 from tests.unit._scope_money_helpers import (
     delivered_cod_order,
     link_users,
@@ -557,7 +558,7 @@ class TestOrderCashEditScopeParity:
         assert svc.get_cluster_active_cod_debt_count(u1.id) == 0
         # Place arm will: 1 coworker debt open + this order re-opening == the limit.
         assert svc.get_place_active_cod_debt_count(a1.id) == 1
-        assert svc.COD_ACTIVE_DEBT_LIMIT == 2
+        assert get_setting("COD_ACTIVE_DEBT_LIMIT") == 2
 
         plan = OrderCashEditService().preview(order_id=order.id, new_amount=Decimal("0.00"))
         assert any(w.startswith("correction_pushes_cod_over_cap") for w in plan.warnings)

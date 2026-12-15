@@ -28,7 +28,7 @@ from business_app.utils.address_helpers import door_fields, get_address_line
 from business_app.utils.decorators import has_admin_permission
 from business_app.utils.exceptions import NotFoundError, ValidationError, WaterBusinessException
 from business_app.utils.staff_order_info import build_staff_order_info
-from business_app.utils.geo_validation import is_in_delivery_zone
+from business_app.utils.geo_validation import address_in_delivery_zone
 from business_app.utils.timezone_utils import get_utc_now
 from shared.enums import PaymentMethod
 
@@ -218,7 +218,7 @@ class OrderAddressChangeService:
             return "CURRENT"
         if address.latitude is None or address.longitude is None:
             return "NO_PIN"
-        if not is_in_delivery_zone(address.latitude, address.longitude):
+        if not address_in_delivery_zone(address):  # THE order-address rule; NO_PIN keeps its own reason above
             return "OUTSIDE_ZONE"
         quote = quote if quote is not None else cls.quote_move(order, address)
         if quote.refusal is not None:

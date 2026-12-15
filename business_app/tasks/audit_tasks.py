@@ -4,8 +4,9 @@ Celery tasks for audit log maintenance and retention
 
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from celery import shared_task, current_task
+from flask import current_app
 from sqlalchemy import and_
 
 from business_app import db
@@ -16,10 +17,17 @@ logger = logging.getLogger(__name__)
 
 @shared_task(bind=True, autoretry_for=(Exception,), retry_kwargs={"max_retries": 3, "countdown": 300})
 def cleanup_old_audit_logs_task(
-    self, retention_days: int = 90, batch_size: int = 1000, preserve_critical: bool = True
+    self,
+    retention_days: Optional[int] = None,
+    batch_size: Optional[int] = None,
+    preserve_critical: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Clean up old audit log records based on retention policy
+
+    An argument left out is read when the task runs from the app config, so the Settings page's
+    AUDIT_LOG_RETENTION_DAYS / AUDIT_LOG_BATCH_SIZE / AUDIT_LOG_PRESERVE_CRITICAL apply to the next
+    run (the weekly beat entry passes none).
 
     Performance optimizations:
     - Processes in batches to avoid memory issues
@@ -27,9 +35,9 @@ def cleanup_old_audit_logs_task(
     - Commits after each batch
 
     Args:
-        retention_days: Number of days to keep audit logs (default: 90)
-        batch_size: Number of records to delete per batch (default: 1000)
-        preserve_critical: Keep CRITICAL severity logs regardless of age (default: True)
+        retention_days: Number of days to keep audit logs (default: AUDIT_LOG_RETENTION_DAYS)
+        batch_size: Number of records to delete per batch (default: AUDIT_LOG_BATCH_SIZE)
+        preserve_critical: Keep CRITICAL severity logs regardless of age (default: AUDIT_LOG_PRESERVE_CRITICAL)
 
     Returns:
         Dictionary with cleanup statistics:
@@ -42,13 +50,20 @@ def cleanup_old_audit_logs_task(
         }
 
     Example:
-        # Delete logs older than 90 days
+        # Delete logs older than the configured retention
         cleanup_old_audit_logs_task.delay()
 
         # Delete logs older than 30 days, including critical
         cleanup_old_audit_logs_task.delay(retention_days=30, preserve_critical=False)
     """
     start_time = datetime.now(timezone.utc)
+    config = current_app.config
+    if retention_days is None:
+        retention_days = config["AUDIT_LOG_RETENTION_DAYS"]
+    if batch_size is None:
+        batch_size = config["AUDIT_LOG_BATCH_SIZE"]
+    if preserve_critical is None:
+        preserve_critical = config["AUDIT_LOG_PRESERVE_CRITICAL"]
 
     try:
         logger.info(
@@ -154,108 +169,6 @@ def cleanup_old_audit_logs_task(
     except Exception as e:
         logger.error(f"Audit log cleanup task failed: {e}", exc_info=True)
         db.session.rollback()
-        raise
-
-
-@shared_task(bind=True, autoretry_for=(Exception,), retry_kwargs={"max_retries": 3, "countdown": 300})
-def archive_old_audit_logs_task(
-    self, retention_days: int = 90, batch_size: int = 1000, archive_format: str = "json"
-) -> Dict[str, Any]:
-    """
-    Archive old audit logs to file before deletion
-
-    This task exports old audit logs to JSON/CSV files before deleting them,
-    useful for long-term compliance or analysis.
-
-    Args:
-        retention_days: Number of days to keep audit logs (default: 90)
-        batch_size: Number of records to process per batch (default: 1000)
-        archive_format: Format for archive ('json' or 'csv', default: 'json')
-
-    Returns:
-        Dictionary with archive statistics
-
-    Note:
-        This task should be scheduled BEFORE cleanup_old_audit_logs_task
-        to ensure logs are archived before deletion.
-
-    Example:
-        # Archive logs older than 90 days
-        archive_old_audit_logs_task.delay()
-    """
-    import json
-    import csv
-    from pathlib import Path
-
-    start_time = datetime.now(timezone.utc)
-
-    try:
-        logger.info(f"Starting audit log archive task " f"(retention: {retention_days} days, format: {archive_format})")
-
-        # Calculate cutoff date
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=retention_days)
-
-        # Create archive directory
-        archive_dir = Path("var/audit_archives")
-        archive_dir.mkdir(parents=True, exist_ok=True)
-
-        # Generate archive filename
-        archive_timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        archive_filename = f"audit_logs_archive_{archive_timestamp}.{archive_format}"
-        archive_path = archive_dir / archive_filename
-
-        # Query logs to archive
-        logs_to_archive = AuditLog.query.filter(AuditLog.created_at < cutoff_date).order_by(AuditLog.created_at).all()
-
-        total_archived = len(logs_to_archive)
-
-        if total_archived == 0:
-            logger.info("No audit logs to archive")
-            return {"total_archived": 0, "archive_file": None, "status": "nothing_to_archive"}
-
-        # Export to file
-        if archive_format == "json":
-            with open(archive_path, "w", encoding="utf-8") as f:
-                logs_data = [log.to_dict() for log in logs_to_archive]
-                json.dump(logs_data, f, indent=2, default=str)
-
-        elif archive_format == "csv":
-            with open(archive_path, "w", encoding="utf-8", newline="") as f:
-                if logs_to_archive:
-                    # Get field names from first log
-                    fieldnames = list(logs_to_archive[0].to_dict().keys())
-                    writer = csv.DictWriter(f, fieldnames=fieldnames)
-                    writer.writeheader()
-                    for log in logs_to_archive:
-                        writer.writerow(log.to_dict())
-
-        # Calculate file size
-        file_size_mb = archive_path.stat().st_size / (1024 * 1024)
-
-        # Calculate duration
-        end_time = datetime.now(timezone.utc)
-        duration_seconds = (end_time - start_time).total_seconds()
-
-        result = {
-            "total_archived": total_archived,
-            "archive_file": str(archive_path),
-            "file_size_mb": round(file_size_mb, 2),
-            "archive_format": archive_format,
-            "retention_cutoff_date": cutoff_date.isoformat(),
-            "duration_seconds": round(duration_seconds, 2),
-            "status": "success",
-        }
-
-        logger.info(
-            f"Audit log archive completed: "
-            f"archived {total_archived} logs to {archive_path} "
-            f"({file_size_mb:.2f} MB, {duration_seconds:.2f}s)"
-        )
-
-        return result
-
-    except Exception as e:
-        logger.error(f"Audit log archive task failed: {e}", exc_info=True)
         raise
 
 

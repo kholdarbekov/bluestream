@@ -11,7 +11,7 @@ The Telegram Bot API client now enforces SSL certificate validation by default t
 - `BUSINESS_API_SSL_VERIFY`: Enable/disable SSL verification (default: `true`)
 - `BUSINESS_API_SSL_CERT_PATH`: Path to custom SSL certificate (optional)
 - `BUSINESS_API_TIMEOUT`: HTTP request timeout in seconds (default: `30`)
-- `BUSINESS_API_MAX_RETRIES`: Maximum retry attempts (default: `3`)
+- `BUSINESS_API_MAX_RETRIES`: retries after the first try, in both bots (default `3`); an admin Settings page value (group Bots), the env var only seeds its default
 
 ### Production Configuration (Recommended)
 

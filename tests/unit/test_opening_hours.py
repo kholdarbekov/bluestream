@@ -18,6 +18,7 @@ from business_app.utils.opening_hours import (
     opening_hours_specs,
     opening_hours_text,
     parse_opening_hours,
+    unreadable_specs,
 )
 from scripts.seed_web_ui_shell_translations import TRANSLATIONS as SHELL
 from tests.integration.public_page_builders import seed_copy
@@ -153,6 +154,17 @@ def test_a_malformed_spec_is_left_out_and_the_others_still_publish(logger):
         "Su 10:00-14:00",
     ]
     assert logger.warning.call_args_list == [call(WARNING, "Sat 10-16")]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["Mo-Sa 09:00-18:00", "", None, "Tu,Th 16:00-20:00", "Mo-Fr 09:00-18:00,Sat 10-16,Su 10:00-14:00",
+     "Mo-Fr 09:00-18:00,Sa,Su", "Tx,Th 16:00-20:00", "Mo-Sa 09:00–18:00", "Mon-Sat 9AM-6PM; Su 10:00-14:00"],
+)
+def test_the_specs_the_settings_page_refuses_are_exactly_the_ones_the_parser_leaves_out(logger, raw):
+    """`unreadable_specs` (what the admin Settings page names and refuses) is the parser's own verdict, not a copy."""
+    opening_hours_specs(raw)
+    assert list(unreadable_specs(raw)) == [logged.args[1] for logged in logger.warning.call_args_list]
 
 
 def test_a_bad_value_is_logged_once_not_on_every_page(logger):

@@ -11,6 +11,13 @@ vi.mock('../../../services/adminService', () => ({
   default: { getProducts: vi.fn(), createPriceChange: vi.fn(), updatePriceChange: vi.fn() },
 }));
 
+// The form's starting lengths come from GET /admin/settings/client (useClientSettings); not under test here.
+vi.mock('../../../services/settingsService', () => ({
+  __esModule: true,
+  CLIENT_SETTINGS_QUERY_KEY: ['adminSettings', 'client'],
+  default: { client: vi.fn().mockResolvedValue({}) },
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key, fallback) => String(typeof fallback === 'string' ? fallback : key),

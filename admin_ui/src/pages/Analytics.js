@@ -48,6 +48,7 @@ import salesService from '../services/salesService';
 import exportUtils from '../utils/exportUtils';
 import { useAuthStore } from '../stores/authStore';
 import { LAPSED_CUSTOMERS_SUMMARY_KEY } from '../utils/constants';
+import { useClientSetting } from '../hooks/useClientSettings';
 
 const { Option } = Select;
 const { RangePicker } = DatePicker;
@@ -229,7 +230,11 @@ const Analytics = () => {
   const [activeTab, setActiveTab] = useState('overview');
   const [timeframe, setTimeframe] = useState('30d');
   const [dateRange, setDateRange] = useState(getTimeframeDateRange('30d'));
-  const [inactiveDays, setInactiveDays] = useState(30);
+  // The Inactive customers list starts at Settings > System's ANALYTICS_INACTIVE_CUSTOMER_DAYS (GET
+  // /admin/settings/client; 30, its default, until that answers) until the operator picks another threshold.
+  const defaultInactiveDays = useClientSetting('ANALYTICS_INACTIVE_CUSTOMER_DAYS', 30);
+  const [chosenInactiveDays, setInactiveDays] = useState(null);
+  const inactiveDays = chosenInactiveDays ?? defaultInactiveDays;
   const [inactiveCustomerType, setInactiveCustomerType] = useState('all');
   const [includeNeverOrdered, setIncludeNeverOrdered] = useState(true);
   const [inactivePage, setInactivePage] = useState(1);

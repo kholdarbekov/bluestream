@@ -49,11 +49,6 @@ def info(detailed):
         if hasattr(config_obj, "STORAGE_TYPE"):
             click.echo(f"  Storage Type: {config_obj.STORAGE_TYPE}")
 
-        if hasattr(config_obj, "FEATURE_FLAGS"):
-            click.echo("  Feature Flags:")
-            for flag, value in config_obj.FEATURE_FLAGS.items():
-                click.echo(f"    {flag}: {value}")
-
 
 @config_cli.command()
 @click.option("--detailed", "-d", is_flag=True, help="Show detailed validation results")

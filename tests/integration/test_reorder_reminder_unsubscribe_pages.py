@@ -37,20 +37,20 @@ from limits import parse as parse_rate_limit
 from werkzeug.exceptions import MethodNotAllowed
 
 from business_app import limiter
-from business_app.frontend.routes import REMINDERS_UNSUBSCRIBE_RATE_LIMIT
 from business_app.models.reorder_reminder import ReorderReminderEvent, ReorderReminderSetting
 from business_app.services.reorder_reminders.actions import ReorderReminderActions
 from business_app.services.reorder_reminders.settings import ReorderReminderSettingsService
 from business_app.services.reorder_reminders.tokens import (
-    UNDO_MAX_AGE_SECONDS,
     UNDO_SALT,
     make_undo_token,
     make_unsubscribe_token,
     read_undo_token,
     read_unsubscribe_token,
+    undo_max_age_seconds,
     unsubscribe_url,
 )
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
+from shared.settings import get_setting
 from tests.integration.reorder_reminder_builders import event_rows, seed_translations
 
 # The ONE definition of "copy that asks a customer to call" (Task 14's guard).
@@ -387,7 +387,7 @@ def test_undo_twice_writes_once(client, db, sample_user, page_copy):
 
 def test_undo_works_for_a_whole_day(client, db, sample_user, page_copy, token_clock):
     undo = _unsubscribe(client, sample_user)
-    token_clock(UNDO_MAX_AGE_SECONDS / HOUR - 0.5)
+    token_clock(undo_max_age_seconds() / HOUR - 0.5)
 
     assert _page(_submit(client, undo))[2] == "undone"
     assert _setting(db, sample_user) == (True, "customer", "email_link")
@@ -396,7 +396,7 @@ def test_undo_works_for_a_whole_day(client, db, sample_user, page_copy, token_cl
 def test_after_a_day_undo_says_expired_and_writes_nothing(client, db, sample_user, page_copy, token_clock):
     undo = _unsubscribe(client, sample_user)
     events_before = event_rows(user=sample_user)
-    token_clock(UNDO_MAX_AGE_SECONDS / HOUR + 0.5)
+    token_clock(undo_max_age_seconds() / HOUR + 0.5)
 
     soup, text, state = _page(_submit(client, undo))
 
@@ -517,8 +517,8 @@ def test_the_undo_token_is_timed_with_its_own_salt_and_a_day_to_live(app, sample
     signed = URLSafeTimedSerializer(app.config["SECRET_KEY"], salt=UNDO_SALT)
 
     assert UNDO_SALT == "reorder-reminder-resubscribe"
-    assert UNDO_MAX_AGE_SECONDS == 24 * HOUR
-    assert signed.loads(make_undo_token(sample_user.id), max_age=UNDO_MAX_AGE_SECONDS) == sample_user.id
+    assert undo_max_age_seconds() == 24 * HOUR
+    assert signed.loads(make_undo_token(sample_user.id), max_age=undo_max_age_seconds()) == sample_user.id
 
 
 def test_the_undo_token_expires_after_a_day(app, sample_user, token_clock):
@@ -651,14 +651,15 @@ def test_the_undo_route_is_post_only_and_its_own_endpoint(app, sample_user):
     ["reminders_unsubscribe", "reminders_unsubscribe_post", "reminders_unsubscribe_undo"],
 )
 def test_every_unsubscribe_route_is_rate_limited_per_ip_and_generously(app, endpoint):
-    """Spec §14. Each route carries exactly the named constant's limit, per IP (the app limiter's
-    key). Mailboxes POST one-click requests from shared IPs, so the constant is a ceiling for abuse,
-    not a trickle."""
+    """Spec §14. Each route carries exactly the REMINDERS_UNSUBSCRIBE_RATE_LIMIT setting's limit, per
+    IP (the app limiter's key). Mailboxes POST one-click requests from shared IPs, so the default is a
+    ceiling for abuse, not a trickle."""
     view = app.view_functions[f"frontend.{endpoint}"]
     limits = limiter.limit_manager.decorated_limits(get_qualified_name(view))
 
-    assert [limit.limit for limit in limits] == [parse_rate_limit(REMINDERS_UNSUBSCRIBE_RATE_LIMIT)]
-    assert parse_rate_limit(REMINDERS_UNSUBSCRIBE_RATE_LIMIT).GRANULARITY.name == "hour"
+    configured = get_setting("REMINDERS_UNSUBSCRIBE_RATE_LIMIT")
+    assert [limit.limit for limit in limits] == [parse_rate_limit(configured)]
+    assert parse_rate_limit(configured).GRANULARITY.name == "hour"
 
 
 def test_opening_an_admin_off_customers_link_writes_nothing(client, db, sample_user, admin_user):

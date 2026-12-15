@@ -18,6 +18,11 @@ const mockAuth = {
   logout: vi.fn(),
 };
 vi.mock('../../stores/authStore', () => ({ useAuthStore: () => mockAuth }));
+// The admin panel's own settings (GET /admin/settings/client) answer with none saved: today's values.
+vi.mock('../../services/settingsService', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, default: { ...actual.default, client: vi.fn().mockResolvedValue({}) } };
+});
 vi.mock('../../hooks/useRealTimeUpdates', () => ({
   useRealTimeWithFallback: () => ({ isConnected: true, connectionType: 'websocket' }),
   useRealTimeUpdates: () => ({ isConnected: true }),

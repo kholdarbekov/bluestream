@@ -17,12 +17,12 @@ from business_app.services.staff_service import StaffService
 from business_app.utils.exceptions import ValidationError
 from business_app.utils.translations import get_translation
 from scripts.seed_prepayment_translations import PREPAYMENT_TRANSLATIONS
-from shared.business_config import COD_DEBT_AMOUNT_THRESHOLD
+from shared.business_config import COD_ACTIVE_DEBT_LIMIT, COD_DEBT_AMOUNT_THRESHOLD
 from tests.unit._scope_money_helpers import delivered_cod_order
 
 pytestmark = pytest.mark.integration
 
-_LIMIT = CashCollectionService.COD_ACTIVE_DEBT_LIMIT
+_LIMIT = COD_ACTIVE_DEBT_LIMIT
 _SUBJECT_KEY = "telegram.orders.cod_restricted_subject"
 _BODY_KEY = "telegram.orders.cod_restricted_push"
 _PICKER_KEY = "telegram.orders.cod_restricted_person"

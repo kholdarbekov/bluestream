@@ -84,7 +84,7 @@ class TestNonOtpTemplateBlocked:
 
     def test_blocked_template_is_skipped_with_warning_not_error(self, monkeypatch, caplog):
         eskiz = MagicMock()
-        svc = _bare_service(eskiz_client=eskiz, eskiz_from="4546")
+        svc = _bare_service(eskiz_client=eskiz)
         monkeypatch.setattr(ns_module, "get_translation", lambda key, **kw: key)
 
         # The celery task logger does not propagate to root in the test env;
@@ -124,7 +124,7 @@ class TestEskizWaitingStatus:
     def test_waiting_status_counts_as_accepted(self, monkeypatch, caplog):
         eskiz = MagicMock()
         eskiz.send_sms.return_value = SimpleNamespace(status="waiting", id="msg-1")
-        svc = _bare_service(eskiz_client=eskiz, eskiz_from="4546")
+        svc = _bare_service(eskiz_client=eskiz)
         monkeypatch.setattr(ns_module, "get_translation", lambda key, **kw: key)
 
         ns_module.logger.addHandler(caplog.handler)
@@ -141,7 +141,7 @@ class TestEskizWaitingStatus:
     def test_genuine_error_status_still_fails(self, monkeypatch):
         eskiz = MagicMock()
         eskiz.send_sms.return_value = SimpleNamespace(status="error", message="rejected")
-        svc = _bare_service(eskiz_client=eskiz, eskiz_from="4546")
+        svc = _bare_service(eskiz_client=eskiz)
         monkeypatch.setattr(ns_module, "get_translation", lambda key, **kw: key)
 
         result = self._send(svc)

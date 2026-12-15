@@ -11,9 +11,10 @@ gap is the number of local calendar days between two delivery days, so 23:00 on 
 on the 20th are 8 days apart, not 7.08. The median of the newest gaps resists one odd month; the
 floor keeps a shop that buys every other day from looking lapsed after one quiet weekend.
 
-The two cadence functions (`delivery_days`, `typical_interval_days`) are pure: no database, no app
-config. The two loaders at the end (`delivery_instants_by_customer`, `place_supply_by_customer`,
-spec §9.3) are batched SQL on THE delivered-instant building block, water deliveries only
+The two cadence functions (`delivery_days`, `typical_interval_days`) touch no database; the rule's two
+numbers (how many gaps the median is taken over, its floor) are the Settings page's CADENCE_SAMPLE_GAPS and
+CADENCE_MIN_GAP_DAYS, read at each call. The two loaders at the end (`delivery_instants_by_customer`,
+`place_supply_by_customer`, spec §9.3) are batched SQL on THE delivered-instant building block, water deliveries only
 (`order_timing.water_delivery_instants_select`): one query per 500 ids, whatever the number of
 customers, so the reorder-reminder facts never read deliveries per customer. The local date comes
 from `local_windows.local_date`, the module that owns "which Tashkent day is this instant".
@@ -30,11 +31,7 @@ from business_app import db
 from business_app.utils.local_windows import local_date
 from business_app.utils.order_timing import water_delivery_instants_select
 from business_app.utils.timezone_utils import ensure_utc
-
-# How many gaps the median is taken over ("the last 5"): the newest 6 delivery days.
-CADENCE_SAMPLE_GAPS = 5
-# The floor under that median, in days.
-CADENCE_MIN_GAP_DAYS = 7
+from shared.settings import get_setting
 
 
 def delivery_days(instants: Iterable[datetime]) -> List[date]:
@@ -51,16 +48,17 @@ def typical_interval_days(instants: Iterable[datetime], *, min_days: int) -> Opt
     """The usual gap between delivery days, in whole days; None while there is no rhythm yet.
 
     None with fewer than `min_days` delivery days, and always with fewer than two (one day has no
-    gap). Otherwise: the newest `CADENCE_SAMPLE_GAPS + 1` delivery days, the whole-day gaps between
-    consecutive ones, their median rounded half up, floored at `CADENCE_MIN_GAP_DAYS`.
+    gap). Otherwise: the newest CADENCE_SAMPLE_GAPS + 1 delivery days, the whole-day gaps between
+    consecutive ones, their median rounded half up, floored at CADENCE_MIN_GAP_DAYS (both Settings-page values,
+    default 5 gaps and 7 days).
     """
     days = delivery_days(instants)
     if len(days) < max(min_days, 2):
         return None
-    window = days[: CADENCE_SAMPLE_GAPS + 1]
+    window = days[: get_setting("CADENCE_SAMPLE_GAPS") + 1]
     gaps = [(newer - older).days for newer, older in zip(window, window[1:])]
     usual = int(Decimal(str(median(gaps))).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-    return max(usual, CADENCE_MIN_GAP_DAYS)
+    return max(usual, get_setting("CADENCE_MIN_GAP_DAYS"))
 
 
 # Ids per IN list in the batched loaders below.

@@ -530,6 +530,8 @@ button.subs-orow__open:hover .subs-orow__when { text-decoration: underline; }
 .subs-tile__name i { color: var(--subs-aqua-deep); font-size: 12px; }
 .subs-tile.is-checked, .subs-day.is-checked { border: 2px solid var(--subs-aqua-deep); background: var(--subs-pale); color: var(--subs-navy); }
 .subs-tile:focus-within, .subs-day:focus-within { outline: 3px solid var(--subs-aqua-deep); outline-offset: 2px; }
+/* An address the delivery zone refuses (`in_delivery_zone: false`): shown, never pickable. */
+.subs-tile.is-disabled { opacity: .55; cursor: not-allowed; }
 /* The radio itself is the control (keyboard and screen reader), drawn as the tile. */
 .subs-tile__input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .subs-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }

@@ -1,7 +1,7 @@
 """File-based email templates for order_update.
 
 This notification type is dispatched with template_data from:
-- business_app/api/orders.py (order_update: emergency order + cancellation)
+- business_app/api/orders.py (order_update: cancellation)
 """
 
 import pytest
@@ -43,8 +43,8 @@ def test_order_update_renders_in_each_language(service, language):
 
 
 def test_order_update_minimal_payload_has_no_leaked_placeholders(service):
-    # Cancellation path passes no estimated_delivery; emergency path passes
-    # no cancellation_reason - every optional key must be guarded.
+    # The cancellation path passes no estimated_delivery - every optional key
+    # must be guarded.
     html = service.render_template("order_update", "en", {"order_number": "ORD-1"})
 
     assert html is not None

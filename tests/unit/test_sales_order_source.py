@@ -1,10 +1,10 @@
 """The `sales_agent` order source must be registered in every place a source is decided.
 
-Five registries decide one thing between them — whether an agent order is a
+Four registries decide one thing between them — whether an agent order is a
 legal staff order and what its number looks like: ORDER_SOURCE_PREFIXES (the
 number), PATTERNS['ORDER_NUMBER'] (the shape anything validating a number
 accepts), STAFF_ORDER_SOURCES (the creator guard + the DB CHECK it mirrors),
-OrderInputValidator (the create payload), STAFF_ACTIONS (the activity log).
+STAFF_ACTIONS (the activity log).
 Miss one and the order is created but unnumberable, uncreditable or unlogged.
 """
 
@@ -17,7 +17,6 @@ import pytest
 from business_app.models.order import Order
 from business_app.utils.constants import ORDER_SOURCE_PREFIXES, PATTERNS
 from business_app.utils.exceptions import InvalidStateTransition
-from business_app.utils.order_validators import OrderInputValidator
 from business_app.utils.state_validators import STAFF_ORDER_SOURCES, assert_order_creator_for_source
 from shared.staff_constants import STAFF_ACTIONS
 
@@ -74,32 +73,6 @@ def test_agent_order_without_a_creator_is_refused():
 @pytest.mark.unit
 def test_agent_order_with_a_creator_passes():
     assert_order_creator_for_source(order_source="sales_agent", created_by_staff_id=91) is None
-
-
-@pytest.mark.unit
-def test_create_order_payload_accepts_the_sales_agent_source():
-    """The exact create_order payload shape VisitService.place_order will send."""
-    errors = OrderInputValidator().validate_create_order(
-        {
-            "items": [{"product_id": 1, "quantity": 2}],
-            "delivery_address_id": 5,
-            "payment_method": "cash",
-            "order_source": "sales_agent",
-        }
-    )
-    assert "order_source" not in errors, errors
-
-
-@pytest.mark.unit
-def test_create_order_payload_still_rejects_an_unknown_source():
-    errors = OrderInputValidator().validate_create_order(
-        {
-            "items": [{"product_id": 1, "quantity": 2}],
-            "delivery_address_id": 5,
-            "order_source": "field_rep",
-        }
-    )
-    assert "order_source" in errors
 
 
 @pytest.mark.unit

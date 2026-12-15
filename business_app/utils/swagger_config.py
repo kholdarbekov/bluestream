@@ -353,6 +353,13 @@ For API support, contact: support@aqua-element.uz
                         "description": "What to print for the address: its title, else its full_address. Clients "
                         "print this rather than deriving their own label",
                     },
+                    "in_delivery_zone": {
+                        "type": "boolean",
+                        "example": True,
+                        "description": "Whether an order may go to this address: a placed pin inside the delivery "
+                        "area. Every address picker greys out a false row from this field; clients never "
+                        "re-derive it from latitude/longitude",
+                    },
                     "full_address": {
                         "type": "string",
                         "example": "Chilonzor 9-kvartal, 14-uy, Tashkent",

@@ -19,7 +19,8 @@ Usage:
             method='POST',
             url='https://api.click.uz/v2/merchant/payment/...',
             json={...},
-            timeout_seconds=10,
+            # Settings > Payments > Click: CLICK_MERCHANT_API_TIMEOUT_SECONDS (30 s by default)
+            timeout_seconds=current_app.config["CLICK_MERCHANT_API_TIMEOUT_SECONDS"],
             retry_config=RetryConfig(max_retries=2, backoff_base_seconds=0.5),
             circuit_key='click_merchant_api',
         )
@@ -95,6 +96,13 @@ class CircuitBreaker:
     def allow_request(self) -> bool:
         return self.state != self.OPEN
 
+    def apply_policy(self, failure_threshold: int, recovery_timeout_seconds: float) -> None:
+        """Adopt the caller's current policy (an admin setting may have changed since the breaker was built). The
+        failure count and state are kept: a lower threshold opens the breaker at the next failure."""
+        with self._lock:
+            self.failure_threshold = failure_threshold
+            self.recovery_timeout_seconds = recovery_timeout_seconds
+
     def record_success(self) -> None:
         with self._lock:
             self._failure_count = 0
@@ -126,9 +134,9 @@ def get_circuit_breaker(
 ) -> CircuitBreaker:
     """Return (and lazily create) a shared CircuitBreaker for `key`.
 
-    Threshold/timeout are read on first creation only — subsequent callers get
-    the existing breaker regardless of what they pass. Callers that need
-    different policy should use distinct keys.
+    Threshold/timeout are read on first creation only here — subsequent callers get
+    the existing breaker regardless of what they pass. `request_with_retry` then applies
+    the policy its caller passes on every call, so every caller of one key must pass the same one.
     """
     with _CIRCUIT_BREAKERS_LOCK:
         breaker = _CIRCUIT_BREAKERS.get(key)
@@ -185,6 +193,9 @@ def request_with_retry(
     breaker = (
         get_circuit_breaker(circuit_key, circuit_failure_threshold, circuit_recovery_seconds) if circuit_key else None
     )
+    if breaker is not None:
+        # The caller's policy may be an admin setting read per call (Click merchant API): follow it.
+        breaker.apply_policy(circuit_failure_threshold, circuit_recovery_seconds)
 
     if breaker is not None and not breaker.allow_request():
         logger.warning("Circuit OPEN for %s — failing fast (url=%s)", circuit_key, url)

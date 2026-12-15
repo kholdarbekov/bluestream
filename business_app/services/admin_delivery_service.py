@@ -15,6 +15,7 @@ from business_app.serializers.order_serializers import format_order_items_summar
 from business_app.services.staff_service import StaffService
 from business_app.services.delivery_assignment_service import DeliveryAssignmentService
 from shared.enums import DeliveryStatus, OrderStatus
+from shared.settings import get_setting
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.payment_projection import net_open_receivable_amount
 from business_app.utils.state_validators import DELIVERY_POOL_UNASSIGNED_STATES
@@ -232,7 +233,7 @@ class AdminDeliveryService:
 
         Thin wrapper over the canonical DeliveryAssignmentService.assign_driver
         SSOT (source=REASSIGN, allow_in_progress=True) so the bottle binding,
-        COD-block, capacity, counter sync, and history are handled once. Neither
+        COD-block, bottle capacity, counter sync, and history are handled once. Neither
         driver gets a message: both route cards redraw silently once it commits. The losing
         driver's push names the stop, so a screen of it he has open gives way (the row may be
         in progress: picked up, in transit or at the door)."""
@@ -247,12 +248,9 @@ class AdminDeliveryService:
 
         old_person_id = delivery.delivery_person_id
 
-        new_profile = DeliveryPerson.query.filter_by(user_id=new_person_id).first()
-        if not new_profile:
+        # No delivery cap: an admin reassign follows the self-claim rule (owner decision 16, 2026-12-14).
+        if not DeliveryPerson.query.filter_by(user_id=new_person_id).first():
             raise NotFoundError("Delivery person not found")
-        max_concurrent = new_profile.max_concurrent_deliveries or 3
-        if StaffService.get_active_delivery_count(new_person_id) >= max_concurrent:
-            raise ValidationError(f"Delivery person has reached max concurrent deliveries ({max_concurrent})")
 
         result = DeliveryAssignmentService.assign_driver(
             delivery_id,
@@ -689,7 +687,7 @@ class AdminDeliveryService:
             scheduled = delivery.scheduled_date
             if scheduled.tzinfo is None:
                 scheduled = scheduled.replace(tzinfo=UTC)
-            if scheduled <= now + timedelta(hours=2):
+            if scheduled <= now + timedelta(hours=get_setting("DELIVERY_PRIORITY_SOON_HOURS")):
                 return "medium"
         return "low"
 

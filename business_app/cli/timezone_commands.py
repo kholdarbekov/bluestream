@@ -202,7 +202,6 @@ def info():
             ("DISPLAY_TIMEZONE", current_app.config.get("DISPLAY_TIMEZONE")),
             ("ALLOWED_TIMEZONES", current_app.config.get("ALLOWED_TIMEZONES")),
             ("DATETIME_FORMAT", current_app.config.get("DATETIME_FORMAT")),
-            ("BABEL_DEFAULT_TIMEZONE", current_app.config.get("BABEL_DEFAULT_TIMEZONE")),
         ]
 
         for key, value in config_items:

@@ -62,7 +62,7 @@ NEW_KEYS = (
 
 OLD_ADDRESS = "15 Bunyodkor shoh ko'chasi"  # `active_row`'s address: the stop as the driver opened it
 NEW_ADDRESS = "7 Amir Temur"
-NEW_URL = "https://yandex.com/maps/?rtext=~41.33,69.32&rtt=auto"
+NEW_URL = "https://yandex.uz/maps/?rtext=~41.33,69.32&rtt=auto"
 
 # The body `notify_order_address_changed` posts: `_driver_payload` plus the event id.
 NEW = {

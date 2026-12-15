@@ -9,10 +9,10 @@ import { placeGroupErrorMessage } from './placeGroupCopy';
 import { invalidatePlaceGroupQueries } from './placeGroupQueries';
 import { useAuthStore } from '../stores/authStore';
 import { formatMoney } from '../utils/formatMoney';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
-const PER_PAGE = 20;
 const SUGGESTION_LIMIT = 20;
 
 /**
@@ -39,6 +39,7 @@ const SUGGESTION_LIMIT = 20;
  * every surface.
  */
 export default function GroupedAddressesPanel() {
+  const perPage = usePageSize();
   const { t } = useTranslation('users');
   const queryClient = useQueryClient();
   const canManage = useAuthStore().hasPermission('can_manage_users');
@@ -54,7 +55,7 @@ export default function GroupedAddressesPanel() {
 
   const groupsQuery = useQuery({
     queryKey: ['placeGroupsList', page, search],
-    queryFn: () => adminService.listPlaceGroups({ page, perPage: PER_PAGE, search }),
+    queryFn: () => adminService.listPlaceGroups({ page, perPage, search }),
   });
   const groups = groupsQuery.data?.data?.items || [];
   const pagination = groupsQuery.data?.data?.pagination || {};
@@ -290,7 +291,7 @@ export default function GroupedAddressesPanel() {
           scroll={{ x: 'max-content' }}
           pagination={{
             current: pagination.page || page,
-            pageSize: pagination.per_page || PER_PAGE,
+            pageSize: pagination.per_page || perPage,
             total: pagination.total || 0,
             showSizeChanger: false,
             onChange: setPage,

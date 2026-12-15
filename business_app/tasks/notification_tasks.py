@@ -3,6 +3,8 @@ Notification-related Celery tasks for the Water Business Platform
 This file should be placed in business_app/tasks/notification_tasks.py
 """
 
+import math
+
 from celery import shared_task
 from celery.utils.log import get_task_logger
 from datetime import datetime, timezone, timedelta
@@ -16,6 +18,7 @@ from business_app.services.notification_service import NotificationService
 from business_app.tasks.secret_arguments import hidden, personal, secret_arguments
 from business_app.utils.constants import NotificationType, NotificationChannel
 from business_app import db
+from shared.settings import get_setting
 from shared.validators import mask_phone_number
 
 logger = get_task_logger(__name__)
@@ -84,7 +87,7 @@ def send_telegram_security_alert_task(self, user_id: int, alert_type: str, messa
             "alert_type": alert_type,
             "message": message,
             "timestamp": timestamp,
-            "company_name": current_app.config.get("COMPANY_NAME", "Bluestream"),
+            "company_name": current_app.config["COMPANY_NAME"],
         }
 
         result = notification_service.send_notification(
@@ -129,8 +132,7 @@ def send_account_locked_notification_task(self, user_id: int, lockout_until: str
             "user_name": user.first_name or "User",
             "lockout_until": lockout_until,
             "lockout_minutes": lockout_minutes,
-            "company_name": current_app.config.get("COMPANY_NAME", "Bluestream"),
-            "support_contact": current_app.config.get("SUPPORT_PHONE", ""),
+            "company_name": current_app.config["COMPANY_NAME"],
         }
 
         results = {}
@@ -257,8 +259,8 @@ def cleanup_old_notifications():
     try:
         logger.info("Cleaning up old notifications")
 
-        # Delete notifications older than 6 months
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=180)
+        # The retention the Settings page holds (NOTIFICATION_RETENTION_DAYS), read at each run
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=get_setting("NOTIFICATION_RETENTION_DAYS"))
 
         deleted_count = Notification.query.filter(Notification.created_at < cutoff_date).delete()
 
@@ -271,42 +273,6 @@ def cleanup_old_notifications():
         logger.error(f"Failed to clean up old notifications: {e}")
         db.session.rollback()
         return {"error": str(e)}
-
-
-@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
-def send_emergency_notification(self, user_ids: List[int], message: str, channels: List[str] = None):
-    """Send emergency notification to specified users"""
-    try:
-        logger.info(f"Sending emergency notification to {len(user_ids)} users")
-
-        if channels is None:
-            channels = ["sms", "email", "telegram"]
-
-        notification_channels = [NotificationChannel(ch) for ch in channels]
-        notification_service = NotificationService()
-
-        results = []
-
-        for user_id in user_ids:
-            try:
-                result = notification_service.send_notification(
-                    user_id,
-                    NotificationType.SYSTEM_ALERT,
-                    notification_channels,
-                    {"emergency_message": message, "priority": "urgent"},
-                )
-                results.append({"user_id": user_id, "result": result})
-
-            except Exception as e:
-                logger.error(f"Failed to send emergency notification to user {user_id}: {e}")
-                results.append({"user_id": user_id, "error": str(e)})
-
-        logger.info(f"Emergency notification completed for {len(user_ids)} users")
-        return results
-
-    except Exception as exc:
-        logger.error(f"Emergency notification failed: {exc}")
-        raise self.retry(exc=exc)
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
@@ -465,6 +431,8 @@ def send_verification_email_task(self, user_id: int, verification_token: str):
             "verification_code": verification_token,  # Alias for template compatibility
             "verification_url": f"{current_app.config['COMPANY_WEBSITE']}/verify-email?token={verification_token}",
             "company_name": current_app.config["COMPANY_NAME"],
+            # The link's life, as AuthService._generate_verification_token stores it
+            "expiry_hours": get_setting("VERIFICATION_LINK_TTL_HOURS"),
         }
 
         result = notification_service.send_notification(
@@ -615,7 +583,8 @@ def send_password_reset_email_task(self, user_id: int, reset_token: str):
             "reset_token": reset_token,
             "reset_url": f"{current_app.config['COMPANY_WEBSITE']}/reset-password/{reset_token}",
             "company_name": current_app.config["COMPANY_NAME"],
-            "expiry_hours": 24,
+            # The link's life, as AuthService._generate_verification_token stores it
+            "expiry_hours": get_setting("VERIFICATION_LINK_TTL_HOURS"),
         }
 
         result = notification_service.send_notification(
@@ -664,12 +633,34 @@ def send_subscription_notification_task(self, subscription_id: int, event_type: 
         raise self.retry(exc=exc)
 
 
+# A bulk send's soft time limit. Past it the task raises SoftTimeLimitExceeded, which its `except Exception` retries
+# from the FIRST recipient, so everyone already reached would be messaged twice.
+BULK_SEND_SOFT_TIME_LIMIT_S = 1700
+# The share of that limit the pauses between batches may take: the rest is for the sends themselves.
+BULK_SEND_MAX_PAUSE_TOTAL_S = BULK_SEND_SOFT_TIME_LIMIT_S // 2
+
+
+def bulk_send_pause_error(max_recipients: int, batch_size: int, pause_seconds: float):
+    """Why a bulk send to `max_recipients` (BULK_NOTIFICATION_MAX_RECIPIENTS) in batches of `batch_size` with
+    `pause_seconds` between them could outrun the task's soft time limit, as the Settings page's sentence, or None.
+    The rule the Settings page applies to NOTIFICATION_BULK_BATCH_SIZE / _PAUSE_SECONDS and the recipient cap."""
+    pauses = max(0, math.ceil(max_recipients / batch_size) - 1)
+    total = pauses * pause_seconds
+    if total <= BULK_SEND_MAX_PAUSE_TOTAL_S:
+        return None
+    return (
+        f"A bulk send to {max_recipients} customers would pause {pauses} times for {pause_seconds:g} s "
+        f"({total:g} s in all); the pauses must stay within {BULK_SEND_MAX_PAUSE_TOTAL_S} s, half the time one send "
+        "may run. Use bigger batches, a shorter pause or fewer recipients per send"
+    )
+
+
 @shared_task(
     bind=True,
     max_retries=3,
     default_retry_delay=60,
-    time_limit=1800,
-    soft_time_limit=1700,
+    time_limit=BULK_SEND_SOFT_TIME_LIMIT_S + 100,
+    soft_time_limit=BULK_SEND_SOFT_TIME_LIMIT_S,
     **secret_arguments(template_data=personal),
 )
 def send_bulk_notification_task(
@@ -679,11 +670,13 @@ def send_bulk_notification_task(
     template_data: Dict[str, Any] = None,
     channel: str = "email",
     channels: List[str] = None,
-    batch_size: int = 50,
 ):
-    """Send bulk notifications to multiple recipients in batches"""
+    """Send bulk notifications to multiple recipients in batches of NOTIFICATION_BULK_BATCH_SIZE, pausing
+    NOTIFICATION_BULK_BATCH_PAUSE_SECONDS between batches (both Settings-page values, read when the task runs)."""
     import time as _time
 
+    batch_size = get_setting("NOTIFICATION_BULK_BATCH_SIZE")
+    batch_pause = get_setting("NOTIFICATION_BULK_BATCH_PAUSE_SECONDS")
     try:
         logger.info(
             f"Starting bulk notification send: {notification_type} to {len(recipient_ids)} recipients (batch_size={batch_size})"  # noqa: E501
@@ -737,8 +730,8 @@ def send_bulk_notification_task(
                     results.append({"recipient_id": recipient_id, "success": False, "error": str(e)})
 
             # Brief pause between batches to avoid overwhelming external services
-            if batch_start + batch_size < len(recipient_ids):
-                _time.sleep(1)
+            if batch_start + batch_size < len(recipient_ids) and batch_pause > 0:
+                _time.sleep(batch_pause)
 
         successful_sends = sum(1 for r in results if r["success"])
         failed_sends = len(results) - successful_sends

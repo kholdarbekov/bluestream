@@ -19,14 +19,13 @@ from business_app.services import session_revocation_service, telegram_login_ser
 from business_app.services.session_revocation_service import REVOKED_BY_PASSWORD_RESET, SessionRevocationService
 from business_app.services.telegram_login_service import (
     FUTURE_SKEW_SECONDS,
-    MAX_AGE_SECONDS,
-    PER_TELEGRAM_ID_LIMIT,
     TelegramLoginRefused,
     verify_login,
 )
 from business_app.utils.password_security import hash_password
 from shared.enums import UserRole, UserStatus, UserType
 from shared.redis_keyspace import KEYSPACE_TIERS, RedisKeyspace, RedisUsageTier
+from shared.settings import get_setting
 from shared.telegram_login import (
     TELEGRAM_LOGIN_PATH,
     is_allowed_login_target,
@@ -230,7 +229,7 @@ def test_without_a_bot_token_nobody_signs_in(customer_424242, monkeypatch, token
 
 @pytest.mark.parametrize("seconds,code", [(300, None), (301, "stale"), (-30, None), (-31, "stale")])
 def test_fresh_means_five_minutes_with_thirty_seconds_of_skew(customer_424242, seconds, code):
-    assert (MAX_AGE_SECONDS, FUTURE_SKEW_SECONDS) == (300, 30)
+    assert (get_setting("TELEGRAM_LOGIN_MAX_AGE_SECONDS"), FUTURE_SKEW_SECONDS) == (300, 30)
 
     assert _code(now=datetime.fromtimestamp(AUTH_DATE + seconds, UTC)) == code
     assert _spent() is (code is None)  # a stale tap spends nothing
@@ -241,7 +240,7 @@ def test_a_hash_is_good_once(customer_424242):
     assert _code() == "replayed"
 
     ttl = _redis().ttl(_replay_mark())
-    assert 0 < ttl <= MAX_AGE_SECONDS + FUTURE_SKEW_SECONDS == 330
+    assert 0 < ttl <= get_setting("TELEGRAM_LOGIN_MAX_AGE_SECONDS") + FUTURE_SKEW_SECONDS == 330
     assert not [key for key in _redis().scan_iter(match="*") if KAT_HASH in key]
     assert KEYSPACE_TIERS["telegram_login_hash"] is RedisUsageTier.TIER_SECURITY
 
@@ -330,7 +329,7 @@ def test_a_cut_off_in_the_taps_own_second_does_not(db, customer_424242, monkeypa
 
 
 def test_ten_sign_ins_an_hour_per_telegram_account(customer_424242):
-    assert PER_TELEGRAM_ID_LIMIT == 10
+    assert get_setting("TELEGRAM_LOGIN_ACCOUNT_RATE_LIMIT") == 10
     taps = [telegram_signed({**KAT, "auth_date": str(AUTH_DATE - second)}, TELEGRAM_BOT_TOKEN) for second in range(11)]
 
     outcomes = []

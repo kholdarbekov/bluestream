@@ -41,6 +41,7 @@ WebhookServer = ws_module.WebhookServer
 # AFTER the bot import (scripts/seed_backend_translations.py inserts /app at sys.path[0]).
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS  # noqa: E402
 from shared.redis_keyspace import REORDER_REMINDER_CLAIM_TTL_SECONDS, RedisKeyspace  # noqa: E402
+from tests.settings_overrides import push_settings  # noqa: E402
 
 SECRET = "test-webhook-secret"
 REQUEST_ID = "reorder-reminder:77:1"
@@ -197,7 +198,7 @@ def _use_real_i18n(monkeypatch):
     route that fell back to the bot's reading of the customer would show itself."""
     real = type(ws_module.i18n)
     monkeypatch.setattr(ws_module.i18n, "get", types.MethodType(real.get, ws_module.i18n))
-    monkeypatch.setattr(ws_module.config.localization, "default_language", "uz")
+    push_settings(monkeypatch, DEFAULT_LANGUAGE="uz")  # the Settings-page default language, pinned to uz
     monkeypatch.setattr(
         ws_module.i18n,
         "translations",
@@ -340,6 +341,24 @@ async def test_an_order_line_without_a_whole_quantity_is_never_printed(ws):
     text = ws.bot_app.bot.send_message.await_args.kwargs["text"]
     assert "<b>" not in text and "Pure Water" not in text
     assert text.endswith("items=telegram.reorder_reminder.item|en|qty=1|name=Cup")
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+async def test_the_admins_line_count_is_how_many_lines_the_bot_quotes(ws, monkeypatch):
+    """REORDER_REMINDER_MAX_ITEMS (admin Settings page) reaches the bot through its settings snapshot (the push
+    `shared.settings.bot_sync` does every few seconds) and the composer reads it per message, no restart."""
+    from shared.settings import store
+
+    monkeypatch.setattr(store, "_loader", None)  # a bot process has no pull loader: only what it pushes
+    store.set_snapshot({"REORDER_REMINDER_MAX_ITEMS": 1})
+
+    resp = await ws.reorder_reminder_handler(_make_request(PAYLOAD))
+
+    assert resp.status == 200
+    text = ws.bot_app.bot.send_message.await_args.kwargs["text"]
+    assert text.endswith("items=telegram.reorder_reminder.item|en|qty=2|name=Pure Water 19L")
+    assert "Cooler cups" not in text
 
 
 @pytest.mark.unit

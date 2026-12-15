@@ -138,5 +138,14 @@ class TestFileValidator:
         assert validator._contains_path_traversal("uploads/images/file.png") is False
         assert validator._extract_extension("archive.tar.gz") == ".gz"
         assert validator._sanitize_path_component("..bad/path?") == "_bad_path_"
-        assert validator._get_max_file_size("images", ".png") == validator.MAX_FILE_SIZES["images"]
-        assert validator._get_max_file_size(None, ".unknown") == validator.MAX_FILE_SIZES["default"]
+
+    @pytest.mark.parametrize("category", ["images", "documents", None])
+    def test_every_file_type_is_held_to_the_one_upload_limit(self, app, monkeypatch, file_validation_module, category):
+        """No per-type ceiling above the real limit (owner decision 41): MAX_CONTENT_LENGTH refuses any type."""
+        validator = file_validation_module.FileValidator()
+        monkeypatch.setattr(file_validation_module.magic, "from_buffer", lambda *_a, **_k: "image/png")
+        body = _png_bytes().getvalue()
+        monkeypatch.setitem(app.config, "MAX_CONTENT_LENGTH", len(body) - 1)
+
+        with pytest.raises(FileValidationError, match="File too large"):
+            validator.validate_file_content(io.BytesIO(body), "photo.png", expected_category=category)

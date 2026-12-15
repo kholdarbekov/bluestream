@@ -108,7 +108,7 @@ const AssignDeliveryModal = ({ open, onCancel, deliveryId, currentPersonId, onSu
                                         {person.is_available ? t('staff:available') : t('staff:busy')}
                                     </Tag>
                                     <Text type="secondary">
-                                        {person.current_active_deliveries || 0}/{person.max_concurrent_deliveries || 3}
+                                        {person.current_active_deliveries || 0}
                                     </Text>
                                 </Space>
                             </Option>

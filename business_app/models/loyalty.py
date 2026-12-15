@@ -64,6 +64,17 @@ class LoyaltyTransaction(db.Model, TimestampMixin):
         }
 
 
+# A new program's values when the Loyalty programs page leaves a field out, and the one fallback every reader uses when
+# no program (or an empty column) answers. Named once here so the column defaults, the admin create endpoint, the
+# service's guards and the public guide can never disagree.
+DEFAULT_UZS_PER_POINT = 250  # UZS spent to earn 1 point
+DEFAULT_SIGNUP_BONUS = 100
+DEFAULT_REFERRAL_BONUS = 50
+DEFAULT_BIRTHDAY_BONUS = 25
+DEFAULT_POINTS_EXPIRY_DAYS = 365
+DEFAULT_MIN_REDEMPTION_POINTS = 100
+
+
 @translatable("name", "description", "terms_and_conditions")
 class LoyaltyProgram(db.Model, TimestampMixin):
     """Loyalty program configurations"""
@@ -79,14 +90,14 @@ class LoyaltyProgram(db.Model, TimestampMixin):
     is_default = Column(Boolean, default=False)
 
     # Earning rules
-    uzs_per_point = Column(Integer, default=250)  # UZS spent to earn 1 point
-    signup_bonus = Column(Integer, default=100)  # Welcome bonus points
-    referral_bonus = Column(Integer, default=50)  # Points for referring someone
-    birthday_bonus = Column(Integer, default=25)  # Birthday bonus points
+    uzs_per_point = Column(Integer, default=DEFAULT_UZS_PER_POINT)  # UZS spent to earn 1 point
+    signup_bonus = Column(Integer, default=DEFAULT_SIGNUP_BONUS)  # Welcome bonus points
+    referral_bonus = Column(Integer, default=DEFAULT_REFERRAL_BONUS)  # Points for referring someone
+    birthday_bonus = Column(Integer, default=DEFAULT_BIRTHDAY_BONUS)  # Birthday bonus points
 
     # Point management
-    points_expiry_days = Column(Integer, default=365)  # Points expire after X days
-    min_redemption_points = Column(Integer, default=100)  # Minimum points to redeem
+    points_expiry_days = Column(Integer, default=DEFAULT_POINTS_EXPIRY_DAYS)  # Points expire after X days
+    min_redemption_points = Column(Integer, default=DEFAULT_MIN_REDEMPTION_POINTS)  # Minimum points to redeem
 
     # Surprise reward — random delight bonus on a delivered+paid order for
     # individual customers. All knobs are admin-configurable (DB SSOT); see
@@ -110,6 +121,30 @@ class LoyaltyProgram(db.Model, TimestampMixin):
 
     # Relationship to tiers
     tiers = relationship("LoyaltyTierConfig", back_populates="program", order_by="LoyaltyTierConfig.display_order")
+
+    # The settings a new program takes when the admin leaves them alone: the Loyalty programs page's "Create Program"
+    # form starts from them and the admin create endpoint fills a missing one with them.
+    NEW_PROGRAM_FIELDS = (
+        "is_active",
+        "is_default",
+        "uzs_per_point",
+        "signup_bonus",
+        "referral_bonus",
+        "birthday_bonus",
+        "points_expiry_days",
+        "min_redemption_points",
+        "surprise_enabled",
+        "surprise_chance_percent",
+        "surprise_amounts",
+        "surprise_cooldown_days",
+        "surprise_daily_cap",
+    )
+
+    @classmethod
+    def new_program_defaults(cls) -> dict:
+        """Each `NEW_PROGRAM_FIELDS` column's own default, read off the column so there is no second copy."""
+        columns = cls.__table__.columns
+        return {field: columns[field].default.arg for field in cls.NEW_PROGRAM_FIELDS}
 
     def to_dict(self):
         return {

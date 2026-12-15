@@ -11,6 +11,13 @@ import pytest
 
 from api_client import APIResponse, BusinessAPIClient, CircuitBreaker
 from config import config as bot_config
+from tests.settings_overrides import push_settings
+
+
+@pytest.fixture(autouse=True)
+def no_retries(monkeypatch):
+    """One try, no pause: the admin's BUSINESS_API_MAX_RETRIES / BUSINESS_API_RETRY_DELAY_SECONDS at 0."""
+    push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=0, BUSINESS_API_RETRY_DELAY_SECONDS=0)
 
 
 class _FakeResponse:
@@ -70,7 +77,6 @@ class TestCircuitBreaker:
 class TestBusinessAPIClient:
     async def test_make_request_success_returns_payload(self):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_response = _FakeResponse(200, payload={"success": True, "data": {"id": 1}})
         fake_http = _FakeHTTPClient(fake_response)
         client._client = fake_http
@@ -86,7 +92,6 @@ class TestBusinessAPIClient:
 
     async def test_make_request_401_invalidates_cached_tokens(self):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_response = _FakeResponse(401, payload={"message": "Unauthorized"})
         client._client = _FakeHTTPClient(fake_response)
         token_manager = AsyncMock()
@@ -155,7 +160,6 @@ class TestAuthenticateUserSignsLoginRequest:
 
     async def test_authenticate_user_sends_matching_signature(self):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_response = _FakeResponse(
             200,
             payload={
@@ -190,7 +194,6 @@ class TestAuthenticateUserSignsLoginRequest:
     async def test_non_login_post_is_unsigned_and_uses_json(self):
         """Regression guard: only the login call site opts into `sign=True`."""
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_response = _FakeResponse(200, payload={"success": True, "data": {"ok": True}})
         fake_http = _FakeHTTPClient(fake_response)
         client._client = fake_http
@@ -215,7 +218,6 @@ class TestReportTelegramReachability:
 
     async def test_the_report_is_signed_over_the_exact_bytes_sent(self):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_http = _FakeHTTPClient(_FakeResponse(200, payload={"success": True, "data": {"changed": True}}))
         client._client = fake_http
 
@@ -290,7 +292,6 @@ class TestIdentityCallsAreSigned:
     @pytest.mark.parametrize("method,args,endpoint,body", CALLS, ids=[c[0] for c in CALLS])
     async def test_the_call_is_signed_over_the_exact_bytes_sent(self, method, args, endpoint, body):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_http = _FakeHTTPClient(_FakeResponse(200, payload={"success": True, "data": {"ok": True}}))
         client._client = fake_http
 
@@ -333,8 +334,6 @@ class _RaisingHTTPClient:
 
 def _retrying_client(http):
     client = BusinessAPIClient()
-    client.max_retries = 2
-    client.retry_delay = 0
     client._client = http
     return client
 
@@ -343,6 +342,10 @@ def _retrying_client(http):
 @pytest.mark.anyio
 class TestRetrySafety:
     """RFC 9110 section 9.2.2: a write that may have reached the server is never re-sent by the retrier."""
+
+    @pytest.fixture(autouse=True)
+    def two_retries(self, monkeypatch):
+        push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=2, BUSINESS_API_RETRY_DELAY_SECONDS=0)
 
     async def test_a_post_that_hits_a_read_timeout_is_sent_exactly_once(self):
         http = _RaisingHTTPClient(httpx.ReadTimeout("response lost"))
@@ -423,13 +426,79 @@ class TestRetrySafety:
         assert response.success is False
 
 
+@pytest.mark.unit
+@pytest.mark.anyio
+class TestRetriesAndBreakerFollowTheSettingsPage:
+    """BUSINESS_API_MAX_RETRIES and BOT_API_CIRCUIT_BREAKER_* are read per call: an admin's change reaches the
+    next call of the same long-lived client, no restart; with no override the bot behaves as before the page."""
+
+    async def test_a_failing_get_is_tried_once_plus_the_admins_retries(self, monkeypatch):
+        client = _retrying_client(_RaisingHTTPClient(httpx.ConnectError("refused")))
+
+        push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=1, BUSINESS_API_RETRY_DELAY_SECONDS=0)
+        await client._make_request("GET", "/api/v1/orders/1")
+        assert len(client._client.calls) == 2
+
+        client._client.calls.clear()
+        push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=4, BUSINESS_API_RETRY_DELAY_SECONDS=0)
+        await client._make_request("GET", "/api/v1/orders/1")
+        assert len(client._client.calls) == 5
+
+    async def test_the_pause_between_tries_is_the_admins_delay_times_the_try(self, monkeypatch):
+        import api_client as api_client_module
+
+        slept = []
+
+        async def fake_sleep(seconds):
+            slept.append(seconds)
+
+        monkeypatch.setattr(api_client_module.asyncio, "sleep", fake_sleep)
+        push_settings(monkeypatch, BUSINESS_API_MAX_RETRIES=2, BUSINESS_API_RETRY_DELAY_SECONDS=0.25)
+        client = _retrying_client(_RaisingHTTPClient(httpx.ConnectError("refused")))
+
+        await client._make_request("GET", "/api/v1/orders/1")
+
+        assert slept == [0.25, 0.5]
+
+    def test_with_no_override_the_bot_keeps_todays_numbers(self, monkeypatch):
+        push_settings(monkeypatch)
+        breaker = BusinessAPIClient()._circuit_breaker
+        from shared.settings import get_setting
+
+        assert (breaker.failure_threshold, breaker.recovery_timeout) == (5, 30.0)
+        assert get_setting("BUSINESS_API_RETRY_DELAY_SECONDS") == 1.0
+
+    async def test_the_breaker_opens_at_the_admins_threshold(self, monkeypatch):
+        push_settings(
+            monkeypatch,
+            BUSINESS_API_MAX_RETRIES=0,
+            BUSINESS_API_RETRY_DELAY_SECONDS=0,
+            BOT_API_CIRCUIT_BREAKER_FAILURES=2,
+            BOT_API_CIRCUIT_BREAKER_RECOVERY_SECONDS=60,
+        )
+        http = _RaisingHTTPClient(httpx.ConnectError("refused"))
+        client = _retrying_client(http)
+
+        await client._make_request("GET", "/api/v1/orders/1")
+        assert client._circuit_breaker.allow_request() is True
+        await client._make_request("GET", "/api/v1/orders/1")
+
+        refused = await client._make_request("GET", "/api/v1/orders/1")
+        assert refused.error == "Service temporarily unavailable (circuit breaker open)"
+        assert len(http.calls) == 2, "the open breaker answers without calling the backend"
+
+        # The admin shortens the pause: the breaker that is already open lets a probe through at once.
+        client._circuit_breaker._last_failure_time = datetime.now(timezone.utc) - timedelta(seconds=10)
+        push_settings(monkeypatch, BOT_API_CIRCUIT_BREAKER_RECOVERY_SECONDS=5)
+        assert client._circuit_breaker.state == CircuitBreaker.HALF_OPEN
+
+
 @pytest.mark.anyio
 class TestReminderLadderReport:
     AT = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
 
     async def test_the_report_is_signed_over_the_exact_bytes_sent(self):
         client = BusinessAPIClient()
-        client.max_retries = 0
         fake_http = _FakeHTTPClient(_FakeResponse(200, payload={"success": True, "data": {"nudge_id": 5}}))
         client._client = fake_http
         response = await client.reminder_ladder(700100200, "registration", "sent", last_answer_at=self.AT)

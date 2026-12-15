@@ -10,6 +10,7 @@ from typing import Dict, Any
 
 from business_app.services.loyalty_service import LoyaltyService
 from business_app.services.notification_service import NotificationService
+from shared.settings import get_setting
 
 logger = get_task_logger(__name__)
 
@@ -130,53 +131,72 @@ def process_daily_surprise_rewards() -> Dict[str, Any]:
 @shared_task(time_limit=1800, soft_time_limit=1700)
 def send_points_expiring_soon_reminders() -> Dict[str, Any]:
     """
-    Send reminders to users whose points are expiring soon.
-
-    This task should run daily to notify users about points
-    expiring in the next 7 days.
+    Tell customers their AquaCoins expire soon: ONE notice per batch (the coins of one customer that expire on one
+    Tashkent day) once it falls within LOYALTY_POINTS_EXPIRING_SOON_DAYS (Settings page, default 7), quoting the
+    coins of the batch still unspent and the real days left. A batch already spent in full is never announced.
+    Runs daily; a Redis marker per batch (`RedisKeyspace.loyalty_points_expiring_notice`, held until two days past
+    the expiry day) keeps later runs from repeating it. A send no channel delivered (no
+    `points_expiring_soon` template, a provider refusal) releases the marker, so the next run retries; without
+    Redis the batch is skipped (fail closed: a missed courtesy notice beats a repeated one).
 
     Returns:
         Dict with reminder results
     """
+    from business_app import redis_client
+    from shared.redis_keyspace import RedisKeyspace
+
     try:
         logger.info("Sending points expiring soon reminders")
 
         loyalty_service = LoyaltyService()
         notification_service = NotificationService()
 
-        # Get users with points expiring in 7 days
-        expiring_soon = loyalty_service.get_points_expiring_soon(days=7)
+        horizon_days = get_setting("LOYALTY_POINTS_EXPIRING_SOON_DAYS")
+        expiring_soon = loyalty_service.get_points_expiring_soon(days=horizon_days)
 
         sent_count = 0
+        already_sent = 0
 
-        for user_data in expiring_soon:
+        for batch in expiring_soon:
+            user_id = batch["user_id"]
+            marker = RedisKeyspace.loyalty_points_expiring_notice(user_id, batch["expiry_date"])
             try:
-                user_id = user_data.get("user_id")
-                expiring_points = user_data.get("expiring_points", 0)
-                expiry_date = user_data.get("expiry_date")
+                if not redis_client.set(marker, "1", nx=True, ex=(batch["days_left"] + 2) * 86400):
+                    already_sent += 1
+                    continue
+            except Exception as e:
+                logger.error(f"Skipping expiry reminder to user {user_id}: the Redis marker is unavailable: {e}")
+                continue
 
-                notification_service.send_notification(
+            try:
+                results = notification_service.send_notification(
                     user_id,
                     "points_expiring_soon",
                     template_data={
-                        "expiring_points": expiring_points,
-                        "expiry_date": expiry_date.isoformat() if expiry_date else None,
-                        "days_remaining": 7,
+                        "expiring_points": batch["expiring_points"],
+                        "expiry_date": batch["expiry_date"].isoformat(),
+                        "days_remaining": batch["days_left"],
                     },
                 )
-
-                sent_count += 1
-
             except Exception as e:
-                logger.error(f"Failed to send expiry reminder to user {user_data.get('user_id')}: {e}")
-                continue
+                logger.error(f"Failed to send expiry reminder to user {user_id}: {e}")
+                results = {}
 
-        logger.info(f"Sent {sent_count} points expiring soon reminders")
+            if any(isinstance(result, dict) and result.get("success") for result in (results or {}).values()):
+                sent_count += 1
+            else:
+                try:
+                    redis_client.delete(marker)
+                except Exception as e:
+                    logger.error(f"Could not release the expiry-reminder marker of user {user_id}: {e}")
+
+        logger.info(f"Sent {sent_count} points expiring soon reminders ({already_sent} batches already told)")
 
         return {
             "success": True,
             "sent_count": sent_count,
-            "total_users": len(expiring_soon),
+            "already_sent": already_sent,
+            "total_users": len({batch["user_id"] for batch in expiring_soon}),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

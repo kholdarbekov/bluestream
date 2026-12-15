@@ -24,9 +24,11 @@ from flask_jwt_extended import create_access_token
 from business_app.models.delivery import Delivery
 from business_app.models.order import Order, OrderItem
 from business_app.models.product import Product, ProductSizeEnum
+from business_app.models.user import UserAddress
 from business_app.services.dispatch_service import DispatchService
 from business_app.services.eta_plan.demand import Stop, plannable_stops
 from business_app.services.order_schedule_service import OrderScheduleService
+from business_app.services.order_zone_service import OrderZoneService
 from business_app.services.route_optimization_service import RouteOptimizationService
 from business_app.services.staff_service import StaffService
 from business_app.utils.delivery_window import window_edge_utc
@@ -318,6 +320,39 @@ class TestDatedOrders:
         # already past, as `is_awaiting_release` has it.
         assert due_today.id not in stops_of(release)
         assert due_today.id not in stops_of(NOW)
+
+    def test_a_dated_order_the_delivery_zone_holds_is_not_planned(self, db):
+        """The release sweep skips an order with no delivery row whose address the zone refuses
+        (`OrderZoneService.zone_hold`, owner decision 3 of 2026-12-14) and never gives it a row, so the plan does not
+        place it either: its pin in Samarkand, or no pin at all. A parked (RESCHEDULED) row at such an address is an
+        existing delivery row and is still released (decision 4), so it is still planned; so is the in-zone twin."""
+        make_driver(db, roster=("08:00", "18:00"))
+        samarkand = dated_order(db, TOMORROW)
+        no_pin = dated_order(db, TOMORROW)
+        parked_outside = dated_order(db, TOMORROW, parked=True)
+        twin = dated_order(db, TOMORROW)
+        for order in (samarkand, parked_outside):
+            # SETUP ONLY: a legacy pin outside the zone, written past the ORM's save-time zone listener.
+            db.session.execute(
+                UserAddress.__table__.update()
+                .where(UserAddress.__table__.c.id == order.delivery_address_id)
+                .values(latitude=39.6542, longitude=66.9597)
+            )
+        no_pin.delivery_address.latitude = None
+        no_pin.delivery_address.longitude = None
+        db.session.commit()
+        db.session.expire_all()
+        assert [OrderZoneService.zone_hold(order) for order in (samarkand, no_pin, parked_outside, twin)] == [
+            True,
+            True,
+            False,
+            False,
+        ]
+
+        stops = stops_of()
+
+        assert set(stops) == {parked_outside.id, twin.id}
+        assert stops[twin.id].delivery_id is None and stops[twin.id].not_before == at(TOMORROW, 8)
 
     def test_an_undated_order_without_a_delivery_row_is_not_planned(self, db):
         order = order_at_km(db, 2.0, created_at=NOW - timedelta(hours=1))

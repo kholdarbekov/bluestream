@@ -27,7 +27,13 @@ logger = logging.getLogger(__name__)
 
 # The refusal codes the bot words itself, in the customer's language (`BaseHandler._refusal_text`): the backend's own
 # sentence for them is English.
-REFUSAL_COPY = {"ORDER_STOCK_UNAVAILABLE": "telegram.products.out_of_stock"}
+# ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE: the order's address is outside the delivery zone or has no pin (zone-refusal
+# plan 2026-12-14 §4.1); `confirm_order` shows it as an alert and opens the address picker again.
+ORDER_ADDRESS_OUTSIDE_ZONE_CODE = "ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE"
+REFUSAL_COPY = {
+    "ORDER_STOCK_UNAVAILABLE": "telegram.products.out_of_stock",
+    ORDER_ADDRESS_OUTSIDE_ZONE_CODE: "telegram.orders.address_outside_delivery_zone",
+}
 
 
 async def ack_tap(query: Any, text: str | None = None, **kwargs) -> bool:

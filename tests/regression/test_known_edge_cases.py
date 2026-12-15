@@ -4,21 +4,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from business_app.utils.order_validators import sanitize_search_query, validate_order_query_params
 from business_app.utils.security_validators import SecurityValidator
 
 
 @pytest.mark.unit
 class TestValidatorRegressions:
-    def test_search_sanitizer_handles_non_string_input(self):
-        assert sanitize_search_query(None) == ""
-        assert sanitize_search_query(123) == ""
-
-    def test_query_param_validator_handles_non_integer_inputs(self):
-        errors = validate_order_query_params({"page": "abc", "per_page": "xyz"})
-        assert errors["page"] == ["Page must be a valid integer"]
-        assert errors["per_page"] == ["Per page must be a valid integer"]
-
     def test_validate_all_user_fields_sanitizes_names_in_place(self):
         payload = {"first_name": "  John<script> ", "last_name": "Doe", "company_name": " ACME & Co "}
         errors = SecurityValidator.validate_all_user_fields(payload)

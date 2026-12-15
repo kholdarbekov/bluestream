@@ -9,6 +9,7 @@ import vanStockService from '../../services/vanStockService';
 import { formatDateTime } from '../../utils/dateUtils';
 import { CountCases, CountLines } from './CountDialog';
 import { useCountWords } from './countWords';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
@@ -24,7 +25,6 @@ const OwnRecountTag = ({ count }) => {
     </Tag>
   ) : null;
 };
-const PER_PAGE = 20;
 
 // The count a Slack alert links to (`?count=<id>`), read through the Counts list by id: one item, or none.
 const LinkedCount = ({ id }) => {
@@ -71,12 +71,13 @@ const LinkedCount = ({ id }) => {
  * expected vs counted. `linkedId` is a Slack alert's `?count=<id>`: that count is shown first, opened.
  */
 const CountsTab = ({ linkedId }) => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const words = useCountWords();
   const [page, setPage] = useState(1);
   const history = useQuery({
     queryKey: [...COUNTS_KEY, 'page', page],
-    queryFn: () => vanStockService.counts.list({ page, per_page: PER_PAGE }),
+    queryFn: () => vanStockService.counts.list({ page, per_page: perPage }),
   });
 
   const columns = [
@@ -124,7 +125,7 @@ const CountsTab = ({ linkedId }) => {
         expandable={{ expandedRowRender: (count) => <CountLines count={count} /> }}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: history.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

@@ -13,6 +13,7 @@ import {
   loadThresholds, saveThresholds, applyFilters, daysSince,
 } from '../utils/customerMapLogic';
 import { formatMoney } from '../utils/formatMoney';
+import { useCustomerMapThresholds } from '../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
@@ -61,7 +62,8 @@ const CustomerMap = ({ onViewUser, height = 640 }) => {
   });
   const snapshot = dispatchData?.data || {};
 
-  const [{ t1, t2 }, setThresholds] = useState(loadThresholds());
+  const thresholdDefaults = useCustomerMapThresholds();
+  const [{ t1, t2 }, setThresholds] = useState(() => loadThresholds(thresholdDefaults));
   const [viewMode, setViewMode] = useState('pins'); // 'pins' | 'heat'
   const [heatOverlay, setHeatOverlay] = useState(false);
   const [idleMinDays, setIdleMinDays] = useState(0);

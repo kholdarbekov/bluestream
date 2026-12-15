@@ -15,6 +15,7 @@ import requests
 from flask import current_app
 
 from business_app.services.customer_links import website_url
+from shared.settings import get_setting
 
 INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow"
 ACCEPTED_STATUSES = frozenset({200, 202})  # 202: the key is still being validated
@@ -42,7 +43,7 @@ def get_key() -> str | None:
 def submit_urls(urls: list[str]) -> int | None:
     """Submit `urls` and return the HTTP status (202: key being validated, 403: key not reachable, 422: URL not
     on this host), or None when nothing was sent. Never raises."""
-    if not current_app.config.get("INDEXNOW_ENABLED") or not urls:
+    if not current_app.config["INDEXNOW_ENABLED"] or not urls:
         return None
     key = get_key()
     if key is None:
@@ -51,7 +52,7 @@ def submit_urls(urls: list[str]) -> int | None:
         response = requests.post(
             INDEXNOW_ENDPOINT,
             json={"host": indexnow_host(), "key": key, "urlList": list(urls)},
-            timeout=10,
+            timeout=get_setting("INDEXNOW_TIMEOUT_SECONDS"),
         )
     except Exception as exc:
         current_app.logger.warning("indexnow: submission failed (%s)", type(exc).__name__)

@@ -189,7 +189,7 @@ def test_the_payload_carries_the_one_reminder_language(db, monkeypatch, telegram
 
 def test_a_line_the_bot_could_not_print_never_costs_the_customer_a_line(db, telegram_customer, sample_category):
     """The payload drops every line `reorder_reminder_copy.printable` refuses BEFORE it takes its
-    MAX_ITEMS. Alice's newest delivery has three lines: the largest names a product whose name is
+    `max_items()`. Alice's newest delivery has three lines: the largest names a product whose name is
     blank in every language, the smallest has a quantity of 0. Only the water is a line she could
     read, so it is the only one sent: the blank one never takes the first slot, and
     "0 × Hand pump" never takes the second."""
@@ -220,9 +220,9 @@ def test_the_payload_and_the_composer_drop_lines_by_the_one_printable_rule(
     """`reorder_reminder_copy.printable` is the one "can this line be printed" rule: the payload
     drops what it refuses, and the bot's `items_text` skips the same lines. Switched off (always
     True), both let the blank-named AND the zero-quantity lines through: they ask that one
-    function, not two copies of it. MAX_ITEMS is raised to 3 so the slice cannot be what drops the
-    zero line (it sorts last): only the rule may."""
-    monkeypatch.setattr(reorder_reminder_copy, "MAX_ITEMS", 3)
+    function, not two copies of it. REORDER_REMINDER_MAX_ITEMS is raised to 3 so the slice cannot be
+    what drops the zero line (it sorts last): only the rule may."""
+    monkeypatch.setattr(reorder_reminder_copy, "max_items", lambda: 3)
     nameless = make_product(db, sample_category, "   ")
     lines = [(nameless, 9), (telegram_customer.water, 3), (telegram_customer.pump, 0)]
     add_order_lines(db, delivered_order(db, telegram_customer.user, LAST_DELIVERY + timedelta(hours=1)), lines)

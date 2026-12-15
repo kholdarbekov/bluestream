@@ -14,12 +14,14 @@ from flask_jwt_extended import JWTManager, verify_jwt_in_request, get_jwt_identi
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_caching import Cache
-from flask_mail import Mail
 from flask_limiter.util import get_remote_address
 import redis
 from flasgger import Swagger
 import click
 from business_app.config import get_config
+from business_app.config.settings_overlay import SettingsAwareFlask, make_override_loader
+from business_app.utils.rate_limiting import get_ip_address, setting_limit
+from shared.settings import set_loader as set_settings_loader
 from business_app.utils.template_helpers import (
     register_asset_globals,
     register_multilingual_filters,
@@ -36,9 +38,10 @@ db = SQLAlchemy()
 migrate = Migrate()
 jwt = JWTManager()
 cors = CORS()
-limiter = Limiter(key_func=get_remote_address)
+# The fallback limit of every route without a Flask-Limiter limit of its own: the admin's RATELIMIT_DEFAULT, read per
+# request (Flask-Limiter would read the RATELIMIT_DEFAULT config key once, at init_app; constructor limits win over it).
+limiter = Limiter(key_func=get_remote_address, default_limits=[setting_limit("RATELIMIT_DEFAULT")])
 cache = Cache()
-mail = Mail()
 redis_client = redis.from_url(os.environ.get("REDIS_URL", "redis://redis:6379/0"))
 
 
@@ -86,6 +89,7 @@ def register_blueprints(app: Flask):
     from business_app.api.admin_price_changes import admin_price_changes_bp
     from business_app.api.admin_driver_expenses import admin_driver_expenses_bp
     from business_app.api.admin_van_stock import admin_van_stock_bp
+    from business_app.api.admin_settings import admin_settings_bp
     from business_app.frontend import frontend_bp
 
     # API blueprints
@@ -124,6 +128,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(admin_price_changes_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_driver_expenses_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_van_stock_bp, url_prefix=f"{api_prefix}/admin")
+    app.register_blueprint(admin_settings_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(frontend_bp)
 
 
@@ -235,7 +240,7 @@ def setup_request_handlers(app):
 
         # Keep default language URLs clean: /path (not /path?lang=<default>).
         # This reduces duplicate URL variants for crawlers and canonical signals.
-        default_language = app.config.get("DEFAULT_LANGUAGE", "uz")
+        default_language = app.config["DEFAULT_LANGUAGE"]
         if (
             request.method in ("GET", "HEAD")
             and request.endpoint
@@ -303,7 +308,7 @@ def setup_request_handlers(app):
 
         # 5. Use default language if nothing else worked
         if not lang or lang not in app.config["LANGUAGES"]:
-            lang = app.config["DEFAULT_LANGUAGE"]
+            lang = default_language
             lang_source = "Default"
 
         # Keep non-default language URLs explicit to avoid cookie-only language variants.
@@ -360,8 +365,8 @@ def setup_request_handlers(app):
         if hasattr(g, "request_id"):
             response.headers["X-Request-ID"] = g.request_id
 
-        # Optional diagnostics for production language behavior.
-        if app.config.get("LANGUAGE_DEBUG_HEADERS", False):
+        # Optional diagnostics for production language behavior (Settings page, read per request).
+        if app.config["LANGUAGE_DEBUG_HEADERS"]:
             response.headers["X-App-Language"] = getattr(g, "language", "")
             response.headers["X-App-Language-Source"] = getattr(g, "language_source", "")
 
@@ -594,7 +599,9 @@ def create_app(config_class=None):
     """
     Create Flask application factory
     """
-    app = Flask(__name__)
+    # Flask builds `app.config` as a `SettingsAwareConfig`: a registered key answers with the admin's override
+    # (Settings page, spec 2026-12-13 §3), anything else exactly as before.
+    app = SettingsAwareFlask(__name__)
     # The config's name only: a dict config would print every value, its passwords and keys included
     config_name = getattr(config_class, "__name__", type(config_class).__name__)
     print(f"!!! CREATE_APP CALLED - app id: {id(app)}, config_class: {config_name}")
@@ -667,6 +674,8 @@ def create_app(config_class=None):
 
     # Initialize extensions with app
     db.init_app(app)
+    # The admin's setting overrides are read from `app_settings`, on a connection of their own (spec 2026-12-13 §3).
+    set_settings_loader(make_override_loader(app))
     from business_app.utils.category_cache_dispatch import register_category_cache_dispatch
     from business_app.utils.eta_recompute_dispatch import register_eta_recompute_dispatch
     from business_app.utils.indexnow_dispatch import register_indexnow_dispatch
@@ -695,7 +704,6 @@ def create_app(config_class=None):
     cors.init_app(app, origins=app.config["CORS_ORIGINS"], supports_credentials=True)
     limiter.init_app(app)
     cache.init_app(app)
-    mail.init_app(app)
 
     # Initialize enhanced Swagger documentation
     from business_app.utils.swagger_config import get_swagger_template, get_swagger_config
@@ -806,9 +814,9 @@ def create_app(config_class=None):
             app.logger.error(f"Health check failed: {e}")
             return jsonify({"status": "unhealthy", "timestamp": datetime.now(UTC).isoformat(), "error": str(e)}), 503
 
-    # Serve uploaded files (high rate limit for images/static files)
+    # Serve uploaded files (a high limit of its own for images, Settings > Security)
     @app.route("/uploads/<path:filename>")
-    @limiter.limit("5000/hour", key_func=lambda: request.remote_addr)
+    @limiter.limit(setting_limit("UPLOADS_RATE_LIMIT"), key_func=get_ip_address)
     def uploaded_file(filename):
         """Serve uploaded files from the uploads directory"""
         from flask import send_from_directory

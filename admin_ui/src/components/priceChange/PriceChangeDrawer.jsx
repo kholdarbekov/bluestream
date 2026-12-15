@@ -4,7 +4,8 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import adminService from '../../services/adminService';
-import { DEFAULT_PAGE_SIZE, PRICE_CHANGES_KEY } from '../../utils/constants';
+import { PRICE_CHANGES_KEY } from '../../utils/constants';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 import { formatCalendarDate, formatDateTime } from '../../utils/dateUtils';
 import { formatMoneyUZS } from '../../utils/formatMoney';
 import { PriceChangeActions } from './PriceChangeFormModal';
@@ -136,11 +137,12 @@ const NoticeCounts = ({ counts }) => {
 };
 
 const UnreachableTable = ({ priceChangeId }) => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation();
   const [page, setPage] = useState(1);
   const { data, isFetching } = useQuery({
     queryKey: [...PRICE_CHANGES_KEY, priceChangeId, 'unreachable', page],
-    queryFn: () => adminService.listPriceChangeUnreachable(priceChangeId, { page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => adminService.listPriceChangeUnreachable(priceChangeId, { page, perPage: defaultPageSize }),
     placeholderData: keepPreviousData,
   });
   const columns = [
@@ -161,7 +163,7 @@ const UnreachableTable = ({ priceChangeId }) => {
         loading={isFetching}
         pagination={{
           current: page,
-          pageSize: DEFAULT_PAGE_SIZE,
+          pageSize: defaultPageSize,
           total: data?.meta?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

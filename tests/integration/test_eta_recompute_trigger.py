@@ -327,7 +327,7 @@ def test_a_release_sweep_requests_a_recompute(app, db, monkeypatch, recompute_re
 
     summary = release_due_scheduled_orders()
 
-    assert summary == {"released": 1, "failed": 0, "awaiting": 0}
+    assert summary == {"released": 1, "failed": 0, "awaiting": 0, "zone_held": 0}
     assert recompute_requests == _one_run(app)
 
 

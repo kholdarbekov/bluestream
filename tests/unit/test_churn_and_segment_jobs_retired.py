@@ -72,3 +72,17 @@ def test_churn_alert_has_no_subject_and_no_template():
 def test_the_churn_estimate_and_the_report_input_stay():
     assert callable(AnalyticsService.predict_customer_churn)
     assert callable(AnalyticsService._get_customer_churn_analysis)
+
+
+def test_the_dormant_analytics_cleanup_and_subscription_churn_tasks_are_gone(celery_app_module):
+    """Owner decision 41: never scheduled and never queued (no `.delay` anywhere), so no queued message can still
+    name them and no shim stays registered. The subscription module keeps its live tasks."""
+    from business_app.tasks import subscription_tasks
+
+    celery = celery_app_module.celery
+    assert not hasattr(analytics_tasks, "cleanup_old_analytics_data")
+    assert not hasattr(subscription_tasks, "generate_subscription_churn_prediction")
+    assert "business_app.tasks.analytics_tasks.cleanup_old_analytics_data" not in celery.tasks
+    assert "business_app.tasks.subscription_tasks.generate_subscription_churn_prediction" not in celery.tasks
+    assert "business_app.tasks.subscription_tasks.process_daily_subscription_billing" in celery.tasks
+    assert "business_app.tasks.subscription_tasks.create_subscription_delivery_task" in celery.tasks

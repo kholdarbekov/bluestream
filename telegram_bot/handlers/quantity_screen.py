@@ -26,7 +26,7 @@ cart line, or the number on a screen, they are no longer looking at:
   the customer is talking to a person, a bare number that follows is most
   likely an answer to that person, and an operator's reply reaches the chat
   without any update this bot could see;
-* ``QUANTITY_SCREEN_WINDOW_MINUTES`` after the screen was last drawn;
+* the ``QUANTITY_SCREEN_WINDOW_MINUTES`` setting after the screen was last drawn;
 * the inactive-user sweep, which wipes ``bot_state`` whole.
 
 ``leave_quantity_screen_middleware`` below is the one place that decides all of
@@ -44,14 +44,10 @@ from telegram.ext import ContextTypes, filters
 
 from database import BotUserRepository, db_manager
 from quantity_input import parse_typed_quantity
+from shared.settings import get_setting
 from utils import is_stamp_stale
 
 logger = logging.getLogger('handlers')
-
-# 30 minutes (owner decision D9, 2026-12-08: unchanged): long enough to think
-# about how much water to order, short enough that a number typed after lunch
-# is a message to a person, not a cart edit.
-QUANTITY_SCREEN_WINDOW_MINUTES = 30
 
 # The quantity screen's own preset and ± buttons. A tap on one of them keeps
 # the window only when it lands on the live bubble. Its Checkout (`buy_`) is
@@ -70,7 +66,9 @@ def live_quantity_screen(user_state: Dict[str, Any]) -> Optional[Dict[str, Any]]
     screen = (user_state or {}).get('quantity_screen')
     if not isinstance(screen, dict):
         return None
-    if is_stamp_stale(screen.get('shown_at'), QUANTITY_SCREEN_WINDOW_MINUTES):
+    # `QUANTITY_SCREEN_WINDOW_MINUTES` (30 today, owner decision D9, 2026-12-08): long enough to think about how
+    # much water to order, short enough that a number typed after lunch is a message to a person, not a cart edit.
+    if is_stamp_stale(screen.get('shown_at'), get_setting('QUANTITY_SCREEN_WINDOW_MINUTES')):
         return None
     try:
         product_id = int(screen.get('product_id'))

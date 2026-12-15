@@ -426,43 +426,6 @@ class AggregationOptimizer:
         return stats
 
 
-class QueryProfiler:
-    """Utility for profiling and monitoring query performance"""
-
-    @staticmethod
-    def profile_query(query: Query, description: str = "") -> Any:
-        """
-        Profile a query and log performance metrics
-
-        Args:
-            query: Query to profile
-            description: Description for logging
-
-        Returns:
-            Query result
-        """
-        import time
-        import logging
-
-        logger = logging.getLogger(__name__)
-
-        # Log the SQL query
-        logger.debug(f"Executing query: {description}")
-        logger.debug(f"SQL: {query.statement.compile(compile_kwargs={'literal_binds': True})}")
-
-        start_time = time.time()
-        result = query.all()
-        execution_time = time.time() - start_time
-
-        logger.info(f"Query '{description}' executed in {execution_time:.4f}s, returned {len(result)} rows")
-
-        # Warn about potentially slow queries
-        if execution_time > 1.0:
-            logger.warning(f"Slow query detected: {description} took {execution_time:.4f}s")
-
-        return result
-
-
 # Convenience functions for common use cases
 def get_users_with_stats(query: Query) -> Query:
     """Get users with minimal stats for admin list view"""

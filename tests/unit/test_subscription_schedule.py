@@ -38,6 +38,8 @@ from business_app.services.subscription_schedule import (
 )
 from shared import business_config
 from shared.enums import SubscriptionFrequency
+from shared.settings import get_setting
+from shared.settings import store as settings_store
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("db")]
 
@@ -191,11 +193,11 @@ class TestAdvance:
 class TestEarliestDeliveryDate:
     def test_the_lead_is_one_day(self):
         assert business_config.SUBSCRIPTION_ORDER_LEAD_DAYS == 1
-        assert isinstance(business_config.SUBSCRIPTION_ORDER_LEAD_DAYS, int)
+        assert get_setting("SUBSCRIPTION_ORDER_LEAD_DAYS") == 1  # no admin row: the business_config default
         assert earliest_delivery_date(MON) == TUE
 
-    def test_the_lead_is_read_from_business_config(self, monkeypatch):
-        monkeypatch.setattr(subscription_schedule, "SUBSCRIPTION_ORDER_LEAD_DAYS", 2)
+    def test_the_lead_is_the_admin_setting(self):
+        settings_store.set_snapshot({"SUBSCRIPTION_ORDER_LEAD_DAYS": 2})  # saved on the Settings page
         assert earliest_delivery_date(MON) == WED
 
 
@@ -255,9 +257,10 @@ class TestDueThrough:
     def test_an_order_is_created_the_lead_before_its_delivery(self):
         assert subscription_schedule.due_through(WED) == THU
 
-    def test_it_follows_the_configured_lead(self, monkeypatch):
-        monkeypatch.setattr(subscription_schedule, "SUBSCRIPTION_ORDER_LEAD_DAYS", 2)
+    def test_it_follows_the_configured_lead(self):
+        settings_store.set_snapshot({"SUBSCRIPTION_ORDER_LEAD_DAYS": 2})  # saved on the Settings page
         assert subscription_schedule.due_through(MON) == WED
+        assert subscription_schedule.order_placed_on(THU, MON) == TUE
 
 
 class TestCatchUp:

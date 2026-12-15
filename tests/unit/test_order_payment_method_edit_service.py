@@ -40,6 +40,7 @@ from shared.enums import (
     UserRole,
     UserType,
 )
+from tests.zone_address_builders import in_zone_address
 
 
 @pytest.fixture
@@ -112,6 +113,9 @@ def _make_order(user, status, payment_method, total=Decimal("36000.00")):
         loyalty_discount=Decimal("0.00"),
         total_amount=total,
         payment_method=payment_method,
+        # In the zone: no card or business-account target for an order the zone refuses (zone refusal plan 2026-12-14
+        # §4.11); these tests ask the other edit rules.
+        delivery_address_id=in_zone_address(db, user.id).id,
     )
     db.session.add(order)
     db.session.commit()
@@ -830,7 +834,7 @@ def test_apply_t4_business_account_to_click_returns_units_and_creates_link(
         db, workplace_user, sample_product, contract, price_row, account, balance, consumed_marking_codes=True
     )
 
-    fake_link = {"payment_url": "https://click.example/pay/abc", "reference": "abc", "expires_at": "2099-01-01T00:00:00"}
+    fake_link = {"payment_url": "https://click.example/pay/abc", "reference": "abc"}
     with patch(
         "business_app.services.payment_service.PaymentService.create_payment_link", return_value=fake_link
     ) as mocked_link:

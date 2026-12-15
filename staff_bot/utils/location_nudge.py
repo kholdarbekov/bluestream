@@ -10,8 +10,8 @@ WHEN it may ask:
 - after the tap's own reply: the handler is registered in a late group (`StaffBot._setup_handlers`, group 2);
 - silently, as one short message with no keyboard (the 📍 button is already on the driver's menu);
 - never two at once: the previous nudge is deleted before the next one, and a share deletes the outstanding one;
-- with a cool-down of the backend's interval, doubled for each nudge in a row the driver ignored, at most 4x
-  (20 -> 40 -> 80 min); a share resets it.
+- with a cool-down of the backend's interval, doubled for each nudge in a row the driver ignored, at most
+  DRIVER_LOCATION_NUDGE_MAX_DOUBLINGS times (default 2: 20 -> 40 -> 80 min); a share resets it.
 
 State is one JSON blob per driver in Redis (`RedisKeyspace.staff_bot_location_nudge`): the staff bot has no PTB
 persistence, so `user_data` would forget the cool-down on a restart. Without Redis the nudge is off (no backend call,
@@ -29,6 +29,7 @@ from telegram.ext import ContextTypes
 
 from shared.redis_failure import report_redis_failure
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 from staff_bot import permissions
 from staff_bot.api_client import api_client
 from staff_bot.i18n import i18n
@@ -40,8 +41,6 @@ logger = logging.getLogger(__name__)
 STATE_TTL_SECONDS = 24 * 3600
 # How long a "not due" answer is reused before the backend is asked again.
 CHECK_CACHE_SECONDS = 60
-# The cool-down doubles per ignored nudge up to 2 ** this (20 -> 40 -> 80 min for a 20-minute interval).
-MAX_BACKOFF_EXPONENT = 2
 
 # The inline callbacks that land on a hub or route-card screen: opening a screen is a natural moment to ask.
 NAVIGATION_CALLBACKS = frozenset({
@@ -109,7 +108,10 @@ def _cooling_down(state: dict, now: datetime) -> bool:
     if last is None or not interval:
         return False
     ignored = int(state.get("ignored") or 0)
-    return (now - last).total_seconds() < int(interval) * 2 ** min(ignored, MAX_BACKOFF_EXPONENT)
+    # The cool-down doubles per ignored nudge up to 2 ** DRIVER_LOCATION_NUDGE_MAX_DOUBLINGS (Settings page; 2 = 20 ->
+    # 40 -> 80 min for a 20-minute interval).
+    doublings = min(ignored, get_setting("DRIVER_LOCATION_NUDGE_MAX_DOUBLINGS"))
+    return (now - last).total_seconds() < int(interval) * 2**doublings
 
 
 async def _refresh(state: dict, telegram_id: int, context, now: datetime) -> bool:

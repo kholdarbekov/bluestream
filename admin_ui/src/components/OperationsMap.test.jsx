@@ -28,6 +28,12 @@ vi.mock('react-leaflet', () => ({
   useMap: () => ({}),
 }));
 vi.mock('./HeatLayer', () => ({ default: () => null }));
+// The map centre is the admin setting (useMapCenter, GET /admin/settings/client); these tests are about layers, so the
+// map opens at the setting's default. OperationsMap.center.test.jsx drives the published centre.
+vi.mock('../hooks/useMapCenter', async () => {
+  const actual = await vi.importActual('../hooks/useMapCenter');
+  return { ...actual, default: () => actual.DEFAULT_MAP_CENTER };
+});
 
 import OperationsMap from './OperationsMap';
 
@@ -41,7 +47,7 @@ const ORDER_ENTRY_KEYS = new Set([
   'order_id', 'order_number', 'status', 'delivery_id', 'delivery_status', 'driver_id', 'lat', 'lng',
   'address_label', 'customer_name', 'customer_phone', 'user_id', 'total_amount', 'payment_method', 'is_cod',
   'delivery_window', 'delivery_date', 'is_overdue', 'items', 'items_total_count', 'items_hidden_count',
-  'awaiting_new_date', 'van_shortfall',
+  'awaiting_new_date', 'delivery_zone_hold', 'van_shortfall',
 ]);
 const orderEntry = (overrides) => {
   const invented = Object.keys(overrides).filter((key) => !ORDER_ENTRY_KEYS.has(key));
@@ -266,6 +272,34 @@ describe('OperationsMap order pins', () => {
     expect(pin.dataset.icon).not.toContain('#722ed1');
     expect(within(pin).getByText('Overdue')).toBeInTheDocument();
     expect(within(pin).queryByText('Delivery failed: needs a new date')).not.toBeInTheDocument();
+  });
+
+  // Zone refusal (owner 2026-12-14): a dated Confirmed order with no delivery row whose address is outside the
+  // delivery zone is never released to drivers. The backend publishes `delivery_zone_hold`; the pin shows the red
+  // tag (the seeded en of ui.orders.zone_hold_tag) and never works the rule out from the coordinates.
+  const ZONE_HELD = orderEntry({
+    order_id: 24, order_number: 'TG_000024_26', status: 'confirmed', delivery_id: null,
+    delivery_status: null, driver_id: null, lat: 39.6542, lng: 66.9597, address_label: 'Samarkand',
+    customer_name: 'Aziz Qodirov', total_amount: 30000, is_cod: true, is_overdue: false,
+    awaiting_new_date: false, delivery_zone_hold: true,
+  });
+  const IN_ZONE_TWIN = orderEntry({
+    ...ZONE_HELD, order_id: 25, order_number: 'TG_000025_26', lat: 41.2995, lng: 69.2401,
+    address_label: 'Chilonzor 12', delivery_zone_hold: false,
+  });
+
+  it('tags a zone-held order Outside delivery zone in its popup', () => {
+    render(<OperationsMap {...pinProps} orders={[ZONE_HELD]} />);
+    const pin = onlyOrderPin();
+    expect(within(pin).getByTestId('zone-hold-24')).toHaveTextContent('Outside delivery zone');
+    expect(within(pin).getByText('Unassigned')).toBeInTheDocument();
+  });
+
+  it('gives an in-zone order no zone tag', () => {
+    render(<OperationsMap {...pinProps} orders={[IN_ZONE_TWIN]} />);
+    const pin = onlyOrderPin();
+    expect(within(pin).queryByTestId('zone-hold-25')).not.toBeInTheDocument();
+    expect(within(pin).queryByText('Outside delivery zone')).not.toBeInTheDocument();
   });
 
   it('keeps an unassigned order hollow and dashed, unringed and labelled Unassigned', () => {

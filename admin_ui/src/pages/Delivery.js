@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode } from '../utils/apiError';
 import {
   Table,
@@ -90,6 +90,7 @@ const STATUS_MOVE_ERROR_MESSAGES = new Map([
 ]);
 
 const Delivery = () => {
+  const defaultPageSize = usePageSize();
   // Load delivery namespace for ui.delivery.* keys
   const { t } = useTranslation('delivery');
   const [searchText, setSearchText] = useState('');
@@ -101,7 +102,7 @@ const Delivery = () => {
   const [isUpdateModalVisible, setIsUpdateModalVisible] = useState(false);
   const [assignmentTarget, setAssignmentTarget] = useState(null);
   const [rescheduleOrderId, setRescheduleOrderId] = useState(null);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [form] = Form.useForm();
   const selectedStatus = Form.useWatch('status', form);
   // A Delivered the van stock refused (DeliveredRefusal, as on the Orders page): `{text, canOverride, request}`, where

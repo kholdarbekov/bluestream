@@ -233,10 +233,15 @@ def test_snapshot_buckets_awaiting_release_orders_separately(client, app, admin_
     from business_app.models.order import Order
     from shared.enums import OrderStatus
 
+    from tests.zone_address_builders import in_zone_address
+
     target = date.today() + timedelta(days=2)
     with app.app_context():
+        # In the delivery zone: an order the zone holds (no address counts) is never released, so its entry
+        # carries no release time (tests/integration/test_dispatch_zone_hold_api.py).
+        address = in_zone_address(db, admin_user.id)
         order = Order(user_id=admin_user.id, status=OrderStatus.CONFIRMED, total_amount=1000,
-                      delivery_date=target, order_source="admin")
+                      delivery_date=target, order_source="admin", delivery_address_id=address.id)
         db.session.add(order)
         db.session.commit()
         order_id = order.id
@@ -247,6 +252,7 @@ def test_snapshot_buckets_awaiting_release_orders_separately(client, app, admin_
     payload = resp.get_json()["data"]
     entry = next(s for s in payload["scheduled"] if s["order_id"] == order_id)
     assert entry["release_at"] is not None
+    assert entry["delivery_zone_hold"] is False
     assert entry["delivery_window"]["kind"] == "anytime"
     assert order_id not in [p["order_id"] for p in payload["pool"]]
 

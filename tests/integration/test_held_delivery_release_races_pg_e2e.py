@@ -199,7 +199,7 @@ def test_a_payment_confirming_an_order_whose_held_delivery_is_being_rescheduled_
         (DeliveryStatus.RESCHEDULED, DeliveryStatus.SCHEDULED, *released_by)
     ]
     # Nothing is left for the sweep.
-    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
 
 
 # --------------------------------------------------------------------------- #
@@ -264,7 +264,7 @@ def test_a_payment_confirming_an_order_the_office_is_cancelling_does_not_deadloc
         # Skipped by the release, re-decided by nobody: still held, then released by the sweep.
         assert delivery.status == DeliveryStatus.RESCHEDULED
         assert _history_after_the_hold(delivery_id) == []
-        assert release_due_scheduled_orders.run() == {"released": 1, "failed": 0, "awaiting": 0}
+        assert release_due_scheduled_orders.run() == {"released": 1, "failed": 0, "awaiting": 0, "zone_held": 0}
         pg_db.session.expire_all()
         delivery = pg_db.session.get(Delivery, delivery_id)
         assert (delivery.status, delivery.delivery_person_id) == (DeliveryStatus.SCHEDULED, None)
@@ -281,7 +281,7 @@ def test_a_payment_confirming_an_order_the_office_is_cancelling_does_not_deadloc
         )
         assert delivery.status == DeliveryStatus.CANCELLED
         assert credits == []
-        assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+        assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
 
 
 # --------------------------------------------------------------------------- #
@@ -367,7 +367,7 @@ def test_a_held_delivery_busy_when_its_order_is_confirmed_is_released_by_the_swe
     assert _history_after_the_hold(delivery_id) == []
     offers_before = len(enqueued)
 
-    assert release_due_scheduled_orders.run() == {"released": 1, "failed": 0, "awaiting": 0}
+    assert release_due_scheduled_orders.run() == {"released": 1, "failed": 0, "awaiting": 0, "zone_held": 0}
 
     pg_db.session.expire_all()
     delivery = pg_db.session.get(Delivery, delivery_id)
@@ -385,7 +385,7 @@ def test_a_held_delivery_busy_when_its_order_is_confirmed_is_released_by_the_swe
     ]
     assert pg_db.session.get(Order, order_id).status == OrderStatus.CONFIRMED
     # A second tick finds nothing left.
-    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
 
 
 # --------------------------------------------------------------------------- #
@@ -463,7 +463,7 @@ def test_a_child_row_insert_naming_the_held_delivery_does_not_make_the_release_s
     assert delivery.estimated_delivery_time is not None
     assert _history_after_the_hold(delivery_id) == [(DeliveryStatus.RESCHEDULED, DeliveryStatus.SCHEDULED, *RELEASED)]
     assert [r.getMessage() for r in caplog.records if r.name == SCHEDULE_LOGGER and "busy" in r.getMessage()] == []
-    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}
 
 
 # --------------------------------------------------------------------------- #
@@ -569,7 +569,7 @@ def test_the_held_slot_sweep_and_a_confirm_of_the_same_order_serialize(
     assert errors == [], errors
     complete_status, complete_body = answers["confirm"]
     assert (complete_status, complete_body["error"]) == (200, 0), complete_body
-    assert ticks == [{"released": 0, "failed": 0, "awaiting": 0}]
+    assert ticks == [{"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}]
     pg_db.session.expire_all()
     order = pg_db.session.get(Order, order_id)
     delivery = pg_db.session.get(Delivery, delivery_id)
@@ -578,4 +578,4 @@ def test_the_held_slot_sweep_and_a_confirm_of_the_same_order_serialize(
     assert (delivery.status, delivery.delivery_person_id) == (DeliveryStatus.SCHEDULED, None)
     assert delivery.estimated_delivery_time is not None
     assert _history_after_the_hold(delivery_id) == [(DeliveryStatus.RESCHEDULED, DeliveryStatus.SCHEDULED, *RELEASED)]
-    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0}
+    assert release_due_scheduled_orders.run() == {"released": 0, "failed": 0, "awaiting": 0, "zone_held": 0}

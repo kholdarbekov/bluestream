@@ -9,7 +9,7 @@ import phonenumbers
 from phonenumbers import NumberParseException
 
 from business_app.utils.constants import PATTERNS
-from shared import business_config
+from shared.settings import get_setting
 
 
 class Validator:
@@ -141,7 +141,7 @@ class PasswordValidator(Validator):
     def requirements(cls, min_length: int = None) -> List[Dict[str, Any]]:
         """The rule as data a form can check: the minimum length, then one entry per required character class."""
         if min_length is None:
-            min_length = business_config.PASSWORD_MIN_LENGTH
+            min_length = get_setting("PASSWORD_MIN_LENGTH")  # the admin's value, read now (Settings page)
         return [{"id": "min_length", "min_length": min_length}] + [
             {"id": rule_id, "pattern": pattern} for rule_id, pattern, _message in cls.CHARACTER_RULES
         ]
@@ -150,7 +150,7 @@ class PasswordValidator(Validator):
     def unmet_requirements(cls, password: str, min_length: int = None) -> List[str]:
         """The ids of the published requirements (`requirements`) the password does not meet, in their order."""
         if min_length is None:
-            min_length = business_config.PASSWORD_MIN_LENGTH
+            min_length = get_setting("PASSWORD_MIN_LENGTH")  # the admin's value, read now (Settings page)
         unmet = ["min_length"] if len(password) < min_length else []
         return unmet + [
             rule_id for rule_id, pattern, _message in cls.CHARACTER_RULES if not re.search(pattern, password)
@@ -159,7 +159,7 @@ class PasswordValidator(Validator):
     def validate(self, min_length: int = None):
         """Validate password strength"""
         if min_length is None:
-            min_length = business_config.PASSWORD_MIN_LENGTH
+            min_length = get_setting("PASSWORD_MIN_LENGTH")  # the admin's value, read now (Settings page)
 
         if self.value:
             password = str(self.value)
@@ -174,20 +174,8 @@ class PasswordValidator(Validator):
                 if rule_id in unmet:
                     self.errors.append(f"{self.field_name} {message}")
 
-            # Check for common weak passwords
-            weak_passwords = [
-                "password",
-                "123456",
-                "qwerty",
-                "abc123",
-                "password123",
-                "admin",
-                "user",
-                "guest",
-                "111111",
-                "000000",
-            ]
-            if password.lower() in weak_passwords:
+            # Common weak passwords: the admin's PASSWORD_BLOCKLIST, matched whole and ignoring case
+            if password.lower() in {word.lower() for word in get_setting("PASSWORD_BLOCKLIST")}:
                 self.errors.append(f"{self.field_name} is too common and weak")
 
         return self
@@ -319,63 +307,6 @@ class NumericValidator(Validator):
         return self
 
 
-class OrderValidator:
-    """Order-specific validation"""
-
-    @staticmethod
-    def validate_order_data(data: Dict[str, Any]) -> List[str]:
-        """Validate order data"""
-        errors = []
-
-        # Required fields
-        required_fields = ["items", "delivery_address"]
-        for field in required_fields:
-            if field not in data or not data[field]:
-                errors.append(f"{field} is required")
-
-        # Validate items
-        if "items" in data and data["items"]:
-            if not isinstance(data["items"], list):
-                errors.append("items must be a list")
-            else:
-                for i, item in enumerate(data["items"]):
-                    if not isinstance(item, dict):
-                        errors.append(f"Item {i+1} must be an object")
-                        continue
-
-                    if "product_id" not in item:
-                        errors.append(f"Item {i+1} must have product_id")
-
-                    if "quantity" not in item:
-                        errors.append(f"Item {i+1} must have quantity")
-                    else:
-                        try:
-                            quantity = int(item["quantity"])
-                            if quantity <= 0:
-                                errors.append(f"Item {i+1} quantity must be positive")
-                            if quantity > business_config.MAX_ORDER_ITEMS:
-                                errors.append(f"Item {i+1} quantity exceeds maximum allowed")
-                        except (ValueError, TypeError):
-                            errors.append(f"Item {i+1} quantity must be a valid number")
-
-        # Validate delivery address
-        if "delivery_address" in data and data["delivery_address"]:
-            address = data["delivery_address"]
-            address_fields = ["street", "city", "latitude", "longitude"]
-            for field in address_fields:
-                if field not in address or not address[field]:
-                    errors.append(f"delivery_address.{field} is required")
-
-            # Validate coordinates
-            if "latitude" in address:
-                CoordinateValidator(address["latitude"], "delivery_address.latitude").validate_latitude()
-
-            if "longitude" in address:
-                CoordinateValidator(address["longitude"], "delivery_address.longitude").validate_longitude()
-
-        return errors
-
-
 class PaymentValidator:
     """Payment-specific validation"""
 
@@ -388,7 +319,7 @@ class PaymentValidator:
         if "amount" not in data:
             errors.append("amount is required")
         else:
-            NumericValidator(data["amount"], "amount").positive().min_value(business_config.MIN_ORDER_AMOUNT)
+            NumericValidator(data["amount"], "amount").positive().min_value(get_setting("MIN_ORDER_AMOUNT"))
 
         if "payment_method" not in data:
             errors.append("payment_method is required")

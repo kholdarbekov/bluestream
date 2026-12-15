@@ -26,6 +26,7 @@ from business_app.models.order import Order, OrderItem, is_free_reward_item
 from business_app.utils.constants import SELF_SERVICE_ORDER_SOURCES
 from business_app.serializers.subscription_serializers import SkipReasonFields
 from business_app.serializers.types import ExpectedTotal, MoneyFloat
+from shared.settings import get_setting
 
 
 class OrderItemSchema(BaseModel):
@@ -474,17 +475,13 @@ def serialize_order(order: Order, include_items=False, include_delivery=False, i
         }
 
 
-# How many lines a COMPACT items summary shows before collapsing the rest
-# into "+N more". This used to be decided independently by each caller (3 in
-# the delivery rows, 5 in the admin order serializer, unlimited elsewhere), so
-# the same order truncated differently depending on which screen you opened.
-# One number, one place: change it here or not at all.
-ORDER_ITEMS_SUMMARY_LIMIT = 3
-
-
+# How many lines a COMPACT items summary shows before collapsing the rest into "+N more": the Settings page's
+# ORDER_ITEMS_SUMMARY_LIMIT (group Orders), read at call time. This used to be decided independently by each caller
+# (3 in the delivery rows, 5 in the admin order serializer, unlimited elsewhere), so the same order truncated
+# differently depending on which screen you opened. One number, one place: callers pass no limit.
 def summarize_order_items(
     order: Optional[Order],
-    limit: int = ORDER_ITEMS_SUMMARY_LIMIT,
+    limit: Optional[int] = None,
     *,
     with_prices: bool = False,
 ) -> Dict[str, Any]:
@@ -503,6 +500,8 @@ def summarize_order_items(
     the surrounding card. A product whose row is gone is still identified by
     id, so whoever has to fix the data can find it.
     """
+    if limit is None:
+        limit = get_setting("ORDER_ITEMS_SUMMARY_LIMIT")
     items = list(getattr(order, "order_items", None) or []) if order is not None else []
 
     shown: List[Dict[str, Any]] = []
@@ -525,7 +524,7 @@ def summarize_order_items(
     }
 
 
-def format_order_items_summary(order: Optional[Order], limit: int = ORDER_ITEMS_SUMMARY_LIMIT) -> str:
+def format_order_items_summary(order: Optional[Order], limit: Optional[int] = None) -> str:
     """The same summary as a single line, for surfaces that have no room for a list.
 
     Deliberately a thin render over `summarize_order_items` rather than its own
@@ -875,25 +874,3 @@ class OrderEditPreviewResponse(BaseModel):
 def serialize_order_edit_history(entry) -> Dict[str, Any]:
     """Serialize an OrderEditHistory row for the admin UI."""
     return entry.to_dict()
-
-
-def serialize_delivery_slot(slot, target_date=None) -> Dict[str, Any]:
-    """Serialize delivery slot"""
-    try:
-        return {
-            "id": slot.id,
-            "name": slot.name,
-            "time_range": f"{slot.start_time}-{slot.end_time}",
-            "delivery_fee": float(slot.delivery_fee),
-            "premium_fee": float(getattr(slot, "premium_fee", 0)),
-            "is_premium": getattr(slot, "is_premium", False),
-            "available_capacity": getattr(slot, "max_orders", 0)
-            - (
-                slot.get_current_orders_count(target_date)
-                if target_date and hasattr(slot, "get_current_orders_count")
-                else 0
-            ),
-            "is_available": True,
-        }
-    except Exception:
-        return {"id": slot.id, "name": slot.name, "delivery_fee": float(slot.delivery_fee), "is_available": True}

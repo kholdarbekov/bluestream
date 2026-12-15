@@ -432,15 +432,14 @@ def test_j3_expiry_only_removes_unspent_lapsed_remainder(
     assert future_lot.remaining_points == 500
     assert service.get_available_points(sample_user.id) == 650  # 150 + 500
 
-    # get_points_expiring_soon surfaces lots lapsing within `days`. NOTE: the
-    # method sums lot ``points`` (not ``remaining_points``), so the partially-spent
-    # old_lot reports its full original 300 even though only 150 are unspent.
-    # future_lot (200 days) is outside the 7-day window; the already-lapsed lot is
-    # in the past, not "soon".
+    # get_points_expiring_soon surfaces lots lapsing within `days`, counting only
+    # what is still unspent (2b follow-up 4): the partially-spent old_lot reports
+    # its 150 left, not its original 300. future_lot (200 days) is outside the
+    # 7-day window; the already-lapsed lot is in the past, not "soon".
     expiring = service.get_points_expiring_soon(days=7)
     mine = [row for row in expiring if row["user_id"] == sample_user.id]
     assert len(mine) == 1
-    assert mine[0]["expiring_points"] == 300
+    assert mine[0]["expiring_points"] == 150
 
     # Lapse the old_lot by backdating its expiry, then run the REAL sweep (no clock
     # patching — that is fragile against tz-naive/aware SQL comparisons on SQLite).

@@ -92,8 +92,8 @@ class AgentOrderConfirmationService:
         """Keep the inventory reserved for as long as the store has to answer, or a manager has
         to approve (M28; C14 passes `SALES_STAFF_APPROVAL_HOLD_HOURS`).
 
-        `create_order` holds these units for `INVENTORY_RESERVATION_TTL` — 30 minutes, sized for
-        a checkout somebody is still typing. An agent order asked back to the shop instead waits
+        `create_order` holds these units for `INVENTORY_RESERVATION_TTL` (Settings page, 30 minutes by default),
+        sized for a checkout somebody is still typing. An agent order asked back to the shop instead waits
         `SALES_CONFIRMATION_TTL_HOURS` and is then CONFIRMED either way, which decrements the
         stock: for the hours in between the water was held by nobody, so another channel could
         sell it and the confirmed order had nothing behind it. Re-stamped with the window's own

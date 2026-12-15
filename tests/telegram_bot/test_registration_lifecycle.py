@@ -12,16 +12,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from telegram.ext import ConversationHandler
 
-import flow_persistence
 import registration_reminders
-import reminder_ladder
 from flow_conversation import settle_restored_flows
-from flow_timeouts import REGISTRATION_BACKSTOP_S, WEB_LINK_CARD_TIMEOUT_S
 from handlers.conversation_states import HELP_CAPTURE, WEB_LINK_CONFIRM
 from handlers.profile import PHONE, REGISTRATION_FLOW_KEYS, WEB_LINK_PENDING_KEY
 from registration_reminders import REGISTRATION_ACTIVITY_KEY
 from reminder_ladder import fresh_activity
-from shared.business_config import REMINDER_LATER_FLOOR_HOURS
+from shared.settings import get_setting
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 
 from tests.telegram_bot import test_registration_journey_dispatcher as registration
@@ -35,6 +32,7 @@ from tests.telegram_bot.test_registration_journey_dispatcher import (  # noqa: F
     user,
 )
 from tests.telegram_bot.test_web_link_journey_dispatcher import TOKEN, copy, link_bot  # noqa: F401  (fixture)
+from tests.settings_overrides import push_settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -43,7 +41,7 @@ TOUCH = "SET last_bot_interaction = CURRENT_TIMESTAMP WHERE telegram_id"
 
 @pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
-    monkeypatch.setattr(reminder_ladder, "REPORT_RETRY_DELAY_S", 0)
+    push_settings(monkeypatch, REMINDER_LADDER_REPORT_RETRY_DELAY_S=0)
 
 
 @pytest.fixture
@@ -62,8 +60,8 @@ def touches(bot):
 async def test_registration_keeps_a_seven_day_backstop_and_the_ten_minute_card(bot):
     conv = bot.conversation("registration")
     assert conv is registration_reminders.registration_conversation(bot.application)
-    assert conv.conversation_timeout == REGISTRATION_BACKSTOP_S == flow_persistence.USER_DATA_TTL_SECONDS
-    assert conv.timeout_for(WEB_LINK_CONFIRM) == WEB_LINK_CARD_TIMEOUT_S
+    assert conv.conversation_timeout == get_setting("REGISTRATION_BACKSTOP_S") == get_setting("USER_DATA_TTL_SECONDS")
+    assert conv.timeout_for(WEB_LINK_CONFIRM) == get_setting("WEB_LINK_CARD_TIMEOUT_S")
     assert conv._on_handled is registration_reminders.on_handled
 
 
@@ -110,7 +108,7 @@ async def test_a_ladder_tap_does_not_restamp_the_registration_record(bot, user, 
     await settle_background()
 
     assert registration.state(bot) == PHONE
-    later = (clock.now + timedelta(hours=REMINDER_LATER_FLOOR_HOURS)).isoformat()
+    later = (clock.now + timedelta(hours=get_setting("REMINDER_LATER_FLOOR_HOURS"))).isoformat()
     assert user_data(bot)[REGISTRATION_ACTIVITY_KEY] == {**record, "not_before": later}, "only the tap's own field"
     assert len(touches(bot)) == 3, "a tap is activity too"
 
@@ -208,7 +206,7 @@ async def test_the_web_link_card_still_says_the_link_expired_at_ten_minutes(link
     ladder = LadderBackend(bot)
     await bot.send(user.command(f"/start web_{TOKEN}"))
     assert registration.state(bot) == WEB_LINK_CONFIRM
-    assert bot.conversation("registration").timeout_for(WEB_LINK_CONFIRM) == WEB_LINK_CARD_TIMEOUT_S
+    assert bot.conversation("registration").timeout_for(WEB_LINK_CONFIRM) == get_setting("WEB_LINK_CARD_TIMEOUT_S")
     bot.telegram.reset()
 
     result = await registration.fire_conversation_timeout(bot, "registration", user.command(f"/start web_{TOKEN}"))

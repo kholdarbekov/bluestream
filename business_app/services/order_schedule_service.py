@@ -25,6 +25,11 @@ from sqlalchemy import and_, func, or_
 from business_app.models.delivery import Delivery, DeliveryPerson, DeliveryStatusHistory
 from business_app.models.order import Order
 from business_app.models.user import User
+from business_app.utils.geo_validation import (
+    ORDER_ADDRESS_OUTSIDE_ZONE_CODE,
+    address_in_delivery_zone,
+    order_address_outside_zone_error,
+)
 from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 from business_app.utils.timezone_utils import get_utc_now
 from shared.constants import DISPLAY_TIMEZONE, ORDER_DISPLAY_AWAITING_NEW_DATE
@@ -42,6 +47,25 @@ RELEASABLE_ORDER_STATUSES = (OrderStatus.CONFIRMED, OrderStatus.PREPARING)
 # Read from the model, not restated, so a migration that widens the column
 # widens this with it.
 RESCHEDULE_REASON_MAX_LENGTH = DeliveryStatusHistory.__table__.c.reason.type.length
+
+# The reschedule's own sentence for an order whose address the delivery zone refuses (owner 2026-12-14, decision 5),
+# seeded in scripts/seed_backend_translations.py; the English fallback while the key is not seeded.
+_RESCHEDULE_OUTSIDE_ZONE_KEY = "api.orders.error.reschedule_outside_delivery_zone"
+_RESCHEDULE_OUTSIDE_ZONE_FALLBACK = (
+    "This order's address is outside the delivery area. Change the order's address first, then reschedule."
+)
+
+
+def reschedule_outside_zone_error():
+    """The refusal of a reschedule (or a staff re-dispatch) of an order whose address the zone refuses: THE coded
+    `order_address_outside_zone_error` (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE, a plain 400 ValidationError), worded
+    "change the order's address first"."""
+    from business_app.utils.translations import get_translation
+
+    message = get_translation(_RESCHEDULE_OUTSIDE_ZONE_KEY)
+    if not message or message == _RESCHEDULE_OUTSIDE_ZONE_KEY:
+        message = _RESCHEDULE_OUTSIDE_ZONE_FALLBACK
+    return order_address_outside_zone_error(message)
 
 
 @dataclass(frozen=True)
@@ -228,8 +252,17 @@ class OrderScheduleService:
         (`StaffService.redispatch_release_at`). Once the order is released, or
         when nothing will release it at a known instant (a PENDING order waits
         for its confirmation), there is no "drivers will see it at" to quote.
+
+        Nor while the delivery zone holds it (`OrderZoneService.zone_hold`, owner 2026-12-14): the release sweep
+        never gives such an order a Delivery row, so its date's morning releases nothing. The Dispatch board's
+        `scheduled` bucket and the Orders drawer then show the red zone tag/alert instead of a release time.
         """
-        return cls.release_at(order) if cls.is_awaiting_release(order) else None
+        # Lazy: order_zone_service imports this module (RELEASABLE_ORDER_STATUSES).
+        from business_app.services.order_zone_service import OrderZoneService
+
+        if not cls.is_awaiting_release(order) or OrderZoneService.zone_hold(order):
+            return None
+        return cls.release_at(order)
 
     @classmethod
     def withhold_reason(cls, order: Order) -> Optional[str]:
@@ -267,17 +300,24 @@ class OrderScheduleService:
         detail payload and `reschedule` itself all ask here, so the button an
         admin sees and the write it sends cannot disagree. The order is checked
         first: for a delivered order, "this order is delivered" is the reason
-        an admin can act on.
+        an admin can act on. Then the delivery zone (owner 2026-12-14, decision
+        5): an order whose address `address_in_delivery_zone` refuses is never
+        rescheduled, with or without a Delivery row, until its address is
+        changed (ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE). The staff re-dispatch is a
+        reschedule and meets the same answer.
 
-        Reads `order.status` and `order.delivery` only. The admin order list
-        eager-loads the delivery, so answering this for a whole page costs no
-        query.
+        Reads `order.status`, `order.delivery` and `order.delivery_address`. The
+        admin order list (`order_admin_detail` strategy), the admin Delivery page
+        and the operator failed list eager-load both, so answering this for a
+        whole page costs no query.
         """
         window = cls.schedule_window_block(order)
         if window == "order":
             return "ORDER_NOT_RESCHEDULABLE"
         if window == "delivery":
             return "DELIVERY_NOT_RESCHEDULABLE"
+        if not address_in_delivery_zone(order.delivery_address):
+            return ORDER_ADDRESS_OUTSIDE_ZONE_CODE
         return None
 
     @classmethod
@@ -948,14 +988,14 @@ class OrderScheduleService:
             schedule_error_codes,
         )
         from business_app.utils.exceptions import ValidationError
-        from shared.business_config import MAX_SCHEDULE_HORIZON_DAYS
+        from shared.settings import get_setting
 
         codes = schedule_error_codes(delivery_date, window_start, window_end, now_local=local_now())
         if SCHEDULE_DATE_IN_PAST in codes:
             raise ValidationError("The new delivery date is in the past", error_code="ORDER_RESCHEDULE_DATE_IN_PAST")
         if SCHEDULE_BEYOND_HORIZON in codes:
             raise ValidationError(
-                f"The new delivery date is more than {MAX_SCHEDULE_HORIZON_DAYS} days ahead",
+                f"The new delivery date is more than {get_setting('MAX_SCHEDULE_HORIZON_DAYS')} days ahead",
                 error_code="ORDER_RESCHEDULE_BEYOND_HORIZON",
             )
         # Within the horizon, only a grocery contract's end can still cut the date
@@ -1008,6 +1048,10 @@ class OrderScheduleService:
             delivery, order = cls.lock_delivery_then_order(order_id)
 
             block_code = cls.reschedule_block_code(order)
+            # First: a zone-held order may have no Delivery row, and the generic branch below reads its status.
+            # Refused under the locks, before any write (so the Click payment window is never reopened).
+            if block_code == ORDER_ADDRESS_OUTSIDE_ZONE_CODE:
+                raise reschedule_outside_zone_error()
             if block_code == "ORDER_NOT_RESCHEDULABLE":
                 raise ValidationError(
                     f"Order {order.order_number} is {order.status.value}; only an active order can be rescheduled",

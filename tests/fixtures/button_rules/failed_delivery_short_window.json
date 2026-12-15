@@ -17,6 +17,7 @@
    "failed_delivery_reason": "customer_unavailable",
    "order_id": 1,
    "order_number": "ORD-0001",
+   "redispatch_block_code": null,
    "reschedule_max_date": "<today+1>",
    "reschedule_min_date": "<today>",
    "status": "failed",

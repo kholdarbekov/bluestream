@@ -12,6 +12,8 @@ from keyboards import MenuKeyboards
 from api_client import api_client
 from utils import user_middleware, format_price, get_auth_token
 from handlers.base import BaseHandler
+from shared.i18n_rendering import plural_key
+from shared.settings import get_setting
 from shared.website_links import LOYALTY_GUIDE_BUTTON_KEY, loyalty_guide_button
 
 # Tier medal shown beside the level name. Tier names come from the database
@@ -22,10 +24,6 @@ _TIER_EMOJI = {"Bronze": "🥉", "Silver": "🥈", "Gold": "🥇", "Platinum": "
 
 class LoyaltyHandlers(BaseHandler):
     """Loyalty program handlers"""
-
-    # AquaCoins history page size. Kept modest so a page fits comfortably in one
-    # Telegram message; users page through the rest with the nav buttons.
-    _HISTORY_PAGE_SIZE = 10
 
     @staticmethod
     def _referral_deep_link(context: ContextTypes.DEFAULT_TYPE, code: str) -> Optional[str]:
@@ -185,7 +183,13 @@ class LoyaltyHandlers(BaseHandler):
                 loyalty_text += "\n"
 
             loyalty_text += f"🏆 {i18n.get('telegram.loyalty.current_balance', language)}: {current_points} {points_unit}\n"
-            loyalty_text += f"📈 {i18n.get('telegram.loyalty.qualifying_12m', language)}: {qualifying_points} {points_unit}\n"
+            # The tier window the backend publishes (`qualifying_window`), so the label names the saved period.
+            window = points_data.get('qualifying_window')
+            if window:
+                count = window['count']
+                window_key = plural_key(f"telegram.loyalty.qualifying_window.{window['unit']}", language, count)
+                window_label = i18n.get(window_key, language, count=count)
+                loyalty_text += f"📈 {window_label}: {qualifying_points} {points_unit}\n"
             next_tier = points_data.get('next_tier')
             if next_tier and next_tier != tier_name:
                 to_next = int(points_data.get('points_to_next_tier') or 0)
@@ -254,7 +258,7 @@ class LoyaltyHandlers(BaseHandler):
                     return
 
                 response = await client.get_loyalty_history(
-                    user_token, page=page, per_page=self._HISTORY_PAGE_SIZE
+                    user_token, page=page, per_page=get_setting("TELEGRAM_LOYALTY_HISTORY_PAGE_SIZE")
                 )
                 if not response.success:
                     await self._handle_api_error(update, response.error, language)

@@ -302,6 +302,22 @@ def reset_redis_state(app):
 
 
 @pytest.fixture(autouse=True)
+def reset_settings_snapshot():
+    """No test inherits another's admin setting overrides (spec 2026-12-13 §3).
+
+    The settings store keeps a process-wide snapshot of the `app_settings` rows for 10 s and keeps the last good one
+    when a read fails, so a row a previous test wrote would otherwise keep answering. Also forgets that the "no table"
+    INFO line was logged (a test without the `db` fixture has no table). Takes no fixture argument, like
+    `reset_test_client_cookies`.
+    """
+    from shared.settings.store import reset_snapshot
+
+    reset_snapshot()
+    yield
+    reset_snapshot()
+
+
+@pytest.fixture(autouse=True)
 def reset_test_client_cookies():
     """Keep the SESSION-scoped test client's cookie jar isolated between tests.
 
@@ -1074,10 +1090,6 @@ def mock_delivery_service():
     mock = MagicMock()
     mock.calculate_delivery_fee.return_value = Decimal('3000.00')
     mock.estimate_delivery_time.return_value = '2 hours'
-    mock.get_available_time_slots.return_value = [
-        {'id': 1, 'name': 'Morning', 'time_range': '9:00-12:00'},
-        {'id': 2, 'name': 'Afternoon', 'time_range': '14:00-17:00'}
-    ]
     return mock
 
 

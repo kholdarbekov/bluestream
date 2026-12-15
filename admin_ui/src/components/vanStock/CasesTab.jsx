@@ -19,10 +19,10 @@ import {
 import {
   CASE_DECISIONS, CASE_KINDS, CASE_STATUSES, stockWord, stockWordOptions,
 } from './stockWords';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
 
-const PER_PAGE = 20;
 
 const Status = ({ row }) => {
   const { t } = useTranslation();
@@ -51,6 +51,7 @@ const Status = ({ row }) => {
  * list by id and its decision dialog opens.
  */
 const CasesTab = ({ linkedId, overview, onChanged }) => {
+  const perPage = usePageSize();
   const { t } = useTranslation();
   const vanOptions = useVanOptions();
   const driverOptions = useDriverOptions();
@@ -59,7 +60,7 @@ const CasesTab = ({ linkedId, overview, onChanged }) => {
   const filters = useListFilters(() => setPage(1));
   const [opened, setOpened] = useState(null);
 
-  const params = listParams(page, PER_PAGE, { ...filters.values, month: month?.format('YYYY-MM') });
+  const params = listParams(page, perPage, { ...filters.values, month: month?.format('YYYY-MM') });
   const list = useQuery({
     queryKey: [...CASES_KEY, 'page', params],
     queryFn: () => vanStockService.cases.list(params),
@@ -147,7 +148,7 @@ const CasesTab = ({ linkedId, overview, onChanged }) => {
         columns={columns}
         pagination={{
           current: page,
-          pageSize: PER_PAGE,
+          pageSize: perPage,
           total: list.data?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

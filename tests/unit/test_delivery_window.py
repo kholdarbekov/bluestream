@@ -267,7 +267,7 @@ def test_schedule_error_codes_without_a_date_judges_only_the_window_shape():
 
 
 def test_validate_schedule_words_each_code_exactly_as_before():
-    """Create-order, checkout, `order_validators`, the outlet PUT and the sales visit order match
+    """Create-order, checkout, the outlet PUT and the sales visit order match
     these sentences, and tests across the suite pin them. Mapping codes to them must not reword one."""
     today = AFTERNOON.date()
     assert validate_schedule(today - timedelta(days=1), time(13, 0), time(12, 0), now_local=AFTERNOON) == [

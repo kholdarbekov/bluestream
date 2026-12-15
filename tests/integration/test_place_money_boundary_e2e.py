@@ -83,6 +83,7 @@ from business_app.services.staff_service import StaffService
 from business_app.tasks.customer_link_tasks import reconcile_customer_link_invariants
 from business_app.utils.exceptions import ConflictError, ValidationError
 from business_app.utils.password_security import hash_password
+from shared.business_config import COD_ACTIVE_DEBT_LIMIT
 from shared.enums import (
     BottleFineStatus,
     BottleLedgerEventType,
@@ -2490,7 +2491,7 @@ class TestCodCapIsBottleBlind:
     """
 
     def test_no_bottle_operation_moves_the_caps_place_arm(self, db):
-        limit = CashCollectionService.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         admin = make_user(db)
         u1, u2 = make_user(db), make_user(db)
         a1, a2, a3 = make_address(db, u1), make_address(db, u2), make_address(db, u2)
@@ -2547,7 +2548,7 @@ class TestCodCapIsBottleBlind:
         bottles while holding membership FIXED. A test that only checks 'grouping
         restricts u2' cannot tell the two inputs apart.
         """
-        limit = CashCollectionService.COD_ACTIVE_DEBT_LIMIT
+        limit = COD_ACTIVE_DEBT_LIMIT
         service = CashCollectionService()
         results = []
         for bottles_at_a1, bottles_at_a2 in (("0", "0"), ("7", "3"), ("999", "-42")):

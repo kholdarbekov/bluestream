@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import salesPayService from '../../../services/salesPayService';
 import { useAuthStore } from '../../../stores/authStore';
 import { extractApiErrorMessage } from '../../../utils/apiError';
-import { DEFAULT_PAGE_SIZE } from '../../../utils/constants';
+import { usePageSize } from '../../../hooks/useAdminUiSettings';
 import { grouped, monthLabel, productName, rateLabel, signedMoney, tierRange } from './payFormat';
 
 const { Text } = Typography;
@@ -138,6 +138,7 @@ const RowEvent = ({ row }) => {
  * new-outlet bonus; an order row expands into its tiers, items, money, units and events.
  */
 const PayLinesTable = ({ month, agentId, lineKinds, active }) => {
+  const defaultPageSize = usePageSize();
   const { t, i18n } = useTranslation(['sales_agents', 'common']);
   const canManagePay = useAuthStore().hasPermission('can_manage_sales_pay');
   const [kind, setKind] = useState();
@@ -145,7 +146,7 @@ const PayLinesTable = ({ month, agentId, lineKinds, active }) => {
 
   const linesQuery = useQuery({
     queryKey: ['salesPay', 'lines', month, agentId, kind, page],
-    queryFn: () => salesPayService.getStatementLines(month, agentId, { kind, page, perPage: DEFAULT_PAGE_SIZE }),
+    queryFn: () => salesPayService.getStatementLines(month, agentId, { kind, page, perPage: defaultPageSize }),
     enabled: canManagePay && Boolean(active),
     placeholderData: keepPreviousData,
   });
@@ -217,7 +218,7 @@ const PayLinesTable = ({ month, agentId, lineKinds, active }) => {
         }}
         pagination={{
           current: page,
-          pageSize: DEFAULT_PAGE_SIZE,
+          pageSize: defaultPageSize,
           total: data.meta?.total || 0,
           showSizeChanger: false,
           onChange: setPage,

@@ -39,6 +39,7 @@ from shared.enums import (
     UserRole,
     UserType,
 )
+from tests.zone_address_builders import in_zone_address
 
 pytestmark = pytest.mark.integration
 
@@ -64,9 +65,11 @@ def _frozen_local_now():
 def _order(db, customer_id, *, order_status=OrderStatus.CONFIRMED, delivery_status=None, driver_id=None,
            delivery_date=None, window_start=None, window_end=None, with_payment=True):
     """A cash order as the admin screens see it: a PENDING COD payment and,
-    when `delivery_status` is given, its delivery row in that status."""
+    when `delivery_status` is given, its delivery row in that status. Its address is pinned inside the delivery
+    zone: an order the zone refuses is never rescheduled (zone refusal plan 2026-12-14 §4.8, owner decision 5)."""
     order = Order(
         user_id=customer_id,
+        delivery_address_id=in_zone_address(db, customer_id).id,
         status=order_status,
         total_amount=Decimal("50000.00"),
         payment_method=PaymentMethod.CASH,

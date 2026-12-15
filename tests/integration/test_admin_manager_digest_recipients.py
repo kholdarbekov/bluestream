@@ -94,8 +94,8 @@ def test_nobody_is_a_recipient_when_there_is_no_admin_or_manager(db, sample_user
 
 def test_each_recipient_reads_the_digest_in_their_own_language(app, db, admin_user, manager_user, monkeypatch):
     """Spec §9.2 / D15, driven the way Task 22b sends: for each recipient the helper returns, the
-    real `send_notification`. A stored regional code reads as its base language; an unsupported or
-    empty one as English."""
+    real `send_notification`. A stored regional code reads as its base language; an unsupported one as the
+    Default language setting (Uzbek; owner decision 40(d), 2026-12-14); an empty one still as English."""
     admin_user.preferred_language = "ru-RU"
     manager_user.preferred_language = "uz"
     unsupported = _staff(db, "de-manager@example.com", UserRole.MANAGER, language="de")
@@ -121,12 +121,12 @@ def test_each_recipient_reads_the_digest_in_their_own_language(app, db, admin_us
     assert {email: body["subject"] for email, body in sent.items()} == {
         "admin@example.com": "Пропавшие клиенты (новых: 2) - Aqua Element",
         "sales-manager@example.com": "Yo'qolgan mijozlar: 2 ta yangi - Aqua Element",
-        unsupported.email: "Lapsed customers: 2 new to follow up - Aqua Element",
+        unsupported.email: "Yo'qolgan mijozlar: 2 ta yangi - Aqua Element",
         empty.email: "Lapsed customers: 2 new to follow up - Aqua Element",
     }
     # The body is in the subject's language too (the heading of that language's file).
     assert "<h1>Пропавшие клиенты</h1>" in sent["admin@example.com"]["htmlContent"]
     assert "<h1>Yo'qolgan mijozlar</h1>" in sent["sales-manager@example.com"]["htmlContent"]
-    assert "<h1>Lapsed customers</h1>" in sent[unsupported.email]["htmlContent"]
+    assert "<h1>Yo'qolgan mijozlar</h1>" in sent[unsupported.email]["htmlContent"]
     assert "<h1>Lapsed customers</h1>" in sent[empty.email]["htmlContent"]
     assert Notification.query.filter_by(notification_type="reorder_escalation_digest").count() == 4

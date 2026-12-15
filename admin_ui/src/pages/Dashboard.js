@@ -16,6 +16,7 @@ import PieChart from '../components/charts/PieChart';
 import adminService from '../services/adminService';
 import useResponsive from '../hooks/useResponsive';
 import { useTranslation } from 'react-i18next';
+import { useAdminUiSetting, usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { Title } = Typography;
 const { RangePicker } = DatePicker;
@@ -24,11 +25,14 @@ const { Option } = Select;
 const Dashboard = () => {
   // Load dashboard namespace for ui.dashboard.* keys
   const { t } = useTranslation('dashboard');
-  const [dateRange, setDateRange] = useState([
-    dayjs().subtract(30, 'day'),
+  // Where the page starts (Settings › System › Admin panel); the date picker and refresh selector still change them.
+  const defaultDays = useAdminUiSetting('ADMIN_DASHBOARD_DEFAULT_DAYS');
+  const defaultRefreshMs = usePollInterval('ADMIN_DASHBOARD_POLL_SECONDS');
+  const [dateRange, setDateRange] = useState(() => [
+    dayjs().subtract(defaultDays, 'day'),
     dayjs()
   ]);
-  const [refreshInterval, setRefreshInterval] = useState(30000); // 30 seconds
+  const [refreshInterval, setRefreshInterval] = useState(defaultRefreshMs);
   const responsive = useResponsive();
 
   // Fetch dashboard data

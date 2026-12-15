@@ -77,8 +77,8 @@ def test_sales_beat_entry_is_scheduled_and_its_task_name_is_registered(celery_ap
 def test_the_digest_crontab_is_the_configured_local_time(celery_app_module):
     """"08:30" IS the crontab — no conversion — which is what lets the owner move the digest
     by setting one environment variable to a wall time they can read."""
-    assert celery_app_module._digest_crontab("09:05") == crontab(hour=9, minute=5)
-    assert celery_app_module._digest_crontab("00:00") == crontab(hour=0, minute=0)
+    assert celery_app_module._daily("09:05") == crontab(hour=9, minute=5)
+    assert celery_app_module._daily("00:00") == crontab(hour=0, minute=0)
 
 
 @pytest.mark.parametrize("raw", ["8.30", "0830", "", "08:30:00", None, "25:00", "08:61"])
@@ -93,4 +93,4 @@ def test_a_malformed_digest_time_refuses_at_startup(celery_app_module, raw):
     which is still where a deploy sees it, and still takes every other beat entry with it.
     """
     with pytest.raises(ValueError):
-        celery_app_module._digest_crontab(raw)
+        celery_app_module._daily(raw)

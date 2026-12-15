@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { DEFAULT_PAGE_SIZE } from '../utils/constants';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
   Table,
   Card,
@@ -51,6 +51,7 @@ const { TabPane } = Tabs;
 const TINYMCE_API_KEY = import.meta.env.VITE_TINYMCE_API_KEY || 'no-api-key';
 
 const Blog = () => {
+  const defaultPageSize = usePageSize();
   // Load blog namespace for ui.blog.* keys
   const { t } = useTranslation('blog');
   const [searchText, setSearchText] = useState('');
@@ -60,7 +61,7 @@ const Blog = () => {
   const [isDetailModalVisible, setIsDetailModalVisible] = useState(false);
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [isEditModalVisible, setIsEditModalVisible] = useState(false);
-  const [pagination, setPagination] = useState({ page: 1, per_page: DEFAULT_PAGE_SIZE });
+  const [pagination, setPagination] = useState({ page: 1, per_page: defaultPageSize });
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const [featuredImageUrl, setFeaturedImageUrl] = useState('');

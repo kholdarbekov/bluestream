@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 @session_management_bp.route("/sessions", methods=["GET"])
 @jwt_required()
-@rate_limit(100, 3600)  # 100 requests per hour
+@rate_limit("SESSION_LIST_RATE_LIMIT", 3600)
 @swag_from(
     {
         "tags": ["Session Management"],
@@ -114,7 +114,7 @@ def get_user_sessions():
 
 @session_management_bp.route("/sessions/<int:session_id>", methods=["DELETE"])
 @jwt_required()
-@rate_limit(50, 3600)  # 50 requests per hour
+@rate_limit("SESSION_REVOKE_RATE_LIMIT", 3600)
 @swag_from(
     {
         "tags": ["Session Management"],
@@ -159,13 +159,11 @@ def revoke_session(session_id):
         auth_service._end_user_session(user_id, f"temp_token_with_jti_{session.session_token}")
 
         # Blacklist the token if possible with proper expiry
-        from business_app.services.token_service import TokenService
-        from datetime import timedelta
-        from flask import current_app
+        from business_app.services.token_service import TokenService, token_lifetime
 
         token_service = TokenService()
         # Default to access token expiry for session tokens
-        default_expires = current_app.config.get("JWT_ACCESS_TOKEN_EXPIRES", timedelta(hours=1))
+        default_expires = token_lifetime("JWT_ACCESS_TOKEN_EXPIRES")
         token_service.blacklist_token(session.session_token, expires_delta=default_expires)
 
         logger.info(f"Session {session_id} revoked for user {user_id}")
@@ -180,7 +178,7 @@ def revoke_session(session_id):
 @session_management_bp.route("/admin/sessions", methods=["GET"])
 @jwt_required()
 @admin_required
-@rate_limit(100, 3600)  # 100 requests per hour
+@rate_limit("SESSION_LIST_RATE_LIMIT", 3600)
 @swag_from(
     {
         "tags": ["Admin - Session Management"],
@@ -258,7 +256,7 @@ def get_all_sessions():
 @session_management_bp.route("/admin/cleanup", methods=["POST"])
 @jwt_required()
 @admin_required
-@rate_limit(5, 3600)  # 5 requests per hour
+@rate_limit("SESSION_CLEANUP_RATE_LIMIT", 3600)
 @validate_json(["action"])
 @swag_from(
     {
@@ -324,7 +322,7 @@ def trigger_cleanup():
 @session_management_bp.route("/admin/stats", methods=["GET"])
 @jwt_required()
 @admin_required
-@rate_limit(50, 3600)  # 50 requests per hour
+@rate_limit("SESSION_STATS_RATE_LIMIT", 3600)
 @swag_from(
     {
         "tags": ["Admin - Session Management"],

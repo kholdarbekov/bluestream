@@ -1,8 +1,10 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render as rtlRender, screen, fireEvent, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import SupportComposer from '../../../components/support/SupportComposer';
 import adminService from '../../../services/adminService';
+import settingsService from '../../../services/settingsService';
 
 vi.mock('../../../services/adminService', () => ({
   __esModule: true,
@@ -17,7 +19,21 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key, opts) => (opts && opts.defaultValue) || (typeof opts === 'string' ? opts : key) }),
 }));
 
-beforeEach(() => vi.clearAllMocks());
+vi.mock('../../../services/settingsService', () => ({
+  __esModule: true,
+  CLIENT_SETTINGS_QUERY_KEY: ['adminSettings', 'client'],
+  default: { client: vi.fn() },
+}));
+
+// The admin UI's client settings come from GET /admin/settings/client (useClientSettings); a fresh cache per test.
+const render = (ui) => rtlRender(
+  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>,
+);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  settingsService.client.mockResolvedValue({});
+});
 
 it('sends typed text as a reply', async () => {
   adminService.replySupportMessage.mockResolvedValue({ data: { delivery: { success: true } } });
@@ -46,17 +62,23 @@ it('sends a chosen file with the typed text as its caption', async () => {
 
 it('guides the file picker toward the allowed extensions', () => {
   // FIX 4: cosmetic guidance only — the backend is the real gate — but it
-  // should still steer admins away from disallowed types up front.
-  //
-  // Narrowed to the intersection valid in every environment: production's
-  // ALLOWED_EXTENSIONS (business_app/config/production.py) is a strict
-  // subset of base.py's, {"png","jpg","jpeg","pdf"}. Offering gif/doc/docx
-  // here would invite a pick that production 400s.
+  // should still steer admins away from disallowed types up front. Until the
+  // client settings answer: production's default list.
+  settingsService.client.mockReturnValue(new Promise(() => {}));
   render(<SupportComposer conversationId={44} onSent={vi.fn()} />);
   expect(screen.getByTestId('support-file-input')).toHaveAttribute(
     'accept',
     '.png,.jpg,.jpeg,.pdf',
   );
+});
+
+it('guides the file picker toward the allowed extensions the Settings page saved', async () => {
+  settingsService.client.mockResolvedValue({ ALLOWED_EXTENSIONS: ['png', 'webp', 'docx'] });
+  render(<SupportComposer conversationId={44} onSent={vi.fn()} />);
+  await waitFor(() => expect(screen.getByTestId('support-file-input')).toHaveAttribute(
+    'accept',
+    '.png,.webp,.docx',
+  ));
 });
 
 it('sends a pin from pasted coordinates', async () => {

@@ -54,6 +54,7 @@ from business_app.services.order_service import OrderService
 from business_app.tasks import sales_agent_tasks
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, SubscriptionStatus
+from shared.settings import REGISTRY
 from shared.staff_constants import SALES_EVENT_AGENT_ORDER_DECLINED
 from tests.integration.customer_action_matrix import ROW, Row, seed
 from tests.integration.test_my_subscriptions_page import (  # noqa: F401  (fixtures)
@@ -82,8 +83,10 @@ FIXTURES = REPO / "tests" / "fixtures" / "customer_order_actions"
 ORDERS_SCRIPT = REPO / "business_app" / "static" / "js" / "pages" / "orders.js"
 UPDATE = os.environ.get("UPDATE_CUSTOMER_ORDER_ACTIONS_FIXTURES") == "1"
 API = "/api/v1"
-# orders.js `loadOrders(1)`: apiRequest('/orders?' + URLSearchParams({page: 1, per_page: N})), N read from the source.
-PER_PAGE = re.search(r"\{ page: page, per_page: (\d+) \}", ORDERS_SCRIPT.read_text("utf-8")).group(1)
+# orders.js `loadOrders(1)`: apiRequest('/orders?' + URLSearchParams({page: 1, per_page: N})), N the Settings page's
+# WEB_ORDERS_PAGE_SIZE (window.AE.settings); the recordings were made with no override, so N is its default.
+assert "per_page: PER_PAGE" in ORDERS_SCRIPT.read_text("utf-8"), "orders.js no longer sends per_page: PER_PAGE"
+PER_PAGE = str(REGISTRY["WEB_ORDERS_PAGE_SIZE"].default())
 LIST_KEY = f"GET {API}/orders?page=1&per_page={PER_PAGE}"
 # The bot's orders_menu reads the list with a trailing slash (telegram_bot/api_client.py); the same answer, recorded so a
 # bot replay can look its own spelling up.

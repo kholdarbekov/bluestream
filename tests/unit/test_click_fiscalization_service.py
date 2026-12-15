@@ -29,14 +29,12 @@ def _configure_click_fiscal_context(app):
     app.config['CLICK_SHOP_MERCHANT_ID'] = '58228'
     app.config['CLICK_SHOP_SECRET_KEY'] = 'click-secret'
     app.config['COMPANY_TIN'] = '306522134'
-    app.config['COMPANY_PINFL'] = ''
     app.config['CLICK_MERCHANT_API_USER_ID'] = 'merchant-user'
     app.config['CLICK_MERCHANT_API_SECRET_KEY'] = 'merchant-secret'
     # Tax Committee config (needed by fiscalization flow preprocessing)
     app.config['TAX_COMMITTEE_API_URL'] = 'https://xtrace.test.uz'
     app.config['TAX_COMMITTEE_BUSINESS_PLACE_ID'] = '101380'
     app.config['TAX_COMMITTEE_API_TOKEN'] = 'test-tax-token'
-    app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
 
 
 def _sign_click_payload(provider: ClickPaymentProviderService, payload: dict) -> dict:
@@ -154,7 +152,9 @@ def business_account_payment(db, sample_order, sample_product):
 
 
 @pytest.fixture
-def pending_marked_click_payment(db, sample_order, sample_product):
+def pending_marked_click_payment(db, sample_order, sample_product, user_address):
+    # In the zone: Click PREPARE refuses an order whose address the zone refuses (zone refusal plan 2026-12-14 §5).
+    sample_order.delivery_address_id = user_address.id
     sample_order.payment_method = PaymentMethod.CLICK
     sample_order.delivery_fee = Decimal('0.00')
     sample_order.subtotal = Decimal('15000.00')
@@ -297,7 +297,6 @@ class TestClickFiscalizationService:
     def test_build_click_fiscalization_payload_requires_company_tin(self, app, db, fiscalized_click_payment):
         _configure_click_fiscal_context(app)
         app.config['COMPANY_TIN'] = ''
-        app.config['COMPANY_PINFL'] = '12345678901234'
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 888
         provider.service_id = '98060'
@@ -1233,9 +1232,7 @@ class TestTaxCommitteeUtilisationIntegration:
         _configure_click_fiscal_context(app)
         app.config['TAX_COMMITTEE_API_URL'] = 'https://xtrace.test.uz'
         app.config['TAX_COMMITTEE_BUSINESS_PLACE_ID'] = '101380'
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
         app.config['TAX_COMMITTEE_API_TOKEN'] = 'test-token'
-        app.config['TAX_COMMITTEE_UTILISATION_DELAY_SECONDS'] = 120
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 333444
@@ -1257,8 +1254,6 @@ class TestTaxCommitteeUtilisationIntegration:
     def test_tc_delay_pending_when_codes_just_utilised(self, app, db, fiscalized_click_payment):
         """When codes are newly utilised and delay has not elapsed, status must be PENDING."""
         _configure_click_fiscal_context(app)
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
-        app.config['TAX_COMMITTEE_UTILISATION_DELAY_SECONDS'] = 120
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 111222
@@ -1279,8 +1274,6 @@ class TestTaxCommitteeUtilisationIntegration:
         """When delay has already elapsed, submit_items proceeds on the retry call."""
         from datetime import datetime, timedelta, timezone
         _configure_click_fiscal_context(app)
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
-        app.config['TAX_COMMITTEE_UTILISATION_DELAY_SECONDS'] = 120
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 222333
@@ -1310,8 +1303,6 @@ class TestTaxCommitteeUtilisationIntegration:
     def test_tc_delay_not_applied_when_no_codes_utilised(self, app, db, fiscalized_click_payment):
         """When no codes are newly utilised (skipped), no delay is applied."""
         _configure_click_fiscal_context(app)
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
-        app.config['TAX_COMMITTEE_UTILISATION_DELAY_SECONDS'] = 120
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 444555
@@ -1330,7 +1321,6 @@ class TestTaxCommitteeUtilisationIntegration:
 
     def test_utilisation_failure_releases_reserved_codes(self, app, db, fiscalized_click_payment):
         _configure_click_fiscal_context(app)
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = True
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 999
@@ -1352,9 +1342,10 @@ class TestTaxCommitteeUtilisationIntegration:
         for code in codes:
             assert code.status == MarkingCodeStatus.AVAILABLE
 
-    def test_utilisation_skipped_when_disabled(self, app, db, fiscalized_click_payment):
+    def test_utilisation_skipped_when_disabled(self, app, db, fiscalized_click_payment, monkeypatch):
         _configure_click_fiscal_context(app)
-        app.config['TAX_COMMITTEE_UTILISATION_ENABLED'] = False
+        # The env switch payment-time utilisation reads (put back after: the app is session-scoped).
+        monkeypatch.setitem(app.config, 'TAX_COMMITTEE_UTILISATION_ENABLED', False)
 
         provider = Mock()
         provider.resolve_click_payment_id.return_value = 555666

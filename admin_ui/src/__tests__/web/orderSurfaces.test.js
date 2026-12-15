@@ -19,6 +19,8 @@ const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
 const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+// base.html's `settings` (the Settings page's website values, at their defaults; tests/fixtures/website_settings.json).
+const WEBSITE_SETTINGS = JSON.parse(read('tests/fixtures/website_settings.json'));
 const BASE_SCRIPTS = [
   'business_app/static/js/jquery.js',
   'business_app/static/js/popper.min.js',
@@ -66,7 +68,7 @@ async function boot(kind, name, {
   // A test may add answers (or change recorded ones) before the scripts read anything.
   if (prepare) prepare(fixture);
   const shell = SHELL[fixture.language];
-  const base = { api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', i18n: {} };
+  const base = { api_base_url: '/api/v1', current_user: null, is_authenticated: false, login_url: '/login', settings: WEBSITE_SETTINGS, i18n: {} };
   let island = shell[kind === 'tracking' ? 'tracking' : 'orders'].island;
   if (kind === 'tracking') island = { ...island, order: fixture.requests.tracking_island };
   const body = kind === 'tracking'

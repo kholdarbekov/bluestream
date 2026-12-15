@@ -14,8 +14,11 @@ from decimal import Decimal
 from business_app.models.order import OrderItem
 from business_app.models.product import Product
 from business_app.serializers.admin_serializers import serialize_order_admin
-from business_app.serializers.order_serializers import ORDER_ITEMS_SUMMARY_LIMIT
 from business_app.services.admin_delivery_service import AdminDeliveryService
+from shared.settings import REGISTRY
+
+# Zero rows: the summary shows the Settings page default of ORDER_ITEMS_SUMMARY_LIMIT.
+ORDER_ITEMS_SUMMARY_LIMIT = REGISTRY["ORDER_ITEMS_SUMMARY_LIMIT"].default()
 
 
 def add_item(db, order, product, *, quantity=1, unit_price=Decimal("15000.00")):

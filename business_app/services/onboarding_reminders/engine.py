@@ -40,7 +40,6 @@ from business_app.services.onboarding_reminders.config import (
     MODE_DRY_RUN,
     MODE_OFF,
     MODE_ON,
-    REGISTRATION_CLOSED_IDLE_HOURS,
     NudgeConfig,
     current_nudge_config,
     touch_offsets,
@@ -55,6 +54,7 @@ from business_app.services.reorder_reminders.events import record_event_at
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from shared.enums import UserStatus
 from shared.send_windows import OUTBOUND, in_window, into_window, window_end
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -87,10 +87,10 @@ def _row_of_kind(kind: str, dry: bool):
 
 def _registration_closed_candidates(at: datetime, dry: bool, cfg: NudgeConfig) -> List[Tuple[User, datetime]]:
     """R-REG-closed's SQL pre-filter (D13): a connected, unblocked, ACTIVE Telegram account with no phone, idle in the
-    bot for over REGISTRATION_CLOSED_IDLE_HOURS (counted from sign-up when the bot never stamped it), inside the
+    bot for over NUDGE_REGISTRATION_CLOSED_IDLE_HOURS (counted from sign-up when the bot never stamped it), inside the
     audience, with no row of the kind in this mode yet. Anchored at the run that first sees them. The decision stays
     `evaluate`'s (next step is the phone, D13/D23)."""
-    idle_since = at - timedelta(hours=REGISTRATION_CLOSED_IDLE_HOURS)
+    idle_since = at - timedelta(hours=get_setting("NUDGE_REGISTRATION_CLOSED_IDLE_HOURS"))
     has_row = _row_of_kind("registration_closed", dry)
     users = (
         User.query.filter(

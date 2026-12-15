@@ -430,24 +430,6 @@ def test_the_customer_endpoint_refuses_any_source_but_web_or_telegram(
     assert Order.query.count() == before
 
 
-def test_the_emergency_endpoint_refuses_an_unknown_source(app, db, customer, sample_product, user_address):
-    before = Order.query.count()
-
-    resp = app.test_client().post(
-        "/api/v1/orders/emergency",
-        json={
-            "items": [{"product_id": sample_product.id, "quantity": 2}],
-            "delivery_address_id": user_address.id,
-            "payment_method": "cash",
-            "source": "mobile",
-        },
-        headers=customer_headers(app, customer),
-    )
-
-    assert resp.status_code == 400, resp.get_data(as_text=True)
-    assert Order.query.count() == before
-
-
 def test_the_bot_estimate_equals_the_charge_of_a_telegram_order(app, db, customer, sample_product, user_address):
     headers = customer_headers(app, customer)
     # The body telegram_bot/api_client.py sends: no `source`.

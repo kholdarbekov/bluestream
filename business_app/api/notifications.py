@@ -251,7 +251,7 @@ def unregister_push_token():
 
 
 @notifications_bp.route("/templates", methods=["GET"])
-@cache_response(3600)
+@cache_response("API_CACHE_NOTIFICATION_TEMPLATES_SECONDS")
 def get_notification_templates():
     """Get available notification templates"""
     try:
@@ -272,7 +272,7 @@ def get_notification_templates():
 @notifications_bp.route("/test", methods=["POST"])
 @jwt_required()
 @validate_json(["template_id"])
-@rate_limit(5, 300)
+@rate_limit("TEST_NOTIFICATION_RATE_LIMIT", 300)
 def send_test_notification():
     """Send a test notification"""
     try:
@@ -348,7 +348,7 @@ def get_notification_channels():
 @notifications_bp.route("/bulk-send", methods=["POST"])
 @jwt_required()
 @validate_json(["user_ids", "template_code"])
-@rate_limit(1, 3600)
+@rate_limit("BULK_NOTIFICATION_RATE_LIMIT", 3600)
 def send_bulk_notification():
     """Send bulk notification (admin only)"""
     try:

@@ -33,6 +33,7 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import adminService from '../services/adminService';
+import { usePollInterval } from '../hooks/useAdminUiSettings';
 
 const { Option } = Select;
 const { Text, Title } = Typography;
@@ -337,6 +338,8 @@ function ScheduleConfigTab() {
 function TaskRunsTab() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const statsPollMs = usePollInterval('ADMIN_MARKING_CODE_STATS_POLL_SECONDS');
+  const runsPollMs = usePollInterval('ADMIN_MARKING_CODE_RUNS_POLL_SECONDS');
   const [filters, setFilters] = useState({});
   const [pagination, setPagination] = useState({ page: 1, per_page: 25 });
   const [selectedRun, setSelectedRun] = useState(null);
@@ -344,7 +347,7 @@ function TaskRunsTab() {
   const { data: stats } = useQuery({
     queryKey: ['marking-code-stats', 7],
     queryFn: () => adminService.getMarkingCodeTaskStats(7),
-    refetchInterval: 15000,
+    refetchInterval: statsPollMs,
   });
 
   const { data: runsResp, isLoading, refetch } = useQuery({
@@ -355,7 +358,7 @@ function TaskRunsTab() {
       per_page: pagination.per_page,
     }),
     placeholderData: keepPreviousData,
-    refetchInterval: 10000,
+    refetchInterval: runsPollMs,
   });
 
   const triggerMutation = useMutation({
@@ -597,13 +600,14 @@ function RunDetail({ runId }) {
 function PoolStatusTab() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const poolPollMs = usePollInterval('ADMIN_MARKING_CODE_POOL_POLL_SECONDS');
   const [editTarget, setEditTarget] = useState(null);
   const [overrideForm] = Form.useForm();
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['marking-code-pool-status'],
     queryFn: () => adminService.getMarkingCodePoolStatus(),
-    refetchInterval: 30000,
+    refetchInterval: poolPollMs,
   });
 
   const triggerMutation = useMutation({

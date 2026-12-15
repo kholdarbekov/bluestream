@@ -25,10 +25,10 @@ from shared.constants import (
     SUBSCRIPTION_START_PREFIX,
     WEB_LINK_START_PREFIX,
 )
-from shared.business_config import OTP_EXPIRY_SECONDS
 from shared.enums import UserType
 from shared.secret_scrub import hide_named
 from shared.user_names import greeting_name, joined_name
+from shared.settings import get_setting
 from shared.validators import mask_phone_number
 from handlers.menu import main_menu_handler
 # Conversation states live in `handlers.conversation_states`. The
@@ -72,7 +72,7 @@ from utils import (
     user_cache,
     otp_code_in,
     is_stamp_stale,
-    AWAITING_LOCATION_STALE_MINUTES,
+    is_awaiting_location_stale,
 )
 from config import config
 from handlers.base import BaseHandler, reply_error
@@ -1034,7 +1034,7 @@ class ProfileHandlers(BaseHandler):
         reaches here only when a newer prompt holds `awaiting_input`: the text
         is that prompt's, never a code.
         """
-        return is_stamp_stale(state.get(PHONE_OTP_ARMED_AT), OTP_EXPIRY_SECONDS / 60)
+        return is_stamp_stale(state.get(PHONE_OTP_ARMED_AT), get_setting("OTP_EXPIRY_SECONDS") / 60)
 
     async def cancel_phone_otp(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """The Cancel under the profile code prompt: disarm it and show the menu."""
@@ -4892,7 +4892,7 @@ class ProfileHandlers(BaseHandler):
         A fresh prompt asks for the pin again and stays armed; a stale one is disarmed and says it expired, so the
         text never reaches the unknown-input branch (which would disarm it with "invalid input").
         """
-        if is_stamp_stale(user_state.get('armed_at'), AWAITING_LOCATION_STALE_MINUTES):
+        if is_awaiting_location_stale(user_state.get('armed_at')):
             await self.relocation_expired(update, context, user_state)
             return
         try:

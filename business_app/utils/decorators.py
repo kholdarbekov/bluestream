@@ -8,11 +8,12 @@ import hashlib
 from functools import wraps
 from flask import request, jsonify, g, current_app
 from flask_jwt_extended import verify_jwt_in_request, get_jwt_identity, get_jwt
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Union
 import redis
 
 from .exceptions import UnauthorizedError, ForbiddenError, RateLimitError, NotFoundError
 from shared.enums import UserRole, UserStatus
+from shared.settings import REGISTRY, get_setting
 
 # Re-export `require_admin` so `business_app.api.bot` (and others) can import
 # all auth guards from a single hub. Enforced by
@@ -435,8 +436,30 @@ def _count_request(
         )
 
 
-def rate_limit(max_requests: int, window_seconds: int, per: str = "ip"):
-    """Rate limiting decorator"""
+RateLimitNumber = Union[int, str]
+
+
+def _limit_number(value: RateLimitNumber) -> int:
+    """A `rate_limit` number: the int itself, or the admin's setting of that name read now (spec 2026-12-13 §4)."""
+    if isinstance(value, str):
+        return int(get_setting(value))
+    return value
+
+
+def _check_limit_numbers(*values: RateLimitNumber) -> None:
+    """An unregistered setting name fails at decoration time (import), not on the first request."""
+    for value in values:
+        if isinstance(value, str):
+            REGISTRY[value]  # noqa: B018 - the KeyError names the typo
+
+
+def rate_limit(max_requests: RateLimitNumber, window_seconds: RateLimitNumber, per: str = "ip"):
+    """Rate limiting decorator.
+
+    `max_requests` / `window_seconds` are numbers, or the names of int settings read on every request, so a
+    Settings-page change applies to the next request: `@rate_limit("LOGIN_MAX_ATTEMPTS", "LOGIN_WINDOW_SECONDS")`.
+    """
+    _check_limit_numbers(max_requests, window_seconds)
 
     def decorator(f):
         @wraps(f)
@@ -450,7 +473,9 @@ def rate_limit(max_requests: int, window_seconds: int, per: str = "ip"):
                 except Exception:
                     pass
 
-            _count_request(f.__name__, identifier, identifier_type, max_requests, window_seconds)
+            _count_request(
+                f.__name__, identifier, identifier_type, _limit_number(max_requests), _limit_number(window_seconds)
+            )
             return f(*args, **kwargs)
 
         return decorated_function
@@ -458,7 +483,7 @@ def rate_limit(max_requests: int, window_seconds: int, per: str = "ip"):
     return decorator
 
 
-def rate_limit_by_telegram_id(max_requests: int, window_seconds: int):
+def rate_limit_by_telegram_id(max_requests: RateLimitNumber, window_seconds: RateLimitNumber):
     """
     Rate limiting decorator for telegram-login endpoint.
 
@@ -466,9 +491,10 @@ def rate_limit_by_telegram_id(max_requests: int, window_seconds: int):
     giving each Telegram user their own rate limit bucket.
 
     Args:
-        max_requests: Maximum requests allowed per user
-        window_seconds: Time window in seconds
+        max_requests: Maximum requests allowed per user (or an int setting's name, read per request)
+        window_seconds: Time window in seconds (or an int setting's name, read per request)
     """
+    _check_limit_numbers(max_requests, window_seconds)
 
     def decorator(f):
         @wraps(f)
@@ -488,8 +514,8 @@ def rate_limit_by_telegram_id(max_requests: int, window_seconds: int):
                 f.__name__,
                 identifier,
                 identifier_type,
-                max_requests,
-                window_seconds,
+                _limit_number(max_requests),
+                _limit_number(window_seconds),
                 details={"identifier_type": "telegram_id" if telegram_id else "ip"},
             )
             return f(*args, **kwargs)
@@ -499,12 +525,24 @@ def rate_limit_by_telegram_id(max_requests: int, window_seconds: int):
     return decorator
 
 
-def cache_response(timeout: int = 300, key_prefix: str = None):
-    """Cache HTTP response - includes language in cache key for i18n support"""
+def cache_response(ttl_setting: str, key_prefix: str = None):
+    """Cache a JSON response in Redis, keyed on the language, for the seconds the int setting `ttl_setting` says.
+
+        @cache_response("API_CACHE_BLOG_POST_SECONDS")
+
+    The lifetime is read on every request (spec 2026-12-13 §4), so a Settings-page change applies to the next response
+    cached; 0 turns the cache off for the route (nothing is read or written). An unregistered key fails here, at
+    import, not on the first request.
+    """
+    REGISTRY[ttl_setting]  # noqa: B018 - the KeyError names the typo
 
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
+            timeout = int(get_setting(ttl_setting))
+            if timeout <= 0:
+                return f(*args, **kwargs)
+
             # Generate cache key from request path and query params
             from urllib.parse import urlencode
 

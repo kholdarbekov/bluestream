@@ -137,6 +137,7 @@ def log_bot_startup_info():
     logger.info("=" * 60)
 
     from config import config
+    from shared.i18n_rendering import system_default_language
 
     # Log configuration (without sensitive data)
     # Only the bot id, the text before the first ':', is public
@@ -144,7 +145,7 @@ def log_bot_startup_info():
     logger.info(f"Webhook URL: {config.telegram.webhook_url or 'POLLING MODE'}")
     logger.info(f"Business API URL: {config.business_api.base_url}")
     logger.info(f"Database URL: {redact_url_credentials(config.database.url) if config.database.url else 'NOT SET'}")
-    logger.info(f"Default Language: {config.localization.default_language}")
+    logger.info(f"Default Language: {system_default_language()}")
     logger.info(f"Supported Languages: {config.localization.supported_languages}")
 
     logger.info("=" * 60)

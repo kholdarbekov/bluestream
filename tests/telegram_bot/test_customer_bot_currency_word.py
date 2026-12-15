@@ -3,7 +3,7 @@
 After the price-change lines landed, a cart screen would print the new lines in "so'm" beside existing
 lines in "UZS". The sweep changes ONLY the currency word: no sentence is reworded, no placeholder is added
 or removed, no number is computed. Out of scope: the staff bot, the admin UI, the website, ISO codes in data
-(`telegram_bot/config.py` `supported_currencies`, the backend's payment payload field).
+(the backend's payment payload field `supported_currencies`).
 """
 
 from __future__ import annotations

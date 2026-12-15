@@ -4,8 +4,9 @@
 link". The /my-account page, the issue route and both bot routes read it, so the card a customer
 sees and the redeem the bot sends cannot disagree.
 
-The token lives only in Redis (tier SECURITY): issued at the tap for ten minutes, replaced by the
-customer's next tap, previewed without being consumed, and redeemed once by an atomic GETDEL.
+The token lives only in Redis (tier SECURITY): issued at the tap for WEB_TELEGRAM_LINK_TTL_SECONDS (a Settings-page
+value, R3), replaced by the customer's next tap, previewed without being consumed, and redeemed once by an atomic
+GETDEL.
 Redis down means no link and no redeem (fail closed); nothing is kept in memory.
 """
 
@@ -31,12 +32,10 @@ from business_app.utils.transactions import atomic_transaction
 from business_app.utils.translations import get_translation
 from shared.constants import WEB_LINK_START_PREFIX
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 from shared.validators import mask_phone_number
 
 logger = logging.getLogger(__name__)
-
-# How long a link works (R3).
-LINK_TTL_SECONDS = 600
 
 # `telegram_link_state` (D13). Only `available` gets the card, a link and a redeem.
 TELEGRAM_LINK_AVAILABLE = "available"
@@ -109,18 +108,17 @@ class CustomerTelegramLinkService:
         if language not in current_app.config["LANGUAGES"]:
             language = current_app.config["DEFAULT_LANGUAGE"]
         payload = {"user_id": user_id, "issued_at": get_utc_now().isoformat(), "language": language}
+        ttl_seconds = get_setting("WEB_TELEGRAM_LINK_TTL_SECONDS")
         try:
             r = cls._redis()
-            r.setex(RedisKeyspace.customer_telegram_link(token), LINK_TTL_SECONDS, json.dumps(payload))
+            r.setex(RedisKeyspace.customer_telegram_link(token), ttl_seconds, json.dumps(payload))
             # Swapping the pointer atomically means two racing taps still leave one live link (RF1).
-            previous = r.set(
-                RedisKeyspace.customer_telegram_link_pointer(user_id), token, ex=LINK_TTL_SECONDS, get=True
-            )
+            previous = r.set(RedisKeyspace.customer_telegram_link_pointer(user_id), token, ex=ttl_seconds, get=True)
             if previous:
                 r.delete(RedisKeyspace.customer_telegram_link(previous))
         except redis.RedisError as exc:
             raise cls._store_unavailable() from exc
-        return {"telegram_link": cls.deep_link(token), "expires_in": LINK_TTL_SECONDS}
+        return {"telegram_link": cls.deep_link(token), "expires_in": ttl_seconds}
 
     @staticmethod
     def _payload(raw: Optional[str]) -> Dict:

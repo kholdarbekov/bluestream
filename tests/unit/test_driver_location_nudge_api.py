@@ -120,14 +120,11 @@ class TestLocationNudge:
     def test_unauthenticated_gets_401(self, client):
         assert client.get(URL).status_code == 401
 
-    def test_interval_follows_config(self, app, client, db, driver, driver_person):
+    def test_interval_follows_config(self, app, client, db, driver, driver_person, monkeypatch):
         _roster(db, driver_person, ON_SHIFT - timedelta(minutes=11))
-        app.config["DRIVER_LOCATION_NUDGE_SECONDS"] = 600
-        try:
-            assert _data(_get(app, client, driver, ON_SHIFT)) == {
-                "due": True,
-                "reason": "due",
-                "interval_seconds": 600,
-            }
-        finally:
-            app.config.pop("DRIVER_LOCATION_NUDGE_SECONDS", None)
+        monkeypatch.setitem(app.config, "DRIVER_LOCATION_NUDGE_SECONDS", 600)
+        assert _data(_get(app, client, driver, ON_SHIFT)) == {
+            "due": True,
+            "reason": "due",
+            "interval_seconds": 600,
+        }

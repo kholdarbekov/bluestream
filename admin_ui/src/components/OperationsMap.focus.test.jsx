@@ -26,6 +26,12 @@ vi.mock('react-leaflet', async () => {
 });
 
 vi.mock('./HeatLayer', () => ({ default: () => null }));
+// The map centre is the admin setting (useMapCenter, GET /admin/settings/client); these tests are about layers, so the
+// map opens at the setting's default. OperationsMap.center.test.jsx drives the published centre.
+vi.mock('../hooks/useMapCenter', async () => {
+  const actual = await vi.importActual('../hooks/useMapCenter');
+  return { ...actual, default: () => actual.DEFAULT_MAP_CENTER };
+});
 
 const renderMap = async (props) => {
   const { default: OperationsMap } = await import('./OperationsMap');

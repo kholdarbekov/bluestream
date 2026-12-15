@@ -200,3 +200,62 @@ def test_the_limiter_lets_webhooks_through_while_redis_is_down(
     assert "Retry-After" not in resp.headers
     assert resp.get_json() != {**REFUSAL_BODY, "provider": "click"}
     assert "Provider webhook rate-limit check failed (provider=click): Connection refused" in webhook_limiter_warnings()
+
+
+# --------------------------------------------------------------------------- the per-address limit answers 503 too
+
+ADDRESS_LIMIT = 60  # PAYMENT_WEBHOOK_RATE_LIMIT with no saved value, per sending address a minute
+CLIENT_IP = "127.0.0.1"  # every request of the test client comes from this address
+
+
+@pytest.fixture
+def address_counter(limiter_redis):
+    key = RedisKeyspace.webhook_address_rate(CLIENT_IP)
+    limiter_redis.delete(key)
+    yield key
+    limiter_redis.delete(key)
+
+
+@pytest.mark.parametrize("provider", ["click", "payme"])
+def test_one_address_past_its_limit_is_told_to_retry_later_not_refused_for_good(
+    matrix_client, click_order, limiter_redis, address_counter, webhook_limiter_warnings, provider
+):
+    """Owner decision 1 (2026-12-14): the per-address limit answered 429, which Click and Payme treat as final, so a
+    payment confirmation past it was lost. It now answers like the per-provider limit: 503 with the seconds left in
+    the minute, which the gateway retries. The refused webhook spends nothing of the provider's own limit."""
+    limiter_redis.set(address_counter, ADDRESS_LIMIT, ex=WINDOW)
+    provider_key = RedisKeyspace.webhook_provider_rate(provider)
+    provider_before = int(limiter_redis.get(provider_key) or 0)
+
+    resp = _post_webhook(provider, matrix_client, click_order)
+
+    assert resp.status_code == 503, resp.get_json()
+    assert resp.get_json() == {"error": "Address webhook rate limit exceeded", "provider": provider}
+    ttl = int(limiter_redis.ttl(address_counter))
+    assert 0 < ttl <= WINDOW and resp.headers["Retry-After"] == str(ttl)
+    assert int(limiter_redis.get(address_counter)) == ADDRESS_LIMIT + 1
+    assert int(limiter_redis.get(provider_key) or 0) == provider_before
+    assert webhook_limiter_warnings() == [
+        f"Address webhook rate limit hit (provider={provider}, count={ADDRESS_LIMIT + 1})"
+    ]
+
+
+def test_the_sixtieth_webhook_from_one_address_is_answered(matrix_client, click_order, limiter_redis, address_counter):
+    """The limit itself is unchanged: 59 already this minute, the 60th (a genuine PREPARE) is paid work."""
+    limiter_redis.set(address_counter, ADDRESS_LIMIT - 1, ex=WINDOW)
+
+    resp = _post_click_prepare(matrix_client, click_order, "940006")
+
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["error"] == 0, resp.get_json()
+
+
+def test_the_webhook_is_never_held_by_the_general_request_limit(matrix_app):
+    """The general fallback limit (RATELIMIT_DEFAULT) would answer a 429 of its own; the webhook is exempt from it, so
+    only its two limits above, both 503, can turn a payment message away."""
+    from flask_limiter import ExemptionScope
+
+    from business_app import limiter
+
+    scope = limiter.limit_manager.exemption_scope(matrix_app, "payments.payment_webhook", "payments")
+    assert scope & ExemptionScope.DEFAULT

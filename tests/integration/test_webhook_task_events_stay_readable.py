@@ -1,11 +1,11 @@
-"""A payment-webhook task's Sentry events hide what the gateway sent to prove itself, and nothing else of its payload.
+"""The payment-webhook task's Sentry events hide what the gateway sent to prove itself, and nothing else of its payload.
 
 `secret_arguments` hides a secret argument's values wherever an event raised while the task runs shows them. Of a dict
 argument (a webhook's payload and request headers) those are the strings under a secret name (shared/secret_scrub.py):
-Click's `sign_string`, Payme's `Authorization`. The rest of the payload is what the event is read for and stays: the
-order number, Payme's method, the content type, the caller's address.
+Click's `sign_string`, Payme's `Authorization`. The rest of the payload is what the event is read for and stays:
+Payme's method, the content type, the caller's address.
 
-Each task is published through Celery's real `.delay` on the test app's hermetic broker (`published`) and run as the
+The task is published through Celery's real `.delay` on the test app's hermetic broker (`published`) and run as the
 worker runs it, with Sentry recording what it would send with production's options (`sentry_events`).
 """
 
@@ -22,35 +22,6 @@ pytestmark = pytest.mark.integration
 
 # What Sentry would send, with production's options (a fixture, shared)
 sentry_events = task_secrets_tests.sentry_events
-
-ORDER_NUMBER = "TG_000095_26"
-
-
-def _click_payload(proof):
-    return {"click_trans_id": "2345678", "merchant_trans_id": ORDER_NUMBER, "sign_string": proof}
-
-
-def _run_click_webhook(published, payload):
-    task = payment_tasks.process_payment_webhook
-    task.delay(4242, payload)
-    task_secrets_tests.run_as_the_worker(only_message_of(published, task))
-    return task
-
-
-def test_a_click_webhook_tasks_event_keeps_the_order_number(app, db, published, sentry_events):
-    """Click's payload for a payment that is not there: the logged error hides the sign_string and shows the order."""
-    proof = secrets.token_hex(16)
-
-    task = _run_click_webhook(published, _click_payload(proof))
-
-    assert proof not in json.dumps(sentry_events, default=str)
-    [logged] = sentry_events
-    assert logged["logentry"]["message"] == "Payment 4242 not found", logged
-    job = logged["extra"]["celery-job"]
-    assert job["task_name"] == task.name, job
-    payload = job["args"][1]
-    assert (payload["merchant_trans_id"], payload["click_trans_id"]) == (ORDER_NUMBER, "2345678"), payload
-    assert payload["sign_string"] == "[REDACTED]", payload
 
 
 def test_a_payme_webhook_tasks_event_keeps_the_method_the_content_type_and_the_address(
@@ -82,9 +53,14 @@ def test_a_payme_webhook_tasks_event_keeps_the_method_the_content_type_and_the_a
 
 def test_a_payload_secret_of_plus_signs_leaves_the_event_readable(app, db, published, sentry_events):
     """The payload is whatever the caller sent. A `sign_string` of plus signs, with the plus taken off, is empty: an
-    empty text "found" between every two characters of the event would bury it."""
-    task = _run_click_webhook(published, _click_payload("+" * 12))
+    empty text "found" between every two characters of the event would bury it. A provider the task does not handle
+    gets the error event read here."""
+    task = payment_tasks.handle_payment_webhook
+    metadata = {"provider": "uzum", "webhook_data": {"click_trans_id": "2345678", "sign_string": "+" * 12}}
+    task.delay(metadata, "uzum")
+
+    task_secrets_tests.run_as_the_worker(only_message_of(published, task))
 
     [logged] = sentry_events
-    assert logged["logentry"]["message"] == "Payment 4242 not found", logged
+    assert logged["logentry"]["message"] == "Unsupported webhook provider: uzum", logged
     assert logged["extra"]["celery-job"]["task_name"] == task.name, logged

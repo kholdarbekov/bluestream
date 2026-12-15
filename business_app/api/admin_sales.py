@@ -51,6 +51,7 @@ from business_app.utils.constants import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from business_app.utils.decorators import manager_or_higher_required
 from business_app.utils.error_handlers import handle_api_exception
 from business_app.utils.request_helpers import parse_bool_arg, validated_json_payload
+from business_app.utils.rate_limiting import exempt_from_default_limit
 
 
 admin_sales_bp = Blueprint("admin_sales", __name__)
@@ -563,6 +564,7 @@ def _approval_response(row):
 
 
 @admin_sales_bp.route("/sales/order-approvals", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_NAV_BADGE_POLL_SECONDS (menu badge)
 @handle_api_exception
 @jwt_required()
 @manager_or_higher_required

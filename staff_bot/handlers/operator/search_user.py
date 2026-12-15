@@ -6,6 +6,7 @@ import logging
 from telegram import Update
 from telegram.ext import ContextTypes, ConversationHandler
 
+from shared.settings import get_setting
 from staff_bot.handlers.base import BaseHandler
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.operator import OperatorKeyboards
@@ -20,9 +21,6 @@ logger = logging.getLogger(__name__)
 
 # Conversation state
 SEARCH_INPUT = 20
-
-# A list of clients shows this many cards; one trailing message says how many it left out (B-35).
-CLIENT_LIST_LIMIT = 10
 
 
 def client_card(client_user: dict, language: str, *, with_back: bool = True):
@@ -50,8 +48,9 @@ def client_card(client_user: dict, language: str, *, with_back: bool = True):
 async def send_client_results(message, response_data, language: str) -> None:
     """The clients a search found, as both client searches draw them (B-35).
 
-    One client: its card, with Back. Several: "Found clients: N", up to `CLIENT_LIST_LIMIT` cards without Back, and,
-    when the list is cut, one trailing message "showing 10 of N" with the one Back. N is the backend's `total`.
+    One client: its card, with Back. Several: "Found clients: N", up to `STAFF_BOT_CLIENT_LIST_LIMIT` (admin Settings)
+    cards without Back, and, when the list is cut, one trailing message "showing 10 of N" with the one Back. N is the
+    backend's `total`.
     """
     if isinstance(response_data, list):
         clients, total = response_data, len(response_data)
@@ -65,7 +64,7 @@ async def send_client_results(message, response_data, language: str) -> None:
         return
 
     await message.reply_text(i18n.get('staff.operator.search_results', language, count=total), parse_mode='HTML')
-    shown = clients[:CLIENT_LIST_LIMIT]
+    shown = clients[:get_setting("STAFF_BOT_CLIENT_LIST_LIMIT")]
     for client_user in shown:
         text, keyboard = client_card(client_user, language, with_back=False)
         await message.reply_text(text, reply_markup=keyboard, parse_mode='HTML')

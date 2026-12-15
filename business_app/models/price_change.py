@@ -42,6 +42,7 @@ from business_app import db
 from business_app.models.base import TimestampMixin
 from business_app.models.sales import _quoted
 from business_app.utils.local_windows import local_day_bounds
+from shared.settings import get_setting
 
 
 class PriceChangeStatus(enum.Enum):
@@ -61,8 +62,14 @@ class PriceChangeNoticeKind(enum.Enum):
     REMINDER = "reminder"
 
 
-DEFAULT_REMINDER_LEAD_DAYS = 7
-DEFAULT_COURTESY_DAYS = 14
+def _default_reminder_lead_days() -> int:
+    """The Settings page's starting value; `PriceChangeService` always sets the column, this covers a bare row."""
+    return get_setting("PRICE_CHANGE_DEFAULT_REMINDER_LEAD_DAYS")
+
+
+def _default_courtesy_days() -> int:
+    return get_setting("PRICE_CHANGE_DEFAULT_COURTESY_DAYS")
+
 
 PRICE_CHANGE_STATUSES = ("scheduled", "announced", "applied", "cancelled")
 PENDING_PRICE_CHANGE_STATUSES = (PriceChangeStatus.SCHEDULED, PriceChangeStatus.ANNOUNCED)
@@ -114,8 +121,8 @@ class PriceChange(db.Model, TimestampMixin):
     id = Column(Integer, primary_key=True)
     announce_on = Column(Date, nullable=False)
     change_on = Column(Date, nullable=False)
-    reminder_lead_days = Column(Integer, nullable=False, default=DEFAULT_REMINDER_LEAD_DAYS)
-    courtesy_days = Column(Integer, nullable=False, default=DEFAULT_COURTESY_DAYS)
+    reminder_lead_days = Column(Integer, nullable=False, default=_default_reminder_lead_days)
+    courtesy_days = Column(Integer, nullable=False, default=_default_courtesy_days)
     status = Column(
         _enum(PriceChangeStatus, "price_change_status"), nullable=False, default=PriceChangeStatus.SCHEDULED
     )

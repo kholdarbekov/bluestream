@@ -41,6 +41,8 @@ import pytest
 from telegram import Update
 
 from shared.business_config import MAX_QUANTITY_PER_ITEM
+from shared.settings import store
+from tests.settings_overrides import push_settings
 from tests.telegram_bot.ptb_harness import backend_failure, build_bot_harness
 from tests.telegram_bot.test_cart_and_quantity_journeys import (
     TRANSLATIONS as CART_TRANSLATIONS,
@@ -475,6 +477,24 @@ async def test_an_untracked_product_is_capped_at_the_per_item_maximum(bot, user,
     ]
 
 
+async def test_the_per_item_maximum_is_the_admins_settings_value(bot, user, cart, catalogue, monkeypatch):
+    """The admin lowers MAX_QUANTITY_PER_ITEM on the Settings page: the bot's next settings refresh pushes the row
+    into its snapshot (`shared.settings.bot_sync`), and the very next typed number is capped by it, no restart."""
+    monkeypatch.setattr(store, "_loader", None)  # a bot process has no pull loader; its snapshot is what it pushes
+    catalogue[WATER_ID]["inventory"]["stock_quantity"] = None
+    store.set_snapshot({"MAX_QUANTITY_PER_ITEM": 12})
+    await open_quantity_screen(bot, user)
+
+    await bot.send(user.text("13"))
+
+    assert checkout_buttons(bot) == []
+    assert replies(bot) == [t("telegram.products.typed_quantity_above_max", max_qty=12)]
+
+    store.set_snapshot({})  # the admin resets it: today's cap again
+    await bot.send(user.text("13"))
+    assert checkout_buttons(bot) == [f"buy_{WATER_ID}_13"]
+
+
 @pytest.mark.parametrize("typed", ["2.5", "-3", "+5"])
 async def test_a_number_that_is_not_a_whole_count_gets_a_hint(bot, user, cart, typed):
     await open_quantity_screen(bot, user)
@@ -640,6 +660,29 @@ async def test_the_screen_stops_listening_after_thirty_minutes(bot, user, cart):
 
     assert checkout_buttons(bot) == []
     assert support_posts(bot) == [{"content": "7", "message_type": "text"}]
+
+
+def age_the_screen(bot, minutes: int) -> None:
+    state = stored_state(bot)
+    state["quantity_screen"]["shown_at"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+    bot.database.user["bot_state"] = json.dumps(state)
+
+
+async def test_the_typing_window_is_the_admins_settings_value(bot, user, cart, monkeypatch):
+    """QUANTITY_SCREEN_WINDOW_MINUTES is read per message: the bot's next settings refresh (`push_settings`, what
+    `shared.settings.bot_sync` does with the admin's row) changes it with no restart."""
+    await open_quantity_screen(bot, user)
+    age_the_screen(bot, minutes=15)
+    await bot.send(user.text("7"))
+    assert checkout_buttons(bot) == [f"buy_{WATER_ID}_7"], "inside today's 30 minutes"
+
+    push_settings(monkeypatch, QUANTITY_SCREEN_WINDOW_MINUTES=10)
+    age_the_screen(bot, minutes=15)
+    bot.telegram.reset()
+    await bot.send(user.text("8"))
+
+    assert checkout_buttons(bot) == []
+    assert support_posts(bot) == [{"content": "8", "message_type": "text"}], "past the admin's 10 minutes"
 
 
 # ---------------------------------------------------------------------------

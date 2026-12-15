@@ -19,9 +19,11 @@ import pytest
 
 from business_app.models.delivery import Delivery, DeliveryStatusHistory
 from business_app.models.order import Order
+from business_app.models.user import UserAddress
 from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.services.staff_service import StaffService
 from business_app.utils.exceptions import ValidationError
+from business_app.utils.geo_validation import ORDER_ADDRESS_OUTSIDE_ZONE_CODE
 from business_app.utils.query_optimization import get_orders_with_details
 from business_app.utils.state_validators import DELIVERY_DRIVERLESS_STATES
 from shared.constants import ORDER_DISPLAY_AWAITING_NEW_DATE, ORDER_STATUS_ICONS
@@ -56,6 +58,13 @@ REDISPATCH_CODE_FOR_A_FAILED_ROW = {
     OrderStatus.RETURNED: "ORDER_NOT_RESCHEDULABLE",
 }
 
+# Every matrix order is delivered to a pinned address inside the delivery zone, so the zone rule (owner 2026-12-14)
+# answers "in" and the matrix pins the awaiting-new-date rule alone. The zone half has its own tests below.
+IN_ZONE_PIN = (41.2995, 69.2401)
+# Samarkand: outside the zone. Saved with a core insert, which the ORM's save-time zone listener never sees (a row
+# saved before the zone guard existed, or outside a zone made smaller since).
+OUTSIDE_PIN = (39.6542, 66.9597)
+
 SCHEDULED_AT = datetime(2026, 9, 25, 4, 0, tzinfo=timezone.utc)
 FIRST_FAILURE = datetime(2026, 9, 20, 6, 15, tzinfo=timezone.utc)
 REDATED = datetime(2026, 9, 21, 4, 0, tzinfo=timezone.utc)
@@ -72,6 +81,7 @@ def _in_memory(pair):
     """The pair as unsaved rows: the predicate reads two attributes and needs no table."""
     delivery_status, order_status = pair
     order = Order(order_number=f"MEM-{_pair_id(pair)}", user_id=1, status=order_status, total_amount=1000)
+    order.delivery_address = UserAddress(user_id=1, latitude=IN_ZONE_PIN[0], longitude=IN_ZONE_PIN[1])
     if delivery_status is not None:
         order.delivery = Delivery(status=delivery_status, scheduled_date=SCHEDULED_AT, scheduled_time_slot="anytime")
     return order
@@ -81,14 +91,21 @@ def build_status_matrix(db, customer, driver):
     """One saved order per pair in `PAIRS`, keyed by the pair.
 
     A driver sits on every row the Postgres CHECK lets carry one. A FAILED row carries
-    what the failed branch writes: the reason, one attempt, and the driver kept.
+    what the failed branch writes: the reason, one attempt, and the driver kept. Every
+    order goes to one pinned address inside the delivery zone.
     """
+    address = UserAddress(
+        user_id=customer.id, full_address="1 Matrix St", latitude=IN_ZONE_PIN[0], longitude=IN_ZONE_PIN[1]
+    )
+    db.session.add(address)
+    db.session.flush()
     orders = {}
     for delivery_status, order_status in PAIRS:
         order = Order(
             user_id=customer.id,
             order_number=f"AND-{_pair_id((delivery_status, order_status))}",
             status=order_status,
+            delivery_address_id=address.id,
             subtotal=Decimal("15000.00"),
             delivery_fee=Decimal("0.00"),
             total_amount=Decimal("15000.00"),
@@ -244,6 +261,50 @@ def test_the_operator_list_is_exactly_what_the_redispatch_accepts(db, sample_use
 
     assert listed == {matrix[pair].delivery.id for pair in AWAITING}
     assert listed == {delivery.id for delivery in deliveries if StaffService.redispatch_block_code(delivery) is None}
+
+
+def _move_outside_the_zone(db, order):
+    """Give `order` a saved address outside the delivery zone (core insert, past the ORM zone listener)."""
+    address_id = db.session.execute(
+        UserAddress.__table__.insert().values(
+            user_id=order.user_id, full_address="Samarkand", latitude=OUTSIDE_PIN[0], longitude=OUTSIDE_PIN[1]
+        )
+    ).inserted_primary_key[0]
+    order.delivery_address_id = address_id
+    db.session.commit()
+    db.session.expire(order)
+
+
+def test_an_out_of_zone_row_is_listed_by_the_sql_twin_but_carries_the_zone_code(db, sample_user, delivery_driver):
+    """The SQL twin cannot test the polygon: a FAILED row awaiting a new date at an address the zone refuses stays
+    listed (an admin must act on it), and the re-dispatch rule answers it with the zone code (owner 2026-12-14,
+    decision 5), which every card publishes. In-zone rows keep the twin's equality."""
+    matrix = build_status_matrix(db, sample_user, delivery_driver)
+    outside = matrix[(DeliveryStatus.FAILED, OrderStatus.CONFIRMED)]
+    _move_outside_the_zone(db, outside)
+
+    listed = {delivery.id: delivery for delivery in StaffService.get_failed_deliveries()}
+
+    assert set(listed) == {matrix[pair].delivery.id for pair in AWAITING}
+    assert StaffService.count_failed_deliveries() == len(AWAITING)
+    codes = {delivery_id: StaffService.redispatch_block_code(delivery) for delivery_id, delivery in listed.items()}
+    assert codes == {
+        delivery_id: (ORDER_ADDRESS_OUTSIDE_ZONE_CODE if delivery_id == outside.delivery.id else None)
+        for delivery_id in listed
+    }
+    assert StaffService.failed_delivery_card(outside.delivery)["redispatch_block_code"] == (
+        ORDER_ADDRESS_OUTSIDE_ZONE_CODE
+    )
+
+
+def test_a_dead_order_out_of_the_zone_keeps_its_own_code(db, sample_user, delivery_driver):
+    """A FAILED row whose order left the active lifecycle names the order first (as `reschedule_block_code` orders
+    it), wherever its address is: changing the address could not make it re-dispatchable."""
+    matrix = build_status_matrix(db, sample_user, delivery_driver)
+    cancelled = matrix[(DeliveryStatus.FAILED, OrderStatus.CANCELLED)]
+    _move_outside_the_zone(db, cancelled)
+
+    assert StaffService.redispatch_block_code(cancelled.delivery) == "ORDER_NOT_RESCHEDULABLE"
 
 
 def test_the_count_is_the_whole_set_not_the_page(db, sample_user, delivery_driver):

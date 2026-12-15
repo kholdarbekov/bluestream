@@ -18,6 +18,8 @@ size. Every test below attaches an explicit OrderItem for `sample_product` so
 
 from decimal import Decimal
 
+import pytest
+
 from business_app import db
 from business_app.models.order import Order, OrderItem
 from business_app.models.payment import Payment
@@ -27,7 +29,17 @@ from scripts.seed_backend_translations import BACKEND_TRANSLATIONS, _category_fo
 from shared.enums import MarkingCodeStatus, PaymentMethod, PaymentStatus
 
 ORDER_ITEM_QUANTITY = 2
+
 POOL_SHORT = "api.payments.error.marking_codes_pool_short"
+
+
+@pytest.fixture
+def sample_order(sample_order, sample_address):
+    """The shared ``sample_order`` at ``sample_address`` (pinned inside the delivery zone): Pay is refused for an order
+    whose address the zone refuses (the CARD rule, zone refusal plan 2026-12-14 §5), and these tests ask the pool."""
+    sample_order.delivery_address_id = sample_address.id
+    db.session.commit()
+    return sample_order
 
 
 def make_derived(app, product_id, available_codes=0):

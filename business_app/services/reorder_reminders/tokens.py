@@ -22,16 +22,17 @@ from flask import current_app
 from itsdangerous import BadData, URLSafeSerializer, URLSafeTimedSerializer
 
 from business_app.services.customer_links import website_url
+from shared.settings import get_setting
 
 _SALT = "reorder-reminder-unsubscribe"
 
 # Undo (the Done page's button). A mailbox keeps the email's token for good and link scanners log
 # it, so that token is switch-off-only. The Undo token is minted by the POST that has just
 # unsubscribed THIS customer: its own salt (an email token is not an undo token, nor the reverse)
-# and a day to live, long enough to fix a mis-tap, short enough that a leaked page cannot flip a
-# settled choice weeks later.
+# and REMINDERS_UNSUBSCRIBE_UNDO_HOURS to live (a Settings-page value, default a day), long enough to
+# fix a mis-tap, short enough that a leaked page cannot flip a settled choice weeks later.
 UNDO_SALT = "reorder-reminder-resubscribe"
-UNDO_MAX_AGE_SECONDS = 24 * 60 * 60
+_HOUR_SECONDS = 60 * 60
 
 # Both writes below are the customer's own, through the email link (§8 writer table).
 _VIA = "email_link"
@@ -79,8 +80,13 @@ def make_undo_token(user_id: int) -> str:
 
 def read_undo_token(token: Optional[str]) -> Optional[int]:
     """The user id an UNDO token was minted for, or None: also for an expired one (older than
-    `UNDO_MAX_AGE_SECONDS`) and for an email token, which has another salt; see `_read_user_id`."""
-    return _read_user_id(_undo_serializer(), token, max_age=UNDO_MAX_AGE_SECONDS)
+    `undo_max_age_seconds()`) and for an email token, which has another salt; see `_read_user_id`."""
+    return _read_user_id(_undo_serializer(), token, max_age=undo_max_age_seconds())
+
+
+def undo_max_age_seconds() -> int:
+    """How long an Undo token lives now: the admin's REMINDERS_UNSUBSCRIBE_UNDO_HOURS."""
+    return get_setting("REMINDERS_UNSUBSCRIBE_UNDO_HOURS") * _HOUR_SECONDS
 
 
 def unsubscribe_url(user_id: int, language: str) -> str:

@@ -364,9 +364,9 @@ def apply_test_provider_secrets(app) -> None:
     app.config['PAYME_MERCHANT_ID'] = TEST_PAYME_MERCHANT_ID
     app.config['PAYME_SECRET_KEY'] = TEST_PAYME_SECRET_KEY
     # Empty allowlist => any source IP. Keeps the matrix from depending on
-    # a fixture that sets request.remote_addr.
+    # a fixture that sets request.remote_addr. (PAYME_WEBHOOK_IPS is a setting
+    # that defaults to empty; no override row exists in a test.)
     app.config['CLICK_CALLBACK_ALLOWLIST'] = []
-    app.config['PAYME_WEBHOOK_IPS'] = []
 
 
 __all__ = [

@@ -213,23 +213,6 @@ class DeliveryPersonAdminSchema(BaseModel):
     background_check_status: str = Field(default="passed")
 
 
-class SystemSettingSchema(BaseModel):
-    """System setting schema"""
-
-    model_config = ConfigDict(from_attributes=True, alias_generator=to_camel)
-
-    key: str
-    value: Union[str, int, float, bool, Dict[str, Any]]
-    category: str = Field(default="general")
-    description: Optional[str] = None
-    data_type: str = Field(default="string")  # string, integer, float, boolean, json
-    is_sensitive: bool = Field(default=False)
-    is_editable: bool = Field(default=True)
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
-    updated_by: Optional[int] = None
-
-
 class AuditLogSchema(BaseModel):
     """Audit log schema"""
 
@@ -294,23 +277,6 @@ class AdminDashboardSchema(BaseModel):
 
     # Timestamp
     generated_at: datetime
-
-
-class BulkActionRequestSchema(BaseModel):
-    """Bulk action request schema"""
-
-    action: str = Field(..., pattern=r"^(activate|deactivate|delete|update_stock|export)$")
-    target_type: str = Field(..., pattern=r"^(user|order|product|delivery)$")
-    target_ids: List[int] = Field(..., min_items=1, max_items=1000)
-    parameters: Dict[str, Any] = Field(default_factory=dict)
-    reason: Optional[str] = Field(None, max_length=500)
-
-    @field_validator("target_ids")
-    @classmethod
-    def validate_target_ids(cls, v):
-        if len(v) != len(set(v)):
-            raise ValueError("Target IDs must be unique")
-        return v
 
 
 class BulkActionResultSchema(BaseModel):
@@ -472,7 +438,8 @@ class InactiveCustomersQuerySchema(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    days_since: int = Field(default=30, ge=0, le=3650)
+    # None: the service applies ANALYTICS_INACTIVE_CUSTOMER_DAYS (Settings > System)
+    days_since: Optional[int] = Field(default=None, ge=0, le=3650)
     customer_type: Literal["all", "individual", "workplace", "grocery"] = "all"
     include_never_ordered: bool = True
     page: int = Field(default=1, ge=1)
@@ -493,11 +460,9 @@ __all__ = [
     "OrderAdminSchema",
     "OrderListAdminSchema",
     "DeliveryPersonAdminSchema",
-    "SystemSettingSchema",
     "AuditLogSchema",
     "AuditLogListSchema",
     "AdminDashboardSchema",
-    "BulkActionRequestSchema",
     "BulkActionResultSchema",
     "ReportConfigSchema",
     "GeneratedReportSchema",
@@ -637,6 +602,19 @@ def order_schedule_fields(order: Order, *, detail: bool) -> Dict[str, Any]:
     }
 
 
+def order_zone_fields(order: Order) -> Dict[str, Any]:
+    """The delivery-zone flag of BOTH admin order payloads (zone refusal, owner 2026-12-14, decisions 2-3).
+
+    `delivery_zone_hold` is `OrderZoneService.zone_hold(order)` itself: an open order with no delivery row whose
+    address the zone refuses is never confirmed or sent to drivers, and an admin must change its address or cancel
+    it. Orders.js draws the status-cell tag, the drawer alert and the missing Confirmed option from this one field;
+    `GET /admin/orders?zone_hold=true` lists the same set. It reads the status, the delivery and the address, which
+    every caller already loads (the list's `order_admin_detail` strategy, the detail's joinedloads)."""
+    from business_app.services.order_zone_service import OrderZoneService
+
+    return {"delivery_zone_hold": OrderZoneService.zone_hold(order)}
+
+
 def order_address_change_fields(order: Order, *, actor: Optional[User]) -> Dict[str, Any]:
     """The address-change block of `GET /admin/orders/<id>`: whether `actor` may change the address,
     the code that says why not, and the driver the change would notify."""
@@ -690,6 +668,7 @@ def serialize_order_admin(order: Order, *, awaiting_staff_approval: Optional[boo
             "updated_at": order.updated_at.isoformat() if order.updated_at else None,
         }
         data.update(order_schedule_fields(order, detail=False))
+        data.update(order_zone_fields(order))
 
         # Add customer information
         if order.user:

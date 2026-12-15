@@ -64,6 +64,7 @@ const renderWith = (Page, route) => {
     if (url === '/admin/staff/operators') return page([OPERATOR]);
     if (url === '/admin/staff/sales-agents') return page([]);
     if (url === '/admin/staff/overview') return { data: { success: true, data: { overview: {} } } };
+    if (url === '/admin/settings/client') return { data: { success: true, data: {} } };
     throw new Error(`unexpected GET ${url}`);
   });
   api.put.mockRejectedValue(holdsStock());

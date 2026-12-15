@@ -3,7 +3,6 @@ Staging environment configuration
 """
 
 import os
-from datetime import timedelta
 from .base import BaseConfig
 from shared.constants import DISPLAY_TIMEZONE
 
@@ -37,7 +36,7 @@ class StagingConfig(BaseConfig):
 
     # Rate Limiting Configuration
     # Note: This is the FALLBACK limit for endpoints without specific rate limits
-    RATELIMIT_STORAGE_URL = REDIS_URL
+    RATELIMIT_STORAGE_URI = REDIS_URL  # Flask-Limiter's name (not *_URL): every worker counts in one Redis
     RATELIMIT_DEFAULT = os.environ.get("RATE_LIMIT_REQUESTS", "750/hour")  # Between dev and production
     RATELIMIT_ENABLED = True
 
@@ -71,8 +70,8 @@ class StagingConfig(BaseConfig):
     CACHE_REDIS_URL = REDIS_URL
 
     # JWT Configuration
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=7)  # Shorter refresh in staging
+    JWT_ACCESS_TOKEN_EXPIRES = 3600  # seconds
+    JWT_REFRESH_TOKEN_EXPIRES = 7 * 24 * 3600  # Shorter refresh in staging
     JWT_COOKIE_SECURE = True  # Use HTTPS in staging
 
     # Session Configuration
@@ -85,10 +84,6 @@ class StagingConfig(BaseConfig):
     PAYME_ENDPOINT_URL = "https://checkout.test.paycom.uz/api"
     CLICK_TEST_MODE = True
     CLICK_ENDPOINT_URL = "https://api.click.uz/v2/merchant"
-
-    # Email Configuration - Real email but with staging templates
-    MAIL_BACKEND = "smtp"
-    MAIL_SUBJECT_PREFIX = "[STAGING] "
 
     # File Storage - S3 with staging bucket
     STORAGE_TYPE = os.environ.get("STORAGE_TYPE", "s3")
@@ -104,11 +99,7 @@ class StagingConfig(BaseConfig):
     SENTRY_ENVIRONMENT = "staging"
     SENTRY_RELEASE = os.environ.get("SENTRY_RELEASE", "staging")
 
-    # Monitoring Configuration
-    METRICS_ENABLED = True
-
     # Security Configuration - Production-like but more permissive for testing
-    PASSWORD_MIN_LENGTH = 8
     MAX_LOGIN_ATTEMPTS = 10  # More attempts allowed in staging
     LOCKOUT_DURATION = 900  # 15 minutes
 

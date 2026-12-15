@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from typing import List, Dict, NamedTuple, Optional, Tuple
 
+from shared.settings import get_setting
 from staff_bot.i18n import i18n
 from shared.staff_constants import (
     ADDRESS_BOUND_DELIVERY_STATUSES,
@@ -334,7 +335,7 @@ class DeliveryKeyboards:
 
         The one copy: the Navigate screen and the "Address changed" alert both open it.
         """
-        return f"https://yandex.com/maps/?rtext=~{lat},{lng}&rtt=auto"
+        return f"https://yandex.uz/maps/?rtext=~{lat},{lng}&rtt=auto"
 
     @staticmethod
     def _open_maps_row(language: str, lat, lng) -> List[InlineKeyboardButton]:
@@ -758,10 +759,11 @@ class DeliveryKeyboards:
         Reuses the existing ``staff_bottle_customer_<id>`` callback so tapping
         a row behaves identically to the old per-result 'View bottle balance'
         button — the simplification is purely visual (one message instead of
-        N reply messages).
+        N reply messages). One row per customer given: the handler cuts the list
+        (STAFF_BOT_BOTTLE_SEARCH_RESULTS_LIMIT) and titles it with the same count.
         """
         keyboard = []
-        for c in customers[:10]:
+        for c in customers:
             first = c.get('first_name') or ''
             last = c.get('last_name') or ''
             name = f"{first} {last}".strip() or c.get('phone') or '—'
@@ -1120,9 +1122,6 @@ class DeliveryKeyboards:
             {'kind': 'empty', 'declared': transfer.get('declared_empty_quantity') or 0},
         ]
 
-    # The inbox draws buttons for this many pending transfers, then says how many more wait (B-26).
-    INBOX_BUTTON_ROWS = 5
-
     @staticmethod
     def _transfer_sender(language: str, transfer: Dict) -> str:
         """Who sent a pending transfer, as its inbox row and its buttons name them (plain text: escape for HTML)."""
@@ -1191,8 +1190,8 @@ class DeliveryKeyboards:
         """Confirm as declared / enter a different count / reject, for each pending transfer; then, for each van-stock
         transfer waiting for the driver's count (`stock_transfers`), type what he got / ❌ Olmadim (spec 2026-11-18
         §6.17); then, for each van-stock transfer he sent still waiting (`outgoing`), ↩️ take it back (B13, the
-        receipt's own `stock_transfer_cancel_<id>`). One list: `INBOX_BUTTON_ROWS` transfers of any kind get their
-        buttons, those waiting for his answer first, the rest one "+N" row.
+        receipt's own `stock_transfer_cancel_<id>`). One list: `STAFF_BOT_INBOX_BUTTON_ROWS` (admin Settings) transfers
+        of any kind get their buttons, those waiting for his answer first, the rest one "+N" row.
 
         Confirm carries only the transfer id: the backend takes the declared numbers off the row, so a button
         drawn before a change can never confirm a count of its own. Older messages carry
@@ -1203,11 +1202,12 @@ class DeliveryKeyboards:
         one (B-26): Confirm by its lines, the count by sender and ref, Reject by sender; a van-stock transfer's two by
         its sender, never by a number (blind). A push from before the
         backend published `transfer_ref` has no ref to name, so its count names the sender alone. Past
-        `INBOX_BUTTON_ROWS` transfers one "+N" row (it does nothing when tapped) says how many more wait; the
+        that many transfers one "+N" row (it does nothing when tapped) says how many more wait; the
         inbox text lists as many as one message holds and counts the rest.
         """
         keyboard = []
-        water = list(transfers)[: cls.INBOX_BUTTON_ROWS]
+        rows = get_setting("STAFF_BOT_INBOX_BUTTON_ROWS")
+        water = list(transfers)[:rows]
         for t in water:
             transfer_id = t.get('id')
             sender, ref = cls._transfer_sender(language, t), cls._transfer_ref(t)
@@ -1227,7 +1227,7 @@ class DeliveryKeyboards:
                 f"❌ {i18n.get('staff.delivery.transfer_row_reject', language, sender=sender)}",
                 callback_data=f"staff_transfer_reject_{transfer_id}",
             )])
-        stock = list(stock_transfers)[:cls.INBOX_BUTTON_ROWS - len(water)]
+        stock = list(stock_transfers)[:rows - len(water)]
         for t in stock:
             sender = cls._transfer_sender(language, t)
             keyboard.append(
@@ -1239,9 +1239,9 @@ class DeliveryKeyboards:
                 ]
             )
             keyboard.append([cls.stock_reject_button(language, t.get("id"), sender)])
-        for t in list(outgoing)[:cls.INBOX_BUTTON_ROWS - len(water) - len(stock)]:
+        for t in list(outgoing)[:rows - len(water) - len(stock)]:
             keyboard.append([cls.stock_cancel_button(language, t.get("id"), cls._transfer_receiver(language, t))])
-        more = len(transfers) + len(stock_transfers) + len(outgoing) - cls.INBOX_BUTTON_ROWS
+        more = len(transfers) + len(stock_transfers) + len(outgoing) - rows
         if more > 0:
             keyboard.append([InlineKeyboardButton(
                 i18n.get('staff.delivery.transfers_more', language, n=more), callback_data="noop",

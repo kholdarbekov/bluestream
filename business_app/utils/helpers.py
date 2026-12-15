@@ -15,8 +15,6 @@ from phonenumbers import NumberParseException
 from transliterate import translit
 import logging
 
-from shared.constants import TASHKENT_COORDINATES
-
 logger = logging.getLogger(__name__)
 
 
@@ -91,27 +89,18 @@ def get_warehouse_coordinates() -> tuple:
     depot — route optimization's last-resort start anchor and the position
     stamped on a driver who loads or returns bottles — and a second inline
     `current_app.config.get(...)` pair would let them disagree about where the
-    warehouse is the moment someone overrides only one of them.
+    warehouse is the moment someone overrides only one of them. Both are on the
+    admin Settings page (Delivery > Warehouse); the overlay serves the saved
+    value here.
 
     NOT the delivery-fee distance origin: that stays the geographic centre of
     the coverage polygon (see DeliveryService.__init__), which the defaults here
     happen to share only for historical reasons.
     """
     return (
-        float(current_app.config.get("WAREHOUSE_LATITUDE", TASHKENT_COORDINATES["latitude"])),
-        float(current_app.config.get("WAREHOUSE_LONGITUDE", TASHKENT_COORDINATES["longitude"])),
+        float(current_app.config["WAREHOUSE_LATITUDE"]),
+        float(current_app.config["WAREHOUSE_LONGITUDE"]),
     )
-
-
-def is_within_delivery_radius(
-    customer_lat: float, customer_lon: float, store_lat: float, store_lon: float, radius_km: float = None
-) -> bool:
-    """Check if customer is within delivery radius"""
-    if radius_km is None:
-        radius_km = current_app.config["DELIVERY_RADIUS_KM"]
-
-    distance = calculate_distance(customer_lat, customer_lon, store_lat, store_lon)
-    return distance <= radius_km
 
 
 def estimate_delivery_time(distance_km: float, traffic_factor: float = 1.0) -> int:
@@ -236,7 +225,7 @@ def get_current_language() -> str:
         return g.language
 
     # Fallback: If called outside request context or before_request hasn't run yet
-    default_language = current_app.config.get("DEFAULT_LANGUAGE", "uz")
+    default_language = current_app.config["DEFAULT_LANGUAGE"]
     return default_language
 
 
@@ -353,29 +342,6 @@ def mask_email(email: str) -> str:
 def generate_otp(length: int = 6) -> str:
     """Generate numeric OTP code"""
     return "".join(secrets.choice(string.digits) for _ in range(length))
-
-
-def is_business_hours(dt: datetime = None) -> bool:
-    """Check if current time is within business hours"""
-    if dt is None:
-        dt = datetime.now(timezone.utc)
-
-    # Business hours: 9 AM to 9 PM
-    return 9 <= dt.hour < 21
-
-
-def get_next_business_day(dt: datetime = None) -> datetime:
-    """Get next business day (Monday-Sunday, we deliver every day)"""
-    if dt is None:
-        dt = datetime.now(timezone.utc)
-
-    # If it's past business hours, move to next day
-    if dt.hour >= 21:
-        dt = dt.replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    elif dt.hour < 9:
-        dt = dt.replace(hour=9, minute=0, second=0, microsecond=0)
-
-    return dt
 
 
 def format_file_size(size_bytes: int) -> str:

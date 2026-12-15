@@ -101,6 +101,12 @@ def parse_opening_hours(raw: Optional[str]) -> Tuple[OpeningHours, ...]:
     return tuple(rules)
 
 
+def unreadable_specs(raw: Optional[str]) -> Tuple[str, ...]:
+    """The specs of `raw` that do not read, in their order; () when every spec reads or the value is empty. The admin
+    Settings page refuses a value with any (`shared.settings.validators.opening_hours`), by this parser's own rule."""
+    return tuple(spec for spec in _spec_texts(raw) if _rule(spec) is None)
+
+
 def opening_hours_specs(raw: Optional[str]) -> list:
     """The JSON-LD `openingHours` list: the specs that read, as configured."""
     return [rule.spec for rule in parse_opening_hours(raw)]

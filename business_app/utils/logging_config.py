@@ -19,6 +19,7 @@ import sys
 from flask import g, request, has_request_context
 
 from shared.secret_scrub import REDACTED, hide_in_text, hide_named
+from shared.settings import get_setting
 from shared.telegram_login import LOGIN_QUERY_REDACTED, loggable_request_url, redact_login_query
 from shared.url_redaction import redact_url_credentials
 
@@ -387,21 +388,27 @@ class DatabaseQueryLogger:
 
     def __init__(self):
         self.logger = logging.getLogger("database")
-        self.slow_query_threshold = 1.0  # seconds
+
+    @property
+    def slow_query_threshold(self) -> float:
+        """Seconds above which a query is logged as SLOW: SLOW_QUERY_THRESHOLD_SECONDS (Settings > System), read per
+        query."""
+        return get_setting("SLOW_QUERY_THRESHOLD_SECONDS")
 
     def log_query(self, query: str, duration: float, result_count: int = None, operation: str = None, **context):
         """Log database queries"""
-        level = logging.WARNING if duration > self.slow_query_threshold else logging.DEBUG
+        is_slow = duration > self.slow_query_threshold
+        level = logging.WARNING if is_slow else logging.DEBUG
 
         self.logger.log(
             level,
-            f"{'SLOW ' if duration > self.slow_query_threshold else ''}Query: {operation or 'Unknown'}",
+            f"{'SLOW ' if is_slow else ''}Query: {operation or 'Unknown'}",
             extra={
                 "query": query[:500] + "..." if len(query) > 500 else query,
                 "duration_ms": round(duration * 1000, 2),
                 "result_count": result_count,
                 "operation": operation,
-                "is_slow": duration > self.slow_query_threshold,
+                "is_slow": is_slow,
                 **context,
             },
         )
@@ -418,6 +425,11 @@ def setup_enhanced_logging(app):
     # Create logs directory
     log_dir = Path(app.config["LOG_FILE"]).parent
     log_dir.mkdir(exist_ok=True)
+
+    # Read once, at start: the Settings page's LOG_LEVEL / LOG_MAX_BYTES / LOG_BACKUP_COUNT are restart-bound.
+    level = getattr(logging, app.config["LOG_LEVEL"])
+    logger_level = logging.DEBUG if app.debug else level
+    rotation = {"maxBytes": app.config["LOG_MAX_BYTES"], "backupCount": app.config["LOG_BACKUP_COUNT"]}
 
     # Remove default handlers
     app.logger.handlers.clear()
@@ -439,56 +451,42 @@ def setup_enhanced_logging(app):
     handlers = {}
 
     # Main application log
-    main_handler = logging.handlers.RotatingFileHandler(
-        app.config["LOG_FILE"], maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
-    )
+    main_handler = logging.handlers.RotatingFileHandler(app.config["LOG_FILE"], **rotation)
     main_handler.setFormatter(structured_formatter)
     main_handler.addFilter(security_filter)
-    main_handler.setLevel(getattr(logging, app.config["LOG_LEVEL"]))
+    main_handler.setLevel(level)
     handlers["main"] = main_handler
 
     # Security log
-    security_handler = logging.handlers.RotatingFileHandler(
-        str(log_dir / "security.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
-    )
+    security_handler = logging.handlers.RotatingFileHandler(str(log_dir / "security.log"), **rotation)
     security_handler.setFormatter(structured_formatter)
     security_handler.addFilter(security_filter)
     security_handler.setLevel(logging.INFO)
     handlers["security"] = security_handler
 
     # Performance log
-    performance_handler = logging.handlers.RotatingFileHandler(
-        str(log_dir / "performance.log"),
-        maxBytes=app.config["LOG_MAX_BYTES"],
-        backupCount=app.config["LOG_BACKUP_COUNT"],
-    )
+    performance_handler = logging.handlers.RotatingFileHandler(str(log_dir / "performance.log"), **rotation)
     performance_handler.setFormatter(structured_formatter)
     performance_handler.addFilter(security_filter)
     performance_handler.setLevel(logging.INFO)
     handlers["performance"] = performance_handler
 
     # Business log
-    business_handler = logging.handlers.RotatingFileHandler(
-        str(log_dir / "business.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
-    )
+    business_handler = logging.handlers.RotatingFileHandler(str(log_dir / "business.log"), **rotation)
     business_handler.setFormatter(structured_formatter)
     business_handler.addFilter(security_filter)
     business_handler.setLevel(logging.INFO)
     handlers["business"] = business_handler
 
     # Database log
-    database_handler = logging.handlers.RotatingFileHandler(
-        str(log_dir / "database.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
-    )
+    database_handler = logging.handlers.RotatingFileHandler(str(log_dir / "database.log"), **rotation)
     database_handler.setFormatter(structured_formatter)
     database_handler.addFilter(security_filter)
     database_handler.setLevel(logging.DEBUG)
     handlers["database"] = database_handler
 
     # Error log (errors only)
-    error_handler = logging.handlers.RotatingFileHandler(
-        str(log_dir / "errors.log"), maxBytes=app.config["LOG_MAX_BYTES"], backupCount=app.config["LOG_BACKUP_COUNT"]
-    )
+    error_handler = logging.handlers.RotatingFileHandler(str(log_dir / "errors.log"), **rotation)
     error_handler.setFormatter(structured_formatter)
     error_handler.addFilter(security_filter)
     error_handler.setLevel(logging.ERROR)
@@ -506,7 +504,7 @@ def setup_enhanced_logging(app):
     else:
         # Production: Structured JSON format for log aggregation
         console_handler.setFormatter(structured_formatter)
-        console_handler.setLevel(getattr(logging, app.config["LOG_LEVEL"]))
+        console_handler.setLevel(level)
 
     handlers["console"] = console_handler
 
@@ -534,7 +532,7 @@ def setup_enhanced_logging(app):
     for logger_name, handler_names in loggers_config.items():
         logger = logging.getLogger(logger_name)
         logger.handlers.clear()
-        logger.setLevel(logging.DEBUG if app.debug else getattr(logging, app.config["LOG_LEVEL"]))
+        logger.setLevel(logger_level)
 
         for handler_name in handler_names:
             if handler_name in handlers:
@@ -546,14 +544,14 @@ def setup_enhanced_logging(app):
     root_logger.addHandler(main_handler)
     root_logger.addHandler(error_handler)
     root_logger.addHandler(console_handler)  # Always add console handler for Docker logs
-    root_logger.setLevel(logging.DEBUG if app.debug else getattr(logging, app.config["LOG_LEVEL"]))
+    root_logger.setLevel(logger_level)
 
     # Setup app logger
     app.logger.handlers.clear()
     app.logger.addHandler(main_handler)
     app.logger.addHandler(error_handler)
     app.logger.addHandler(console_handler)  # Always add console handler for Docker logs
-    app.logger.setLevel(logging.DEBUG if app.debug else getattr(logging, app.config["LOG_LEVEL"]))
+    app.logger.setLevel(logger_level)
     app.logger.propagate = False  # Prevent duplicate logs from propagating to root logger
 
     # EXPLICITLY DISABLE SQLAlchemy logging for debugging

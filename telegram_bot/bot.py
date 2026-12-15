@@ -47,13 +47,25 @@ from shared.telegram_update_processor import PerChatSerialUpdateProcessor
 # Setup logging first
 from logging_config import setup_logging, log_bot_startup_info
 
-# Setup logging configuration
-log_level = os.getenv('LOG_LEVEL', 'INFO')
+from shared.settings import get_setting
+
+# Setup logging configuration: the Settings page's BOT_LOG_LEVEL default (the environment's LOG_LEVEL) until
+# initialize() has read the saved overrides and set up logging again with a saved level.
+log_level = get_setting('BOT_LOG_LEVEL')
 setup_logging(log_level=log_level, log_to_file=False)
+
+
+def apply_saved_log_level():
+    """Set up logging again when the saved BOT_LOG_LEVEL differs from the level used at import (initialize())."""
+    saved = get_setting('BOT_LOG_LEVEL')
+    if saved != log_level:
+        setup_logging(log_level=saved, log_to_file=False)
+
 
 # Bot modules
 from config import config
 from database import db_manager, BotUserRepository
+from shared.settings.bot_sync import load_settings_snapshot, schedule_settings_refresh
 from i18n import i18n
 from api_client import api_client
 from support_capture import capture_support_message
@@ -80,11 +92,11 @@ from handlers.profile import (
 )
 from utils import (
     error_handler, rate_limiter, user_middleware, get_auth_token, is_awaiting_location_stale,
-    otp_code_in, OtpShapedFilter, is_stamp_stale, AWAITING_LOCATION_STALE_MINUTES,
+    otp_code_in, OtpShapedFilter,
 )
 from keyboards import (
     BUY_PATTERN, MenuKeyboards, NUDGE_GO_PATTERN, NUDGE_HELP_PATTERN, NUDGE_WHY_PATTERN, ORDERS_PAGE_PATTERN,
-    PRODUCT_PAGE_PATTERN, REM_STOP_PATTERN,
+    PRODUCT_PAGE_PATTERN, REM_STOP_PATTERN, ZONE_REFUSED_ADDRESS_CALLBACK,
 )
 from menu_keyboard import MENU_INSTALLER_GROUP, ensure_menu_keyboard_middleware, send_menu_keyboard
 from menu_tap import MenuTapFilter
@@ -93,14 +105,6 @@ import registration_reminders
 import reminder_ladder
 from flow_conversation import FlowConversationHandler, set_flow_state, settle_restored_flows
 from flow_persistence import build_flow_persistence
-from flow_timeouts import (
-    ITEM_MANAGEMENT_TIMEOUT_S,
-    PHONE_VERIFICATION_TIMEOUT_S,
-    REGISTRATION_BACKSTOP_S,
-    SUBSCRIPTION_CREATION_TIMEOUT_S,
-    UPDATE_ITEM_TIMEOUT_S,
-    WEB_LINK_CARD_TIMEOUT_S,
-)
 from flow_exit import (
     ADDRESS_CONVERSATION, ADDRESS_FORM_BUTTONS, FLOW_EXIT_GROUP, FREE_TEXT_FILTER, ITEM_MANAGEMENT_KEYS, PHONE_FLOW_KEYS,
     PIN_FILTER, REPORT_ISSUE_CANCEL_PATTERN, REPORT_ISSUE_PATTERN, SUBSCRIPTION_CREATION_KEYS,
@@ -171,7 +175,7 @@ class WaterBusinessBot:
           the customer tapped Edit location on a saved address
           (`ProfileHandlers.edit_location_handler`). Checked first: the pin
           moves that address (`relocation_pin_received`), or, once the prompt
-          is older than `utils.AWAITING_LOCATION_STALE_MINUTES`, it is
+          is older than the `AWAITING_LOCATION_STALE_MINUTES` setting, it is
           disarmed with a "request expired" answer (`relocation_expired`).
           Never Add address, never Support.
         * `awaiting_location` in `context.user_data` — the bot just asked for
@@ -202,7 +206,7 @@ class WaterBusinessBot:
         If the customer neither pins nor cancels, no timeout ever fires and
         `clear_address_flow_keys` is never reached, so the flag would
         otherwise survive for the life of the process. Treat an arming older
-        than `utils.AWAITING_LOCATION_STALE_MINUTES` as not armed at all.
+        than the `AWAITING_LOCATION_STALE_MINUTES` setting as not armed at all.
 
         Product ruling 2026-08-25: a pin only belongs to the address flow when
         the bot actually asked for one; an unprompted pin is a support
@@ -241,7 +245,7 @@ class WaterBusinessBot:
             # the null-message guard above gives.
             # tests/telegram_bot/test_edit_location_journey.py
             if durable.get('awaiting_input') == 'relocate_address':
-                if is_stamp_stale(durable.get('armed_at'), AWAITING_LOCATION_STALE_MINUTES):
+                if is_awaiting_location_stale(durable.get('armed_at')):
                     await profile_handlers.relocation_expired(update, context, durable)
                 else:
                     await profile_handlers.relocation_pin_received(update, context, durable)
@@ -347,6 +351,10 @@ class WaterBusinessBot:
             # Initialize database connection
             await db_manager.connect()
 
+            # The admin's setting overrides, read before any handler is built (spec 2026-12-13 §3).
+            await load_settings_snapshot(db_manager)
+            apply_saved_log_level()
+
             # Load translations
             await i18n.load_translations()
 
@@ -440,6 +448,8 @@ class WaterBusinessBot:
                 .build()
             )
             logger.info("Telegram Application created successfully!")
+            # ...and re-read every few seconds, so an admin's change reaches this bot without a restart.
+            schedule_settings_refresh(self.application, db_manager)
 
             # Start webhook server for bot management
             logger.info("Starting webhook server...")
@@ -663,6 +673,10 @@ class WaterBusinessBot:
             CallbackQueryHandler(order_handlers.back_to_payment, pattern=r"^back_to_payment(_\d+)?$"),
             CallbackQueryHandler(order_handlers.checkout_handler, pattern="^checkout"),
             CallbackQueryHandler(order_handlers.address_handler, pattern="^address_"),
+            # A saved address the delivery zone refuses, tagged in every picker (checkout, the subscription pickers,
+            # the subscription Change address menu below): an alert, nothing else. The subscription-creation and
+            # address conversations claim it in their own states too, so it never ends those flows.
+            CallbackQueryHandler(order_handlers.zone_refused_address, pattern=f"^{ZONE_REFUSED_ADDRESS_CALLBACK}$"),
             CallbackQueryHandler(order_handlers.payment_handler, pattern="^payment_(cash|card|payme|click|uzcard|humo|business_account)$"),
             CallbackQueryHandler(order_handlers.confirm_order, pattern="^confirm_order"),
             # The one-tap add-on row under Confirm (spec 2026-11-18 §6.10).
@@ -972,9 +986,9 @@ class WaterBusinessBot:
             per_user=True,
             name=registration_reminders.REGISTRATION_CONVERSATION,
             persistent=flows_persistent,
-            conversation_timeout=REGISTRATION_BACKSTOP_S,
-            # The web-link card lives 10 minutes of its own inside the seven-day backstop.
-            state_timeouts={WEB_LINK_CONFIRM: WEB_LINK_CARD_TIMEOUT_S},
+            conversation_timeout=get_setting("REGISTRATION_BACKSTOP_S"),
+            # Settings read once here (apply='restart'): the web-link card's own life inside the sign-up backstop.
+            state_timeouts={WEB_LINK_CONFIRM: get_setting("WEB_LINK_CARD_TIMEOUT_S")},
             # Each handled update touches `last_bot_interaction` and restarts the ladder's record.
             on_handled=registration_reminders.on_handled,
             allow_reentry=True
@@ -1065,7 +1079,7 @@ class WaterBusinessBot:
             per_user=True,
             name="phone_verification",
             persistent=flows_persistent,
-            conversation_timeout=PHONE_VERIFICATION_TIMEOUT_S,
+            conversation_timeout=get_setting("PHONE_VERIFICATION_TIMEOUT_S"),
             allow_reentry=True
         )
         self.application.add_handler(phone_verification_handler, group=-2)
@@ -1269,6 +1283,12 @@ class WaterBusinessBot:
                         self._consumes(profile_handlers.duplicate_use),
                         pattern=r"^adup_use_\d+$",
                     ),
+                    # A candidate the delivery zone refuses is drawn without Use: its tagged button only explains,
+                    # and the prompt stays open (claimed here, the tap is no activity that ends the form).
+                    CallbackQueryHandler(
+                        self._consumes(order_handlers.zone_refused_address),
+                        pattern=f"^{ZONE_REFUSED_ADDRESS_CALLBACK}$",
+                    ),
                     CallbackQueryHandler(
                         self._consumes(profile_handlers.duplicate_move),
                         pattern=r"^adup_move_\d+$",
@@ -1330,7 +1350,7 @@ class WaterBusinessBot:
             # record (`on_handled` below), which the sweep `initialize()`
             # schedules reads (address_reminders.py, spec 2026-12-08 §5, D13).
             #
-            # `utils.AWAITING_LOCATION_STALE_MINUTES` is a different clock: it
+            # The `AWAITING_LOCATION_STALE_MINUTES` setting is a different clock: it
             # governs a pin arriving with NO conversation open (the zero-address
             # checkout keyboard in handlers/orders.py, which arms a pin prompt
             # without entering this flow) — it is what distinguishes a pin the
@@ -1399,6 +1419,11 @@ class WaterBusinessBot:
                 ],
                 subscription_handlers.SELECT_PAYMENT: [
                     CallbackQueryHandler(subscription_handlers.select_payment, pattern="^addr_"),
+                    # The address picker's tagged out-of-zone row: an alert, and the picker stays.
+                    CallbackQueryHandler(
+                        self._consumes(order_handlers.zone_refused_address),
+                        pattern=f"^{ZONE_REFUSED_ADDRESS_CALLBACK}$",
+                    ),
                 ],
                 subscription_handlers.CONFIRM_SUBSCRIPTION: [
                     CallbackQueryHandler(subscription_handlers.confirm_subscription, pattern="^sub_payment_"),
@@ -1422,7 +1447,7 @@ class WaterBusinessBot:
             per_user=True,
             name="subscription_creation",
             persistent=flows_persistent,
-            conversation_timeout=SUBSCRIPTION_CREATION_TIMEOUT_S,
+            conversation_timeout=get_setting("SUBSCRIPTION_CREATION_TIMEOUT_S"),
             allow_reentry=True
         )
         self.application.add_handler(subscription_creation_handler, group=-2)
@@ -1461,7 +1486,7 @@ class WaterBusinessBot:
             per_user=True,
             name="item_management",
             persistent=flows_persistent,
-            conversation_timeout=ITEM_MANAGEMENT_TIMEOUT_S,
+            conversation_timeout=get_setting("ITEM_MANAGEMENT_TIMEOUT_S"),
             allow_reentry=True
         )
         self.application.add_handler(item_management_handler, group=-2)
@@ -1540,7 +1565,7 @@ class WaterBusinessBot:
             per_user=True,
             name="update_item",
             persistent=flows_persistent,
-            conversation_timeout=UPDATE_ITEM_TIMEOUT_S,
+            conversation_timeout=get_setting("UPDATE_ITEM_TIMEOUT_S"),
             allow_reentry=True
         )
         self.application.add_handler(update_item_handler, group=-2)

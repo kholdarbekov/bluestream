@@ -4,7 +4,7 @@ Provides business intelligence, reporting, and predictive analytics
 """
 
 from datetime import datetime, timedelta, UTC
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from flask import current_app
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import aliased
@@ -25,20 +25,24 @@ from business_app.utils.order_timing import delivered_order_instants_select
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
 from business_app.utils.timezone_utils import ensure_utc
 from shared.enums import OrderStatus, DeliveryStatus, UserStatus, UserType, EntitySubtype
-from shared import business_config
+from shared.settings import get_setting
 from business_app import db
 
 
 class AnalyticsService:
     """Service for analytics and business intelligence"""
 
-    def __init__(self):
-        self.default_period_days = 30
+    @staticmethod
+    def default_period_start(end_date: datetime) -> datetime:
+        """Where a range with no start date begins: ADMIN_DASHBOARD_DEFAULT_DAYS (Settings > System) before
+        `end_date`, the period the dashboard opens on. The admin analytics endpoints and this service's own defaults
+        read it; the named periods (week, month, quarter, year) keep their fixed lengths."""
+        return end_date - timedelta(days=get_setting("ADMIN_DASHBOARD_DEFAULT_DAYS"))
 
     def get_dashboard_overview(self, start_date: datetime = None, end_date: datetime = None) -> Dict[str, Any]:
         """Get high-level dashboard overview metrics"""
         if not start_date:
-            start_date = datetime.now(UTC) - timedelta(days=self.default_period_days)
+            start_date = self.default_period_start(datetime.now(UTC))
         if not end_date:
             end_date = datetime.now(UTC)
 
@@ -132,7 +136,7 @@ class AnalyticsService:
     def get_inactive_customers(
         self,
         *,
-        days_since: int = 30,
+        days_since: Optional[int] = None,
         customer_type: str = "all",
         include_never_ordered: bool = True,
         page: int = 1,
@@ -148,8 +152,11 @@ class AnalyticsService:
         Filtering, sorting and pagination stay in SQL; most inactive first.
 
         The delivery history is aggregated ONCE per statement, grouped by the customer key, and
-        joined to the users: never a subquery per user row.
+        joined to the users: never a subquery per user row. With no `days_since`, the threshold is
+        ANALYTICS_INACTIVE_CUSTOMER_DAYS (Settings > System).
         """
+        if days_since is None:
+            days_since = get_setting("ANALYTICS_INACTIVE_CUSTOMER_DAYS")
         # Imported here to keep analytics imports light. `days_since_rule` is the one "days since"
         # rule (eligibility.days_since, master amendment 8), aliased because this method's own
         # parameter is called `days_since`; `customer_key_sql` is the SQL spelling of the one
@@ -244,7 +251,7 @@ class AnalyticsService:
     def get_delivery_analytics(self, start_date: datetime = None, end_date: datetime = None) -> Dict[str, Any]:
         """Get delivery performance analytics"""
         if not start_date:
-            start_date = datetime.now(UTC) - timedelta(days=30)
+            start_date = self.default_period_start(datetime.now(UTC))
         if not end_date:
             end_date = datetime.now(UTC)
 
@@ -267,18 +274,29 @@ class AnalyticsService:
             "geographic_patterns": geographic_data,
         }
 
-    def predict_demand(self, forecast_days: int = 30) -> Dict[str, Any]:
-        """Predict demand for the next period using machine learning"""
+    @staticmethod
+    def _insufficient_history(historical_data) -> Optional[Dict[str, Any]]:
+        """The error a forecast returns while it has under FORECAST_MIN_HISTORY_DAYS of history, else None."""
+        min_days = get_setting("FORECAST_MIN_HISTORY_DAYS")
+        if len(historical_data) >= min_days:
+            return None
+        return {
+            "error": "Insufficient historical data for prediction",
+            "min_days_required": min_days,
+            "available_days": len(historical_data),
+        }
+
+    def predict_demand(self, forecast_days: Optional[int] = None) -> Dict[str, Any]:
+        """Predict demand `forecast_days` ahead (default DEMAND_FORECAST_DAYS, Settings > System)"""
+        if forecast_days is None:
+            forecast_days = get_setting("DEMAND_FORECAST_DAYS")
         try:
             # Get historical data
             historical_data = self._get_historical_demand_data()
 
-            if len(historical_data) < 30:  # Need at least 30 days of data
-                return {
-                    "error": "Insufficient historical data for prediction",
-                    "min_days_required": 30,
-                    "available_days": len(historical_data),
-                }
+            insufficient = self._insufficient_history(historical_data)
+            if insufficient:
+                return insufficient
 
             # Prepare data for ML model
             df = pd.DataFrame(historical_data)
@@ -363,17 +381,16 @@ class AnalyticsService:
             current_app.logger.exception("Churn prediction failed")
             return {"error": f"Churn prediction failed: {str(e)}"}
 
-    def predict_revenue(self, forecast_days: int = 90) -> Dict[str, Any]:
-        """Predict revenue for the upcoming period using recent daily revenue trends."""
+    def predict_revenue(self, forecast_days: Optional[int] = None) -> Dict[str, Any]:
+        """Predict revenue `forecast_days` ahead (default REVENUE_FORECAST_DAYS) from recent daily revenue trends."""
+        if forecast_days is None:
+            forecast_days = get_setting("REVENUE_FORECAST_DAYS")
         try:
             historical_data = self._get_historical_demand_data()
 
-            if len(historical_data) < 30:
-                return {
-                    "error": "Insufficient historical data for prediction",
-                    "min_days_required": 30,
-                    "available_days": len(historical_data),
-                }
+            insufficient = self._insufficient_history(historical_data)
+            if insufficient:
+                return insufficient
 
             df = pd.DataFrame(historical_data)
             df["date"] = pd.to_datetime(df["date"])
@@ -459,7 +476,7 @@ class AnalyticsService:
     ) -> Dict[str, Any]:
         """Generate comprehensive business report"""
         if not start_date:
-            start_date = datetime.now(UTC) - timedelta(days=30)
+            start_date = self.default_period_start(datetime.now(UTC))
         if not end_date:
             end_date = datetime.now(UTC)
 
@@ -640,10 +657,10 @@ class AnalyticsService:
         }
 
     def _get_historical_demand_data(self) -> List[Dict[str, Any]]:
-        """Get historical demand data for ML predictions"""
-        # Get daily order counts for the last 90 days
+        """Daily order counts and revenue over the last FORECAST_HISTORY_DAYS days (Settings > System; the saved
+        FORECAST_MIN_HISTORY_DAYS never exceeds it)."""
         end_date = datetime.now(UTC).date()
-        start_date = end_date - timedelta(days=90)
+        start_date = end_date - timedelta(days=get_setting("FORECAST_HISTORY_DAYS"))
 
         daily_orders = (
             db.session.query(
@@ -997,20 +1014,22 @@ class AnalyticsService:
             .subquery()
         )
 
-        # Define segments
+        # Segments by spend within the range; the thresholds are Settings > Engagement, read per report.
+        high_value = get_setting("CUSTOMER_SEGMENT_HIGH_VALUE_UZS")
+        medium_value = get_setting("CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS")
         segments = {
-            "high_value": 0,  # >100,000 UZS
-            "medium_value": 0,  # 25,000-100,000 UZS
-            "low_value": 0,  # <25,000 UZS
+            "high_value": 0,  # spent at least high_value
+            "medium_value": 0,  # at least medium_value, below high_value
+            "low_value": 0,  # below medium_value
         }
 
         customer_data = db.session.query(customer_values).all()
 
         for customer in customer_data:
             total_spent = customer.total_spent
-            if total_spent >= business_config.CUSTOMER_SEGMENT_HIGH_VALUE_UZS:
+            if total_spent >= high_value:
                 segments["high_value"] += 1
-            elif total_spent >= business_config.CUSTOMER_SEGMENT_MEDIUM_VALUE_UZS:
+            elif total_spent >= medium_value:
                 segments["medium_value"] += 1
             else:
                 segments["low_value"] += 1
@@ -1102,8 +1121,8 @@ class AnalyticsService:
 
     def _get_customer_churn_analysis(self, start_date: datetime, end_date: datetime) -> Dict[str, Any]:
         """Analyze customer churn patterns"""
-        # Customers who haven't ordered in the last 30 days
-        inactive_threshold = datetime.now(UTC) - timedelta(days=30)
+        # Customers who haven't ordered in the last ANALYTICS_INACTIVE_CUSTOMER_DAYS days (Settings > System)
+        inactive_threshold = datetime.now(UTC) - timedelta(days=get_setting("ANALYTICS_INACTIVE_CUSTOMER_DAYS"))
 
         total_customers = User.query.filter(User.status == UserStatus.ACTIVE).count()
 
@@ -1135,20 +1154,23 @@ class AnalyticsService:
             .all()
         )
 
+        # Bands by order count; the upper bounds are Settings > System, read per report.
+        occasional_max = get_setting("ANALYTICS_OCCASIONAL_MAX_ORDERS")
+        regular_max = get_setting("ANALYTICS_REGULAR_MAX_ORDERS")
         frequency_distribution = {
             "single_order": 0,
-            "occasional": 0,  # 2-5 orders
-            "regular": 0,  # 6-15 orders
-            "frequent": 0,  # 16+ orders
+            "occasional": 0,  # 2 to occasional_max orders
+            "regular": 0,  # up to regular_max orders
+            "frequent": 0,  # more than regular_max orders
         }
 
         for customer in customer_frequencies:
             count = customer.order_count
             if count == 1:
                 frequency_distribution["single_order"] += 1
-            elif count <= 5:
+            elif count <= occasional_max:
                 frequency_distribution["occasional"] += 1
-            elif count <= 15:
+            elif count <= regular_max:
                 frequency_distribution["regular"] += 1
             else:
                 frequency_distribution["frequent"] += 1
@@ -1182,7 +1204,7 @@ class AnalyticsService:
             "sales": self.get_sales_analytics(start_date, end_date),
             "customers": self.get_customer_analytics(start_date, end_date),
             "delivery": self.get_delivery_analytics(start_date, end_date),
-            "predictions": self.predict_demand(30),
+            "predictions": self.predict_demand(),
             "churn_analysis": self.predict_customer_churn(),
         }
 

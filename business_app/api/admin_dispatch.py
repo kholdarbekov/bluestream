@@ -25,7 +25,9 @@ from business_app.services.route_edit_service import RouteEditService, RouteStal
 from business_app.utils.api_responses import success_response, validation_error_response
 from business_app.utils.decorators import validate_admin_action
 from business_app.utils.error_handlers import handle_api_exception
+from business_app.utils.rate_limiting import exempt_from_default_limit
 from shared.redis_keyspace import RedisKeyspace
+from shared.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +35,12 @@ admin_dispatch_bp = Blueprint("admin_dispatch", __name__)
 
 # Geometry is keyed by the SEQUENCE, so panning, the 30s poll and re-selecting a
 # driver are all free; only a real route change re-fetches. Invalidation is
-# implicit — a new sequence is a new key.
-GEOMETRY_CACHE_TTL_SECONDS = 900
-# A route OSRM answered without a usable line is kept only briefly, so the
-# next poll after OSRM recovers draws the road instead of 15 more minutes of
-# dashed legs. A failed call is never cached; its breaker makes retries cheap.
-GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS = 60
+# implicit — a new sequence is a new key. It is kept GEOMETRY_CACHE_TTL_SECONDS.
+# A route OSRM answered without a usable line is kept only
+# GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS, so the next poll after OSRM recovers
+# draws the road instead of many more minutes of dashed legs. A failed call is
+# never cached; its breaker makes retries cheap. Both are admin settings
+# (Delivery), read per request.
 
 
 def _validated(schema_cls):
@@ -49,6 +51,7 @@ def _validated(schema_cls):
 
 
 @admin_dispatch_bp.route("/dispatch/snapshot", methods=["GET"])
+@exempt_from_default_limit  # the admin UI refetches it every ADMIN_DISPATCH_POLL_SECONDS (Dispatch)
 @handle_api_exception
 @jwt_required()
 @validate_admin_action(["view_delivery", "manage_delivery"])
@@ -70,7 +73,7 @@ def _retry_after(geometry_missing: bool) -> Optional[int]:
     """When the map should ask again for a line it could not draw: as soon as the short negative cache lets a new
     attempt through. The page polls on this (`Dispatch.js`), because its geometry query is otherwise keyed on the stop
     sequence and would keep dashed legs for as long as the stops stay the same."""
-    return GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS if geometry_missing else None
+    return get_setting("GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS") if geometry_missing else None
 
 
 def _no_geometry(driver_id: int, *, approximate: bool) -> dict:
@@ -85,6 +88,7 @@ def _no_geometry(driver_id: int, *, approximate: bool) -> dict:
 
 
 @admin_dispatch_bp.route("/dispatch/routes/<int:driver_id>/geometry", methods=["GET"])
+@exempt_from_default_limit  # Dispatch refetches it after each retry_after_seconds while the road engine is down
 @handle_api_exception
 @jwt_required()
 @validate_admin_action(["view_delivery", "manage_delivery"])
@@ -168,7 +172,9 @@ def dispatch_route_geometry(driver_id):
             "cached": False,
         }
         try:
-            ttl = GEOMETRY_CACHE_TTL_SECONDS if geometry is not None else GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS
+            ttl = get_setting(
+                "GEOMETRY_CACHE_TTL_SECONDS" if geometry is not None else "GEOMETRY_NEGATIVE_CACHE_TTL_SECONDS"
+            )
             redis_client.setex(cache_key, ttl, json.dumps(payload))
         except Exception as exc:  # noqa: BLE001
             logger.warning("geometry cache write failed driver=%s: %s", driver_id, exc)

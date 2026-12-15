@@ -11,6 +11,7 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
 import { holdsStockRefusalText } from '../components/vanStock/refusalText';
+import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -21,7 +22,7 @@ const Operators = () => {
     const [form] = Form.useForm();
 
     const [page, setPage] = useState(1);
-    const [perPage] = useState(20);
+    const perPage = usePageSize();
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState(undefined);
     const [selectedOperator, setSelectedOperator] = useState(null);

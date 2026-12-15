@@ -299,6 +299,22 @@ NUDGE_HOLDOUT_UNTIL=
 ```
 
 - `NUDGE_HOLDOUT_UNTIL` stays empty (no end date) until a kind goes `on` (§8).
+- **The admin Settings page (2026-12-13) holds every key above** (Settings → Engagement, sections "Onboarding
+  reminders" and "Reminders in the bot"; `REORDER_REMINDERS_MODE` under "Reorder reminders"). `.env` is only the
+  default a key has while no `app_settings` row holds it: once an admin saves a key on the page, that row wins over
+  `.env` in every service and a `.env` edit or recreate changes nothing for it. A saved value applies without a
+  restart (the backend at its next run, the customer bot within ~10 s). Before relying on `.env` for any of these
+  keys, check which ones the page holds:
+
+  ```sql
+  SELECT key, value, updated_at FROM app_settings
+  WHERE key LIKE 'NUDGE\_%' OR key LIKE 'ADDRESS\_REMINDER\_%'
+     OR key IN ('REGISTRATION_REMINDER_MODE', 'REORDER_REMINDERS_MODE', 'REMINDER_LATER_FLOOR_HOURS',
+                'ADDRESS_FORM_CLOSE_HOURS')
+  ORDER BY key;
+  ```
+
+  A key listed there is changed on the Settings page (or reset there to its `.env` default), never in `.env`.
 - A bad value never stops a service; it is logged at ERROR and replaced. Which line you see depends on the value:
   - a mode that is not `off`/`dry_run`/`on`, or a `NUDGE_HOLDOUT_UNTIL` that is not an ISO date →
     `onboarding_reminders: <KEY>='…' is invalid; using …` (an unknown mode reads as `off`, a bad date as no end
@@ -377,12 +393,15 @@ Admin: *Unfinished sign-ups* opens and shows the **live** and **dry run** blocks
 
 - Owner decision 2026-12-12: no counsel gate. The owner switches a backend kind to `on` when they choose; a dry run
   first is optional. The privacy line (`landing.privacy.service_reminders_purpose`) should be live on `/privacy` first.
-- When a kind goes `on`, set `NUDGE_HOLDOUT_UNTIL` = that day + 3 months (ISO date, e.g. `2027-03-24`), then
-  recreate `business_app`, `celery_worker`, `celery_beat` with the production `-f` set and `--no-deps` (§6):
-  `docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-deps business_app celery_worker celery_beat`.
+- A kind goes `on` on the Settings page (Settings → Engagement → Onboarding reminders: its mode). In the same
+  save set "Hold customers back until" (`NUDGE_HOLDOUT_UNTIL`) = that day + 3 months (ISO date, e.g.
+  `2027-03-24`). It applies at the next hourly sweep; no restart. (Editing `.env` instead works only for a key no
+  `app_settings` row holds, and then needs `business_app`, `celery_worker`, `celery_beat` recreated with the
+  production `-f` set and `--no-deps`, §6; the §5 query shows which keys the page holds.)
 - Flipping a kind to `on` starts its live rows fresh: dry-run rows never count toward "once ever" or spacing, and
   open dry-run rows of that kind are closed by the next run.
-- R-REG is not gated; the owner may set `REGISTRATION_REMINDER_MODE=off` any time.
+- R-REG is not gated; the owner may turn it off any time: Settings → Engagement → Reminders in the bot →
+  "Sign-up reminders in the bot" = Off (`REGISTRATION_REMINDER_MODE`).
 
 ## 9. After R-REG-closed is on live: retire the old script (T37)
 
@@ -404,7 +423,9 @@ phone-less backlog: keep it.
 
 Dev stack only. These write to the dev DB: note the pre-state and clean up at the end (step C).
 
-- [ ] **A. Prepare (agent).** Save the dev `.env`'s current values of the four knobs, then set
+- [ ] **A. Prepare (agent).** Run the §5 query on dev first: a knob below that an `app_settings` row holds ignores
+  `.env`; change it on the Settings page instead (and restore it in step C). Save the dev `.env`'s current values of
+  the four knobs, then set
   `ADDRESS_REMINDER_OFFSETS_HOURS=0,1,2`, `ADDRESS_REMINDER_MIN_GAP_HOURS=0`, `ADDRESS_REMINDER_WINDOW_START=00:00`,
   `ADDRESS_REMINDER_WINDOW_END=23:59` and `docker compose up -d telegram_bot`. Capture for the owner's dev Telegram
   id: the `users` row (exists? phone?), `max(customer_nudges.id)`, `max(reorder_reminder_events.id)`, the
@@ -434,9 +455,23 @@ Dev stack only. These write to the dev DB: note the pre-state and clean up at th
 
 ## 11. Rollback
 
-**Instant (no code change):** set `REGISTRATION_REMINDER_MODE=off` (the bot sends nothing; its 72 h quiet close
-still runs) and `NUDGE_REGISTRATION_CLOSED_MODE=off`, `NUDGE_ADDRESS_MODE=off`, `NUDGE_CART_MODE=off`, then recreate
-with the production `-f` set and `--no-deps` (why: §6):
+**Instant (no code change, no restart):** on the admin Settings page (Settings → Engagement) set to Off:
+"Sign-up reminders in the bot" (`REGISTRATION_REMINDER_MODE`; the bot sends nothing, its 72 h quiet close still
+runs), and "Closed sign-up reminder", "No-address reminder", "Unfinished checkout reminder"
+(`NUDGE_REGISTRATION_CLOSED_MODE`, `NUDGE_ADDRESS_MODE`, `NUDGE_CART_MODE`). The backend applies them at its next
+sweep, the customer bot within ~10 s. Then confirm every switch reads off:
+
+```sql
+SELECT key, value FROM app_settings
+WHERE key IN ('REGISTRATION_REMINDER_MODE', 'NUDGE_REGISTRATION_CLOSED_MODE', 'NUDGE_ADDRESS_MODE', 'NUDGE_CART_MODE');
+-- every listed row reads "off"; a switch with no row reads .env, so check it there too:
+-- grep -nE '^(REGISTRATION_REMINDER_MODE|NUDGE_(REGISTRATION_CLOSED|ADDRESS|CART)_MODE)=' .env
+```
+
+Setting `.env` to `off` and recreating the services does nothing for a switch the page holds (its row wins over
+`.env`). Use it only when the admin UI is unreachable, and then also turn the saved rows off by hand:
+`UPDATE app_settings SET value = '"off"' WHERE key IN (…the four keys…);` (the services re-read rows within
+seconds), followed by the recreate:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-deps business_app celery_worker celery_beat telegram_bot

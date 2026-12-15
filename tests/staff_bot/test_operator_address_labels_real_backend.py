@@ -40,8 +40,24 @@ SCREEN_KEYS = ("staff.operator.addresses_title", "staff.operator.address")
 def addresses(db, sample_user):
     """One address the customer named and one saved without a title (the admin form allows it)."""
     rows = [
-        UserAddress(user_id=sample_user.id, title="Uy", full_address=UY_STREET, city="Toshkent"),
-        UserAddress(user_id=sample_user.id, title=None, full_address=UNTITLED_STREET, city="Toshkent"),
+        # Pinned inside the delivery zone: an unpinned address publishes in_delivery_zone=false and the picker draws
+        # it as the zone-refused button (plan 2026-12-14 §3).
+        UserAddress(
+            user_id=sample_user.id,
+            title="Uy",
+            full_address=UY_STREET,
+            city="Toshkent",
+            latitude=41.2876,
+            longitude=69.2224,
+        ),
+        UserAddress(
+            user_id=sample_user.id,
+            title=None,
+            full_address=UNTITLED_STREET,
+            city="Toshkent",
+            latitude=41.3002,
+            longitude=69.2795,
+        ),
     ]
     db.session.add_all(rows)
     db.session.commit()

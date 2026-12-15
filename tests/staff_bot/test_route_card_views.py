@@ -155,7 +155,7 @@ class TestNextView:
         assert "staff_optimize_routes" in callbacks           # Optimize route
         assert "staff_share_location_prompt" not in callbacks  # the reveal step is gone
         urls = [u for _, _, u in btns if u]
-        assert len(urls) == 1 and urls[0].startswith("https://yandex.ru/maps/?rtext=~")
+        assert len(urls) == 1 and urls[0].startswith("https://yandex.uz/maps/?rtext=~")
 
     def test_committed_head_says_current_stop_not_start(self):
         items = [_item(11, "1042", status="in_transit"), _item(12, "1043")]
@@ -383,7 +383,7 @@ class TestEmptyAndNav:
     def test_nav_url_multi_stop_in_route_order_capped(self):
         items = [_item(30 + n, f"30{n}", lat=41.3 + n * 0.01, lng=69.2 + n * 0.01) for n in range(6)]
         url = route_card.build_multi_stop_nav_url(items)
-        assert url.startswith("https://yandex.ru/maps/?rtext=~41.3,69.2~")
+        assert url.startswith("https://yandex.uz/maps/?rtext=~41.3,69.2~")
         assert url.endswith("&rtt=auto")
         assert url.count("~") == 5  # leading ~ (my location) + 5 stops max
 

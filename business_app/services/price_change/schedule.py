@@ -18,8 +18,6 @@ from sqlalchemy.exc import IntegrityError
 
 from business_app import db
 from business_app.models.price_change import (
-    DEFAULT_COURTESY_DAYS,
-    DEFAULT_REMINDER_LEAD_DAYS,
     PENDING_PRICE_CHANGE_STATUSES,
     PriceChange,
     PriceChangeItem,
@@ -38,9 +36,8 @@ from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoun
 from business_app.utils.local_windows import local_date
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
 from business_app.utils.transactions import transactional
-
-# Sanity ceiling: keeps courtesy_last_day / courtesy_ends_at far from date overflow and the integer column.
-MAX_COURTESY_DAYS = 365
+from shared.business_config import PRICE_CHANGE_MAX_COURTESY_DAYS as MAX_COURTESY_DAYS
+from shared.settings import get_setting
 
 PRICE_CHANGE_STAGES = ("scheduled", "announcing", "announced", "reminded", "applied", "window_closed", "cancelled")
 
@@ -182,9 +179,21 @@ def price_fields_changed(product: Product, payload: Mapping[str, Any]) -> bool:
     return "discount_price" in payload and not _same_money(product.discount_price, payload["discount_price"])
 
 
+def _with_default_lengths(data: Dict[str, Any]) -> Dict[str, Any]:
+    """`data` with an absent reminder lead or courtesy period filled from its Settings-page default, read once so the
+    check and the stored row use the same number. PUT and POST are full replacements: the payload drops unset
+    fields, and an absent length takes its default."""
+    return {
+        "reminder_lead_days": get_setting("PRICE_CHANGE_DEFAULT_REMINDER_LEAD_DAYS"),
+        "courtesy_days": get_setting("PRICE_CHANGE_DEFAULT_COURTESY_DAYS"),
+        **data,
+    }
+
+
 class PriceChangeService:
     @transactional
     def create(self, data: Dict[str, Any], actor_id: int) -> PriceChange:
+        data = _with_default_lengths(data)
         items = self._validated_items(data)
         if self.pending() is not None:
             raise _refusal(ValidationError, "PRICE_CHANGE_ALREADY_PENDING")
@@ -207,6 +216,7 @@ class PriceChangeService:
         price_change = self._locked(price_change_id)
         if not is_editable(price_change):
             raise _refusal(ConflictError, "PRICE_CHANGE_LOCKED")
+        data = _with_default_lengths(data)
         items = self._validated_items(data)
         other = self.pending()
         if other is not None and other.id != price_change.id:
@@ -303,7 +313,7 @@ class PriceChangeService:
 
         announce_on: date = data["announce_on"]
         change_on: date = data["change_on"]
-        lead = data.get("reminder_lead_days", DEFAULT_REMINDER_LEAD_DAYS)
+        lead = data["reminder_lead_days"]
         if announce_on < local_date():
             raise _refusal(ValidationError, "PRICE_CHANGE_ANNOUNCE_IN_PAST")
         if change_on <= announce_on:
@@ -311,7 +321,7 @@ class PriceChangeService:
         # Bound the lead by the announce-to-change gap BEFORE building a timedelta (a huge lead overflows it).
         if not 1 <= lead < (change_on - announce_on).days:
             raise _refusal(ValidationError, "PRICE_CHANGE_REMINDER_INVALID")
-        if not 1 <= data.get("courtesy_days", DEFAULT_COURTESY_DAYS) <= MAX_COURTESY_DAYS:
+        if not 1 <= data["courtesy_days"] <= MAX_COURTESY_DAYS:
             raise _refusal(ValidationError, "PRICE_CHANGE_COURTESY_DAYS_INVALID")
 
         validated = []
@@ -332,11 +342,11 @@ class PriceChangeService:
 
     @staticmethod
     def _fill(price_change: PriceChange, data: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
-        # PUT and POST are full replacements: an absent length takes its default (the payload drops unset fields).
+        # `data` went through `_with_default_lengths`: both lengths are present.
         price_change.announce_on = data["announce_on"]
         price_change.change_on = data["change_on"]
-        price_change.reminder_lead_days = data.get("reminder_lead_days", DEFAULT_REMINDER_LEAD_DAYS)
-        price_change.courtesy_days = data.get("courtesy_days", DEFAULT_COURTESY_DAYS)
+        price_change.reminder_lead_days = data["reminder_lead_days"]
+        price_change.courtesy_days = data["courtesy_days"]
         for item in items:
             price_change.items.append(
                 PriceChangeItem(

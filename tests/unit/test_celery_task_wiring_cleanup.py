@@ -1,4 +1,4 @@
-"""Regression/wiring tests for 6 dormant cleanup / growth-prevention Celery tasks.
+"""Regression/wiring tests for 5 dormant cleanup / growth-prevention Celery tasks.
 
 These tasks all exist with real logic delegating to services (SessionCleanupService,
 InventoryService, direct model deletes) but historically had no beat_schedule entry.
@@ -19,9 +19,8 @@ from unittest import mock
 
 import pytest
 
-from business_app.models.analytics import AnalyticsReport, UserBehavior
 from business_app.models.payment import PaymentTransaction
-from business_app.tasks import analytics_tasks, payment_tasks, sales_agent_tasks, session_tasks, inventory_tasks
+from business_app.tasks import payment_tasks, sales_agent_tasks, session_tasks, inventory_tasks
 
 
 @pytest.fixture(scope="module")
@@ -44,56 +43,6 @@ def celery_app_module(app):
         with mock.patch("business_app.create_app", return_value=app):
             import business_app.tasks.celery_app  # noqa: F401
     return sys.modules[module_name]
-
-
-@pytest.mark.unit
-class TestCleanupOldAnalyticsData:
-    """analytics_tasks.cleanup_old_analytics_data — deletes old UserBehavior/AnalyticsReport rows.
-
-    NOT wired into beat_schedule (see TestBeatScheduleWiring.
-    test_cleanup_old_analytics_data_is_not_wired). Marked xfail(strict=True)
-    so this stays visible as a known, tracked defect rather than either
-    silently passing or permanently reddening the suite: if the SalesMetric
-    bug below is ever fixed, this test starts unexpectedly passing and CI
-    flags it for follow-up (wire the task + drop the xfail marker).
-    """
-
-    @pytest.mark.xfail(
-        reason=(
-            "cleanup_old_analytics_data references SalesMetric.date, which does not exist "
-            "on the SalesMetric model (real columns are period_start/period_end); the "
-            "AttributeError is caught by the task's own try/except, so it always returns "
-            "{'error': ...} and rolls back the otherwise-working UserBehavior/AnalyticsReport "
-            "deletes. Needs a real fix (correct column + an is_archived column doesn't exist "
-            "either) before this task can be wired."
-        ),
-        strict=True,
-    )
-    def test_runs_clean_and_deletes_old_rows(self, db, sample_user):
-        old = datetime.now(timezone.utc) - timedelta(days=200)
-        behavior = UserBehavior(
-            user_id=sample_user.id,
-            action="page_view",
-            timestamp=old,
-        )
-        report = AnalyticsReport(
-            report_type="daily",
-            title="Old report",
-            start_date=old,
-            end_date=old,
-            report_data={"foo": "bar"},
-        )
-        db.session.add_all([behavior, report])
-        db.session.commit()
-        # Backdate created_at (TimestampMixin sets it on flush) past the 2-year cutoff.
-        report.created_at = old - timedelta(days=600)
-        db.session.commit()
-
-        result = analytics_tasks.cleanup_old_analytics_data.run()
-
-        assert "error" not in result, f"task failed: {result}"
-        assert result["deleted_behaviors"] >= 1
-        assert result["deleted_reports"] >= 1
 
 
 @pytest.mark.unit
@@ -150,7 +99,7 @@ class TestCleanupOldPaymentRecords:
     """payment_tasks.cleanup_old_payment_records — deletes old PaymentTransaction rows."""
 
     def test_runs_clean_and_deletes_old_transaction(self, db, sample_payment):
-        old = datetime.now(timezone.utc) - timedelta(days=400)
+        old = datetime.now(timezone.utc) - timedelta(days=1900)  # past the five-year retention (1825 days)
         txn = PaymentTransaction(
             payment_id=sample_payment.id,
             transaction_type="charge",
@@ -219,23 +168,6 @@ class TestBeatScheduleWiring:
 
         has_time_limit = "time_limit" in entry or "time_limit" in entry.get("options", {})
         assert has_time_limit, f"beat entry {key!r} has no time_limit"
-
-    def test_cleanup_old_analytics_data_is_not_wired(self, celery_app_module):
-        """cleanup_old_analytics_data is held back: it unconditionally raises
-
-        AttributeError on ``SalesMetric.date`` (the model has no such column —
-        real columns are period_start/period_end) inside its own try/except,
-        so it always returns ``{"error": ...}`` and rolls back the otherwise-
-        working UserBehavior/AnalyticsReport deletes. See
-        TestCleanupOldAnalyticsData for the reproduction. Do not wire this
-        into beat_schedule until that bug is fixed.
-        """
-        schedule = celery_app_module.celery.conf.beat_schedule
-        for key, entry in schedule.items():
-            assert entry["task"] != "business_app.tasks.analytics_tasks.cleanup_old_analytics_data", (
-                f"cleanup_old_analytics_data must stay unwired until its SalesMetric.date bug is fixed "
-                f"(found wired under beat_schedule key {key!r})"
-            )
 
 
 @pytest.mark.unit

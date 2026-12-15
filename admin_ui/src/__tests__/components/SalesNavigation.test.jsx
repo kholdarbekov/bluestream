@@ -20,6 +20,11 @@ const mockAuth = {
   logout: vi.fn(),
 };
 vi.mock('../../stores/authStore', () => ({ useAuthStore: () => mockAuth }));
+// The admin panel's own settings (GET /admin/settings/client) answer with none saved: today's values.
+vi.mock('../../services/settingsService', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, default: { ...actual.default, client: vi.fn().mockResolvedValue({}) } };
+});
 
 // The realtime hook is BOTH a side effect to silence (it opens a socket and a 30s poll) and the
 // assertion target: the query keys a page invalidates are only ever named in this options object.

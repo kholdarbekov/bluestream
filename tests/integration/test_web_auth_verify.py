@@ -21,6 +21,7 @@ from business_app.models.translation import Translation
 from business_app.models.user import User
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from scripts.seed_web_ui_auth_translations import CATEGORY, TRANSLATIONS as AUTH
+from shared.settings import get_setting
 from tests.integration.public_page_builders import seed_copy
 from tests.integration.test_web_phone_signup_e2e import captured_sms  # noqa: F401
 
@@ -235,7 +236,7 @@ def test_a_customer_confirms_a_new_number_through_the_page(app, db, verify_copy,
 
     assert sent.status_code == 200, sent.get_json()
     body = sent.get_json()
-    assert body["data"]["expires_in"] == app.config["OTP_EXPIRY_SECONDS"]
+    assert body["data"]["expires_in"] == get_setting("OTP_EXPIRY_SECONDS")
     assert body["message"] in BACKEND_TRANSLATIONS["api.auth.otp_sent"].values()  # "code sent", not "phone verified"
     assert captured_sms.send_sms.call_args.kwargs["mobile_phone"] == NEW_PHONE.lstrip("+")
     code = redis.from_url(app.config["REDIS_URL"]).get(f"sms_verification:{sample_user.id}").decode()

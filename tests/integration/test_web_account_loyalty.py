@@ -325,14 +325,14 @@ def test_both_history_endpoints_publish_the_fields_the_clients_label_rows_by(app
 
 
 def test_the_status_line_names_the_tier_window_not_the_points_expiry(app, db, account_copy, member, program):
-    from business_app.services.loyalty_service import LoyaltyService
+    from business_app.services.loyalty_service import tier_qualifying_window_days
 
     program.points_expiry_days = 200
     db.session.commit()
     for lang in LANGS:
         soup, _ = _get(app, db, member, "/my-loyalty", lang)
         expected = BACKEND_TRANSLATIONS["loyalty_guide.rolling.title"][lang].format(
-            days=LoyaltyService.TIER_QUALIFYING_WINDOW_DAYS)
+            days=tier_qualifying_window_days())
         assert _text(soup.select_one(".ae-acl__fine")) == expected
         assert "200" not in _text(soup.select_one(".ae-acl__fine"))
 

@@ -121,8 +121,8 @@ def test_a_login_and_its_refresh_record_the_customer_not_what_the_client_typed(
 
 
 def test_the_audit_decorator_and_the_ip_key_read_the_resolved_address(app, caplog):
-    """Neither has a caller today (audit_log_action decorates nothing; get_ip_address keys only the unused
-    RateLimitDecorators), so each is driven directly with the address ProxyFix resolved and a typed header."""
+    """Driven directly with the address ProxyFix resolved and a typed header: audit_log_action decorates nothing
+    today, and get_ip_address keys the /uploads limit (Flask-Limiter is off in tests)."""
     with app.test_request_context(
         headers={"X-Forwarded-For": TYPED_BY_THE_CLIENT}, environ_base={"REMOTE_ADDR": CUSTOMER}
     ):

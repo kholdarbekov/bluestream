@@ -3,7 +3,6 @@ Testing environment configuration
 """
 
 import os
-from datetime import timedelta
 from .base import BaseConfig, decimal_safe_json_serializer
 
 
@@ -40,9 +39,9 @@ class TestingConfig(BaseConfig):
     RATELIMIT_ENABLED = False
     RATELIMIT_DEFAULT = "10000/hour"
 
-    @property
-    def RATELIMIT_STORAGE_URL(self):
-        return self.REDIS_URL
+    # In memory, as before: the misspelled RATELIMIT_STORAGE_URL this class set was never read, so Flask-Limiter always
+    # counted in memory here; a test that switches the limiter on gets per-app counts no other test run can touch.
+    RATELIMIT_STORAGE_URI = "memory://"
 
     # Celery Configuration - Synchronous execution for testing
     CELERY = {
@@ -61,7 +60,6 @@ class TestingConfig(BaseConfig):
 
     # Cache Configuration - Use simple cache for testing
     CACHE_TYPE = "simple"
-    CACHE_DEFAULT_TIMEOUT = 1  # Short timeout for testing
 
     # bcrypt cost for every test app (the minimum utils/password_security allows).
     # Must be declared here, not left to inherit BaseConfig's production 12:
@@ -77,14 +75,12 @@ class TestingConfig(BaseConfig):
     # token minted in a fixture expired mid-run — one test showed 20s of wall
     # clock between its last setup write and its first API call. That was the
     # cause of all three suite failures the retry-safety work started against.
-    # Nothing reads these values: a repo-wide grep for JWT_ACCESS_TOKEN_EXPIRES /
-    # JWT_REFRESH_TOKEN_EXPIRES under tests/ returns ZERO hits, and the two
-    # tests that need expiry control mint their own tokens with an explicit
+    # The two tests that need expiry control mint their own tokens with an explicit
     # `expires_delta` — tests/unit/test_jwt_error_log_levels.py:66
     # (timedelta(seconds=-1)) and tests/unit/test_agent_discovery.py:245
     # (timedelta(minutes=10)) — so both keep working unchanged.
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(hours=2)
+    JWT_ACCESS_TOKEN_EXPIRES = 3600  # seconds
+    JWT_REFRESH_TOKEN_EXPIRES = 2 * 3600
     JWT_COOKIE_SECURE = False  # Allow HTTP in tests
 
     # Session Configuration
@@ -98,10 +94,6 @@ class TestingConfig(BaseConfig):
     CLICK_TEST_MODE = True
     CLICK_ENDPOINT_URL = "https://test.click.uz"
 
-    # Email Configuration - Use memory backend for testing
-    MAIL_BACKEND = "memory"
-    MAIL_SUPPRESS_SEND = True
-
     # File Storage - Local temporary storage for testing
     STORAGE_TYPE = "local"
     UPLOAD_FOLDER = "/tmp/bluestream_test_uploads/"
@@ -112,7 +104,6 @@ class TestingConfig(BaseConfig):
     LOG_FILE = "/tmp/test.log"
 
     # Security Configuration - Relaxed for testing
-    PASSWORD_MIN_LENGTH = 6
     MAX_LOGIN_ATTEMPTS = 10
     LOCKOUT_DURATION = 1  # 1 second for testing
 
@@ -124,8 +115,6 @@ class TestingConfig(BaseConfig):
     SLACK_ALERTS_WEBHOOK_URL = None
     # The test runner passes the dev .env; tests never reach IndexNow (a test switches it on with monkeypatch).
     INDEXNOW_ENABLED = False
-    METRICS_ENABLED = False
-    HEALTH_CHECK_ENABLED = False
 
     # Swagger Configuration - Disabled in testing
     SWAGGER_UI_ENABLED = False
@@ -133,13 +122,6 @@ class TestingConfig(BaseConfig):
     # Testing-specific configuration
     WTF_CSRF_ENABLED = False  # Disable CSRF for easier testing
     PRESERVE_CONTEXT_ON_EXCEPTION = False
-
-    # Feature flags for testing
-    FEATURE_FLAGS = {
-        "maintenance_mode": False,
-        "new_user_registration": True,
-        "payment_processing": True,
-    }
 
     # Test data configuration
     TEST_DATA = {

@@ -20,7 +20,6 @@ import redis.asyncio as aioredis
 
 import flow_conversation
 from flow_conversation import FLOW_TIMERS_KEY, settle_restored_flows
-from flow_timeouts import SUBSCRIPTION_CREATION_TIMEOUT_S
 from flow_persistence import RedisFlowPersistence
 from handlers.conversation_states import (
     ADDRESS_BUILDING,
@@ -33,6 +32,7 @@ from handlers.conversation_states import (
 )
 from handlers.subscriptions import CONFIRM_SUBSCRIPTION, ITEM_SELECT_QUANTITY, SELECT_FREQUENCY, SELECT_PAYMENT
 
+from shared.settings import get_setting
 from tests.telegram_bot import test_change_phone_journey_dispatcher as change_phone
 from tests.telegram_bot import test_checkout_journey_dispatcher as checkout
 from tests.telegram_bot import test_manual_address_entry_journey as address_form
@@ -105,13 +105,15 @@ async def test_every_flow_is_persistent_when_the_bot_has_persistence(monkeypatch
     assert {name: harness.conversation(name).persistent for name in FLOW_NAMES} == dict.fromkeys(FLOW_NAMES, True)
 
 
-async def initialize_production_bot(monkeypatch):
-    """`WaterBusinessBot.initialize()` itself, with only its outside world stubbed; returns the Application it built."""
+async def initialize_production_bot(monkeypatch, database=None):
+    """`WaterBusinessBot.initialize()` itself, with only its outside world stubbed; returns the Application it built.
+
+    `database` is the bot's SQL seam (default: the harness's `FakeDatabase`)."""
     import bot as bot_module
     from login_safe_bot import LoginSafeBot
-    from tests.telegram_bot.ptb_harness import FakeDatabase, FakeTokenManager
+    from tests.telegram_bot.ptb_harness import FakeDatabase
 
-    database = FakeDatabase()
+    database = database or FakeDatabase()
     for method in ("connect", "execute", "fetchone", "fetchall", "fetchval"):
         monkeypatch.setattr(bot_module.db_manager, method, getattr(database, method))
 
@@ -371,7 +373,7 @@ async def test_a_flow_settled_as_overdue_is_saved_closed_at_once(monkeypatch, st
     await old.application.shutdown()
 
     # The bot comes back after the flow's deadline.
-    later = datetime.now(timezone.utc) + timedelta(seconds=SUBSCRIPTION_CREATION_TIMEOUT_S + 60)
+    later = datetime.now(timezone.utc) + timedelta(seconds=get_setting("SUBSCRIPTION_CREATION_TIMEOUT_S") + 60)
     monkeypatch.setattr(flow_conversation, "_utcnow", lambda: later)
     new = await subscriptions.build_subscription_bot(monkeypatch, persistence=store(), database=old.database)
     user.bot = new.application.bot

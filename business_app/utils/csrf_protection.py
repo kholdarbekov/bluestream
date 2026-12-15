@@ -22,7 +22,6 @@ class CSRFProtectionManager:
     def __init__(self, app: Flask = None):
         self.app = app
         self.csrf = CSRFProtect()
-        self.token_ttl = 3600  # 1 hour default
         self.double_submit_secret = None
 
         if app is not None:
@@ -34,7 +33,6 @@ class CSRFProtectionManager:
 
         # Configure Flask-WTF CSRF protection
         app.config.setdefault("WTF_CSRF_ENABLED", True)
-        app.config.setdefault("WTF_CSRF_TIME_LIMIT", self.token_ttl)
         app.config.setdefault("WTF_CSRF_SSL_STRICT", app.config.get("ENV") == "production")
         app.config.setdefault("WTF_CSRF_CHECK_DEFAULT", False)  # We'll handle manually
 
@@ -56,6 +54,12 @@ class CSRFProtectionManager:
 
         # Configure exemptions for specific endpoints
         self._setup_exemptions(app)
+
+    @property
+    def token_ttl(self) -> int:
+        """Seconds a CSRF token is good for: WTF_CSRF_TIME_LIMIT (the admin's Settings-page value, else the config
+        class's), read at each use: the value Flask-WTF's own check reads."""
+        return int(current_app.config["WTF_CSRF_TIME_LIMIT"])
 
     def _setup_error_handlers(self, app: Flask):
         """Setup custom CSRF error handlers"""

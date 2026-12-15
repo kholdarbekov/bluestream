@@ -21,8 +21,9 @@ if _sentry_dsn:
     sentry_sdk.init(
         dsn=_sentry_dsn,
         environment=os.environ.get('SENTRY_ENVIRONMENT', os.environ.get('FLASK_ENV', 'development')),
-        traces_sample_rate=float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')),
-        profiles_sample_rate=float(os.environ.get('SENTRY_PROFILES_SAMPLE_RATE', '1.0')),
+        # The customer bot's rates (owner decision 40h): 5% of traces, 1% of profiles, to spare the Pi and the quota.
+        traces_sample_rate=float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '0.05')),
+        profiles_sample_rate=float(os.environ.get('SENTRY_PROFILES_SAMPLE_RATE', '0.01')),
         send_default_pii=os.environ.get('SENTRY_SEND_DEFAULT_PII', 'false').lower() == 'true',
         debug=os.environ.get('SENTRY_DEBUG', 'false').lower() == 'true',
         integrations=[AsyncioIntegration()],
@@ -43,12 +44,25 @@ from shared.telegram_update_processor import PerChatSerialUpdateProcessor
 # Setup logging
 from logging_config import setup_logging, log_bot_startup_info
 
-log_level = os.getenv('LOG_LEVEL', 'INFO')
+from shared.settings import get_setting
+
+# The Settings page's BOT_LOG_LEVEL default (the environment's LOG_LEVEL) until initialize() has read the saved
+# overrides and set up logging again with a saved level.
+log_level = get_setting('BOT_LOG_LEVEL')
 setup_logging(log_level=log_level, log_to_file=False)
+
+
+def apply_saved_log_level():
+    """Set up logging again when the saved BOT_LOG_LEVEL differs from the level used at import (initialize())."""
+    saved = get_setting('BOT_LOG_LEVEL')
+    if saved != log_level:
+        setup_logging(log_level=saved, log_to_file=False)
+
 
 # Bot modules
 from staff_bot.config import config
 from staff_bot.database import db_manager, StaffUserRepository
+from shared.settings.bot_sync import load_settings_snapshot, schedule_settings_refresh
 from staff_bot.i18n import i18n
 from staff_bot.api_client import api_client
 from staff_bot.utils import auth_refusals, location_nudge
@@ -59,6 +73,7 @@ from staff_bot.handlers.start import StartHandler, SELECT_LANGUAGE
 from staff_bot.handlers.base import ack_tap
 from staff_bot.handlers.menu import main_menu_handler, menu_handler
 from staff_bot.keyboards.menu import MenuKeyboards
+from staff_bot.keyboards.operator import ADDRESS_OUTSIDE_ZONE_CALLBACK
 from staff_bot.handlers.language import LanguageHandler
 from staff_bot.handlers.tryouts import TryoutHandler
 from staff_bot.handlers.tryouts import ENTER_TRYOUT_PHONE, ENTER_TRYOUT_NAME, ENTER_TRYOUT_ADDRESS
@@ -290,7 +305,7 @@ class TimedApplication(Application):
     when an earlier group errors. The override reports from a `finally:`, so
     a failed update is still measured.
 
-    Emits WARNING above `STAFF_BOT_SLOW_UPDATE_SECONDS` so slow updates are
+    Emits WARNING above `STAFF_BOT_SLOW_UPDATE_SECONDS` (admin Settings) so slow updates are
     greppable in Loki (`slow_update elapsed=`) without turning normal traffic
     into noise at INFO.
 
@@ -308,7 +323,7 @@ class TimedApplication(Application):
             return await super().process_update(update)
         finally:
             elapsed = time.perf_counter() - started
-            slow_threshold = float(os.environ.get("STAFF_BOT_SLOW_UPDATE_SECONDS", "3.0"))
+            slow_threshold = get_setting("STAFF_BOT_SLOW_UPDATE_SECONDS")
             try:
                 user_id = update.effective_user.id if getattr(update, "effective_user", None) else "N/A"
                 if getattr(update, "callback_query", None):
@@ -337,6 +352,8 @@ class StaffBot:
     def __init__(self):
         self.application: Optional[Application] = None
         self.is_running = False
+        # The language the global `/` menu was last set in (`_set_fallback_commands`); None until it is set.
+        self._command_menu_language: Optional[str] = None
         self.user_repository = StaffUserRepository(db_manager)
         self.token_manager: Optional[TokenManager] = None
 
@@ -349,6 +366,9 @@ class StaffBot:
             # Initialize database connection
             await db_manager.connect()
             await self._validate_database_schema()
+            # The admin's setting overrides, read before any handler is built (spec 2026-12-13 §3).
+            await load_settings_snapshot(db_manager)
+            apply_saved_log_level()
 
             # Initialize the persistent backend HTTP client. Owned by the bot
             # lifecycle so all handlers reuse a single httpx.AsyncClient with a
@@ -467,6 +487,10 @@ class StaffBot:
                 .build()
             )
 
+            # Re-read the setting overrides every few seconds, so an admin's change reaches this bot without a restart;
+            # the `/` menu, set once below, follows a changed DEFAULT_LANGUAGE after each read.
+            schedule_settings_refresh(self.application, db_manager, after_refresh=self._follow_default_language)
+
             # Start webhook server for staff notifications
             webhook_server.set_application(self.application)
             await webhook_server.start()
@@ -571,6 +595,9 @@ class StaffBot:
 
     async def _setup_handlers(self):
         """Set up all bot handlers"""
+        # Every staff flow's idle timeout (admin Settings). PTB binds it when a ConversationHandler is built, after
+        # `initialize()` has loaded the settings snapshot: a change applies at the next staff bot restart.
+        flow_timeout_seconds = get_setting("STAFF_BOT_CONVERSATION_TIMEOUT_SECONDS")
         start_handler = StartHandler()
         language_handler = LanguageHandler()
         self._language_handler = language_handler
@@ -835,7 +862,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_auth",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         # Session recovery, where it can see the WHOLE update.
@@ -1136,7 +1163,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_create_user",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(create_user_conv)
@@ -1166,7 +1193,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_search_user",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(search_user_conv)
@@ -1189,6 +1216,11 @@ class StaffBot:
                 ORDER_SELECT_ADDRESS: [
                     menu_escape,
                     CallbackQueryHandler(create_order_handler.select_address, pattern=r"^staff_op_addr_\d+$"),
+                    # A saved address the delivery zone refuses, in the picker or on the duplicate screen's "Use"
+                    # (`OperatorKeyboards.address_button`): an alert, and the order stays at this step.
+                    CallbackQueryHandler(
+                        create_order_handler.address_outside_zone, pattern=f"^{ADDRESS_OUTSIDE_ZONE_CALLBACK}$"
+                    ),
                 ],
                 ORDER_SELECT_PRODUCTS: [
                     menu_escape,
@@ -1224,7 +1256,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_create_order",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(create_order_conv)
@@ -1282,7 +1314,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_add_address",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(add_address_conv)
@@ -1290,6 +1322,8 @@ class StaffBot:
         create_tryout_conv = ConversationHandler(
             entry_points=[
                 CallbackQueryHandler(tryout_handler.start_create_tryout, pattern="^staff_tryout_create$"),
+                # The backend refused the try-out's address as outside the delivery zone: back to the address step.
+                CallbackQueryHandler(tryout_handler.restart_create_address, pattern="^staff_tryout_readdress$"),
             ],
             states={
                 ENTER_TRYOUT_PHONE: [
@@ -1316,7 +1350,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_create_tryout",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(create_tryout_conv)
@@ -1342,7 +1376,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_bottle_collection_search",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True
         )
         self.application.add_handler(bottle_collection_conv)
@@ -1407,7 +1441,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_bottle_loaded",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(bottle_loaded_conv)
@@ -1442,7 +1476,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_bottle_returned_wh",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(bottle_returned_wh_conv)
@@ -1527,7 +1561,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_bottle_transfer",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(bottle_transfer_conv)
@@ -1563,7 +1597,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_bottle_transfer_confirm",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(bottle_transfer_confirm_conv)
@@ -1601,7 +1635,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_stock_receive",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(stock_receive_conv)
@@ -1656,7 +1690,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_expense",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(expense_conv)
@@ -1688,7 +1722,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_stock_explanation",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(stock_explanation_conv)
@@ -1844,7 +1878,7 @@ class StaffBot:
                 CallbackQueryHandler(_leave_conversation, pattern="^staff_cash_hub$"),
                 # An INLINE "My outlets" tapped mid-walk-in. Without this the
                 # hub rendered and the conversation stayed armed behind it for
-                # the rest of its five minutes, ready to swallow whatever the
+                # the rest of its timeout, ready to swallow whatever the
                 # agent typed next -- the reply-keyboard label escapes through
                 # `menu_escape`, but an inline button reaches no state handler
                 # at all. Renders nothing, for the same reason the cash-hub
@@ -1855,7 +1889,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_sales_new_outlet",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(new_outlet_conv)
@@ -2094,7 +2128,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_sales_visit",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         stale_visit_tap.conversation = visit_conv
@@ -2156,7 +2190,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_sales_nearby",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         self.application.add_handler(nearby_conv)
@@ -2178,7 +2212,7 @@ class StaffBot:
         # `test_every_registered_pattern_is_readable_by_the_collision_check`
         # cannot sample -- it would quietly stop checking these buttons for
         # theft. Nothing widens as a result: `set_quantity` re-checks the value
-        # against TRYOUT_QTY_CHOICES and the product against the fetched list.
+        # against tryout_qty_choices() and the product against the fetched list.
         # The basket's own stale-tap entry point, the visit's shape: after a
         # restart every `staff_sales_t_*` button on the agent's screen matched
         # nothing at all and spun.
@@ -2243,7 +2277,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_sales_tryout",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         stale_tryout_tap.conversation = tryout_conv
@@ -2273,7 +2307,7 @@ class StaffBot:
         # can see it: the walk-in's "New outlet" and the visit's ⏯ Resume. Their
         # entry points drop this screen's draft (`_drop_other_sales_drafts`), so
         # a number typed behind them finds nothing to PUT. Known residuals, each
-        # leaving the screen armed until its 300 s timeout (the PUT still checks
+        # leaving the screen armed until its flow timeout (the PUT still checks
         # stage and ownership): the operator menu entries, for dual-role staff;
         # an older screen's 🚀, list, stats, earnings or approvals buttons; a
         # Nearby row tapped while Nearby is armed; and 📞 opened mid-walk-in,
@@ -2315,7 +2349,7 @@ class StaffBot:
             per_chat=True,
             per_user=True,
             name="staff_sales_set_phone",
-            conversation_timeout=300,
+            conversation_timeout=flow_timeout_seconds,
             allow_reentry=True,
         )
         stale_set_phone_tap.conversation = set_phone_conv
@@ -2492,32 +2526,42 @@ class StaffBot:
             return False
         return bool(filters.COMMAND.check_update(update)) or self._match_menu_action(message.text) is not None
 
+    @staticmethod
+    def _command_list(lang: str) -> list:
+        return [
+            BotCommand("start", i18n.get('staff.command.start', lang)),
+            BotCommand("menu", i18n.get('staff.command.menu', lang)),
+            BotCommand("help", i18n.get('staff.command.help', lang)),
+            BotCommand("language", i18n.get('staff.command.language', lang)),
+        ]
+
     async def _setup_bot_commands(self):
         """Set up bot command menu"""
         try:
             for lang in ['en', 'uz', 'ru']:
-                commands = [
-                    BotCommand("start", i18n.get('staff.command.start', lang)),
-                    BotCommand("menu", i18n.get('staff.command.menu', lang)),
-                    BotCommand("help", i18n.get('staff.command.help', lang)),
-                    BotCommand("language", i18n.get('staff.command.language', lang)),
-                ]
-                await self.application.bot.set_my_commands(commands, language_code=lang)
-
-            # Global fallback commands when Telegram cannot resolve localized scope.
-            # This is what most drivers actually see in the `/` menu, so it must
-            # be the deployment default language (uz), not English.
-            default_language = i18n.normalize_language(None)
-            fallback_commands = [
-                BotCommand("start", i18n.get('staff.command.start', default_language)),
-                BotCommand("menu", i18n.get('staff.command.menu', default_language)),
-                BotCommand("help", i18n.get('staff.command.help', default_language)),
-                BotCommand("language", i18n.get('staff.command.language', default_language)),
-            ]
-            await self.application.bot.set_my_commands(fallback_commands)
+                await self.application.bot.set_my_commands(self._command_list(lang), language_code=lang)
+            await self._set_fallback_commands()
             logger.info("Staff bot commands set successfully")
         except Exception as e:
             logger.error(f"Failed to set bot commands: {e}")
+
+    async def _set_fallback_commands(self):
+        """Global fallback commands when Telegram cannot resolve localized scope. This is what most drivers actually
+        see in the `/` menu, so it is in the Settings-page DEFAULT_LANGUAGE (uz), not English."""
+        default_language = i18n.normalize_language(None)
+        await self.application.bot.set_my_commands(self._command_list(default_language))
+        self._command_menu_language = default_language
+
+    async def _follow_default_language(self):
+        """After each settings refresh: re-set the `/` menu when DEFAULT_LANGUAGE has changed since it was set. A
+        failed call is logged and retried on the next refresh."""
+        if self._command_menu_language is None or i18n.normalize_language(None) == self._command_menu_language:
+            return
+        try:
+            await self._set_fallback_commands()
+            logger.info("Staff bot command menu now in %s", self._command_menu_language)
+        except Exception as e:
+            logger.error(f"Failed to re-set the bot command menu: {e}")
 
     def _menu_action_map(self, language: str) -> dict:
         """Reply-keyboard MAIN-MENU label -> action, for the labels that have no

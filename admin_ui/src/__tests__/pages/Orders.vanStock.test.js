@@ -278,7 +278,7 @@ describe('Create Order: the payment menu sees the basket (§6.4)', () => {
 describe('Update Status → Delivered refused for missing units (§6.14)', () => {
   const HANDLED = {
     handledErrorCodes: [
-      'ORDER_AWAITING_NEW_DATE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG',
+      'ORDER_AWAITING_NEW_DATE', 'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE', 'ADMIN_REASON_REQUIRED', 'ADMIN_REASON_TOO_LONG',
       'STOCK_NOT_ON_BOARD', 'STOCK_OVERRIDE_FORBIDDEN', 'STOCK_ACTION_BLOCKED',
     ],
   };

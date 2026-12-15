@@ -59,11 +59,23 @@ def test_a_float_total_is_coerced_not_compared_as_a_float():
 
 
 @pytest.mark.unit
-def test_service_constant_is_the_config_constant():
-    """The service class attribute is a re-export, never a second literal."""
+def test_the_service_keeps_no_copy_of_the_limit():
+    """The limit is a Settings value read by the predicate; a class-level copy would freeze it at import."""
     from business_app.services.cash_collection_service import CashCollectionService
 
-    assert CashCollectionService.COD_ACTIVE_DEBT_LIMIT == COD_ACTIVE_DEBT_LIMIT
+    assert not hasattr(CashCollectionService, "COD_ACTIVE_DEBT_LIMIT")
+
+
+@pytest.mark.unit
+def test_both_arms_follow_the_admins_settings_at_call_time(monkeypatch):
+    """Settings > Payments: an admin's limits apply to the next call, with no restart or re-import."""
+    from tests.settings_overrides import push_settings
+
+    push_settings(monkeypatch, COD_ACTIVE_DEBT_LIMIT=3, COD_DEBT_AMOUNT_THRESHOLD=50000)
+
+    assert cod_cap_reached(2, Decimal("90000.00")) is False  # count under the new limit of 3
+    assert cod_cap_reached(3, Decimal("50000.00")) is False  # amount not above the new 50 000
+    assert cod_cap_reached(3, Decimal("50000.01")) is True
 
 
 # ---------------------------------------------------------------------------

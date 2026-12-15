@@ -374,6 +374,13 @@ class UserAddress(db.Model, TimestampMixin):
     user = relationship("User", back_populates="addresses")
     orders = relationship("Order", back_populates="delivery_address")
 
+    @property
+    def in_delivery_zone(self) -> bool:
+        """May an order be placed to this address: THE order-address rule (`geo_validation.address_in_delivery_zone`,
+        owner 2026-12-14), a placed pin inside the delivery polygon. Published by `to_dict()` so the bots and the JS
+        grey an address out from the backend's answer and never re-derive it from the coordinates."""
+        return address_in_delivery_zone(self)
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -394,13 +401,17 @@ class UserAddress(db.Model, TimestampMixin):
             "apartment_number": self.apartment_number,
             # The address as the customer names it (title, else street line): every client prints this.
             "display_label": address_display_label(self),
+            # Whether an order may go to this address; every address picker greys out a False row (no client
+            # re-derives it from latitude/longitude).
+            "in_delivery_zone": self.in_delivery_zone,
         }
 
 
 # SSOT backstop: never persist a coordinate outside TASHKENT_POLYGON. The rule
 # and its listener wiring live in geo_validation (shared with Outlet); imported
 # here at the call site because geo_validation must not import models.
-from business_app.utils.geo_validation import register_delivery_zone_listeners  # noqa: E402
+# `address_in_delivery_zone` (the order-address rule `in_delivery_zone` answers) comes from the same module.
+from business_app.utils.geo_validation import address_in_delivery_zone, register_delivery_zone_listeners  # noqa: E402
 
 register_delivery_zone_listeners(UserAddress)
 

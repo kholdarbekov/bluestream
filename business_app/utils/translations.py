@@ -9,27 +9,28 @@ import redis
 from business_app.models.translation import Translation
 from business_app import db
 from shared.i18n_rendering import humanise_key, plural_category, render_translation
+from shared.settings import get_setting
 import logging
 
 logger = logging.getLogger(__name__)
 
 
+# The Settings-page key (group system, section caches) holding each key category's Redis lifetime in seconds.
+_CACHE_TTL_SETTINGS = {
+    "landing": "TRANSLATION_CACHE_TTL_LANDING_SECONDS",
+    "ui": "TRANSLATION_CACHE_TTL_UI_SECONDS",
+    "telegram": "TRANSLATION_CACHE_TTL_TELEGRAM_SECONDS",
+    "email": "TRANSLATION_CACHE_TTL_EMAIL_SECONDS",
+    "sms": "TRANSLATION_CACHE_TTL_SMS_SECONDS",
+    "general": "TRANSLATION_CACHE_TTL_GENERAL_SECONDS",
+}
+
+
 class TranslationService:
     """Service for managing database-backed translations"""
 
-    # Category-based cache timeouts (in seconds)
-    CACHE_TIMEOUTS = {
-        "landing": 259200,  # 3 days (rarely changes - marketing pages)
-        "ui": 86400,  # 1 day (admin UI, moderate changes)
-        "telegram": 3600,  # 1 hour (bot messages, frequent changes)
-        "email": 86400,  # 1 day (email templates)
-        "sms": 86400,  # 1 day (SMS templates)
-        "general": 3600,  # 1 hour (default fallback)
-    }
-
     def __init__(self):
         self.redis_client = None
-        self.cache_timeout = 3600  # Default fallback (deprecated, use CACHE_TIMEOUTS)
         self.cache_prefix = "translations"
 
     def _get_redis_client(self):
@@ -43,24 +44,13 @@ class TranslationService:
 
     def _get_cache_timeout(self, key: str) -> int:
         """
-        Get cache timeout based on translation key category
+        The Redis lifetime (seconds) of a cached translation, by the key's category, read now from the Settings page.
 
-        Translation keys should follow format: category.section.key
-        Examples:
-            'landing.hero.title' → 3 days (259200s)
-            'ui.orders.title' → 1 day (86400s)
-            'telegram.welcome' → 1 hour (3600s)
-            'unknown.key' → 1 hour (3600s, default)
-
-        Args:
-            key: Translation key
-
-        Returns:
-            Cache timeout in seconds
+        The category is the key's first segment ('landing.hero.title' -> landing); an unknown category or an
+        undotted key uses TRANSLATION_CACHE_TTL_GENERAL_SECONDS.
         """
-        # Extract category from key (first part before dot)
         category = key.split(".")[0] if "." in key else "general"
-        return self.CACHE_TIMEOUTS.get(category, self.CACHE_TIMEOUTS["general"])
+        return int(get_setting(_CACHE_TTL_SETTINGS.get(category, _CACHE_TTL_SETTINGS["general"])))
 
     def get_translation(self, key: str, language: str = "en", **kwargs) -> str:
         """
@@ -394,7 +384,7 @@ def get_translation(key: str, language: str = None, **kwargs) -> str:
     # Resolve language parameter
     if language is None:
         g_language = getattr(g, "language", None)
-        language = g_language if g_language else current_app.config.get("DEFAULT_LANGUAGE", "en")
+        language = g_language if g_language else current_app.config["DEFAULT_LANGUAGE"]
 
     # Get translation from service
     result = translation_service.get_translation(key, language, **kwargs)
@@ -516,7 +506,7 @@ def get_plural_translation(key: str, count: int, language: str = None, **kwargs)
     # Resolve language
     if language is None:
         g_language = getattr(g, "language", None)
-        language = g_language if g_language else current_app.config.get("DEFAULT_LANGUAGE", "uz")
+        language = g_language if g_language else current_app.config["DEFAULT_LANGUAGE"]
 
     # Get plural rules for language
     plural_rules = get_plural_rules(language)
@@ -575,7 +565,7 @@ def ngettext(singular_key: str, plural_key: str, count: int, language: str = Non
     # Resolve language
     if language is None:
         g_language = getattr(g, "language", None)
-        language = g_language if g_language else current_app.config.get("DEFAULT_LANGUAGE", "uz")
+        language = g_language if g_language else current_app.config["DEFAULT_LANGUAGE"]
 
     # Add count to kwargs
     kwargs["count"] = count

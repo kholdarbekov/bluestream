@@ -38,11 +38,20 @@ def _load(path):
 def _catalogs(module):
     """Yield {lang: {bare key: value}} for every translation table in a seed.
 
-    Two shapes are in use and both are read from the module's real objects
-    rather than re-parsed, so a seed cannot drift away from this check:
+    Every shape is read from the module's real objects rather than re-parsed,
+    so a seed cannot drift away from this check:
+      * a `build_table()` builder -- the seed assembles its {lang: {key: value}}
+        table at run time (ui_settings: registry English + the uz/ru modules in
+        scripts/ui_settings_translations/); call the very function the seed
+        writes, and nothing else, so what is checked is what gets stored
       * language-major -- {"en": {...}, "uz": {...}, "ru": {...}}
       * key-major      -- {key: (en, uz, ru)}  (bottle-tracking linked accounts)
     """
+    builder = getattr(module, "build_table", None)
+    if callable(builder):
+        table = builder()
+        yield {lang: table[lang] for lang in LANGUAGES}
+        return
     for value in vars(module).values():
         if not isinstance(value, dict) or not value:
             continue

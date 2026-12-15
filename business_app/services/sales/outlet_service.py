@@ -35,7 +35,11 @@ from business_app.utils.delivery_cadence import typical_interval_days
 from business_app.utils.delivery_window import local_now, parse_window_time, validate_schedule
 from business_app.utils.district_text import canonical_district
 from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
-from business_app.utils.geo_validation import ensure_within_delivery_zone, is_in_delivery_zone
+from business_app.utils.geo_validation import (
+    TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE,
+    ensure_within_delivery_zone,
+    is_in_delivery_zone,
+)
 from business_app.utils.helpers import calculate_distance, format_phone_number
 from business_app.utils.timezone_utils import ensure_utc
 from shared.constants import TASHKENT_DISTRICTS
@@ -2123,6 +2127,35 @@ class OutletService:
         return None
 
     @staticmethod
+    def _field_tryout_payload(outlet: Outlet, contact, items: List[Dict[str, int]], payload: Dict[str, Any]) -> Dict:
+        """The outlet as the payload `TryoutService.create_tryout` accepts (`create_tryout_from_field`)."""
+        return {
+            "trial_contact": {
+                "first_name": contact.name,
+                "phone": contact.phone,
+                # The SHOP, so the try-out list and the driver's task card name the place a
+                # driver is going to and not just whoever answers the phone there.
+                "company_name": outlet.name,
+                "preferred_language": outlet.preferred_language,
+            },
+            "address": {
+                "label": outlet.name[:100],
+                # `outlets.address_text` is nullable and `trial_contact_addresses.full_address`
+                # is NOT NULL, so the shop name is the fallback. A pinless prospect falls
+                # through to `TryoutService._geocoded_pin`, the same geocode the admin
+                # try-out form already relies on.
+                "full_address": outlet.address_text or outlet.name,
+                "district": outlet.district,
+                "latitude": outlet.latitude,
+                "longitude": outlet.longitude,
+            },
+            "items": items,
+            "notes": payload.get("notes"),
+            # D1 again: no driver, no completed hand-off. The task stays in the open pool.
+            "complete_handoff": False,
+        }
+
+    @staticmethod
     def create_tryout_from_field(outlet: Outlet, payload: Dict[str, Any], agent_user_id: int) -> "ProductTryout":
         """Leave a try-out at the counter (D8, spec *Try-out from the field*).
 
@@ -2179,36 +2212,21 @@ class OutletService:
         except (NotFoundError, ValidationError) as exc:
             raise ValidationError(exc.message, error_code="SALES_TRYOUT_ITEMS_INVALID") from exc
 
-        tryout = TryoutService.create_tryout(
-            {
-                "trial_contact": {
-                    "first_name": contact.name,
-                    "phone": contact.phone,
-                    # The SHOP, so the try-out list and the driver's task card name the place a
-                    # driver is going to and not just whoever answers the phone there.
-                    "company_name": outlet.name,
-                    "preferred_language": outlet.preferred_language,
-                },
-                "address": {
-                    "label": outlet.name[:100],
-                    # `outlets.address_text` is nullable and `trial_contact_addresses.full_address`
-                    # is NOT NULL, so the shop name is the fallback. A pinless prospect falls
-                    # through to `_populate_missing_coordinates`, the same geocode the admin
-                    # try-out form already relies on -- no new refusal is invented here for a
-                    # case the existing path handles.
-                    "full_address": outlet.address_text or outlet.name,
-                    "district": outlet.district,
-                    "latitude": outlet.latitude,
-                    "longitude": outlet.longitude,
-                },
-                "items": items,
-                "notes": payload.get("notes"),
-                # D1 again: no driver, no completed hand-off. The task stays in the open pool.
-                "complete_handoff": False,
-            },
-            agent_user_id,
-            source="sales_agent",
-        )
+        try:
+            tryout = TryoutService.create_tryout(
+                OutletService._field_tryout_payload(outlet, contact, items, payload),
+                agent_user_id,
+                source="sales_agent",
+            )
+        except ValidationError as exc:
+            # A try-out only inside the delivery zone (owner decision 2026-12-14): the shop's pin -- or, for a
+            # pinless prospect, the geocoder's reading of its address -- is outside. Re-raised under the sales
+            # try-out code the bot branches on (as the items refusal above), before anything was written.
+            if exc.error_code != TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE:
+                raise
+            raise ValidationError(
+                exc.message, details={"outlet_id": outlet.id}, error_code="SALES_TRYOUT_OUTSIDE_ZONE"
+            ) from exc
 
         tryout.outlet_id = outlet.id
         # R9: the sample is what makes a PROSPECT a trial. An outlet that is already `trial`,

@@ -79,6 +79,8 @@ class Payment(db.Model, TimestampMixin):
 
     # Payment link details (for Payme/Click)
     payment_link = Column(String(500), nullable=True)
+    # Kept for old rows only: nothing writes or reads it any more (owner decision 25, 2026-12-14). The customer may pay
+    # until delivery; the order's pay-by time is `OrderService.payment_deadline`.
     payment_link_expires_at = Column(DateTime(timezone=True), nullable=True)
 
     # Webhook processing
@@ -165,12 +167,6 @@ class Payment(db.Model, TimestampMixin):
         amount_normalised = format(Decimal(str(amount)), "f")
         material = f"{order_id}:{user_id}:{amount_normalised}:{method_value}"
         return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
-
-    def is_expired(self):
-        """Check if payment link is expired"""
-        if self.payment_link_expires_at:
-            return datetime.now(UTC) > self.payment_link_expires_at
-        return False
 
     @property
     def is_settled(self) -> bool:

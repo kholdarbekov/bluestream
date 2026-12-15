@@ -27,6 +27,7 @@ from business_app.utils.payment_projection import (
     order_is_resolved,
 )
 from business_app.utils.local_windows import local_date
+from shared.settings import get_setting
 
 # The daily "status_by_mti refused" marker outlives its Tashkent day (the key carries the date).
 _MTI_FAILING_ALERT_TTL_SECONDS = 36 * 3600
@@ -60,21 +61,6 @@ class ClickPaymentProviderService:
             or current_app.config.get("CLICK_SECRET_KEY")
         )
         self.merchant_api_token = current_app.config.get("CLICK_MERCHANT_API_TOKEN")
-        # PAY-003: tightened default 15s → 10s, plus retry policy. The previous
-        # 15s/no-retry behaviour stranded payments in PENDING on a single
-        # transient timeout. Now: 10s per attempt × up to 3 attempts (initial +
-        # 2 retries) with jittered exponential backoff (0.5s, 1s, capped 8s).
-        self.timeout_seconds = int(current_app.config.get("CLICK_MERCHANT_API_TIMEOUT_SECONDS", 10))
-        self._retry_config = RetryConfig(
-            max_retries=int(current_app.config.get("CLICK_MERCHANT_API_MAX_RETRIES", 2)),
-            backoff_base_seconds=float(current_app.config.get("CLICK_MERCHANT_API_BACKOFF_BASE_SECONDS", 0.5)),
-            backoff_max_seconds=float(current_app.config.get("CLICK_MERCHANT_API_BACKOFF_MAX_SECONDS", 8.0)),
-        )
-        self._circuit_failure_threshold = int(current_app.config.get("CLICK_MERCHANT_API_CIRCUIT_FAILURE_THRESHOLD", 5))
-        self._circuit_recovery_seconds = float(
-            current_app.config.get("CLICK_MERCHANT_API_CIRCUIT_RECOVERY_SECONDS", 30)
-        )
-        self.payment_timeout_minutes = int(current_app.config.get("PAYMENT_TIMEOUT_MINUTES", 60) or 60)
         self.test_mode = bool(current_app.config.get("CLICK_TEST_MODE", True))
 
     @staticmethod
@@ -155,21 +141,14 @@ class ClickPaymentProviderService:
 
         payment.provider_data = provider_data
         payment.payment_link = payment_url
-        payment.payment_link_expires_at = now + timedelta(minutes=self.payment_timeout_minutes)
+        # No link expiry is stamped (`payment_link_expires_at` is no longer written or shown): the customer may pay
+        # until delivery, and the order's own pay-by time (CLICK_PAYMENT_WINDOW_HOURS) is what cancels an unpaid one.
         payment.callback_url = success_url
         db.session.flush()
 
-        self._log_flow_step(
-            "create_payment_link_completed",
-            payment=payment,
-            expires_at=payment.payment_link_expires_at.isoformat() if payment.payment_link_expires_at else None,
-        )
+        self._log_flow_step("create_payment_link_completed", payment=payment)
 
-        return {
-            "payment_url": payment_url,
-            "reference": payment.payment_id,
-            "expires_at": payment.payment_link_expires_at.isoformat() if payment.payment_link_expires_at else None,
-        }
+        return {"payment_url": payment_url, "reference": payment.payment_id}
 
     def verify_signature(self, payload: Dict[str, Any]) -> bool:
         self._log_flow_step(
@@ -863,6 +842,7 @@ class ClickPaymentProviderService:
             self._record_transaction(
                 payment, "click_duplicate_charge", payload, success=False, status="pending_reversal"
             )
+            auto_reversal_enabled = bool(current_app.config["CLICK_DUPLICATE_AUTO_REVERSAL_ENABLED"])
             audit_logger.log_event(
                 event_type=AuditEventType.PAYMENT_FAILED,
                 action="click_duplicate_charge_detected",
@@ -877,12 +857,10 @@ class ClickPaymentProviderService:
                     "incoming_click_trans_id": incoming_trans_id,
                     "incoming_click_paydoc_id": incoming_paydoc_id,
                     "winner_click_trans_id": original_winner_trans_id,
-                    "auto_reversal_enabled": bool(
-                        current_app.config.get("CLICK_DUPLICATE_AUTO_REVERSAL_ENABLED", True)
-                    ),
+                    "auto_reversal_enabled": auto_reversal_enabled,
                 },
             )
-            if current_app.config.get("CLICK_DUPLICATE_AUTO_REVERSAL_ENABLED", True):
+            if auto_reversal_enabled:
                 try:
                     from business_app.tasks.payment_tasks import reverse_click_payment_task
 
@@ -1504,15 +1482,20 @@ class ClickPaymentProviderService:
 
         # PAY-003: retry-aware request with circuit breaker. ProviderUnavailableError
         # surfaces to api/payments.py which maps it to HTTP 503 + Retry-After.
+        # The policy (Settings > Payments > Click) is read per call, so an admin change applies to the next call.
         try:
             response = request_with_retry(
                 method=method,
                 url=url,
-                timeout_seconds=self.timeout_seconds,
-                retry_config=self._retry_config,
+                timeout_seconds=current_app.config["CLICK_MERCHANT_API_TIMEOUT_SECONDS"],
+                retry_config=RetryConfig(
+                    max_retries=get_setting("CLICK_MERCHANT_API_MAX_RETRIES"),
+                    backoff_base_seconds=get_setting("CLICK_MERCHANT_API_BACKOFF_BASE_SECONDS"),
+                    backoff_max_seconds=get_setting("CLICK_MERCHANT_API_BACKOFF_MAX_SECONDS"),
+                ),
                 circuit_key="click_merchant_api",
-                circuit_failure_threshold=self._circuit_failure_threshold,
-                circuit_recovery_seconds=self._circuit_recovery_seconds,
+                circuit_failure_threshold=get_setting("CLICK_MERCHANT_API_CIRCUIT_FAILURE_THRESHOLD"),
+                circuit_recovery_seconds=float(get_setting("CLICK_MERCHANT_API_CIRCUIT_RECOVERY_SECONDS")),
                 **request_kwargs,
             )
         except ProviderUnavailableError as exc:
@@ -1943,7 +1926,7 @@ class ClickPaymentProviderService:
                 "success": True,
                 "status": "completed",
                 "receipt_id": receipt_id,
-                "receipt_url": f"{current_app.config.get('COMPANY_WEBSITE', '').rstrip('/')}/admin/payments/{payment.id}",  # noqa: E501
+                "receipt_url": f"{current_app.config['COMPANY_WEBSITE'].rstrip('/')}/admin/payments/{payment.id}",  # noqa: E501
                 "receipt_payload": payload,
             }
 

@@ -25,7 +25,7 @@ blog_bp = Blueprint("blog", __name__)
 
 
 @blog_bp.route("/posts", methods=["GET"])
-@cache_response(300)  # Cache for 5 minutes
+@cache_response("API_CACHE_BLOG_LIST_SECONDS")
 def get_blog_posts():
     """
     Get all published blog posts
@@ -79,7 +79,7 @@ def get_blog_posts():
 
 
 @blog_bp.route("/posts/<slug>", methods=["GET"])
-@cache_response(600)  # Cache for 10 minutes
+@cache_response("API_CACHE_BLOG_POST_SECONDS")
 def get_blog_post(slug):
     """
     Get a single blog post by slug
@@ -109,7 +109,7 @@ def get_blog_post(slug):
 
 
 @blog_bp.route("/posts/featured", methods=["GET"])
-@cache_response(300)  # Cache for 5 minutes
+@cache_response("API_CACHE_BLOG_LIST_SECONDS")
 def get_featured_posts():
     """
     Get featured blog posts for homepage

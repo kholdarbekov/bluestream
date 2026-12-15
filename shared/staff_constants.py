@@ -15,14 +15,6 @@ from shared.enums import (
 )
 from shared.status_transitions import driver_delivery_transitions_as_strings
 
-# Staff notification types (used in Notification model's notification_type field)
-STAFF_NOTIFICATION_TYPES = {
-    'new_order_staff': 'New order available for pickup',
-    'order_assigned_staff': 'Order assigned by admin',
-    'order_reassigned_staff': 'Delivery reassigned to another person',
-    'order_cancelled_staff': 'Order cancelled',
-}
-
 # Staff activity log action types
 STAFF_ACTIONS = {
     'DELIVERY_ACCEPTED': 'delivery_accepted',

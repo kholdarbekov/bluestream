@@ -257,11 +257,15 @@ CLIENT_ROW = {
 
 # As `GET /api/v1/staff/operator/users/<id>/addresses` sends it: the producer's own serializer, never a hand-written
 # guess (the hand-written one carried `title` while the endpoint sent `label`, and every screen test stayed green).
+# Pinned inside the delivery zone: the serializer publishes `in_delivery_zone` from the pin, and an address with no
+# pin is one no order may go to (zone-refusal plan 2026-12-14), so the picker would draw it as refused.
 HOME_ADDRESS = address_row(
     EXISTING_ADDRESS_ID,
     title="Uy",
     full_address="Chilonzor 9-kvartal, 14-uy",
     district="Chilonzor",
+    latitude=IN_ZONE_PIN[0],
+    longitude=IN_ZONE_PIN[1],
 )
 
 

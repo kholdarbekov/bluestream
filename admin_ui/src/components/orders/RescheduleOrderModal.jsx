@@ -9,7 +9,7 @@ import adminService from '../../services/adminService';
 import { apiErrorCode, extractApiErrorMessage } from '../../utils/apiError';
 import AsyncButton from '../common/AsyncButton';
 import DeliverySchedulePicker from './DeliverySchedulePicker';
-import { buildSchedulePayload, presetFromWindow } from './deliverySchedule';
+import { buildSchedulePayload, presetFromWindow, useWindowPresets } from './deliverySchedule';
 
 dayjs.extend(customParseFormat);
 
@@ -34,8 +34,8 @@ const INVALIDATED_QUERY_KEYS = [
  * Fence code -> [translation key, English fallback].
  *
  * PATCH /admin/orders/<id>/schedule returns these in `data.error_code`, and the detail read
- * publishes the first two as `reschedule_block_code`. The response's `errors[0]` is the service's
- * English sentence. The modal names every code here in the request's `handledErrorCodes`, so the
+ * publishes the first two and ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE as `reschedule_block_code`.
+ * The response's `errors[0]` is the service's English sentence. The modal names every code here in the request's `handledErrorCodes`, so the
  * api.js interceptor does not toast it, and shows the admin's own language inline instead: one
  * refusal, one message. A Map for the same reason as placeGroupCopy.js: the lookup key comes off
  * the wire.
@@ -118,6 +118,15 @@ export const RESCHEDULE_ERROR_MESSAGES = new Map([
       'Someone already gave this delivery a new date. Close and reopen to see it.',
     ],
   ],
+  [
+    // Zone refusal (owner 2026-12-14, decision 5): an order whose address is outside the delivery
+    // zone is never rescheduled. The detail read publishes it as `reschedule_block_code` too.
+    'ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE',
+    [
+      'ui.orders.reschedule_error.ORDER_ADDRESS_OUTSIDE_DELIVERY_ZONE',
+      "This order's address is outside the delivery zone. Change the order's address first, then reschedule.",
+    ],
+  ],
 ]);
 
 /** Translated copy for a known fence code, else null. */
@@ -140,8 +149,8 @@ const seedDate = (order) => {
   return current;
 };
 
-const initialValuesFor = (order) => {
-  const { preset, start, end } = presetFromWindow(order.delivery_window);
+const initialValuesFor = (order, presets) => {
+  const { preset, start, end } = presetFromWindow(order.delivery_window, presets);
   return {
     delivery_date: seedDate(order),
     window_preset: preset,
@@ -155,14 +164,14 @@ const initialValuesFor = (order) => {
 // The schedule the form describes, in the PATCH body's shape; null until a day is picked.
 // `delivery_date` is always a key: the endpoint reads an absent key as a caller bug, never as
 // "leave the date alone".
-const scheduleFromValues = (values) => {
+const scheduleFromValues = (values, presets) => {
   if (!values?.delivery_date) return null;
   return buildSchedulePayload({
     preset: values.window_preset,
     date: values.delivery_date.format('YYYY-MM-DD'),
     start: values.window_start ? values.window_start.format(WINDOW_FORMAT) : null,
     end: values.window_end ? values.window_end.format(WINDOW_FORMAT) : null,
-  });
+  }, presets);
 };
 
 const sameSchedule = (order, schedule) =>
@@ -201,14 +210,15 @@ const RescheduleForm = ({ order, onClose, onRescheduled }) => {
   const { t } = useTranslation('orders');
   const queryClient = useQueryClient();
   const [form] = Form.useForm();
-  const initialValues = useMemo(() => initialValuesFor(order), [order]);
+  const presets = useWindowPresets();
+  const initialValues = useMemo(() => initialValuesFor(order, presets), [order, presets]);
 
   const schedule = scheduleFromValues({
     delivery_date: Form.useWatch('delivery_date', form),
     window_preset: Form.useWatch('window_preset', form),
     window_start: Form.useWatch('window_start', form),
     window_end: Form.useWatch('window_end', form),
-  });
+  }, presets);
   const canSave = Boolean(schedule) && !nothingToSave(order, schedule);
 
   const mutation = useMutation({
@@ -234,7 +244,7 @@ const RescheduleForm = ({ order, onClose, onRescheduled }) => {
     : null;
 
   const submit = (values) => {
-    const payload = scheduleFromValues(values);
+    const payload = scheduleFromValues(values, presets);
     // The disabled Save is not the only way to submit a form (Enter in a field). An unchanged
     // schedule is never sent: it would still unassign the driver and could message the customer.
     // The one exception is putting a failed delivery back on its own day (F11).

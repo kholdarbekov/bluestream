@@ -27,7 +27,7 @@ from business_app.utils.exceptions import ValidationError, NotFoundError
 from business_app.utils.line_money import line_money
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.order_totals import compute_order_total
-from shared.business_config import ADD_ON_HIDE_DAYS
+from shared.settings import get_setting
 from shared.enums import OrderStatus, PaymentMethod
 from shared.payment_methods import is_cod_rail
 from business_app.utils.service_logging import log_service_call, log_database_query
@@ -48,6 +48,12 @@ class ContractScope:
 
 
 logger = logging.getLogger(__name__)
+
+# GET /orders/quick-reorder: how many suggestions a caller gets when it names no `limit`, and the most it may ask
+# for. Code values, not settings (owner decision 33, 2026-12-14): the customer bot always asks for one, so no one sees
+# either number today (docs/settings_exclusions.md).
+QUICK_REORDER_DEFAULT_COUNT = 5
+QUICK_REORDER_MAX_COUNT = 10
 
 
 def _money(value: Any) -> Decimal:
@@ -73,11 +79,17 @@ class CartService:
     - Cart preparation for checkout
     """
 
+    @property
+    def min_order_amount(self):
+        """The minimum order, read at each use: an admin's Settings-page change reaches a long-lived instance."""
+        return current_app.config["MIN_ORDER_AMOUNT"]
+
+    @property
+    def max_cart_items(self):
+        """The most lines a cart may hold, read at each use (Settings page)."""
+        return current_app.config["MAX_CART_ITEMS"]
+
     def __init__(self, inventory_service=None):
-        self.min_order_amount = current_app.config["MIN_ORDER_AMOUNT"]
-        self.max_cart_items = current_app.config["MAX_CART_ITEMS"]
-        # Single flat delivery fee (env-driven; 0 = free). No free-delivery threshold.
-        self.standard_delivery_fee = current_app.config["DEFAULT_DELIVERY_FEE"]
         self._inventory_service = inventory_service
 
     @property
@@ -490,7 +502,7 @@ class CartService:
     @staticmethod
     def _add_on_hidden(user_id: int, product_ids: List[int]) -> set:
         """The products among `product_ids` this customer dismissed less than `ADD_ON_HIDE_DAYS` ago."""
-        since = timezone_utils.get_utc_now() - timedelta(days=ADD_ON_HIDE_DAYS)
+        since = timezone_utils.get_utc_now() - timedelta(days=get_setting("ADD_ON_HIDE_DAYS"))
         rows = ProductOfferDismissal.query.filter(
             ProductOfferDismissal.user_id == user_id, ProductOfferDismissal.product_id.in_(product_ids)
         )
@@ -622,7 +634,7 @@ class CartService:
     @log_service_call(operation_type="quick_reorder", track_performance=True)
     @log_database_query(query_type="SELECT", entity_type="order")
     def get_quick_reorder_suggestions(
-        self, user_id: int, limit: int = 5, period_days: int = 90
+        self, user_id: int, limit: Optional[int] = None, period_days: Optional[int] = None
     ) -> List[Dict[str, Any]]:
         """
         Get quick reorder suggestions ("Your usual") based on purchase history: the reorderable lines of
@@ -631,14 +643,18 @@ class CartService:
 
         Args:
             user_id: User ID
-            limit: Maximum suggestions
-            period_days: Period to analyze (days)
+            limit: Suggestions wanted; None = QUICK_REORDER_DEFAULT_COUNT. Always capped by
+                QUICK_REORDER_MAX_COUNT.
+            period_days: Days of history to analyze; None = REORDER_SUGGESTION_HISTORY_DAYS.
 
         Returns:
             List of product suggestions with frequency data
         """
         from business_app.services.order_service import OrderService
 
+        limit = min(QUICK_REORDER_DEFAULT_COUNT if limit is None else limit, QUICK_REORDER_MAX_COUNT)
+        if period_days is None:
+            period_days = get_setting("REORDER_SUGGESTION_HISTORY_DAYS")
         cutoff_date = datetime.now(UTC) - timedelta(days=period_days)
 
         # Query frequently ordered products
@@ -664,12 +680,13 @@ class CartService:
         )
 
         suggestions = []
+        most_suggested = get_setting("REORDER_SUGGESTION_MAX_QTY")
         for item in frequent_items:
             product = Product.query.filter_by(id=item.product_id, is_active=True).first()
 
             if product:
-                # Calculate suggested quantity (average per order)
-                suggested_quantity = max(1, min(int(item.total_quantity / item.order_count), 10))  # Cap at 10
+                # The average quantity per order, capped by the admin's REORDER_SUGGESTION_MAX_QTY.
+                suggested_quantity = max(1, min(int(item.total_quantity / item.order_count), most_suggested))
 
                 # The one customer-surface rule (`is_product_in_stock`: an accessory's sellable, water's stock, a
                 # marking-code product's pool exemption), the same answer the products API publishes.
@@ -1035,13 +1052,14 @@ class CartService:
         cart = self.get_cart_by_user_id(user_id)
 
         if not cart or not cart.cart_items:
+            delivery_fee = self._calculate_delivery_fee(0)
             return {
                 "cart_id": None,
                 "items": [],
                 "item_count": 0,
                 "subtotal": 0,
-                "estimated_delivery_fee": self.standard_delivery_fee,
-                "estimated_total": self.standard_delivery_fee,
+                "estimated_delivery_fee": delivery_fee,
+                "estimated_total": delivery_fee,
                 "contract_price_at_checkout": False,
                 "price_courtesy": None,
             }
@@ -1303,11 +1321,12 @@ class CartService:
             return loyalty_service.calculate_points_for_purchase(user.id, int(final_total))
         except Exception as e:
             logger.warning(f"Failed to calculate loyalty points for user {user.id}: {e}")
-            # Fallback to the SSOT base rate (UZS per point) when the service is
-            # unavailable — never a divergent hardcoded ratio. Tier multiplier is
-            # not applied in the degraded path.
-            points_ratio = current_app.config.get("LOYALTY_POINTS_RATIO", 250)
-            return max(0, int(final_total / points_ratio))
+            # Degraded estimate when the service is unavailable: the loyalty model's default
+            # earn rate (UZS per point), the same fallback the service uses with no program.
+            # Tier multiplier is not applied in the degraded path.
+            from business_app.models.loyalty import DEFAULT_UZS_PER_POINT
+
+            return max(0, int(final_total / DEFAULT_UZS_PER_POINT))
 
 
 # Singleton instance

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 
 import salesService from '../../services/salesService';
-import { DEFAULT_PAGE_SIZE } from '../../utils/constants';
+import { usePageSize } from '../../hooks/useAdminUiSettings';
 import { extractApiErrorMessage } from '../../utils/apiError';
 import VisitPhotoThumb from './VisitPhotoThumb';
 
@@ -13,11 +13,12 @@ const { Text } = Typography;
 
 // Every photo taken at one outlet, across all its visits, newest first (D27).
 const OutletPhotosTab = ({ outletId }) => {
+  const defaultPageSize = usePageSize();
   const { t } = useTranslation(['sales_agents', 'common']);
   const [page, setPage] = useState(1);
   const query = useQuery({
     queryKey: ['outletPhotos', outletId, page],
-    queryFn: () => salesService.getOutletPhotos(outletId, { page, per_page: DEFAULT_PAGE_SIZE }),
+    queryFn: () => salesService.getOutletPhotos(outletId, { page, per_page: defaultPageSize }),
     enabled: Boolean(outletId),
     placeholderData: keepPreviousData,
   });
@@ -43,8 +44,8 @@ const OutletPhotosTab = ({ outletId }) => {
           ))}
         </Space>
       </Image.PreviewGroup>
-      {total > DEFAULT_PAGE_SIZE && (
-        <Pagination current={page} pageSize={DEFAULT_PAGE_SIZE} total={total} onChange={setPage} showSizeChanger={false} />
+      {total > defaultPageSize && (
+        <Pagination current={page} pageSize={defaultPageSize} total={total} onChange={setPage} showSizeChanger={false} />
       )}
     </Space>
   );

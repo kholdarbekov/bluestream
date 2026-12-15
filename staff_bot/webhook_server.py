@@ -17,6 +17,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from staff_bot.config import config
 from staff_bot.database import db_manager
 from staff_bot.handlers.delivery.van_stock import render_stock_event
+from staff_bot.handlers.operator.redispatch import redispatch_block_line
 from staff_bot.i18n import i18n
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.operator import OperatorKeyboards
@@ -614,8 +615,14 @@ def _render_delivery_failed_alert(
         lines.append(
             f"🔁 {i18n.get('staff.notification.delivery_failed_attempt', language, count=data['attempts'])}"
         )
+    # The card's published `redispatch_block_code` (zone-refusal plan 2026-12-14 §3): the reason, and no date button.
+    blocked = redispatch_block_line(data, language)
+    if blocked:
+        lines.append(blocked)
     if data.get('is_operator'):
-        return '\n'.join(lines), OperatorKeyboards.redispatch_card(delivery_id, 1, language)
+        return '\n'.join(lines), OperatorKeyboards.redispatch_card(
+            delivery_id, 1, language, block_code=data.get('redispatch_block_code'),
+        )
     lines += ['', f"👉 {i18n.get('staff.notification.delivery_failed_admin_hint', language)}"]
     return '\n'.join(lines), None
 

@@ -411,7 +411,7 @@ def celery_default_app_is_current():
 
 
 @pytest.fixture(autouse=True)
-def block_external_side_effects(monkeypatch):
+def block_external_side_effects(celery_default_app_is_current, monkeypatch):
     """
     Prevent any real-world side effects during tests.
 
@@ -419,6 +419,11 @@ def block_external_side_effects(monkeypatch):
     - Outbound HTTP requests (email/SMS/telegram providers), through `requests` or httpx
     - Celery task queue publishing via `.delay()`/`.apply_async()`
     - Real notification delivery paths
+
+    Asks for `celery_default_app_is_current` before `monkeypatch`, so `monkeypatch` is undone while the default app is
+    still current. A `@shared_task` is a Proxy onto the CURRENT app's task: undone after the previous app was put back,
+    a fake set on `task.delay` stayed on the default app's task for every later test in the worker. Pinned by
+    tests/unit/test_celery_current_app_isolation.py.
     """
     import httpx
     from celery.app.task import Task

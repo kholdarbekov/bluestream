@@ -76,6 +76,12 @@ FAILED_DELIVERY_REASONS = [
 # Staff roles that can access the staff bot
 STAFF_BOT_ROLES = ['delivery_driver', 'operator', 'sales_agent']
 
+# Every role that makes a person staff (spec §5.1 rule 2, D13), read by
+# `StaffService.is_staff` and its SQL twin `StaffService.staff_member_clause`.
+# `STAFF_BOT_ROLES` above is the subset that may use the staff bot. The stored
+# `user_type` never decides staff-ness.
+STAFF_ROLES = ('admin', 'manager', 'operator', 'delivery_driver', 'sales_agent')
+
 # The sales-agent event vocabulary: one definition for THREE consumers.
 #
 # `staff_bot/webhook_server.py::sales_event_handler` refuses anything outside

@@ -1,10 +1,11 @@
 """Tests for GET /api/v1/payments/methods — business_account visibility.
 
-Four required scenarios:
+Five required scenarios:
   1. Workplace entity WITH an active contract balance → method IS present
   2. Individual user → method NOT present
   3. Grocery-store entity WITH an active contract → method NOT present
   4. Workplace entity WITHOUT an active contract/balance → method NOT present
+  5. Workplace with a bound contract, no address asked → method NOT present
 """
 
 from datetime import UTC, datetime, timedelta
@@ -66,8 +67,8 @@ def _make_workplace_or_grocery_user(subtype: EntitySubtype) -> User:
     return user
 
 
-def _make_active_contract(user_id: int) -> CorporateContract:
-    """Create a minimal ACTIVE contract with a prepayment account."""
+def _make_active_contract(user_id: int) -> tuple[CorporateContract, UserAddress]:
+    """Create a minimal ACTIVE contract with a prepayment account, bound to its office: (contract, office)."""
     contract = CorporateContract(
         user_id=user_id,
         contract_number=f"BAE-{uuid4().hex[:10]}",
@@ -88,7 +89,7 @@ def _make_active_contract(user_id: int) -> CorporateContract:
     # A contract applies only at the addresses it is bound to (spec 2026-12-07).
     CorporateContractService().set_contract_addresses(contract.id, [office.id])
     db.session.commit()
-    return contract
+    return contract, office
 
 
 # ---------------------------------------------------------------------------
@@ -96,11 +97,12 @@ def _make_active_contract(user_id: int) -> CorporateContract:
 # ---------------------------------------------------------------------------
 
 
-def _methods(client, app, user):
+def _methods(client, app, user, address_id=None):
     with app.app_context():
         token = create_access_token(identity=str(user.id))
+    query = f"?delivery_address_id={address_id}" if address_id is not None else ""
     resp = client.get(
-        "/api/v1/payments/methods",
+        f"/api/v1/payments/methods{query}",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
@@ -115,8 +117,14 @@ def _methods(client, app, user):
 
 def test_eligible_workplace_sees_business_account(client, app, db):
     wp = _make_workplace_or_grocery_user(EntitySubtype.WORKPLACE)
+    _contract, office = _make_active_contract(wp.id)
+    assert "business_account" in _methods(client, app, wp, office.id)
+
+
+def test_workplace_without_an_address_does_not_see_business_account(client, app, db):
+    wp = _make_workplace_or_grocery_user(EntitySubtype.WORKPLACE)
     _make_active_contract(wp.id)
-    assert "business_account" in _methods(client, app, wp)
+    assert "business_account" not in _methods(client, app, wp)
 
 
 def test_individual_does_not_see_business_account(client, app, db):
@@ -126,23 +134,27 @@ def test_individual_does_not_see_business_account(client, app, db):
 
 def test_grocery_does_not_see_business_account(client, app, db):
     grocery = _make_workplace_or_grocery_user(EntitySubtype.GROCERY_STORE)
-    _make_active_contract(grocery.id)
-    assert "business_account" not in _methods(client, app, grocery)
+    _contract, office = _make_active_contract(grocery.id)
+    assert "business_account" not in _methods(client, app, grocery, office.id)
 
 
 def test_workplace_without_balance_does_not_see_business_account(client, app, db):
     wp = _make_workplace_or_grocery_user(EntitySubtype.WORKPLACE)
-    # No contract — no active balances.
-    assert "business_account" not in _methods(client, app, wp)
+    # No contract at all, asked at a real address, so D18 (no address) is not what hides it.
+    office = UserAddress(user_id=wp.id, title="Office", full_address="Office 1", city="Tashkent",
+                         latitude=41.31, longitude=69.24)
+    db.session.add(office)
+    db.session.commit()
+    assert "business_account" not in _methods(client, app, wp, office.id)
 
 
 def test_business_account_entry_is_flagged_default(client, app, db):
     wp = _make_workplace_or_grocery_user(EntitySubtype.WORKPLACE)
-    _make_active_contract(wp.id)
+    _contract, office = _make_active_contract(wp.id)
     with app.app_context():
         token = create_access_token(identity=str(wp.id))
     resp = client.get(
-        "/api/v1/payments/methods",
+        f"/api/v1/payments/methods?delivery_address_id={office.id}",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200

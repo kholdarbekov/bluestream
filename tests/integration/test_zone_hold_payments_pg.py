@@ -51,6 +51,7 @@ from business_app.utils.constants import PaymeState
 from business_app.utils.exceptions import ValidationError
 from business_app.utils.geo_validation import ORDER_ADDRESS_OUTSIDE_ZONE_CODE
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, UserRole
+from tests.log_capture import captured_records
 from tests.integration.fake_gateways import (
     TEST_CLICK_SHOP_SECRET_KEY,
     apply_test_provider_secrets,
@@ -78,15 +79,6 @@ PRE_UTILISE = (
 LEFT_PENDING = "payment {} completed for order {} outside the delivery zone; left pending"
 
 
-class _Records(logging.Handler):
-    def __init__(self):
-        super().__init__(logging.DEBUG)
-        self.records = []
-
-    def emit(self, record):
-        self.records.append(record)
-
-
 @pytest.fixture
 def world(pg_app, pg_db, monkeypatch):
     """A verified customer the bot reaches, at a home address in zone, and the 18.9 L water. The Click and Payme
@@ -101,14 +93,10 @@ def world(pg_app, pg_db, monkeypatch):
 
 
 @pytest.fixture
-def app_log(pg_app, monkeypatch):
+def app_log(pg_app):
     """Every record the app's own logger emits (`current_app.logger`)."""
-    handler = _Records()
-    monkeypatch.setattr(pg_app.logger, "disabled", False)
-    monkeypatch.setattr(pg_app.logger, "level", logging.DEBUG)
-    pg_app.logger.addHandler(handler)
-    yield handler.records
-    pg_app.logger.removeHandler(handler)
+    with captured_records(pg_app.logger) as records:
+        yield records
 
 
 def _committed(pg_db, order_id):

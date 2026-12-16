@@ -17,7 +17,7 @@ from sqlalchemy.orm import relationship
 from business_app import db
 from business_app.models import TimestampMixin
 from shared.enums import UserRole, UserStatus, UserGender, UserType
-from business_app.utils.user_types import is_entity_user_type, is_staff_user_type, normalize_user_type
+from business_app.utils.user_types import is_entity_user_type, normalize_user_type
 from business_app.utils.address_helpers import address_display_label
 from shared.enums import EntitySubtype
 from shared.constants import DISPLAY_TIMEZONE
@@ -189,10 +189,6 @@ class User(db.Model, TimestampMixin):
         return normalize_user_type(self.user_type, role=self.role, staff_roles=self.staff_roles)
 
     @property
-    def is_staff_user(self) -> bool:
-        return is_staff_user_type(self.user_type, role=self.role, staff_roles=self.staff_roles)
-
-    @property
     def is_entity_user(self) -> bool:
         return is_entity_user_type(self.user_type, role=self.role, staff_roles=self.staff_roles)
 
@@ -308,6 +304,8 @@ class User(db.Model, TimestampMixin):
         return errors
 
     def to_dict(self):
+        from business_app.services.staff_service import StaffService  # lazy: staff_service imports this module
+
         return {
             "id": self.id,
             "phone": self.phone,
@@ -334,6 +332,7 @@ class User(db.Model, TimestampMixin):
             "bot_state": self.bot_state,
             "last_bot_interaction": self.last_bot_interaction.isoformat() if self.last_bot_interaction else None,
             "staff_roles": self.staff_roles or [],
+            "is_staff": StaffService.is_staff(self),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 

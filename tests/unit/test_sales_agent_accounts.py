@@ -27,7 +27,8 @@ def test_create_sales_agent_creates_user_profile_and_roles(db, admin_user):
 
     fresh = User.query.get(user.id)
     assert fresh.role == UserRole.SALES_AGENT
-    assert fresh.user_type == UserType.STAFF
+    assert fresh.user_type == UserType.INDIVIDUAL  # the column default: no door writes the type (spec 2026-12-15 Phase 1)
+    assert StaffService.is_staff(fresh) is True
     assert fresh.staff_roles == ["sales_agent"]
     assert fresh.first_name == "Sardor" and fresh.last_name == "Alimov"
     profile = SalesAgentProfile.query.filter_by(user_id=user.id).one()

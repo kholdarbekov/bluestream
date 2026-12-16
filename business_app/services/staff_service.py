@@ -7,7 +7,7 @@ operator actions, and staff analytics.
 import json
 import math
 from datetime import date, datetime, timezone, timedelta
-from typing import TYPE_CHECKING, Dict, Any, Iterable, NamedTuple, Optional, List, Tuple
+from typing import TYPE_CHECKING, Dict, Any, Iterable, NamedTuple, Optional, List, Sequence, Tuple
 from flask import current_app
 import redis
 from sqlalchemy import and_, or_, func
@@ -60,6 +60,7 @@ from shared.staff_constants import (
     ADDRESS_BOUND_DELIVERY_STATUSES,
     PHONE_ORDER_BLOCK_ENTITY_SUBTYPE_UNASSIGNED,
     STAFF_BOT_ROLES,
+    STAFF_ROLES,
     STAFF_ACTIONS,
     DELIVERY_STATUS_TRANSITIONS,
     DELIVERY_TO_ORDER_STATUS_SYNC,
@@ -72,6 +73,8 @@ from shared.settings import get_setting
 from business_app import db
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from sqlalchemy.sql.elements import ColumnElement
+
     from business_app.services.bottle_tracking_service import DriverTripState
     from business_app.services.order_schedule_service import RescheduleResult
     from business_app.services.van_stock_service import VanState
@@ -181,8 +184,12 @@ class StaffService:
         return str(value)
 
     @staticmethod
-    def _normalize_staff_roles_input(raw_roles: Any) -> List[str]:
-        """Normalize arbitrary role payloads into valid unique staff roles."""
+    def _normalize_staff_roles_input(raw_roles: Any, allowed: Sequence[str] = STAFF_BOT_ROLES) -> List[str]:
+        """Normalize arbitrary role payloads into valid unique staff roles.
+
+        `allowed` defaults to the staff-bot roles (the bot gate, staff login, session revocation and the
+        promotion writers). `is_staff` passes `STAFF_ROLES`.
+        """
         if raw_roles is None:
             return []
         if isinstance(raw_roles, str):
@@ -195,7 +202,7 @@ class StaffService:
 
         normalized: List[str] = []
         for role in raw_roles:
-            if isinstance(role, str) and role in STAFF_BOT_ROLES and role not in normalized:
+            if isinstance(role, str) and role in allowed and role not in normalized:
                 normalized.append(role)
         return normalized
 
@@ -221,17 +228,73 @@ class StaffService:
         return normalized
 
     @staticmethod
-    def staff_role_member_filter(role: str):
+    def is_staff(user: Optional[User]) -> bool:
+        """The one Python staff rule: ``users.role`` or ``staff_roles`` holds a role in `STAFF_ROLES`.
+
+        It never reads ``user_type``: the stored type does not decide staff-ness (spec §5.1 rule 2, D13).
+
+        ``bool(_extract_staff_roles(u)) ⇒ is_staff(u)``. The difference is admin and manager: they are
+        staff, but `_extract_staff_roles` is the staff-bot role list and leaves them out.
+
+        The SQL twin is `staff_member_clause`. Stored shapes no writer produces can make the twins disagree
+        (every writer stores `_normalize_staff_roles_input` output, an exact lowercase list of role strings),
+        for example:
+
+        - a list double-encoded inside a JSON string (Python parses it, the SQL ``ILIKE`` does not match it);
+        - a role in another letter case (``ILIKE`` matches it, Python does not);
+        - the ``ILIKE`` ``_`` wildcard: ``["delivery-driver"]`` matches ``delivery_driver`` in SQL, not in Python;
+        - non-list JSON that holds a quoted role, such as ``{"x":"admin"}`` or ``[["admin"]]`` (SQL matches the
+          quoted text, Python finds no role string in a list).
+        """
+        if user is None:
+            return False
+        if StaffService._normalize_role_value(user.role) in STAFF_ROLES:
+            return True
+        return bool(StaffService._normalize_staff_roles_input(user.staff_roles, allowed=STAFF_ROLES))
+
+    @staticmethod
+    def staff_role_member_filter(role: str, model=User) -> "ColumnElement[bool]":
         """SQL predicate: users holding ``role`` via users.role or the staff_roles JSON list.
 
         The single definition of "holds staff role X" for queries. Admin's operator
         listings, the sales-agent roster and the sales notification fan-out all read
         this one predicate; a hand-rolled copy is how a staff_roles-only operator
         disappears from one surface while still appearing on another.
-        """
-        from sqlalchemy import String, cast
 
-        return or_(User.role == UserRole(role), cast(User.staff_roles, String).ilike(f'%"{role}"%'))
+        Two-valued: a SQL-NULL `staff_roles` or a NULL `role` reads false, never NULL, so a negation
+        keeps the row. `model` takes an alias.
+        """
+        from sqlalchemy import String, cast, false
+
+        return func.coalesce(
+            or_(model.role == UserRole(role), cast(model.staff_roles, String).ilike(f'%"{role}"%')),
+            false(),
+        )
+
+    @staticmethod
+    def staff_member_clause(model=User) -> "ColumnElement[bool]":
+        """SQL twin of `is_staff`: the OR of `staff_role_member_filter` over `STAFF_ROLES`.
+
+        Two-valued because each term is. Callers never negate it; they use `non_staff_clause`.
+        """
+        return or_(*(StaffService.staff_role_member_filter(r, model) for r in STAFF_ROLES))
+
+    @staticmethod
+    def non_staff_clause(model=User) -> "ColumnElement[bool]":
+        """The one published negation of `staff_member_clause`: every row that is not staff, SQL-NULL
+        `staff_roles` and NULL `role` included."""
+        from sqlalchemy import not_
+
+        return not_(StaffService.staff_member_clause(model))
+
+    @staticmethod
+    def customer_or_ordering_staff_clause(has_ordered, model=User) -> "ColumnElement[bool]":
+        """Who an admin customer screen lists (the customer map, Inactive customers): every account that is
+        not staff, and a staff member only once `has_ordered` holds (owner decision D13: staff ordering at home
+        are shown). `has_ordered` is the screen's own activity test over the same query: the map passes "has a
+        non-cancelled order", Inactive customers "has a delivery in the cluster". It must be two-valued (an
+        `IS NOT NULL` test); `non_staff_clause` is, so the result is too."""
+        return or_(StaffService.non_staff_clause(model), has_ordered)
 
     @staticmethod
     def active_admin_manager_recipients() -> List[User]:
@@ -491,7 +554,6 @@ class StaffService:
                     phone=formatted_phone,
                     email=(staff_data.get("email") or "").strip() or None,
                     password_hash=hash_password(secrets.token_urlsafe(32)),
-                    user_type=UserType.STAFF,
                     role=UserRole.DELIVERY_DRIVER,
                     status=UserStatus.ACTIVE,
                     registration_source="admin",
@@ -549,7 +611,6 @@ class StaffService:
                 roles.append(role)
 
         user.staff_roles = roles
-        user.user_type = UserType.STAFF
         if creating_new_user:
             user.role = UserRole.DELIVERY_DRIVER
             user.status = UserStatus.ACTIVE
@@ -690,7 +751,6 @@ class StaffService:
         if UserRole.DELIVERY_DRIVER.value not in roles:
             roles.append(UserRole.DELIVERY_DRIVER.value)
         user.staff_roles = roles
-        user.user_type = UserType.STAFF
         SessionRevocationService.revoke_on_role_change(user, roles_before)
 
         db.session.commit()
@@ -750,7 +810,6 @@ class StaffService:
                 user = User(
                     phone=formatted_phone,
                     password_hash=hash_password(secrets.token_urlsafe(32)),
-                    user_type=UserType.STAFF,
                     role=role,
                     status=UserStatus.ACTIVE,
                     registration_source="admin",
@@ -813,7 +872,6 @@ class StaffService:
                 roles.append(role)
 
         user.staff_roles = roles
-        user.user_type = UserType.STAFF
         if creating_new_user:
             user.role = UserRole.OPERATOR
         else:  # an account that already existed may be signed in with its old roles
@@ -955,7 +1013,6 @@ class StaffService:
 
         roles_before = SessionRevocationService.roles_of(user)
         user.staff_roles = final_roles
-        user.user_type = UserType.STAFF
         SessionRevocationService.revoke_on_role_change(user, roles_before)
 
         db.session.commit()
@@ -1029,7 +1086,6 @@ class StaffService:
         if UserRole.SALES_AGENT.value not in roles:
             roles.append(UserRole.SALES_AGENT.value)
         user.staff_roles = roles
-        user.user_type = UserType.STAFF
         if creating_new_user:
             user.role = UserRole.SALES_AGENT
         else:  # an account that already existed may be signed in with its old roles
@@ -1075,7 +1131,6 @@ class StaffService:
         if UserRole.SALES_AGENT.value not in roles:
             roles.append(UserRole.SALES_AGENT.value)
         user.staff_roles = roles
-        user.user_type = UserType.STAFF
         SessionRevocationService.revoke_on_role_change(user, roles_before)
 
         db.session.commit()
@@ -1108,7 +1163,6 @@ class StaffService:
 
         roles_before = SessionRevocationService.roles_of(user)
         user.staff_roles = normalized_roles
-        user.user_type = UserType.STAFF
         SessionRevocationService.revoke_on_role_change(user, roles_before)
         db.session.commit()
 
@@ -3783,12 +3837,16 @@ class StaffService:
         ``delivery_address_id`` is optional: supply the destination address and
         the COD cap's PLACE arm is evaluated too (spec 5.5), so the operator's
         menu matches what ``create_phone_order`` will actually accept. Omitted
-        (or ungrouped) ⇒ person arm only, exactly as before.
+        (or ungrouped) ⇒ person arm only, exactly as before, and no Bank Transfer (spec 2026-12-15 D18).
 
         ``items`` is the basket being built (``parse_basket_items_query``): the
         basket rule narrows the menu last (spec 2026-11-18 §6.4), and
         ``basket_restricted`` says it took a method off, so the bot can blame
         an empty menu on the basket (``no_rails_basket``).
+
+        The static rows (cash, click) are
+        ``shared/payment_methods.CUSTOMER_SELECTABLE_METHODS`` minus
+        ``business_account``, which is added below only when the address is bound.
         """
         from business_app.services.basket_rules import filter_menu_for_items
 
@@ -3833,11 +3891,6 @@ class StaffService:
                 "method": PaymentMethod.CLICK.value,
                 "name": "Click",
                 "description": "Pay with Click wallet or linked card",
-            },
-            {
-                "method": PaymentMethod.PAYME.value,
-                "name": "Payme",
-                "description": "Pay with Payme wallet or linked card",
             },
         ]
 

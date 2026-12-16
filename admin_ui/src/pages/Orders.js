@@ -439,18 +439,24 @@ const Orders = () => {
     retry: false,
   });
 
-  // The customer's payment menu for the basket being built (spec 2026-11-18 §6.4), asked again on every line change:
-  // the menu the create accepts for these lines. The page shows it as published and filters nothing. While the next
-  // basket's menu loads, the last one of the same customer stays on screen.
+  // The customer's payment menu for the chosen address and the basket being built (spec 2026-11-18 §6.4), asked again
+  // on every address or line change: the menu the create accepts for that address and these lines. Never asked before
+  // an address is chosen (Bank Transfer depends on it). The page shows it as published and filters nothing. While the
+  // next basket's menu loads, the last one of the same customer and address stays on screen; a new address never
+  // shows the old address's menu.
   const basket = basketLines(watchedItems);
   const paymentMenuQuery = useQuery({
-    queryKey: ['admin-order-payment-menu', selectedUserId, basket],
-    queryFn: () => adminService.getUserPaymentMethods(selectedUserId, { items: basket }),
-    enabled: isCreateModalVisible && Boolean(selectedUserId),
-    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey?.[1] === selectedUserId ? previous : undefined),
+    queryKey: ['admin-order-payment-menu', selectedUserId, watchedAddressId || null, basket],
+    queryFn: () => adminService.getUserPaymentMethods(selectedUserId, { deliveryAddressId: watchedAddressId, items: basket }),
+    enabled: isCreateModalVisible && Boolean(selectedUserId) && Boolean(watchedAddressId),
+    placeholderData: (previous, previousQuery) => (
+      previousQuery?.queryKey?.[1] === selectedUserId && previousQuery?.queryKey?.[2] === (watchedAddressId || null)
+        ? previous
+        : undefined
+    ),
     retry: false,
   });
-  const paymentMenu = selectedUserId ? paymentMenuQuery.data?.data || null : null;
+  const paymentMenu = selectedUserId && watchedAddressId ? paymentMenuQuery.data?.data || null : null;
   const userPaymentMethods = paymentMenu?.available_methods || [];
   const paymentRestrictions = paymentMenu?.payment_restrictions || null;
   const paymentMethodsLoading = paymentMenuQuery.isFetching;
@@ -1022,7 +1028,9 @@ const Orders = () => {
       return;
     }
 
-    if (quoteQuery.isFetching) return;
+    if (quoteQuery.isFetching || paymentMenuQuery.isFetching) return;
+    // No published menu for this address (it failed to load): nothing says what the create accepts.
+    if (!paymentMenu || paymentMenuQuery.isError) return;
 
     setCreateOrderErrors([]);
     setPriceChangedNote(false);
@@ -2736,11 +2744,13 @@ const Orders = () => {
           >
             <Select
               loading={paymentMethodsLoading}
-              disabled={!selectedUserId || userPaymentMethods.length === 0}
+              disabled={!selectedUserId || !watchedAddressId || userPaymentMethods.length === 0}
               placeholder={
-                selectedUserId
-                  ? t('ui.orders.select_payment_method', 'Select a payment method')
-                  : t('ui.orders.select_customer_first', 'Select a customer first')
+                !selectedUserId
+                  ? t('ui.orders.select_customer_first', 'Select a customer first')
+                  : !watchedAddressId
+                    ? t('ui.orders.address_required', 'Please select a delivery address')
+                    : t('ui.orders.select_payment_method', 'Select a payment method')
               }
             >
               {userPaymentMethods.map((method) => (
@@ -2808,7 +2818,7 @@ const Orders = () => {
                 type="primary"
                 htmlType="submit"
                 loading={createOrderMutation.isPending}
-                disabled={quoteQuery.isFetching}
+                disabled={quoteQuery.isFetching || paymentMenuQuery.isFetching}
                 icon={<ShoppingCartOutlined />}
               >
                 {t('ui.orders.create_order', 'Create Order')}

@@ -271,6 +271,9 @@ def _account(db, account):
         "role_admin": {"role": UserRole.ADMIN},
         "customer_with_staff_roles_typed_individual": {"staff_roles": ["delivery_driver"]},
         "entity_customer": {"user_type": UserType.ENTITY},
+        "customer_with_admin_staff_role_typed_individual": {"staff_roles": ["admin"]},
+        "customer_with_staff_roles_typed_entity": {"user_type": UserType.ENTITY, "staff_roles": ["delivery_driver"]},
+        "legacy_staff_type_no_role": {"user_type": UserType.STAFF},
     }.get(account, {})
     user = _user(db, **fields)
     if account == "tombstone":  # what an account merge leaves on the account it emptied
@@ -292,6 +295,9 @@ def _account(db, account):
         ("role_admin", "not_customer"),
         ("customer_with_staff_roles_typed_individual", "not_customer"),
         ("entity_customer", None),
+        ("customer_with_admin_staff_role_typed_individual", "not_customer"),
+        ("customer_with_staff_roles_typed_entity", "not_customer"),  # a promoted entity keeps its type (Task 7)
+        ("legacy_staff_type_no_role", None),  # O2: roles removed, a customer again
     ],
 )
 def test_who_may_sign_in(db, account, code):

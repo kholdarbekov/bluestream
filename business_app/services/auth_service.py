@@ -41,7 +41,11 @@ from business_app.services.price_change.permissions import (
 from business_app.services.shared_place.permissions import SHARED_PLACE_REVIEW_PERMISSIONS
 from business_app.services.telegram_reachability_service import TelegramReachabilityService
 from business_app.utils.decorators import count_in_window, has_admin_permission
-from business_app.utils.user_types import infer_non_staff_user_type, normalize_entity_subtype
+from business_app.utils.user_types import (
+    has_legacy_staff_type,
+    infer_non_staff_user_type,
+    normalize_entity_subtype,
+)
 from shared.enums import EntitySubtype
 from business_app.utils.translations import get_translation
 from business_app.utils.geo_validation import ensure_within_delivery_zone
@@ -1196,7 +1200,6 @@ class AuthService:
             email=email.lower().strip(),
             first_name=first_name,
             last_name=last_name,
-            user_type=UserType.STAFF.value,
             role=UserRole.ADMIN.value,
             status=UserStatus.ACTIVE.value,
             phone_verified_at=datetime.now(timezone.utc),
@@ -1443,6 +1446,9 @@ class AuthService:
         ``cod_debt_check_exempt`` is optional: ``None`` (the default) leaves the flag
         unchanged; passing ``True``/``False`` sets it. Toggling the flag emits a
         high-severity audit log entry recording the admin who made the change.
+
+        A row still typed with the retired value ``staff`` keeps its type, company, tax ID and
+        subtype; staff-ness never fences the type (Phase 1, O8/O9).
         """
         user = User.query.get(user_id)
         if not user:
@@ -1480,28 +1486,35 @@ class AuthService:
                 raise ConflictError(get_translation("api.auth.email_already_exists"))
 
         current_user_type = user.normalized_user_type
+        legacy_staff_type = has_legacy_staff_type(user)
         raw_user_type = user_type if user_type is not None else getattr(user.user_type, "value", user.user_type)
         normalized_user_type = infer_non_staff_user_type(raw_user_type)
         if user_type:
             is_valid, message = SecurityValidator.validate_user_type(user_type)
             if not is_valid:
                 raise ValidationError(get_translation("error.validation.failed"), {"user_type": [message]})
-            requested_user_type = user_type.strip().lower()
-            if current_user_type == UserType.STAFF.value and requested_user_type != UserType.STAFF.value:
+            # O8: nobody is given the retired 'staff' type, and a legacy row's type is frozen. Staff-ness
+            # (StaffService.is_staff) never fences the type: a promoted customer keeps an editable one.
+            if user_type.strip().lower() == UserType.STAFF.value:
+                if not legacy_staff_type:
+                    raise ValidationError(
+                        get_translation("error.validation.failed"),
+                        {"user_type": ["Staff users must be managed through staff administration flows"]},
+                    )
+            elif legacy_staff_type:
                 raise ValidationError(
                     get_translation("error.validation.failed"),
                     {"user_type": ["Staff type changes must be managed through staff administration flows"]},
                 )
-            if current_user_type != UserType.STAFF.value and requested_user_type == UserType.STAFF.value:
-                raise ValidationError(
-                    get_translation("error.validation.failed"),
-                    {"user_type": ["Staff users must be managed through staff administration flows"]},
-                )
+        if legacy_staff_type:
+            # O9: a legacy row has no customer type to edit; its company, tax ID and subtype are the only
+            # evidence a later re-stamp can use, so a save leaves them as stored.
+            company_name, tax_id, entity_subtype = None, None, ...
 
         normalized_company_name = user.company_name if company_name is None else (company_name.strip() or None)
         normalized_tax_id = user.tax_id if tax_id is None else (tax_id.strip().upper() or None)
 
-        if normalized_tax_id:
+        if normalized_tax_id and not legacy_staff_type:  # a legacy row's stored value is left untouched, not checked
             is_valid, message = SecurityValidator.validate_tax_id(normalized_tax_id)
             if not is_valid:
                 raise ValidationError(get_translation("error.validation.failed"), {"tax_id": [message]})
@@ -1533,7 +1546,8 @@ class AuthService:
                         {"entity_subtype": ["Entity subtype must be 'workplace' or 'grocery_store'"]},
                     )
 
-        if normalized_user_type != UserType.ENTITY.value:
+        clears_entity_fields = normalized_user_type != UserType.ENTITY.value and not legacy_staff_type
+        if clears_entity_fields:
             new_subtype_value = None
 
         # Block actual subtype switches (workplace <-> grocery_store) when the
@@ -1587,7 +1601,7 @@ class AuthService:
                     error_code="GROCERY_FLAG_BLOCKED_WHILE_LINKED",
                 )
 
-        if normalized_user_type != UserType.ENTITY.value:
+        if clears_entity_fields:
             normalized_company_name = None
             normalized_tax_id = None
 
@@ -1607,7 +1621,7 @@ class AuthService:
         user.last_name = last_name.strip() if last_name else None
         user.phone = formatted_phone
         user.email = formatted_email
-        if current_user_type != UserType.STAFF.value:
+        if not legacy_staff_type:
             user.user_type = normalized_user_type
         user.company_name = normalized_company_name
         user.tax_id = normalized_tax_id
@@ -1774,6 +1788,7 @@ class AuthService:
     def get_user_profile_data(self, user_id: int) -> Dict[str, Any]:
         """Get profile payload for a user."""
         from business_app.services.loyalty_service import LoyaltyService
+        from business_app.services.staff_service import StaffService
 
         user = User.query.get(user_id)
         if not user:
@@ -1790,6 +1805,7 @@ class AuthService:
             "date_of_birth": user.date_of_birth.isoformat() if user.date_of_birth else None,
             "gender": user.gender.value if hasattr(user.gender, "value") else user.gender,
             "role": user.role.value if hasattr(user.role, "value") else user.role,
+            "is_staff": StaffService.is_staff(user),
             "status": user.status.value if hasattr(user.status, "value") else user.status,
             "email_verified": user.email_verified_at is not None,
             "phone_verified": user.phone_verified_at is not None,

@@ -215,7 +215,9 @@ def test_payment_methods_offers_only_the_two_rails_an_agent_may_take(db, approve
     raw = StaffService.get_client_payment_methods(
         approved_outlet.user_id, delivery_address_id=approved_outlet.address_id
     )
-    assert {"click", "payme"} <= {m["method"] for m in raw["available_methods"]}
+    raw_codes = {m["method"] for m in raw["available_methods"]}
+    assert "click" in raw_codes
+    assert "payme" not in raw_codes
 
 
 def test_order_estimate_quotes_the_basket_through_the_operator_estimator(

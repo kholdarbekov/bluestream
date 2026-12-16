@@ -6,7 +6,7 @@ import html
 import logging
 import re
 from functools import partial
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from telegram import Update, constants
 from telegram.ext import ContextTypes
 from telegram.helpers import escape_markdown
@@ -270,6 +270,28 @@ class OrderHandlers(BaseHandler):
             {'product_id': item['product']['id'], 'quantity': item['quantity']}
             for item in (cart.get('cart_items') or [])
         ]
+
+    @staticmethod
+    async def _basket_payment_menu(
+        client: Any, user_token: str, *, address_id: Optional[int], items: List[Dict[str, int]],
+    ) -> Any:
+        """The backend's payment menu for this basket at this address; the one fetch every caller shares."""
+        response = await client.get_payment_methods(user_token, delivery_address_id=address_id, items=items)
+        if not response.success and address_id is not None:
+            # Plan E: /payments/methods 400s for an address that is foreign
+            # OR NO LONGER EXISTS (business_app/api/payments.py:158-172 ->
+            # order_service.py:547-553). That is correct there — a foreign
+            # id would leak a stranger's place_active_cod_debt_count — but
+            # it must never dead-end a checkout that worked before Plan E.
+            # Reachable without malice: the address is deleted between
+            # selection and checkout, or Quick Order pre-filled it from a
+            # prior order. Retry WITHOUT the address: the place arm simply
+            # does not apply for this request, which is exactly the
+            # pre-Plan-E behaviour, and the customer still gets a keyboard.
+            # This task is UNGATED (E11), so there is no flag to fall back
+            # to — the fallback has to be here.
+            response = await client.get_payment_methods(user_token, items=items)
+        return response
 
     @staticmethod
     def _payment_method_label(payment_method: str, language: str) -> str:
@@ -1318,25 +1340,9 @@ class OrderHandlers(BaseHandler):
                 return
             cart_payload = (cart_resp.data or {}).get("data", {}).get("cart") or {}
             basket_items = self._order_items_from_cart(cart_payload)
-            response = await client.get_payment_methods(
-                user_token,
-                delivery_address_id=selected_address_id,
-                items=basket_items,
+            response = await self._basket_payment_menu(
+                client, user_token, address_id=selected_address_id, items=basket_items,
             )
-            if not response.success and selected_address_id is not None:
-                # Plan E: /payments/methods 400s for an address that is foreign
-                # OR NO LONGER EXISTS (business_app/api/payments.py:158-172 ->
-                # order_service.py:547-553). That is correct there — a foreign
-                # id would leak a stranger's place_active_cod_debt_count — but
-                # it must never dead-end a checkout that worked before Plan E.
-                # Reachable without malice: the address is deleted between
-                # selection and checkout, or Quick Order pre-filled it from a
-                # prior order. Retry WITHOUT the address: the place arm simply
-                # does not apply for this request, which is exactly the
-                # pre-Plan-E behaviour, and the customer still gets a keyboard.
-                # This task is UNGATED (E11), so there is no flag to fall back
-                # to — the fallback has to be here.
-                response = await client.get_payment_methods(user_token, items=basket_items)
             if not response.success:
                 await self._show_picker_failure(update, response, language, operation="payment_picker_methods")
                 return

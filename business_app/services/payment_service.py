@@ -218,7 +218,7 @@ class PaymentService:
         ``delivery_address_id`` is optional: supply the destination address and
         the COD cap's PLACE arm is evaluated too (spec 5.5), so cash disappears
         from the menu exactly when order creation would refuse it. Omitted (or
-        an ungrouped address) ⇒ person arm only, unchanged from before.
+        an ungrouped address) ⇒ person arm only, unchanged from before, and no Bank Transfer (spec 2026-12-15 D18).
 
         ``items`` is the raw basket (``parse_basket_items_query``), read only by
         the basket rule, last: a basket holding a cash-only product keeps only

@@ -52,6 +52,8 @@ if TYPE_CHECKING:
     from business_app.services.reorder_reminders.facts import DormantOutletFacts
 
 PROSPECT_STAGES = ("prospect", "trial", "activation_requested")
+# The refusal code for approving an outlet one onboarded (C5); `TryoutService.convert_refusal` publishes it too.
+SALES_OUTLET_SELF_APPROVAL_CODE = "SALES_OUTLET_SELF_APPROVAL"
 # The stages `approve` accepts an outlet FROM (C5, S-9). Same members as PROSPECT_STAGES, different
 # question: that tuple is "which unassigned outlets an agent of the district may open", this one
 # is "which outlets an approver may activate". `approve` and `can_approve` both read it, so the
@@ -790,11 +792,15 @@ class OutletService:
     @staticmethod
     def _assert_linkable(outlet_type: str, user: User) -> None:
         """One phone never yields two accounts: an existing customer may only be linked when its
-        type matches the outlet type. Anything else is SALES_APPROVAL_PHONE_TAKEN."""
+        type matches the outlet type. Anything else is SALES_APPROVAL_PHONE_TAKEN.
+
+        An individual outlet never joins a staff account (`StaffService.is_staff`, D13). A shop or office
+        outlet still joins a staff member who owns that business (O5): that arm reads only the subtype, and
+        a promotion keeps it."""
         role_value = user.role.value if hasattr(user.role, "value") else user.role
         expected_subtype = ENTITY_SUBTYPE_BY_OUTLET_TYPE.get(outlet_type)
         ok = role_value == UserRole.CUSTOMER.value and (
-            (expected_subtype is None and user.user_type == UserType.INDIVIDUAL)
+            (expected_subtype is None and user.user_type == UserType.INDIVIDUAL and not StaffService.is_staff(user))
             or (expected_subtype is not None and user.entity_subtype == expected_subtype)
         )
         if not ok:
@@ -1626,7 +1632,7 @@ class OutletService:
         if OutletService.is_self_approval(outlet, actor_id):
             raise ForbiddenError(
                 "You cannot approve an outlet you onboarded",
-                error_code="SALES_OUTLET_SELF_APPROVAL",
+                error_code=SALES_OUTLET_SELF_APPROVAL_CODE,
                 details={"outlet_id": outlet.id},
             )
         if outlet.stage not in APPROVABLE_STAGES:

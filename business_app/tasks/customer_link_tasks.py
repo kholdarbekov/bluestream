@@ -46,10 +46,13 @@ Cross-customer place groups are a SANCTIONED state
   two checks above it, because an address- or group-driven sweep cannot reach a
   row that belongs to neither.
 - orphaned_canonical_pointers: user.canonical_customer_id -> missing canonical.
-- grocery_or_entity_members: a non-INDIVIDUAL user linked into a cluster or
-  owning a grouped address (remediation per spec §5.8: the money-path backstop
-  already blocks scoped collections; admin unlinks/ungroups, then normal
-  operation resumes).
+- grocery_or_entity_members: a cluster member, or the owner of a grouped
+  address, whom the link and place-group fences refuse (the negated
+  `CustomerLinkService.eligible_individual_customer_clause()`). That is an
+  entity or grocery account, a staff member by role (D13), or a non-customer
+  role. The key keeps its name, because the log shape and its tests read it.
+  Remediation per spec §5.8: the money-path backstop already blocks scoped
+  collections; an admin unlinks or ungroups, then normal operation resumes.
 - events_missing_scope_snapshot: non-voided cluster/place events with a NULL
   scope_snapshot (corrections could not replay their frozen scope).
 - allocation_stamp_mismatches: dual audit stamps inconsistent with their
@@ -115,7 +118,7 @@ from business_app.models.payment import (
     Payment,
 )
 from business_app.models.user import User, UserAddress
-from shared.enums import BottleFineStatus, UserType
+from shared.enums import BottleFineStatus
 
 logger = logging.getLogger(__name__)
 
@@ -357,22 +360,18 @@ def reconcile_customer_link_invariants() -> dict:
 
     group_check_errors = []
 
-    # -- grocery/entity fence: clusters AND place groups (spec §5.8) --
-    linked_non_individual = {
-        r[0]
-        for r in db.session.query(User.id)
-        .filter(User.canonical_customer_id.isnot(None), User.user_type != UserType.INDIVIDUAL)
-        .all()
+    # -- link/place fence, clusters AND place groups (spec §5.8). The fences' own SQL rule, negated: the report names
+    #    exactly the members `link_accounts` / `_assert_place_group_eligible` would refuse today (O7). --
+    from business_app.services.customer_link_service import CustomerLinkService
+
+    refused = ~CustomerLinkService.eligible_individual_customer_clause()
+    linked_refused = {
+        r[0] for r in db.session.query(User.id).filter(User.canonical_customer_id.isnot(None), refused).all()
     }
-    grouped_non_individual = set()
+    grouped_refused = set()
     if group_owner_ids:
-        grouped_non_individual = {
-            r[0]
-            for r in db.session.query(User.id)
-            .filter(User.id.in_(group_owner_ids), User.user_type != UserType.INDIVIDUAL)
-            .all()
-        }
-    grocery_or_entity_members = sorted(linked_non_individual | grouped_non_individual)
+        grouped_refused = {r[0] for r in db.session.query(User.id).filter(User.id.in_(group_owner_ids), refused).all()}
+    grocery_or_entity_members = sorted(linked_refused | grouped_refused)
 
     # -- orphaned canonical pointers --
     valid_canonical_ids = {r[0] for r in db.session.query(CanonicalCustomer.id).all()}

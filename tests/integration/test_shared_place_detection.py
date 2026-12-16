@@ -34,6 +34,7 @@ from tests.integration.reorder_reminder_builders import (  # noqa: F401 -- store
     captured_logs,
     delivered_order,
     link,
+    make_customer,
     store_fixture,
 )
 from tests.integration.shared_place_builders import (
@@ -184,6 +185,12 @@ def _staff_type(db, admin):
     return u, _fresh(db, u), 3
 
 
+def _staff_roles_individual(db, admin):
+    """Dev users 66/67: typed individual, role customer, a driver role on the row. Staff by role (D13)."""
+    u = make_customer(db, first_name="Driver", staff_roles=["delivery_driver"])
+    return u, _fresh(db, u), 3
+
+
 def _grouped_before(db, admin):
     u = customer(db, "Grouped")
     address = _fresh(db, u)
@@ -214,6 +221,7 @@ def _admin_adjusted(db, admin):
         _entity,
         _grocery,
         _staff_type,
+        _staff_roles_individual,
         _grouped_before,
         _initial_balance,
         _admin_adjusted,

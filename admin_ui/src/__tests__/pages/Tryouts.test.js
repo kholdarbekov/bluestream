@@ -82,6 +82,34 @@ describe('Tryouts page', () => {
     expect(within(row).queryByRole('button', { name: /Convert/ })).toBeNull();
   });
 
+  it('says why Convert is not drawn, from the backend\'s message, and says nothing where it is drawn', async () => {
+    const REASON = 'This try-out was left at a shop or office that has not been approved.';
+    tryoutService.getTryouts.mockResolvedValue({
+      items: [
+        {
+          id: 1, tryout_number: 'TRY-1001', trial_contact: { full_name: 'Jane Doe', phone: '+998901234567' },
+          status: 'active', outcome: 'pending', outstanding_bottles_total: 2, pickup_state: 'not_due', return_due_at: null,
+          can_convert: false, convert_refusal: 'TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL', convert_refusal_message: REASON,
+        },
+        {
+          id: 2, tryout_number: 'TRY-1002', trial_contact: { full_name: 'John Roe', phone: '+998901234568' },
+          status: 'active', outcome: 'pending', outstanding_bottles_total: 2, pickup_state: 'not_due', return_due_at: null,
+          can_convert: true, convert_refusal: null, convert_refusal_message: null,
+        },
+      ],
+      total: 2,
+      summary: {},
+    });
+    render(<Tryouts />, { wrapper: createWrapper() });
+    const refused = (await screen.findByText('TRY-1001')).closest('tr');
+    const allowed = (await screen.findByText('TRY-1002')).closest('tr');
+
+    expect(within(refused).getByText(REASON)).toBeInTheDocument();
+    expect(within(refused).queryByRole('button', { name: /Convert/ })).toBeNull();
+    expect(within(allowed).getByRole('button', { name: /Convert/ })).toBeInTheDocument();
+    expect(within(allowed).queryByTestId('convert-refusal-reason')).toBeNull();
+  });
+
   it('shows a self-approval race refusal inline, once', async () => {
     tryoutService.convertTryout.mockRejectedValue({
       response: {

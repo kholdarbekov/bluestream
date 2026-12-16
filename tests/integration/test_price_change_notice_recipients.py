@@ -19,7 +19,7 @@ from business_app.services.reorder_reminders.facts import customer_key
 from business_app.services.reorder_reminders.settings import ReorderReminderSettingsService
 from business_app.utils.local_windows import local_date
 from business_app.utils.timezone_utils import get_utc_now
-from shared.enums import OrderStatus, SubscriptionStatus, UserStatus
+from shared.enums import OrderStatus, SubscriptionStatus, UserRole, UserStatus, UserType
 from tests.integration.contract_pricing_factory import make_workplace
 from tests.integration.price_change_builders import (
     CAP_19,
@@ -42,6 +42,7 @@ from tests.integration.reorder_reminder_builders import (
     subscription,
     subscription_delivery,
 )
+from tests.unit.test_staff_member_parity import sql_null_staff_roles
 
 pytestmark = pytest.mark.integration
 
@@ -246,3 +247,34 @@ def test_a_customer_whose_facts_fail_to_load_is_logged_and_the_others_are_told(
     assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
         ("ERROR", f"price_change: 1 customers skipped, facts failed to load: {broken_key}"),
     ]
+
+
+def test_a_staff_roles_customer_is_not_told_about_a_price_change(app, db, admin_auth_headers):
+    """The standing rule "staff accounts never get the announcement" (D13) rides on the one recipient flag, which
+    reads roles. A driver ordering at home and a role-only admin are left out. A linked person is told on their
+    customer account, not their staff one. A SQL-NULL `staff_roles` and a legacy staff-typed row with no role (O2)
+    are customers."""
+    b = bottles(db)
+    told = _delivered_customer(db)
+    _delivered_customer(db, staff_roles=["delivery_driver"])  # dev 66/67
+    _delivered_customer(db, role=UserRole.ADMIN)  # bulk assign_role: the role column only
+    null_roles = _delivered_customer(db)
+    sql_null_staff_roles(db, null_roles)
+    legacy_no_role = _delivered_customer(db, user_type=UserType.STAFF)
+    customer_phone = _delivered_customer(db)
+    staff_phone = make_customer(db, telegram=True, last_bot_interaction=at(-2), staff_roles=["operator"])
+    link(db, customer_phone, staff_phone)  # the ranking would pick the bot phone if it were a customer
+
+    assert announcement_recipients(_scheduled(app, admin_auth_headers, b)) == sorted(
+        [told.id, null_roles.id, legacy_no_role.id, customer_phone.id]
+    )
+
+
+def test_a_staff_roles_customer_is_not_sent_the_price_change_reminder(db):
+    b = bottles(db)
+    change = _announced(db, b, get_utc_now() - timedelta(days=5))
+    told = _delivered_customer(db)
+    _delivered_customer(db, staff_roles=["delivery_driver"])
+    _delivered_customer(db, role=UserRole.OPERATOR)
+
+    assert reminder_recipients(change) == announcement_recipients(change) == [told.id]

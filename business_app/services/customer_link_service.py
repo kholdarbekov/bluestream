@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from flask import current_app
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.exc import OperationalError
 
 from business_app import db
@@ -83,20 +83,43 @@ class CustomerLinkService:
 
     @staticmethod
     def is_eligible_individual_customer(user) -> bool:
-        """The one eligibility rule: an individual, customer-role, non-grocery account.
+        """The one eligibility rule: an individual, customer-role, non-grocery account that is not staff.
+
+        Staff is `StaffService.is_staff` (a staff role, never the stored type). Owner decision D13: a staff
+        member who orders at home is never linked, grouped, suggested or offered as a shared place.
 
         Python twin of ``eligible_individual_customer_clause`` (``is_grocery_store``
         is a @property, so the SQL form cannot test it; grocery stores are ENTITY
         and the clause already excludes them). Values are normalised enum-or-str.
         """
+        # Local import: a top-level one here or there could one day form a cycle.
+        from business_app.services.staff_service import StaffService
+
         u_type = user.user_type.value if hasattr(user.user_type, "value") else user.user_type
         u_role = user.role.value if hasattr(user.role, "value") else user.role
-        return u_type == UserType.INDIVIDUAL.value and u_role == UserRole.CUSTOMER.value and not user.is_grocery_store
+        return (
+            u_type == UserType.INDIVIDUAL.value
+            and u_role == UserRole.CUSTOMER.value
+            and not user.is_grocery_store
+            and not StaffService.is_staff(user)
+        )
 
     @staticmethod
     def eligible_individual_customer_clause():
-        """SQL twin of ``is_eligible_individual_customer`` (see its docstring)."""
-        return and_(User.user_type == UserType.INDIVIDUAL, User.role == UserRole.CUSTOMER)
+        """SQL twin of ``is_eligible_individual_customer`` (see its docstring).
+
+        Every arm is two-valued: `user_type` is NOT NULL, the role arm is wrapped in `COALESCE(…, false)`, and
+        `non_staff_clause` is never NULL. So a customer with no staff roles on record stays in, a NULL-role
+        account is out, and the integrity task's negation names exactly the accounts the Python twin refuses.
+        """
+        # Local import: a top-level one here or there could one day form a cycle.
+        from business_app.services.staff_service import StaffService
+
+        return and_(
+            User.user_type == UserType.INDIVIDUAL,
+            func.coalesce(User.role == UserRole.CUSTOMER, false()),
+            StaffService.non_staff_clause(),
+        )
 
     def user_exists(self, user_id: int) -> bool:
         """Cheap existence probe for admin read routes.
@@ -1042,7 +1065,8 @@ class CustomerLinkService:
 
         No grocery-flagged owner (protects the corporate-contract mirror,
         spec §5.8 layer 1), no entity accounts, and an address may belong to
-        at most one place group (move = explicit remove + add).
+        at most one place group (move = explicit remove + add). Staff are refused
+        too (D13), through ``is_eligible_individual_customer``.
         """
         owner_ids = {a.user_id for a in addresses}
         for owner in User.query.filter(User.id.in_(owner_ids)).all():

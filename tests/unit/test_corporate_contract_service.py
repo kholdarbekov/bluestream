@@ -1734,7 +1734,7 @@ def entity_user_without_subtype(db):
         amount=Decimal("70000.00"),
     )
     db.session.commit()
-    _bind_to_new_address(db, service, user, contract)
+    user._office = _bind_to_new_address(db, service, user, contract)
 
     user._contract = contract
     user._account = account
@@ -1751,6 +1751,7 @@ def _bind_to_new_address(db, service, user, contract):
     db.session.commit()
     service.set_contract_addresses(contract.id, [address.id])
     db.session.commit()
+    return address
 
 
 @pytest.fixture
@@ -1828,16 +1829,16 @@ class TestBusinessAccountGateParity:
                 amount=Decimal("70000.00"),
             )
             db.session.commit()
-            _bind_to_new_address(db, service, sample_user, contract)
+            office = _bind_to_new_address(db, service, sample_user, contract)
 
-            assert service.get_business_account_balances(sample_user, delivery_address_id=None) == []
-            assert service.user_can_use_business_account(sample_user, delivery_address_id=None) is False
+            assert service.get_business_account_balances(sample_user, delivery_address_id=office.id) == []
+            assert service.user_can_use_business_account(sample_user, delivery_address_id=office.id) is False
 
     def test_offer_gate_rejects_entity_with_null_subtype(self, app, db, entity_user_without_subtype):
         with app.app_context():
             assert (
                 CorporateContractService().get_business_account_balances(
-                    entity_user_without_subtype, delivery_address_id=None
+                    entity_user_without_subtype, delivery_address_id=entity_user_without_subtype._office.id
                 )
                 == []
             )

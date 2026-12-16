@@ -13,10 +13,11 @@ The autouse `celery_default_app_is_current` fixture in `tests/conftest.py` makes
 main thread for each test and puts the previous current app back afterwards. These tests pin that:
 (a) a test that runs after the business app was made current starts on the default app;
 (b) a `@shared_task` called directly on the main thread runs in the test's own session, not through `ContextTask`;
-(c) the app that was current before a test is current again after it.
+(c) the app that was current before a test is current again after it;
+(d) that happens only after `monkeypatch` has undone its patches, so a fake set on a task does not outlive its test.
 
-(a) runs as two tests in a fixed order (run this module with `-n0` to keep them on one thread); the second also asks
-for the module fixture, so it holds when it runs alone.
+(a) and (d) each run as two tests in a fixed order (run this module with `-n0` to keep them on one thread); the second of (a) also
+asks for the module fixture, so it holds when it runs alone.
 """
 
 import sys
@@ -88,6 +89,25 @@ def test_a_shared_task_called_directly_runs_in_the_tests_own_session(celery_app_
     assert loaded is sample_user
     db.session.commit()
     assert loaded.email == "test@example.com"
+
+
+_published = []
+
+
+def test_3_a_test_replaces_a_tasks_publish_with_monkeypatch(celery_app_module, monkeypatch):
+    """(d) What some forty places in the suite do: the fake goes onto the task the Proxy resolves to, the default app's."""
+    monkeypatch.setattr(_load_user, "delay", _published.append)
+    _load_user.delay("during")
+    assert _published == ["during"]
+
+
+def test_4_the_fake_is_gone_for_the_next_test(celery_app_module):
+    """(d) The undo goes through the same Proxy. With the business app already put back, it landed on that app's copy of
+    the task and the fake stayed on the default app's for the rest of the worker: a live re-plan left on
+    `optimize_driver_route_task.delay` re-measured the route of a later test (tests/unit/test_route_override_remeasure.py)."""
+    _published.clear()
+    _load_user.delay("after")
+    assert _published == []
 
 
 def test_the_app_current_before_a_test_is_current_again_after_it():

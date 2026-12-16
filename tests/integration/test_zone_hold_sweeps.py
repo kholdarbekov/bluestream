@@ -39,6 +39,7 @@ from business_app.tasks import order_tasks
 from business_app.tasks.order_tasks import auto_confirm_pending_orders, release_due_scheduled_orders
 from business_app.utils import slack_alerts
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus
+from tests.log_capture import captured_records
 from tests.integration.test_scheduled_order_release_e2e import _hold, driver_on_shift  # noqa: F401  fixture
 from tests.unit.test_delivery_service_business_rules import _task_spy  # plain helper, safe to import
 from tests.unit.test_order_zone_rule import _DownRedis, _Redis  # plain fakes, safe to import
@@ -171,37 +172,18 @@ def dedupe(monkeypatch):
     return client
 
 
-class _Records(logging.Handler):
-    def __init__(self):
-        super().__init__(logging.DEBUG)
-        self.records = []
-
-    def emit(self, record):
-        self.records.append(record)
-
-
-def _capture(monkeypatch, logger):
-    handler = _Records()
-    monkeypatch.setattr(logger, "disabled", False)
-    monkeypatch.setattr(logger, "level", logging.DEBUG)
-    logger.addHandler(handler)
-    return handler
-
-
 @pytest.fixture
-def task_log(monkeypatch):
+def task_log():
     """Every record the sweeps' own Celery task logger emits (attached directly: a task logger does not reach the
     root handler caplog reads)."""
-    handler = _capture(monkeypatch, order_tasks.logger)
-    yield handler.records
-    order_tasks.logger.removeHandler(handler)
+    with captured_records(order_tasks.logger) as records:
+        yield records
 
 
 @pytest.fixture
-def zone_log(monkeypatch):
-    handler = _capture(monkeypatch, order_zone_service.logger)
-    yield handler.records
-    order_zone_service.logger.removeHandler(handler)
+def zone_log():
+    with captured_records(order_zone_service.logger) as records:
+        yield records
 
 
 def _errors(records):

@@ -167,7 +167,8 @@ def test_only_active_customers_are_listed(client, db, monkeypatch, manager_claim
     items = _inactive(client, manager_claim_headers, days_since=30, include_never_ordered="false")
 
     assert active.id in items
-    assert inactive.id not in items and staff.id not in items
+    assert inactive.id not in items
+    assert staff.id in items  # D13, Phase 1 plan O3: a staff member with a delivery is listed
 
 
 @pytest.mark.parametrize(

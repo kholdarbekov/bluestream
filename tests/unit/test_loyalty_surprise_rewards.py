@@ -2,10 +2,11 @@
 
 Surprise rewards are shared by a midnight Celery task that scans the day's orders
 which are DELIVERED and fully PAID *within that delivery day* (prepaid or COD paid
-the same day qualify; COD paid the next day does not). Awards go to INDIVIDUAL
-customers only, one roll per eligible user per day, gated by a per-user cooldown
-and a global per-day cap, with chance %, amounts, cooldown, and cap configurable
-on LoyaltyProgram. Each award is a BONUS transaction (action_type=surprise_reward).
+the same day qualify; COD paid the next day does not). Awards go to loyalty
+members (the `is_user_loyalty_eligible` SSOT), personal orders only, one roll
+per eligible user per day, gated by a per-user cooldown and a global per-day
+cap, with chance %, amounts, cooldown, and cap configurable on LoyaltyProgram.
+Each award is a BONUS transaction (action_type=surprise_reward).
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -151,7 +152,7 @@ class TestProcessDailySurpriseRewards:
         _order(db, u, number="SR-UNPAID", delivered_at=IN_DAY, paid_at=None, is_paid=False)
         assert loyalty_service.process_daily_surprise_rewards(for_date=DAY)["awarded"] == 0
 
-    def test_entity_customer_excluded(self, loyalty_service, program, db, monkeypatch):
+    def test_loyalty_ineligible_entity_excluded(self, loyalty_service, program, db, monkeypatch):
         _force_win(monkeypatch)
         u = _user(db, 7, user_type=UserType.ENTITY)
         _order(db, u, number="SR-ENT", delivered_at=IN_DAY, paid_at=IN_DAY)

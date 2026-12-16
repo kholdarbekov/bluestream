@@ -2,8 +2,9 @@
 
 from typing import Any, Iterable, Optional
 
-from shared.enums import UserRole, UserType
+from shared.enums import UserType
 from shared.enums import EntitySubtype
+from shared.staff_constants import STAFF_ROLES
 
 LEGACY_ENTITY_BUSINESS_TYPES = {
     "business",
@@ -13,13 +14,7 @@ LEGACY_ENTITY_BUSINESS_TYPES = {
     "government",
 }
 
-STAFF_ROLE_VALUES = {
-    UserRole.ADMIN.value,
-    UserRole.MANAGER.value,
-    UserRole.OPERATOR.value,
-    UserRole.DELIVERY_DRIVER.value,
-    UserRole.SALES_AGENT.value,
-}
+STAFF_ROLE_VALUES = frozenset(STAFF_ROLES)
 
 VALID_USER_TYPE_VALUES = (
     UserType.INDIVIDUAL.value,
@@ -94,30 +89,23 @@ def is_entity_user_type(
     )
 
 
-def is_staff_user_type(
-    value: Any,
-    *,
-    role: Any = None,
-    staff_roles: Any = None,
-    legacy_business_type: Any = None,
-) -> bool:
-    return (
-        normalize_user_type(
-            value,
-            role=role,
-            staff_roles=staff_roles,
-            legacy_business_type=legacy_business_type,
-        )
-        == UserType.STAFF.value
-    )
-
-
 def infer_non_staff_user_type(value: Any) -> str:
-    """Normalize admin/customer-facing input without allowing staff promotion."""
+    """The customer type for admin input and for the map and analytics payloads (Task 5, O4).
+
+    `entity` or `individual`, never the retired `staff`."""
     normalized = _normalize_enum_or_string(value)
     if normalized in LEGACY_ENTITY_BUSINESS_TYPES or normalized == UserType.ENTITY.value:
         return UserType.ENTITY.value
     return UserType.INDIVIDUAL.value
+
+
+def has_legacy_staff_type(user: Any) -> bool:
+    """True when the row's stored ``user_type`` is the retired value ``'staff'``.
+
+    It answers "is this row's customer type the retired value", never "is this person staff":
+    staff-ness is ``StaffService.is_staff`` (roles only). The admin user form freezes such a row's
+    type and legal data (Phase 1, O8/O9). It goes away with the column (spec Phase 6/7)."""
+    return _normalize_enum_or_string(getattr(user, "user_type", None)) == UserType.STAFF.value
 
 
 VALID_ENTITY_SUBTYPE_VALUES = (

@@ -15,11 +15,14 @@ from payment_methods import build_payment_method_buttons
 from shared.constants import NUDGE_REASON_CODES
 
 from tests.telegram_bot.test_checkout_journey_dispatcher import (  # noqa: F401  (fixtures)
+    add_address,
     bot,
     fill_cart,
+    reach_payment_picker,
     shop,
     user,
 )
+from tests.telegram_bot.ptb_harness import backend_failure
 from tests.telegram_bot.test_nudge_continue_router import NEXT_STEP, NUDGE_TAPS, next_step_is, taps
 from tests.telegram_bot.test_registration_journey_dispatcher import (  # noqa: F401  (fixtures)
     make_bot,
@@ -31,6 +34,7 @@ from tests.telegram_bot.test_registration_journey_dispatcher import (  # noqa: F
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 STOP, SUPPORT = "/api/v1/reorder-reminders/stop", "/api/v1/support/messages"
+MENU = "/api/v1/payments/methods"
 
 
 def stop_bodies(bot):
@@ -243,3 +247,58 @@ async def test_bare_stop_at_the_language_step_closes_signup_quietly(make_bot):
 
 def test_every_nudge_callback_fits_64_bytes():
     assert len("nudge_why_2147483647_phone_or_location".encode()) <= 64
+
+
+async def test_payment_reply_asks_the_menu_at_the_address_chosen_at_checkout(bot, shop, user):
+    add_address(bot, 900, "Ofis", "Yunusobod 3")
+    add_address(bot, 901, "Uy", "Chilonzor 1", is_default=True)      # the checkout's choice wins over it (D26)
+    await fill_cart(bot, user, quantity=2)
+    await reach_payment_picker(bot, user, 900)
+    await bot.send(user.tap("nudge_why_7_payment"))
+    assert calls(bot, "GET", MENU)[-1].params == {"context": "order", "delivery_address_id": 900, "items": "101:2"}
+
+
+async def test_payment_reply_with_no_address_chosen_asks_the_menu_at_the_default_address(bot, shop, user):
+    add_address(bot, 900, "Ofis", "Yunusobod 3")
+    add_address(bot, 901, "Uy", "Chilonzor 1", is_default=True)
+    await fill_cart(bot, user, quantity=2)
+    await bot.send(user.tap("nudge_why_7_payment"))
+    assert calls(bot, "GET", "/api/v1/auth/addresses")
+    assert calls(bot, "GET", MENU)[-1].params == {"context": "order", "delivery_address_id": 901, "items": "101:2"}
+
+
+async def test_payment_reply_with_no_address_chosen_asks_the_menu_without_one(bot, shop, user):
+    await fill_cart(bot, user, quantity=2)          # the harness book is empty: no choice, no default
+    await bot.send(user.tap("nudge_why_7_payment"))
+    assert calls(bot, "GET", MENU)[-1].params == {"context": "order", "items": "101:2"}
+
+
+async def test_payment_reply_for_an_address_the_backend_refuses_asks_again_without_it(bot, shop, user):
+    add_address(bot, 900, "Ofis", "Yunusobod 3")
+    await fill_cart(bot, user, quantity=2)
+    await reach_payment_picker(bot, user, 900)
+    shop.available_methods = [{"method": "cash", "is_active": True}, {"method": "click", "is_active": True}]
+    bot.backend.route("GET", MENU, lambda call: backend_failure("Address not found", 400)
+                      if "delivery_address_id" in call.params else shop._payment_methods(call))
+    before = len(calls(bot, "GET", MENU))
+    await bot.send(user.tap("nudge_why_7_payment"))
+    assert [c.params for c in calls(bot, "GET", MENU)][before:] == [
+        {"context": "order", "delivery_address_id": 900, "items": "101:2"},
+        {"context": "order", "items": "101:2"},
+    ]
+    names = ", ".join(b["name"] for b in build_payment_method_buttons(shop.available_methods, "uz"))
+    assert i18n.get(reason_reply_key("payment"), "uz", methods=names) in bot.telegram.texts()
+    assert not set(bot.telegram.texts()) & bot.error_texts
+
+
+async def test_payment_reply_when_the_address_book_cannot_be_read_asks_the_menu_without_an_address(bot, shop, user):
+    add_address(bot, 901, "Uy", "Chilonzor 1", is_default=True)
+    await fill_cart(bot, user, quantity=2)          # no checkout choice, so the default is looked up
+    bot.backend.route("GET", "/api/v1/auth/addresses", lambda call: backend_failure("boom", 500))
+    before = len(calls(bot, "GET", MENU))
+    await bot.send(user.tap("nudge_why_7_payment"))
+    assert calls(bot, "GET", "/api/v1/auth/addresses")
+    assert [c.params for c in calls(bot, "GET", MENU)][before:] == [{"context": "order", "items": "101:2"}]
+    names = ", ".join(b["name"] for b in build_payment_method_buttons(shop.available_methods, "uz"))
+    assert i18n.get(reason_reply_key("payment"), "uz", methods=names) in bot.telegram.texts()
+    assert not set(bot.telegram.texts()) & bot.error_texts

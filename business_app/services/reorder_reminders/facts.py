@@ -31,6 +31,7 @@ from business_app.services.order_schedule_service import OrderScheduleService
 from business_app.services.order_service import OrderService
 from business_app.services.reorder_reminders.settings import EffectiveSetting, ReorderReminderSettingsService
 from business_app.services.sales.outlet_service import OutletService
+from business_app.services.staff_service import StaffService
 from business_app.utils.delivery_cadence import delivery_instants_by_customer, place_supply_by_customer
 from business_app.utils.local_windows import local_date
 from business_app.utils.order_timing import water_delivery_instants_select
@@ -50,7 +51,7 @@ class MemberFacts:
 
     user_id: int
     status: str
-    is_staff: bool
+    is_staff: bool  # StaffService.is_staff: roles only. Decides reorder, onboarding and price-notice recipients
     can_order: bool
     telegram_id: Optional[str]
     is_bot_active: bool
@@ -257,7 +258,7 @@ def member_facts(user: User) -> MemberFacts:
     return MemberFacts(
         user_id=user.id,
         status=getattr(user.status, "value", user.status),
-        is_staff=bool(user.is_staff_user),
+        is_staff=StaffService.is_staff(user),
         can_order=OrderService.customer_can_order(user),
         telegram_id=user.telegram_id,
         is_bot_active=bool(user.is_bot_active),

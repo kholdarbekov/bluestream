@@ -40,6 +40,10 @@ from business_app.utils.geo_validation import TRYOUT_ADDRESS_OUTSIDE_ZONE_CODE, 
 from business_app.utils.translations import get_translation
 from business_app.utils.validators import normalize_phone_number
 
+# D24: a shop or office try-out is not converted until its outlet is approved.
+TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE = "TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL"
+TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_KEY = "error.tryout.convert_outlet_needs_approval"
+
 logger = logging.getLogger(__name__)
 
 
@@ -1387,14 +1391,16 @@ class TryoutService:
             TryoutService._apply_handoff(tryout, handoff_task, actor_user_id, payload.get("notes"))
 
         if tryout.converted_user_id and contact_updated and actor_user_id:
+            # D19/I3: the try-out's company is a hint and never classifies the account. Only the person's name and
+            # phone sync; type, company, tax ID and subtype are left as they are, and the email is passed back as
+            # it is because `update_user_by_admin` writes it unconditionally.
             auth_service = AuthService()
             auth_service.update_user_by_admin(
                 tryout.converted_user_id,
                 first_name=tryout.trial_contact.first_name,
                 last_name=tryout.trial_contact.last_name,
                 phone=tryout.trial_contact.phone,
-                company_name=tryout.trial_contact.company_name,
-                user_type="entity" if tryout.trial_contact.company_name else "individual",
+                email=tryout.converted_user.email,
                 updated_by_admin_id=actor_user_id,
             )
 
@@ -1403,22 +1409,75 @@ class TryoutService:
         return TryoutService._load_tryout(tryout.id)
 
     @staticmethod
-    def can_convert(tryout: ProductTryout, viewer_id: int) -> bool:
-        """Whether `viewer_id` may convert this try-out: never the onboarder of its outlet.
+    def is_unapproved_business_outlet(outlet: Optional[Outlet]) -> bool:
+        """D24: a try-out left at a shop or office sales outlet is not converted; staff approve the outlet instead
+        (approval creates the contract). True while the outlet was never approved: staff can still approve it
+        (`APPROVABLE_STAGES`), or it has no account (`user_id` None; a `lost` outlet has no reopen path, so
+        converting would type the shop contact as a plain person). It ends at approval (owner ruling O2): the
+        job that would bypass the contract step acts only on `trial` outlets (`OutletService.update_stages`),
+        and Convert after approval is the only path that moves the trial bottles onto the account."""
+        # Lazy, as `OutletService.create_tryout_from_field` imports this module lazily.
+        from business_app.services.sales.outlet_service import APPROVABLE_STAGES
 
-        Converting is the linked outlet's first activation (`job_tryout_converted`, spec §4.12),
-        so it is the same decision as approving that outlet and asks the same predicate. A
-        try-out with no outlet (the admin- and operator-made ones) has no onboarder.
-        `convert_tryout` refuses exactly when this is False, and the admin reads publish it as
-        `can_convert`, so the Convert button and the refusal cannot disagree.
+        return (
+            outlet is not None
+            and outlet.is_business_outlet
+            and (outlet.stage in APPROVABLE_STAGES or outlet.user_id is None)
+        )
+
+    @staticmethod
+    def convert_refusal(tryout: ProductTryout, viewer_id: int) -> Optional[str]:
+        """The one place that decides whether `viewer_id` may convert this try-out: None, or the error code of the
+        refusal. Two reasons, and a third is added here only:
+
+        - `SALES_OUTLET_SELF_APPROVAL`: the viewer onboarded the try-out's outlet. Converting is that outlet's
+          first activation (`job_tryout_converted`, spec §4.12), so it is the same decision as approving it
+          (`OutletService.is_self_approval`);
+        - `TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL`: the outlet is a shop or office never approved (D24,
+          `is_unapproved_business_outlet`).
+
+        A try-out with no outlet (the admin- and operator-made ones) has neither.
         """
         if tryout.outlet_id is None:
-            return True
+            return None
         # Lazy, as `OutletService.create_tryout_from_field` imports this module lazily.
-        from business_app.services.sales.outlet_service import OutletService
+        from business_app.services.sales.outlet_service import SALES_OUTLET_SELF_APPROVAL_CODE, OutletService
 
         outlet = db.session.get(Outlet, tryout.outlet_id)
-        return outlet is None or not OutletService.is_self_approval(outlet, viewer_id)
+        if outlet is None:
+            return None
+        if OutletService.is_self_approval(outlet, viewer_id):
+            return SALES_OUTLET_SELF_APPROVAL_CODE
+        if TryoutService.is_unapproved_business_outlet(outlet):
+            return TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE
+        return None
+
+    @staticmethod
+    def convert_refusal_message(refusal: Optional[str]) -> Optional[str]:
+        """The backend-translated text of a `convert_refusal` code, in the request's language, for the admin reads
+        to publish next to `can_convert`. The self-approval refusal has no translation key (its 403 text is a
+        fixed English string), so it publishes None."""
+        if refusal == TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE:
+            return get_translation(TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_KEY)
+        return None
+
+    @staticmethod
+    def convert_decision(tryout: ProductTryout, viewer_id: int) -> Dict[str, Any]:
+        """`can_convert`, `convert_refusal` and `convert_refusal_message` from one `convert_refusal` call: what
+        both admin reads publish."""
+        refusal = TryoutService.convert_refusal(tryout, viewer_id)
+        return {
+            "can_convert": refusal is None,
+            "convert_refusal": refusal,
+            "convert_refusal_message": TryoutService.convert_refusal_message(refusal),
+        }
+
+    @staticmethod
+    def can_convert(tryout: ProductTryout, viewer_id: int) -> bool:
+        """Whether `viewer_id` may convert this try-out. The admin reads publish it as `can_convert` and
+        `convert_tryout` refuses with `convert_refusal`'s reason, so the Convert button and the refusal cannot
+        disagree."""
+        return TryoutService.convert_refusal(tryout, viewer_id) is None
 
     @staticmethod
     def convert_tryout(tryout_id: int, actor_user_id: int) -> Dict[str, Any]:
@@ -1430,12 +1489,22 @@ class TryoutService:
                 "action": "already_converted",
                 "user": loaded_tryout.converted_user,
             }
-        # After the idempotent return, before any account is created or linked: a refusal
-        # leaves nothing behind (spec §4.12).
-        if not TryoutService.can_convert(tryout, int(actor_user_id)):
+        # After the idempotent return, before any account is created or linked: a refusal leaves nothing
+        # behind (spec §4.12, D24).
+        # Lazy, as `OutletService.create_tryout_from_field` imports this module lazily.
+        from business_app.services.sales.outlet_service import SALES_OUTLET_SELF_APPROVAL_CODE
+
+        refusal = TryoutService.convert_refusal(tryout, int(actor_user_id))
+        if refusal == SALES_OUTLET_SELF_APPROVAL_CODE:
             raise ForbiddenError(
                 "You cannot approve an outlet you onboarded",
-                error_code="SALES_OUTLET_SELF_APPROVAL",
+                error_code=refusal,
+                details={"outlet_id": tryout.outlet_id},
+            )
+        if refusal == TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE:
+            raise ConflictError(
+                get_translation(TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_KEY),
+                error_code=refusal,
                 details={"outlet_id": tryout.outlet_id},
             )
 
@@ -1454,12 +1523,12 @@ class TryoutService:
         user = User.query.filter_by(phone=normalized_contact_phone).first()
         action = "linked_existing_user"
         if not user:
+            # D19: the company name stays on `trial_contact` and `address_snapshot` as the hint for a later contract;
+            # conversion never classifies the account (spec §6.10, I3).
             user = AuthService().create_user_by_admin(
                 phone=normalized_contact_phone,
                 first_name=contact.first_name,
                 last_name=contact.last_name,
-                company_name=contact.company_name,
-                user_type="entity" if contact.company_name else "individual",
                 created_by_admin_id=actor_user_id,
             )
             action = "created_user"
@@ -1763,7 +1832,7 @@ class AdminTryoutService:
         if viewer_user_id is not None:
             by_id = {row.id: row for row in rows}
             for item in page_items:
-                item["can_convert"] = TryoutService.can_convert(by_id[item["id"]], viewer_user_id)
+                item.update(TryoutService.convert_decision(by_id[item["id"]], viewer_user_id))
 
         summary = {
             "total_tryouts": total,
@@ -1789,7 +1858,7 @@ class AdminTryoutService:
         tryout = TryoutService.get_tryout(tryout_id)
         return {
             **TryoutService.serialize_tryout(tryout),
-            "can_convert": TryoutService.can_convert(tryout, viewer_user_id),
+            **TryoutService.convert_decision(tryout, viewer_user_id),
         }
 
     @staticmethod

@@ -484,6 +484,19 @@ class NudgeHandlers(BaseHandler):
             i18n.get('telegram.nudge.help.prompt', language), reply_markup=_help_cancel_keyboard(language),
         )
 
+    @staticmethod
+    async def _cart_address_id(client: Any, token: str, context: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
+        """D26: the payment reason uses "the unfinished checkout's `selected_address_id` from bot state, else the
+        customer's default address, else none (then no Bank Transfer)". The backend cart carries no address."""
+        chosen = context.user_data.get('selected_address_id')
+        if chosen is not None:
+            return chosen
+        response = await client.get_user_addresses(token)
+        if not response.success:
+            return None
+        addresses = ((response.data or {}).get('data') or {}).get('addresses') or []
+        return next((a.get('id') for a in addresses if a.get('is_default')), None)
+
     async def _reason_reply(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, token: str, language: str, code: str,
         *, client: Any = None, label: str = '',
@@ -523,7 +536,9 @@ class NudgeHandlers(BaseHandler):
                 await self._ack_failed_call(update, cart, language, operation='nudge_reason_payment')
                 return
             items = order_handlers._order_items_from_cart((cart.data or {}).get('data', {}).get('cart') or {})
-            methods = await client.get_payment_methods(token, items=items)
+            methods = await order_handlers._basket_payment_menu(
+                client, token, address_id=await self._cart_address_id(client, token, context), items=items,
+            )
             if not methods.success:
                 await self._ack_failed_call(update, methods, language, operation='nudge_reason_payment')
                 return

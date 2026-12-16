@@ -493,8 +493,11 @@ def serialize_user_admin(user, include_statistics: bool = False) -> Dict[str, An
         include_statistics: Whether to include detailed statistics
 
     Returns:
-        Serialized user data for admin
+        Serialized user data for admin. `is_staff` is StaffService.is_staff, the one staff rule; `user_type` is the
+        stored customer type and never answers staff-ness.
     """
+    from business_app.services.staff_service import StaffService  # lazy, like this module's other service imports
+
     try:
         data = {
             "id": user.id,
@@ -503,6 +506,7 @@ def serialize_user_admin(user, include_statistics: bool = False) -> Dict[str, An
             "first_name": user.first_name,
             "last_name": user.last_name,
             "role": user.role.value if hasattr(user.role, "value") else (user.role if user.role else "customer"),
+            "is_staff": StaffService.is_staff(user),
             "status": (
                 user.status.value if hasattr(user.status, "value") else (user.status if user.status else "active")
             ),
@@ -566,6 +570,7 @@ def serialize_user_admin(user, include_statistics: bool = False) -> Dict[str, An
             "first_name": user.first_name,
             "last_name": user.last_name,
             "role": getattr(user, "role", "customer"),
+            "is_staff": StaffService.is_staff(user),
             "status": getattr(user, "status", "active"),
             "created_at": user.created_at.isoformat() if user.created_at else None,
         }

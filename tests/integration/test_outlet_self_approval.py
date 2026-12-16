@@ -25,10 +25,10 @@ from business_app.models.sales import OUTLET_STAGES, Outlet, SalesAgentProfile
 from business_app.models.tryout import ProductTryout
 from business_app.models.user import User, UserAddress
 from business_app.services.sales.outlet_service import APPROVABLE_STAGES, OutletService
-from business_app.services.tryout_service import TryoutService
-from shared.enums import EntitySubtype, TryoutOutcome, UserRole
+from business_app.services.tryout_service import TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE, TryoutService
+from shared.enums import TryoutOutcome, UserRole
 from tests.integration.test_staff_sales_outlets_api import BOT_PAYLOAD, OUTLETS
-from tests.unit.test_outlet_dedupe import FAR, NEAR, PIN, _customer
+from tests.unit.test_outlet_dedupe import FAR, NEAR, PIN
 from tests.unit.test_sales_agent_role import make_sales_agent_user
 
 pytestmark = pytest.mark.integration
@@ -225,7 +225,8 @@ def test_t_self_4_the_onboarder_cannot_convert_their_outlets_tryout_and_the_read
     """T-SELF-4, the try-out half. Converting a field try-out becomes its outlet's first
     activation (`job_tryout_converted`), so it is the same decision as approving the outlet: an
     admin who left the try-out at their own shop is refused, and both admin reads say
-    `can_convert: false` to them and `true` to another admin. The refusal creates no customer."""
+    `can_convert: false` to them and `true` to another admin. The refusal creates no customer,
+    and, for a shop or office, nobody converts before approval (D24)."""
     admin_agent = _onboarder(db, "+998901239106", UserRole.ADMIN, ["sales_agent"])
     headers = _headers(app, admin_agent)
     contact = {"name": "Olim aka", "phone": "+998901239206", "role": "owner"}
@@ -249,7 +250,8 @@ def test_t_self_4_the_onboarder_cannot_convert_their_outlets_tryout_and_the_read
         return one.get_json()["data"]["tryout"]["can_convert"], rows[tryout_id]
 
     assert _can_convert(headers) == (False, False)
-    assert _can_convert(admin_claim_headers) == (True, True)
+    # D24: nobody converts before the outlet is approved.
+    assert _can_convert(admin_claim_headers) == (False, False)
 
     users = User.query.count()
     _assert_self_approval_refused(
@@ -259,12 +261,22 @@ def test_t_self_4_the_onboarder_cannot_convert_their_outlets_tryout_and_the_read
     assert (tryout.converted_user_id, tryout.outcome) == (None, TryoutOutcome.PENDING)
     assert User.query.count() == users
 
-    # Another admin converts. The shop's phone already names a grocery customer here, so the
-    # conversion LINKS it. Minting a new account from a field try-out is refused on
-    # `entity_subtype` with or without this rule (the contact carries the shop's name as its
-    # company and the conversion passes no subtype): a gap outside §4.12, reported to the owner.
-    shop = _customer(db, contact["phone"], company="Oasis market", subtype=EntitySubtype.GROCERY_STORE)
+    # D24: another admin's convert is refused too, and creates no customer.
+    other = client.post(f"{ADMIN_TRYOUTS}/{tryout_id}/convert", json={}, headers=admin_claim_headers)
+    assert other.status_code == 409, other.get_data(as_text=True)
+    assert other.get_json()["error_code"] == TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE
+    assert User.query.count() == users
+
+    # Another admin approves the outlet (it makes the shop's account). The onboarder still cannot
+    # convert; the other admin now can, and the conversion LINKS the account approval made.
+    approved = client.post(f"{ADMIN_OUTLETS}/{outlet_id}/approve", json=ADMIN_APPROVE_BODY, headers=admin_claim_headers)
+    assert approved.status_code == 200, approved.get_data(as_text=True)
+    assert _can_convert(headers) == (False, False)
+    assert _can_convert(admin_claim_headers) == (True, True)
     converted = client.post(f"{ADMIN_TRYOUTS}/{tryout_id}/convert", json={}, headers=admin_claim_headers)
     assert converted.status_code == 200, converted.get_data(as_text=True)
     conversion = converted.get_json()["data"]["conversion"]
-    assert (conversion["action"], conversion["user"]["id"]) == ("linked_existing_user", shop.id)
+    assert (conversion["action"], conversion["user"]["id"]) == (
+        "linked_existing_user",
+        db.session.get(Outlet, outlet_id).user_id,
+    )

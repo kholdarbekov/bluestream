@@ -24,6 +24,7 @@ from business_app.utils.local_windows import local_date, local_day_bounds
 from business_app.utils.order_timing import delivered_order_instants_select
 from business_app.utils.state_validators import DELIVERY_EXCLUDED_FROM_DRIVER_STATS_STATES
 from business_app.utils.timezone_utils import ensure_utc
+from business_app.utils.user_types import infer_non_staff_user_type
 from shared.enums import OrderStatus, DeliveryStatus, UserStatus, UserType, EntitySubtype
 from shared.settings import get_setting
 from business_app import db
@@ -154,6 +155,12 @@ class AnalyticsService:
         The delivery history is aggregated ONCE per statement, grouped by the customer key, and
         joined to the users: never a subquery per user row. With no `days_since`, the threshold is
         ANALYTICS_INACTIVE_CUSTOMER_DAYS (Settings > System).
+
+        Who is listed: every account that is not staff, and a staff member only once their cluster has a
+        delivery (`StaffService.customer_or_ordering_staff_clause`; D13, plan O3), whatever the stored type or
+        the role column. A staff member who never ordered is not listed as never ordered. `customer_type` is
+        published through `infer_non_staff_user_type`, so the retired stored `staff` reads `individual` (O4).
+        The segment filters still read the stored type until Phase 4, so such a row shows only under `all`.
         """
         if days_since is None:
             days_since = get_setting("ANALYTICS_INACTIVE_CUSTOMER_DAYS")
@@ -163,6 +170,7 @@ class AnalyticsService:
         # customer key (facts.customer_key).
         from business_app.services.reorder_reminders.eligibility import days_since as days_since_rule
         from business_app.services.reorder_reminders.facts import customer_key_sql
+        from business_app.services.staff_service import StaffService  # staff_service imports a wide graph
 
         today = local_date()
         # Inactive when the last activity's LOCAL day is `days_since` or more days back, i.e. it
@@ -204,7 +212,7 @@ class AnalyticsService:
             .outerjoin(cluster_deliveries, cluster_deliveries.c.cluster_key == customer_key_sql(User))
             .outerjoin(delivered_stats, delivered_stats.c.user_id == User.id)
             .filter(User.status == UserStatus.ACTIVE.value)
-            .filter(User.user_type != UserType.STAFF)
+            .filter(StaffService.customer_or_ordering_staff_clause(cluster_last_delivery.isnot(None)))
             .filter(effective_activity < cutoff)
         )
 
@@ -236,7 +244,7 @@ class AnalyticsService:
                     "user_id": user.id,
                     "full_name": user.full_name,
                     "phone": user.phone,
-                    "customer_type": user.user_type.value if user.user_type else None,
+                    "customer_type": infer_non_staff_user_type(user.user_type),
                     "entity_subtype": user.entity_subtype.value if user.entity_subtype else None,
                     "total_orders": int(total_orders or 0),
                     "total_spent": float(total_spent or 0),

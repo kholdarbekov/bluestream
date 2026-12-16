@@ -38,6 +38,7 @@ from business_app.models.delivery import Delivery
 from business_app.models.order import Order
 from business_app.models.sales import Outlet
 from business_app.models.sales_pay import SalesPayLedgerLine, SalesPayOutletCheck
+from business_app.models.tryout import ProductTryout
 from business_app.models.user import UserAddress
 from business_app.serializers.sales_serializers import _iso
 from business_app.services.order_service import OrderService
@@ -49,8 +50,9 @@ from business_app.services.sales.pay_bonus_service import (
     SalesPayBonusService,
 )
 from business_app.services.sales.pay_ledger_service import SalesPayLedgerService
+from business_app.services.tryout_service import TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE
 from business_app.utils.timezone_utils import ensure_utc
-from shared.enums import DeliveryStatus, OrderStatus
+from shared.enums import DeliveryStatus, OrderStatus, TryoutOutcome
 from tests.integration.sales_pay_builders import (  # noqa: F401 -- water is a fixture
     APPROVALS,
     PAY_API,
@@ -1026,16 +1028,19 @@ def test_t_self_5_the_other_activation_paths_are_never_refused_and_only_the_job_
         headers=sales_agent_auth_headers,
     )
     assert left.status_code == 201, left.get_data(as_text=True)
-    # The shop's phone already names a grocery customer, so the conversion LINKS it. Minting a new
-    # account from a field try-out is refused on `entity_subtype`, a gap outside §4.12 reported to
-    # the owner (T-SELF-4 takes the same branch).
-    grocery_store(db, BOT_PAYLOAD["contact"]["phone"], "Bahor market")
-    converted = client.post(
-        f"/api/v1/admin/tryouts/{left.get_json()['data']['tryout']['id']}/convert",
-        json={},
-        headers=admin_claim_headers,
-    )
-    assert converted.status_code == 200, converted.get_data(as_text=True)
+    # D24: E is a `trial` grocery outlet, so an admin convert is refused until the outlet is approved.
+    customer = grocery_store(db, BOT_PAYLOAD["contact"]["phone"], "Bahor market")
+    tryout_id = left.get_json()["data"]["tryout"]["id"]
+    refused = client.post(f"/api/v1/admin/tryouts/{tryout_id}/convert", json={}, headers=admin_claim_headers)
+    assert refused.status_code == 409, refused.get_data(as_text=True)
+    assert refused.get_json()["error_code"] == TRYOUT_CONVERT_OUTLET_NEEDS_APPROVAL_CODE
+    # The shape a conversion made before this deploy leaves; `_activate_converted_tryouts` keeps activating such
+    # rows (tests/unit/test_sales_nightly_jobs.py:132-161 stamps the same).
+    tryout = db.session.get(ProductTryout, tryout_id)
+    tryout.converted_user_id = customer.id
+    tryout.converted_at = datetime.now(UTC)
+    tryout.outcome = TryoutOutcome.CONVERTED
+    db.session.commit()
     OutletService.update_stages()
     f_store = grocery_store(db, "+998901239403", "Import Co")
     db.session.add(

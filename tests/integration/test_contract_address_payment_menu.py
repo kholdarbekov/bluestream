@@ -1,21 +1,26 @@
 """Bank Transfer in the payment menus follows the delivery address (spec 2026-12-07 §3-§4): offered at an address its
-contract is bound to, never at a personal one; before the address step, offered when some address of the account is
-bound. Every menu the clients read, through its own route: the customer's (bots, website), the operator's, the sales
-agent's outlet menu.
+contract is bound to, never at a personal one; before the address step, never offered (D18). Every menu the clients read, through its own
+route: the customer's (bots, website), the operator's, the sales agent's outlet menu. The admin create accepts exactly what the admin menu offers at that address (I2).
 """
+
+from unittest.mock import patch
 
 import pytest
 
 from business_app import db as _db
 from business_app.models.user import UserAddress
 from business_app.services.corporate_contract_service import CorporateContractService
-from tests.integration.contract_pricing_factory import customer_headers, make_contract, make_workplace
+from shared.payment_methods import CUSTOMER_SELECTABLE_METHODS, ORDER_PAYMENT_METHODS
+from tests.integration.contract_pricing_factory import QUANTITY, customer_headers, make_contract, make_workplace
 from tests.integration.sales_route_builders import WORKPLACE_PAYLOAD, approved_outlet, fund_business_account
 
 pytestmark = pytest.mark.integration
 
 CUSTOMER_MENU = "/api/v1/payments/methods"
 OPERATOR_MENU = "/api/v1/staff/operator/users/{}/payment-methods"
+ADMIN_MENU = "/api/v1/admin/users/{}/payment-methods"
+ADMIN_CREATE = "/api/v1/admin/orders"
+PAYMENT_LINK = "business_app.services.payment_service.PaymentService.create_payment_link"
 SALES_MENU = "/api/v1/staff/sales/outlets/{}/payment-methods"
 BANK_TRANSFER = "business_account"
 
@@ -47,11 +52,29 @@ def _operator_menu(app, headers, user, address):
     return _codes(app.test_client().get(url, headers=headers))
 
 
-def test_menu_at_office_offers_bank_transfer(app, world, operator_auth_headers):
+def test_menu_at_office_offers_bank_transfer(app, world, operator_auth_headers, admin_claim_headers):
     user, office, _home = world
-
+    admin = app.test_client().get(f"{ADMIN_MENU.format(user.id)}?delivery_address_id={office.id}",
+                                  headers=admin_claim_headers)
     assert BANK_TRANSFER in _customer_menu(app, user, office)
     assert BANK_TRANSFER in _operator_menu(app, operator_auth_headers, user, office)
+    assert BANK_TRANSFER in _codes(admin)          # the admin modal, which asks with the address (Task 1)
+
+
+def test_no_menu_offers_bank_transfer_before_an_address_is_chosen(app, world, operator_auth_headers, admin_claim_headers):
+    """D18: the office is bound, yet no address was asked for, so nothing may offer Bank Transfer."""
+    user, _office, _home = world
+    http = app.test_client()
+    operator = http.get(OPERATOR_MENU.format(user.id), headers=operator_auth_headers)
+    admin = http.get(ADMIN_MENU.format(user.id), headers=admin_claim_headers)
+
+    assert BANK_TRANSFER not in _customer_menu(app, user)
+    assert BANK_TRANSFER not in _codes(http.get(f"{CUSTOMER_MENU}?context=subscription",
+                                                headers=customer_headers(app, user)))
+    assert BANK_TRANSFER not in _codes(operator)
+    assert operator.get_json()["data"]["has_business_account"] is False
+    assert BANK_TRANSFER not in _codes(admin)
+    assert admin.get_json()["data"]["has_business_account"] is False
 
 
 def test_menu_at_home_hides_bank_transfer(app, world, operator_auth_headers):
@@ -59,16 +82,6 @@ def test_menu_at_home_hides_bank_transfer(app, world, operator_auth_headers):
 
     assert BANK_TRANSFER not in _customer_menu(app, user, home)
     assert BANK_TRANSFER not in _operator_menu(app, operator_auth_headers, user, home)
-
-
-def test_menu_without_address_offers_bank_transfer_only_when_some_address_is_bound(app, db, sample_product):
-    bound, _ = make_workplace(db)
-    make_contract(db, bound, sample_product)
-    unbound, _ = make_workplace(db)
-    make_contract(db, unbound, sample_product, bind=False)
-
-    assert BANK_TRANSFER in _customer_menu(app, bound)
-    assert BANK_TRANSFER not in _customer_menu(app, unbound)
 
 
 def test_sales_outlet_menu_follows_outlet_address(
@@ -91,3 +104,43 @@ def test_sales_outlet_menu_follows_outlet_address(
     _db.session.commit()
 
     assert BANK_TRANSFER not in menu()
+
+
+@pytest.mark.parametrize("method", sorted(m.value for m in ORDER_PAYMENT_METHODS))
+@pytest.mark.parametrize("where", ["office", "home"])
+def test_admin_create_accepts_exactly_what_the_admin_menu_offers_at_each_address(
+    app, world, sample_product, admin_claim_headers, where, method
+):
+    user, office, home = world
+    address = office if where == "office" else home
+    client = app.test_client()
+    offered = _codes(client.get(   # the query the admin modal sends: the chosen address and the basket
+        f"{ADMIN_MENU.format(user.id)}?delivery_address_id={address.id}&items={sample_product.id}:{QUANTITY}",
+        headers=admin_claim_headers,
+    ))
+    with patch(PAYMENT_LINK, return_value={"payment_url": "https://pay.test/x"}):
+        created = client.post(ADMIN_CREATE, json={
+            "user_id": user.id, "delivery_address_id": address.id, "payment_method": method,
+            "items": [{"product_id": sample_product.id, "quantity": QUANTITY}],
+        }, headers=admin_claim_headers)
+
+    assert (method in offered) == (created.status_code == 201), created.get_data(as_text=True)
+    if method not in offered:
+        assert created.status_code == 400
+    assert (BANK_TRANSFER in offered) == (where == "office")
+    if where == "home" and method == BANK_TRANSFER:
+        assert created.get_json()["data"]["error_code"] == "BUSINESS_ACCOUNT_ADDRESS_NOT_COVERED"
+
+
+def test_admin_menu_static_rows_are_the_customer_selectable_methods_minus_bank_transfer(
+    app, world, sample_product, admin_claim_headers
+):
+    """Guard: the hand-written cash/click rows cannot drift from the SSOT."""
+    user, _office, home = world
+    offered = _codes(app.test_client().get(
+        f"{ADMIN_MENU.format(user.id)}?delivery_address_id={home.id}&items={sample_product.id}:{QUANTITY}",
+        headers=admin_claim_headers,
+    ))
+
+    assert offered == ["cash", "click"]
+    assert set(offered) == {m.value for m in CUSTOMER_SELECTABLE_METHODS} - {BANK_TRANSFER}

@@ -26,8 +26,9 @@ from business_app.services.session_revocation_service import SessionRevocationSe
 from business_app.services.staff_service import StaffService
 from business_app.services.token_service import TokenService
 from business_app.utils.page_auth import HOP_MARKER, _this_page
-from business_app.utils.user_types import STAFF_ROLE_VALUES
-from shared.staff_constants import STAFF_BOT_ROLES
+from business_app.models.user import User
+from shared.staff_constants import STAFF_ROLES
+from tests.integration.test_role_change_ends_sessions import _delivery_persons_form
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from shared.enums import UserRole, UserStatus, UserType
 from tests.integration.reorder_reminder_builders import seed_translations
@@ -571,16 +572,14 @@ def test_a_staff_login_on_a_render_page_sees_the_neutral_cancel_page_and_keeps_i
     assert _login_cookies(browser) == held
 
 
-# A customer-role user who also holds staff roles (`StaffService.update_staff_roles`) or is typed staff is staff:
-# staff routes read their roles from the database, not from the token's `role` claim, so a revived customer-role
-# access token would still open them.
+# A customer-role user who holds a staff role in `staff_roles` is staff (`StaffService.is_staff`, whatever the stored
+# type): staff routes read their roles from the database, not from the token's `role` claim, so a revived
+# customer-role access token would still open them.
 STAFF_GRANTS = [
-    pytest.param({"staff_roles": [role], "user_type": UserType.STAFF}, id=f"staff_roles-{role}") for role in sorted(STAFF_ROLE_VALUES)
-] + [pytest.param({"user_type": UserType.STAFF}, id="user_type-staff")]
-# (the gate's reader keeps only the staff-bot roles) `staff_roles` alone, user type left individual: `User.is_staff_user` says no, the staff gate says yes (users 66, 67 on dev)
-STAFF_ROLES_ALONE = [
-    pytest.param({"staff_roles": [role]}, id=f"staff_roles_only-{role}") for role in STAFF_BOT_ROLES
+    pytest.param({"staff_roles": [role], "user_type": UserType.STAFF}, id=f"staff_roles-{role}") for role in STAFF_ROLES
 ]
+# `staff_roles` alone, the stored type left individual (users 66, 67 on dev; D13)
+STAFF_ROLES_ALONE = [pytest.param({"staff_roles": [role]}, id=f"staff_roles_only-{role}") for role in STAFF_ROLES]
 
 
 def _lapsed_customer_login(app, db, user, **grants):
@@ -592,10 +591,9 @@ def _lapsed_customer_login(app, db, user, **grants):
     return browser
 
 
-@pytest.mark.parametrize("grants", STAFF_GRANTS + STAFF_ROLES_ALONE)
-def test_a_customer_role_with_staff_roles_is_never_renewed_by_the_storefront(app, db, sample_user, grants):
-    browser = _lapsed_customer_login(app, db, sample_user, **grants)
-    assert (sample_user.is_staff_user or StaffService._extract_staff_roles(sample_user)) and sample_user.role == UserRole.CUSTOMER
+def _refused_on_both_storefront_paths(browser):
+    """The storefront neither renews this lapsed login nor ends it: the cabinet page sends it to sign in, the refresh
+    route answers its usual 401, and no login cookie is set or cleared."""
     held = _login_cookies(browser)
 
     page = browser.get("/my-account", headers=SAME)
@@ -609,17 +607,53 @@ def test_a_customer_role_with_staff_roles_is_never_renewed_by_the_storefront(app
     assert _login_cookies(browser) == held
 
 
-def test_an_entity_customer_is_still_renewed_on_both_storefront_paths(app, db, sample_user):
-    browser = _lapsed_customer_login(app, db, sample_user, user_type=UserType.ENTITY)
-
+def _renewed_on_both_storefront_paths(app, browser, user):
     page = browser.get("/my-account", headers=SAME)  # renewed: the access cookie is minted, then the reload
     assert (page.status_code, page.headers["Location"]) == (302, "/my-account?_hop=1")
     assert _claims(app, _cookie_value(page, "access_token_cookie"))["role"] == "customer"
 
-    _expire_access_cookie(app, browser, sample_user, claims={"role": "customer"})
+    _expire_access_cookie(app, browser, user, claims={"role": "customer"})
     route = browser.post(REFRESH_COOKIE, headers={"X-CSRF-TOKEN": _login_cookies(browser)["csrf_refresh_token"]})
     assert route.status_code == 200, route.get_json()
     assert _claims(app, _cookie_value(route, "access_token_cookie"))["role"] == "customer"
+
+
+@pytest.mark.parametrize("grants", STAFF_GRANTS + STAFF_ROLES_ALONE)
+def test_a_customer_role_with_staff_roles_is_never_renewed_by_the_storefront(app, db, sample_user, grants):
+    browser = _lapsed_customer_login(app, db, sample_user, **grants)
+    assert StaffService.is_staff(sample_user) and sample_user.role == UserRole.CUSTOMER
+
+    _refused_on_both_storefront_paths(browser)
+
+
+def test_a_promoted_customer_is_never_renewed_by_the_storefront(app, db, sample_user, admin_claim_headers):
+    """Promoted through the admin panel's Delivery persons form, THEN signed in: a login from before the promotion
+    is ended by the promotion itself (`revoke_on_role_change`), and would pass here for the wrong reason."""
+    method, url, body = _delivery_persons_form(sample_user)
+    promoted = app.test_client().open(url, method=method, headers=admin_claim_headers, json=body)
+    assert promoted.status_code == 201, promoted.get_json()
+    db.session.expire_all()
+    user = db.session.get(User, sample_user.id)
+    assert StaffService.is_staff(user) and user.role == UserRole.CUSTOMER
+
+    browser, _login = _sign_in(app, user)
+    _expire_access_cookie(app, browser, user, claims={"role": "customer"})
+
+    _refused_on_both_storefront_paths(browser)
+
+
+def test_a_stored_staff_type_with_no_role_is_renewed_like_a_customer(app, db, sample_user):
+    """O2: a demoted staff member (stored type `staff`, role customer, no staff role) is a customer again."""
+    browser = _lapsed_customer_login(app, db, sample_user, user_type=UserType.STAFF)
+    assert not StaffService.is_staff(sample_user) and sample_user.role == UserRole.CUSTOMER
+
+    _renewed_on_both_storefront_paths(app, browser, sample_user)
+
+
+def test_an_entity_customer_is_still_renewed_on_both_storefront_paths(app, db, sample_user):
+    browser = _lapsed_customer_login(app, db, sample_user, user_type=UserType.ENTITY)
+
+    _renewed_on_both_storefront_paths(app, browser, sample_user)
 
 
 @pytest.mark.parametrize("role", [UserRole.CUSTOMER, UserRole.ADMIN], ids=lambda role: role.value)

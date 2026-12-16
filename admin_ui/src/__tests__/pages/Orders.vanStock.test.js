@@ -205,10 +205,12 @@ describe('Create Order: the payment menu sees the basket (§6.4)', () => {
     openSelect(customer);
     fireEvent.change(customer.querySelector('input'), { target: { value: 'Ali' } });
     fireEvent.click(await screen.findByTitle('Ali Buyer - +998901234500'));
-    await waitFor(() => expect(menuCalls().length).toBeGreaterThan(0));
-    // The address, as an admin picks it before the lines.
+    // The address, as an admin picks it before the lines. The menu is asked only once it is chosen.
     openSelect((await within(dialog).findByText('Select an address')).closest('.ant-select'));
     fireEvent.click(await screen.findByText('Home: Chilonzor 5 (Default)'));
+    await waitFor(() => expect(menuCalls().length).toBeGreaterThan(0));
+    // The menu is asked at the address; lines are picked once it has answered (the method select stops loading).
+    await waitFor(() => expect(within(dialog).getByText('Payment Method').closest('.ant-form-item').querySelector('.ant-select-arrow-loading')).toBeNull());
     return dialog;
   };
 
@@ -223,13 +225,13 @@ describe('Create Order: the payment menu sees the basket (§6.4)', () => {
   it('asks again with items on a line change and shows only what the backend publishes', async () => {
     renderPage({ methodsFor: (items) => (items === `${PUMP.id}:1` ? menu([CASH], true) : menu([CLICK, CASH], false)) });
     const dialog = await openWithCustomer();
-    // No complete line yet: the menu is asked with no basket.
-    expect(menuCalls()[0]).toEqual([`/admin/users/${CUSTOMER.id}/payment-methods`]);
+    // No complete line yet: the menu is asked at the address with no basket.
+    expect(menuCalls()[0]).toEqual([`/admin/users/${CUSTOMER.id}/payment-methods`, { params: { delivery_address_id: ADDRESS.id } }]);
 
     await pickProduct(dialog, PUMP.name);
 
     await waitFor(() => expect(menuCalls().at(-1)).toEqual([
-      `/admin/users/${CUSTOMER.id}/payment-methods`, { params: { items: `${PUMP.id}:1` } },
+      `/admin/users/${CUSTOMER.id}/payment-methods`, { params: { delivery_address_id: ADDRESS.id, items: `${PUMP.id}:1` } },
     ]));
     await waitFor(() => expect(within(paymentSelect(dialog)).getByText('Cash')).toBeInTheDocument());
     openSelect(paymentSelect(dialog));

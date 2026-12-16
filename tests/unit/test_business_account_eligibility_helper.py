@@ -140,10 +140,8 @@ def test_workplace_with_active_contract_has_balances_at_its_bound_address(db):
     at_office = service.get_business_account_balances(wp, delivery_address_id=office.id)
     assert [row["contract"]["id"] for row in at_office] == [contract.id]
     assert service.get_business_account_balances(wp, delivery_address_id=home.id) == []
-    # Before the address step: offered, because some address of the account is bound.
-    assert [row["contract"]["id"] for row in service.get_business_account_balances(wp, delivery_address_id=None)] == [
-        contract.id
-    ]
+    # Never offered before the address step (D18), though the office is bound.
+    assert service.get_business_account_balances(wp, delivery_address_id=None) == []
 
 
 def test_none_user_returns_empty_list(db):

@@ -102,7 +102,8 @@ def process_daily_surprise_rewards() -> Dict[str, Any]:
 
     Runs at business midnight: scans orders that were delivered and fully paid
     within yesterday's delivery day and randomly grants surprise bonuses to
-    eligible individual customers (gated by per-user cooldown + global daily cap).
+    loyalty members, on their personal orders (gated by per-user cooldown +
+    global daily cap).
 
     Returns:
         Dict with processing results

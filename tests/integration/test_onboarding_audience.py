@@ -11,6 +11,7 @@ from business_app.models.user import User
 from business_app.services.auth_service import SELF_REGISTERED_SOURCES
 from business_app.services.onboarding_service import OnboardingService, same_person_sql
 from business_app.services.reorder_reminders.facts import customer_key_sql
+from business_app.services.staff_service import StaffService
 from business_app.services.tryout_service import TryoutService
 from shared.enums import OrderStatus, TryoutOutcome, TryoutStatus, UserRole, UserType
 from tests.integration.reorder_reminder_builders import (
@@ -217,33 +218,35 @@ def test_an_outlet_customer_is_outside_also_via_a_linked_account(db, sales_agent
 
 
 @pytest.mark.parametrize(
-    "staff",
+    "staff, expected",
     [
-        dict(user_type=UserType.STAFF),  # the user type alone, customer role
-        dict(user_type=UserType.STAFF, role=UserRole.ADMIN),
-        dict(user_type=UserType.STAFF, role=UserRole.OPERATOR),
-        dict(user_type=UserType.STAFF, role=UserRole.CUSTOMER, staff_roles=["delivery_driver"]),
-        dict(user_type=UserType.INDIVIDUAL, role=UserRole.ADMIN),  # the role alone
-        dict(user_type=UserType.INDIVIDUAL, role=UserRole.OPERATOR),
-        dict(user_type=UserType.INDIVIDUAL, role=UserRole.CUSTOMER, staff_roles=["delivery_driver"]),  # staff_roles alone
+        (dict(user_type=UserType.STAFF), False),  # a legacy stored type with no role is a customer (O2)
+        (dict(user_type=UserType.STAFF, role=UserRole.ADMIN), True),
+        (dict(user_type=UserType.STAFF, role=UserRole.OPERATOR), True),
+        (dict(user_type=UserType.STAFF, role=UserRole.CUSTOMER, staff_roles=["delivery_driver"]), True),
+        (dict(user_type=UserType.INDIVIDUAL, role=UserRole.ADMIN), True),  # the role alone (O1)
+        (dict(user_type=UserType.INDIVIDUAL, role=UserRole.OPERATOR), True),
+        (dict(user_type=UserType.INDIVIDUAL, role=UserRole.CUSTOMER, staff_roles=["delivery_driver"]), True),  # 66/67
     ],
     ids=[
         "staff_type", "staff_type_admin", "staff_type_operator", "staff_type_driver",
         "role_admin_alone", "role_operator_alone", "staff_roles_alone",
     ],
 )
-def test_a_staff_linked_account_excludes_the_person_in_python_only(db, staff):
-    """Each signal of the staff rule on its own: the person is excluded exactly when the linked account
-    `is_staff_user` (the one rule, `user_types.is_staff_user_type`). The stored user type decides first, so a STAFF
-    type excludes with a customer role, and a role or `staff_roles` on an INDIVIDUAL row does not (they count only
-    on a row with no valid type)."""
+def test_a_staff_linked_account_excludes_the_person(db, staff, expected):
+    """Each signal on its own. The person is excluded exactly when the linked account holds a staff role
+    (`StaffService.is_staff`: `role` / `staff_roles`, never the stored type; D13). The one SQL clause the hourly
+    candidate queries embed says so too. There is no Python half."""
     me = make_customer(db)
     worker = make_customer(db, **staff)
-    assert worker.is_staff_user is (staff["user_type"] == UserType.STAFF)
+    assert StaffService.is_staff(worker) is expected
     assert OnboardingService.outside_reminder_audience(me.id) is False
+    assert OnboardingService.outside_reminder_audience(worker.id) is expected
     link(db, me, worker)
-    assert OnboardingService.outside_reminder_audience(me.id) is worker.is_staff_user
-    assert _sql_ids(db, OnboardingService.outside_audience_clause, me, worker) == set()  # no SQL copy of the staff rule
+    assert OnboardingService.outside_reminder_audience(me.id) is expected
+    assert _sql_ids(db, OnboardingService.outside_audience_clause, me, worker) == (
+        {me.id, worker.id} if expected else set()
+    )
 
 
 def test_the_audience_clause_selects_exactly_the_excluded_people(db, tryout_on, sales_agent_user):
@@ -251,12 +254,14 @@ def test_the_audience_clause_selects_exactly_the_excluded_people(db, tryout_on, 
     agent_made = make_customer(db, registration_source="sales_agent")
     on_trial = make_customer(db)
     shop = make_customer(db)
+    driver = make_customer(db, staff_roles=["delivery_driver"])
     tryout_on(on_trial.phone, status=TryoutStatus.DRAFT)
     outlet(db, shop, stage="active", agent=sales_agent_user)
-    assert _sql_ids(db, OnboardingService.outside_audience_clause, inside, agent_made, on_trial, shop) == {
+    assert _sql_ids(db, OnboardingService.outside_audience_clause, inside, agent_made, on_trial, shop, driver) == {
         agent_made.id,
         on_trial.id,
         shop.id,
+        driver.id,
     }
 
 

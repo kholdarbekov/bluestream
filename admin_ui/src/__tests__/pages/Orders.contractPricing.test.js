@@ -67,6 +67,11 @@ it('re-asks for product prices on the payment method the form picks', async () =
   fireEvent.change(customer.querySelector('input'), { target: { value: 'Ali' } });
   fireEvent.click(await screen.findByTitle('Ali Buyer - +998901234500'));
 
+  // The payment menu is asked at the chosen address, so the address comes first.
+  const address = (await within(dialog).findByText('Select an address')).closest('.ant-select');
+  fireEvent.mouseDown(address.querySelector('.ant-select-selector'));
+  fireEvent.click(await screen.findByText('Office: Chilonzor 5 (Default)'));
+
   await waitFor(() => expect(adminService.getProducts).toHaveBeenCalledWith(
     expect.objectContaining({ pricing_user_id: 77, payment_method: 'business_account' }),
   ));

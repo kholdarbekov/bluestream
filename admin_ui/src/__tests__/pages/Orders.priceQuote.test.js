@@ -129,6 +129,8 @@ const openForCustomer = async () => {
   const address = (await within(dialog).findByText('Select an address')).closest('.ant-select');
   fireEvent.mouseDown(address.querySelector('.ant-select-selector'));
   fireEvent.click(await screen.findByText('Home: Chilonzor 5 (Default)'));
+  // The menu is asked at the address; its default method is chosen once it arrives. Lines are picked after that.
+  await waitFor(() => expect(within(dialog).getByText('Payment Method').closest('.ant-form-item').querySelector('.ant-select-selection-item')).not.toBeNull());
   return dialog;
 };
 
@@ -256,21 +258,21 @@ describe('the payment menu basket', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /add item/i }));
     await pickProduct(dialog);
 
-    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 1 }] }]));
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { deliveryAddressId: 9, items: [{ product_id: 3, quantity: 1 }] }]));
     expect(within(dialog).getAllByText('Select product')).toHaveLength(1);
     expect(adminService.quoteAdminOrder).not.toHaveBeenCalled();
   });
 
   it('asks the menu again when a line\'s quantity changes', async () => {
     const dialog = await fillBasket();
-    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 1 }] }]));
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { deliveryAddressId: 9, items: [{ product_id: 3, quantity: 1 }] }]));
 
     const quantity = within(dialog).getByTitle('1').closest('.ant-select');
     fireEvent.mouseDown(quantity.querySelector('.ant-select-selector'));
     const option = (await screen.findAllByTitle('3')).find((node) => node.classList.contains('ant-select-item-option'));
     fireEvent.click(option);
 
-    await waitFor(() => expect(lastMenuCall()).toEqual([77, { items: [{ product_id: 3, quantity: 3 }] }]));
+    await waitFor(() => expect(lastMenuCall()).toEqual([77, { deliveryAddressId: 9, items: [{ product_id: 3, quantity: 3 }] }]));
   });
 });
 

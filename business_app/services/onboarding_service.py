@@ -19,8 +19,8 @@ from business_app.models.sales import Outlet
 from business_app.models.tryout import ProductTryout
 from business_app.models.user import User, UserAddress
 from business_app.services.auth_service import SELF_REGISTERED_SOURCES
-from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.order_service import OrderService
+from business_app.services.staff_service import StaffService
 from business_app.services.tryout_service import TryoutService
 from business_app.utils.exceptions import NotFoundError
 from shared.enums import OrderStatus
@@ -109,9 +109,11 @@ class OnboardingService:
 
     @staticmethod
     def outside_audience_clause(member) -> ColumnElement:
-        """The SQL half of D16 + C1: some linked account of `member` was not self-registered (or records no
-        source), is the converted customer of a try-out, has a try-out in progress on its phone, or holds an
-        outlet. The staff rule stays in Python (`outside_reminder_audience`, spec §1.1)."""
+        """The one audience rule of D16 + C1 + D13. Some linked account of `member` was not self-registered (or
+        records no source), is the converted customer of a try-out, has a try-out in progress on its phone, holds an
+        outlet, or holds a staff role (`StaffService.staff_member_clause`: `role` / `staff_roles`, never the stored
+        type; spec 2026-12-15 §5.1 rule 2). The hourly candidate queries embed it; `outside_reminder_audience` runs
+        it over one row."""
         other = aliased(User)
         return (
             select(other.id)
@@ -123,6 +125,7 @@ class OnboardingService:
                     select(ProductTryout.id).where(ProductTryout.converted_user_id == other.id).exists(),
                     TryoutService.tryout_in_progress_exists(other.phone),
                     select(Outlet.id).where(Outlet.user_id == other.id).exists(),
+                    StaffService.staff_member_clause(other),
                 ),
             )
             .exists()
@@ -138,11 +141,8 @@ class OnboardingService:
 
     @staticmethod
     def outside_reminder_audience(user_id: int) -> bool:
-        """`outside_audience_clause`, or any account of the person is staff (`is_staff_user`, Python only)."""
-        if OnboardingService._holds(user_id, OnboardingService.outside_audience_clause):
-            return True
-        cluster_ids = CustomerLinkService().get_cluster_user_ids(user_id)
-        return any(user.is_staff_user for user in User.query.filter(User.id.in_(cluster_ids)).all())
+        """`outside_audience_clause` over the one row `user_id`."""
+        return OnboardingService._holds(user_id, OnboardingService.outside_audience_clause)
 
     @staticmethod
     def _holds(user_id: int, clause_for) -> bool:

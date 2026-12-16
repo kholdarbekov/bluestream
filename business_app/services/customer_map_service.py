@@ -18,8 +18,9 @@ from business_app.models.order import Order
 from business_app.models.payment import Payment
 from business_app.models.user import User, UserAddress
 from business_app.services.bottle_tracking_service import BottleTrackingService
+from business_app.utils.user_types import infer_non_staff_user_type
 from business_app.utils.payment_projection import DEAD_ORDER_STATUSES, open_receivable_clause
-from shared.enums import UserRole, UserType, OrderStatus
+from shared.enums import UserType, OrderStatus
 from shared.user_names import joined_name
 
 # The COD-restriction flag is asked of the service, in ONE batched call per map
@@ -101,12 +102,13 @@ class CustomerMapService:
         )
 
     @staticmethod
-    def _map_customer_clauses():
-        """Who the map is about: customers, individual or entity."""
-        return (
-            User.role == UserRole.CUSTOMER,
-            User.user_type.in_([UserType.INDIVIDUAL, UserType.ENTITY]),
-        )
+    def _map_customer_clauses(last_order):
+        """Who the map is about: every account that is not staff, and a staff member once they have a
+        non-cancelled order (D13, plan O3), whatever the stored type. Address pins INNER-join `last_order`, so
+        there it only restates that the person ordered; on a place pin it decides which staff owners are listed."""
+        from business_app.services.staff_service import StaffService  # staff_service imports a wide graph
+
+        return (StaffService.customer_or_ordering_staff_clause(last_order.c.user_id.isnot(None)),)
 
     @staticmethod
     def _address_label(row) -> str:
@@ -158,7 +160,7 @@ class CustomerMapService:
                 UserAddress.address_group_id.is_(None),
                 UserAddress.latitude.isnot(None),
                 UserAddress.longitude.isnot(None),
-                *CustomerMapService._map_customer_clauses(),
+                *CustomerMapService._map_customer_clauses(last_order),
             )
             .order_by(UserAddress.user_id, UserAddress.id)
             .all()
@@ -183,7 +185,7 @@ class CustomerMapService:
                         "user_id": r.user_id,
                         "full_name": joined_name(r.first_name, r.last_name),
                         "phone": r.phone,
-                        "user_type": val(r.user_type),
+                        "user_type": infer_non_staff_user_type(r.user_type),  # never the retired `staff` (O4)
                         "entity_subtype": val(r.entity_subtype) if r.entity_subtype else None,
                         "lat": float(r.latitude),
                         "lng": float(r.longitude),
@@ -239,7 +241,7 @@ class CustomerMapService:
             .join(User, UserAddress.user_id == User.id)
             .outerjoin(last_order, last_order.c.user_id == User.id)  # the member gate
             .outerjoin(cod_debt, cod_debt.c.user_id == User.id)
-            .filter(*CustomerMapService._map_customer_clauses())
+            .filter(*CustomerMapService._map_customer_clauses(last_order))
             .order_by(UserAddress.address_group_id, UserAddress.id)
             .all()
         )

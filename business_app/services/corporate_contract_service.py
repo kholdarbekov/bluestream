@@ -668,7 +668,7 @@ class CorporateContractService:
         self, user_id: int, effective_at: Optional[datetime] = None
     ) -> List[CorporateContract]:
         """The user's contracts in force with at least one bound address: the answer for a screen that has no
-        address yet (the catalogue's "contract price at checkout" hint, a payment menu before the address step)."""
+        address yet (the catalogue's "contract price at checkout" hint)."""
         return [
             contract
             for contract in self.list_active_contracts_for_user(user_id=user_id, effective_at=effective_at)
@@ -3138,17 +3138,14 @@ class CorporateContractService:
 
         Only workplace entities qualify. Grocery stores never use prepaid bottle
         settlement; individuals have no contracts. The contract is the one bound to ``delivery_address_id``
-        (spec 2026-12-07 §3); a menu drawn before the address step (None) offers it when some address of the
-        account is bound. This is the single source for "is business_account offered to a user".
+        (spec 2026-12-07 §3). No address → [] (spec 2026-12-15 D18): Bank Transfer is decided per delivery address,
+        so a menu drawn before the address step never offers it. This is the single source for "is business_account
+        offered to a user".
         """
-        if user is None or not getattr(user, "is_workplace_entity", False):
+        if user is None or delivery_address_id is None or not getattr(user, "is_workplace_entity", False):
             return []
-        if delivery_address_id is None:
-            contracts = self.bound_contracts_for_user(user.id)
-        else:
-            contract = self.contract_for_delivery(user.id, delivery_address_id)
-            contracts = [contract] if contract is not None else []
-        return [self._contract_balance_row(contract) for contract in contracts]
+        contract = self.contract_for_delivery(user.id, delivery_address_id)
+        return [self._contract_balance_row(contract)] if contract is not None else []
 
     def get_ledger(
         self,

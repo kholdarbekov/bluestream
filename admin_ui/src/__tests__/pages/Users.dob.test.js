@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router-dom';
 
@@ -150,5 +150,73 @@ describe('Users page — date_of_birth edit (Deliverable C10)', () => {
     expect(userId).toBe(5);
     // date_of_birth must be serialized as YYYY-MM-DD (not dayjs object, not full ISO)
     expect(payload.date_of_birth).toBe('1990-05-17');
+  });
+});
+
+// A staff member by role keeps a customer type; only the retired stored value 'staff' locks it (Phase 1, O8).
+const promotedEntity = {
+  ...baseUser, id: 7, first_name: 'Bobur', last_name: 'Driver', phone: '+998901112244', date_of_birth: null,
+  user_type: 'entity', entity_subtype: 'workplace', company_name: 'ACME', tax_id: '301234567', is_staff: true,
+};
+const legacyStaffRow = {
+  ...baseUser, id: 8, first_name: 'Sardor', last_name: 'Legacy', phone: '+998901112255', date_of_birth: null,
+  user_type: 'staff', entity_subtype: null, company_name: null, tax_id: null, is_staff: true,
+};
+
+// antd marks a disabled Select on its wrapper, not on the search input (ProductCategories.kind.test.js:103-105).
+const typeSelect = (dialog) => within(dialog).getByLabelText('User Type').closest('.ant-select');
+
+const openEditFor = async (row) => {
+  adminService.getUsers.mockResolvedValue({ data: { items: [row] }, meta: { total: 1, page: 1, per_page: 20 } });
+  const Wrapper = createWrapper();
+  render(<Wrapper><Users /></Wrapper>);
+  await screen.findByText(`${row.first_name} ${row.last_name}`);
+  (await screen.findByRole('button', { name: 'Edit User' })).click();
+  return screen.findByRole('dialog');
+};
+
+const saveAndReadPayload = async () => {
+  (await screen.findByRole('button', { name: 'Save' })).click();
+  await waitFor(() => expect(adminService.updateUser).toHaveBeenCalled());
+  return adminService.updateUser.mock.calls[0];
+};
+
+describe('Users page: the type lock follows the stored legacy value, never staff-ness (Phase 1, O8)', () => {
+  beforeEach(() => {
+    setupMocks();
+  });
+
+  it('editing a promoted entity sends its own type and keeps its company', async () => {
+    const dialog = await openEditFor(promotedEntity);
+    expect(typeSelect(dialog)).not.toHaveClass('ant-select-disabled');
+
+    const [userId, payload] = await saveAndReadPayload();
+    expect(userId).toBe(7);
+    expect(payload.user_type).toBe('entity');
+    expect(payload.company_name).toBe('ACME');
+    expect(payload.entity_subtype).toBe('workplace');
+    expect(payload.tax_id).toBe('301234567');
+  });
+
+  it('editing a legacy staff-typed row locks the type to Staff', async () => {
+    const dialog = await openEditFor(legacyStaffRow);
+    const select = typeSelect(dialog);
+    expect(select).toHaveClass('ant-select-disabled');
+    expect(select.querySelector('.ant-select-selection-item')).toHaveAttribute('title', 'Staff');
+
+    const [userId, payload] = await saveAndReadPayload();
+    expect(userId).toBe(8);
+    expect(payload.user_type).toBe('staff');
+  });
+
+  it('a legacy staff row with a malformed stored tax ID still saves, and company and tax ID are locked (O9)', async () => {
+    const row = { ...legacyStaffRow, id: 9, first_name: 'Akmal', last_name: 'Malformed', company_name: 'Old Co', tax_id: 'ab 1' };
+    const dialog = await openEditFor(row);
+    expect(within(dialog).getByLabelText('Company Name')).toBeDisabled();
+    expect(within(dialog).getByLabelText('Tax ID')).toBeDisabled();
+
+    const [userId, payload] = await saveAndReadPayload();
+    expect(userId).toBe(9);
+    expect(payload.user_type).toBe('staff');
   });
 });

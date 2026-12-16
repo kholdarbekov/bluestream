@@ -24,6 +24,7 @@ from business_app.services.cross_platform_sync_service import logger as cross_pl
 from business_app.services.customer_telegram_link_service import CustomerTelegramLinkService
 from business_app.services.loyalty_service import LoyaltyService
 from business_app.services.notification_service import NotificationService
+from business_app.services.staff_service import StaffService
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity
 from business_app.utils.password_security import hash_password
 from business_app.utils.service_factory import get_auth_service
@@ -220,6 +221,50 @@ def test_a_connected_customer_gets_no_link(app, db, sample_user, auth_token, lin
     assert _code(resp) == (409, "TELEGRAM_LINK_NOT_AVAILABLE")
     assert resp.get_json()["message"] == TELEGRAM_LINK_API_TRANSLATIONS["api.auth.telegram_link_not_available"]["ru"]
     assert CustomerTelegramLinkService._redis().get(RedisKeyspace.customer_telegram_link_pointer(sample_user.id)) is None
+
+
+def test_a_staff_roles_customer_cannot_start_a_web_to_telegram_link(
+    app, db, sample_user, auth_token, signed_bot_post, link_copy
+):
+    """D13: dev users 66 and 67 (typed individual, role customer, driver roles set without a door, no Telegram) are
+    staff. A link taken while still a plain customer is refused at the bot too."""
+    earlier = _link_token(_issue(app, auth_token))
+    sample_user.staff_roles = ["delivery_driver"]
+    db.session.commit()
+    assert StaffService.is_staff(sample_user)
+    assert (sample_user.user_type, sample_user.role, sample_user.telegram_id) == (
+        UserType.INDIVIDUAL, UserRole.CUSTOMER, None
+    )
+
+    resp = _issue(app, auth_token)
+
+    assert resp.status_code == 409, resp.get_json()
+    assert resp.get_json()["error_code"] == "TELEGRAM_LINK_NOT_AVAILABLE"
+    assert resp.get_json()["message"] == TELEGRAM_LINK_API_TRANSLATIONS["api.auth.telegram_link_not_available"]["ru"]
+    assert _code(signed_bot_post(PREVIEW, {"token": earlier, "telegram_id": TG})) == (409, "WEB_LINK_NOT_AVAILABLE")
+    assert _code(_confirm(signed_bot_post, earlier)) == (409, "WEB_LINK_NOT_AVAILABLE")
+    assert _telegram_id_of(db, sample_user.id) is None
+
+
+def test_a_role_only_admin_cannot_start_a_web_to_telegram_link(app, db, sample_user, admin_claim_headers, link_copy):
+    """O1: the bulk "assign role" action sets `role` only, so the admin keeps an individual type and no
+    `staff_roles`. Signed in after the change, because the change ends the person's logins."""
+    # local: `test_session_revocation` imports this module at load, so a top-level import would be circular
+    from tests.integration.test_role_change_ends_sessions import BULK_ACTIONS, assign_role
+    from tests.integration.test_session_revocation import sign_in
+
+    assigned = app.test_client().post(BULK_ACTIONS, headers=admin_claim_headers, json=assign_role(sample_user.id, "admin"))
+    assert assigned.get_json()["data"]["results"]["success_count"] == 1, assigned.get_json()
+    db.session.expire_all()
+    admin = db.session.get(User, sample_user.id)
+    assert StaffService.is_staff(admin)
+    assert (admin.user_type, admin.role, admin.staff_roles or []) == (UserType.INDIVIDUAL, UserRole.ADMIN, [])
+
+    resp = _issue(app, sign_in(app, admin.email, WEB_PASSWORD)["access_token"])
+
+    assert resp.status_code == 409, resp.get_json()
+    assert resp.get_json()["error_code"] == "TELEGRAM_LINK_NOT_AVAILABLE"
+    assert CustomerTelegramLinkService._redis().get(RedisKeyspace.customer_telegram_link_pointer(admin.id)) is None
 
 
 @pytest.mark.parametrize("path", [PREVIEW, CONFIRM])
@@ -595,22 +640,28 @@ def test_every_refusal_of_the_code_carries_the_code_the_bot_branches_on(
     assert _code(verify(code)) == (400, "OTP_EXPIRED")
 
 
-STATES = [  # (user_type, role, status, telegram_id, is_bot_active) -> state   (in-memory User rows, D10/D13/R7)
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False), "available"),
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.PENDING_VERIFICATION, None, False), "available"),
-    ((UserType.ENTITY, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False), "available"),
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.BANNED, None, False), "unavailable"),
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.INACTIVE, None, False), "unavailable"),
-    ((UserType.STAFF, UserRole.OPERATOR, UserStatus.ACTIVE, None, False), "unavailable"),
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, "700100300", True), "connected"),
-    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, "700100300", False), "connected_blocked"),
-    ((UserType.STAFF, UserRole.OPERATOR, UserStatus.ACTIVE, "700100300", True), "connected"),
+STATES = [  # (user_type, role, status, telegram_id, is_bot_active, staff_roles) -> state   (in-memory User rows, D10/D13/R7)
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False, None), "available"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.PENDING_VERIFICATION, None, False, None), "available"),
+    ((UserType.ENTITY, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False, None), "available"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.BANNED, None, False, None), "unavailable"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.INACTIVE, None, False, None), "unavailable"),
+    ((UserType.STAFF, UserRole.OPERATOR, UserStatus.ACTIVE, None, False, None), "unavailable"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, "700100300", True, None), "connected"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, "700100300", False, None), "connected_blocked"),
+    ((UserType.STAFF, UserRole.OPERATOR, UserStatus.ACTIVE, "700100300", True, None), "connected"),
+    ((UserType.INDIVIDUAL, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False, ["delivery_driver"]), "unavailable"),  # dev 66, 67 (D13)
+    ((UserType.INDIVIDUAL, UserRole.ADMIN, UserStatus.ACTIVE, None, False, None), "unavailable"),  # bulk-assigned admin (O1)
+    ((UserType.STAFF, UserRole.CUSTOMER, UserStatus.ACTIVE, None, False, None), "available"),  # roles removed (O2)
 ]
 
 
 @pytest.mark.parametrize("fields,expected", STATES)
 def test_one_published_state_and_connected_is_the_delivery_routing_rule(app, fields, expected):
-    user = User(user_type=fields[0], role=fields[1], status=fields[2], telegram_id=fields[3], is_bot_active=fields[4])
+    user = User(
+        user_type=fields[0], role=fields[1], status=fields[2], telegram_id=fields[3], is_bot_active=fields[4],
+        staff_roles=fields[5],
+    )
     assert CustomerTelegramLinkService.telegram_link_state(user) == expected
     assert (expected == "connected") is NotificationService._user_has_connected_telegram(user)
 

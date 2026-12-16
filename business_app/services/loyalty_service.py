@@ -44,7 +44,6 @@ from business_app.utils.constants import (
 from shared.enums import (
     OrderStatus,
     PaymentMethod,
-    UserType,
 )
 from shared.payment_methods import is_cod_rail
 from shared.settings import get_setting
@@ -334,9 +333,10 @@ class LoyaltyService:
     def is_user_loyalty_eligible(user) -> bool:
         """Single source of truth: may this user use the loyalty program?
 
-        Individuals and staff are always eligible. Entity (corporate) users are
-        eligible only if they hold at least one corporate contract that is
-        currently active AND flagged is_loyalty_points_eligible.
+        Every account that is not an entity is eligible, whatever its roles (staff is a
+        role, not a customer type). An entity (corporate) account, staff or not, is
+        eligible only if it holds at least one corporate contract that is currently
+        active AND flagged is_loyalty_points_eligible.
         """
         if user is None:
             return False
@@ -2492,8 +2492,9 @@ class LoyaltyService:
         Run nightly by a Celery beat task. Scans orders that were DELIVERED on the
         target day (``Delivery.delivered_at``) AND are fully paid by the end of that
         day — so a prepaid order and a COD order paid the same day both qualify,
-        while a COD order paid the next day does not. For each eligible INDIVIDUAL
-        customer (one roll per user per day), not in cooldown and under the global
+        while a COD order paid the next day does not. For each loyalty member
+        (``is_user_loyalty_eligible``, staff included) with a personal (no-contract) order
+        (one roll per user per day), not in cooldown and under the global
         daily cap, the configured win-chance roll may grant a random configured
         amount as a BONUS (action_type=surprise_reward).
 
@@ -2539,6 +2540,10 @@ class LoyaltyService:
                 Order.is_paid.is_(True),
                 Order.paid_at.isnot(None),
                 Order.paid_at < day_end,
+                # Personal orders only (D5). orders.contract_id is the status-free placement snapshot, so an
+                # ended contract's orders stay excluded. It must be filtered here: seen_users.add(uid) below
+                # runs before any check, so a Python-side skip would let a contract order use up the day's roll.
+                Order.contract_id.is_(None),
             )
             .order_by(Delivery.delivered_at.asc())
             .all()
@@ -2557,7 +2562,7 @@ class LoyaltyService:
             seen_users.add(uid)
 
             user = User.query.get(uid)
-            if not user or user.user_type != UserType.INDIVIDUAL:
+            if not user or not self.is_user_loyalty_eligible(user):
                 continue
             if self._user_in_surprise_cooldown(uid, cooldown_days):
                 continue

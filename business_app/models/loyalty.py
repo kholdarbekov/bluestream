@@ -99,8 +99,8 @@ class LoyaltyProgram(db.Model, TimestampMixin):
     points_expiry_days = Column(Integer, default=DEFAULT_POINTS_EXPIRY_DAYS)  # Points expire after X days
     min_redemption_points = Column(Integer, default=DEFAULT_MIN_REDEMPTION_POINTS)  # Minimum points to redeem
 
-    # Surprise reward — random delight bonus on a delivered+paid order for
-    # individual customers. All knobs are admin-configurable (DB SSOT); see
+    # Surprise reward — random delight bonus on a delivered+paid order, granted
+    # to loyalty members on their personal orders. All knobs are admin-configurable (DB SSOT); see
     # LoyaltyService.process_daily_surprise_rewards (nightly batch).
     surprise_enabled = Column(Boolean, default=True, nullable=False, server_default="true")
     surprise_chance_percent = Column(Integer, default=5, nullable=False, server_default="5")  # 0–100

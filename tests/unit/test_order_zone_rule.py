@@ -43,6 +43,7 @@ from business_app.utils.geo_validation import (
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
 from shared.enums import DeliveryStatus, OrderStatus, PaymentMethod, PaymentStatus
 from shared.redis_keyspace import RedisKeyspace
+from tests.log_capture import captured_records
 
 pytestmark = pytest.mark.unit
 
@@ -481,26 +482,11 @@ def test_customer_text_is_escaped_for_slack(app, db, sample_user, posts, fake_re
     assert posts[0].split("\n")[2] == "Address: &lt;!channel&gt; &amp; co — pin outside the zone"
 
 
-class _Records(logging.Handler):
-    def __init__(self):
-        super().__init__(logging.DEBUG)
-        self.records = []
-
-    def emit(self, record):
-        self.records.append(record)
-
-
 @pytest.fixture
-def zone_log(monkeypatch):
-    """Every record the service's own logger emits (attached to it directly: the app's logging config may stop
-    propagation to the root handler caplog reads)."""
-    logger = logging.getLogger(LOGGER)
-    handler = _Records()
-    monkeypatch.setattr(logger, "disabled", False)
-    monkeypatch.setattr(logger, "level", logging.DEBUG)
-    logger.addHandler(handler)
-    yield handler.records
-    logger.removeHandler(handler)
+def zone_log():
+    """Every record the service's own logger emits."""
+    with captured_records(logging.getLogger(LOGGER)) as records:
+        yield records
 
 
 @pytest.mark.parametrize("client", [_DownRedis(), None], ids=["set_raises", "no_client"])

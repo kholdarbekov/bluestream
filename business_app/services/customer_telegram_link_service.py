@@ -56,9 +56,11 @@ class CustomerTelegramLinkService:
 
         A set telegram_id answers first: "connected" is the rule that routes delivery updates
         (`NotificationService._user_has_connected_telegram`), so staff with a Telegram are
-        connected too. Without one, staff and accounts that may not sign in are unavailable.
+        connected too. Without one, staff (`StaffService.is_staff`, by role) and accounts that may not sign in are
+        unavailable.
         """
         from business_app.services.notification_service import NotificationService
+        from business_app.services.staff_service import StaffService
 
         if user is None:
             return TELEGRAM_LINK_UNAVAILABLE
@@ -66,7 +68,7 @@ class CustomerTelegramLinkService:
             if NotificationService._user_has_connected_telegram(user):
                 return TELEGRAM_LINK_CONNECTED
             return TELEGRAM_LINK_CONNECTED_BLOCKED
-        if user.is_staff_user or not may_sign_in(user):
+        if StaffService.is_staff(user) or not may_sign_in(user):
             return TELEGRAM_LINK_UNAVAILABLE
         return TELEGRAM_LINK_AVAILABLE
 

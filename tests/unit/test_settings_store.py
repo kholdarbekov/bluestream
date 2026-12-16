@@ -212,9 +212,10 @@ def test_the_bots_push_the_rows_they_read(loader):
     assert get_setting("MIN_ORDER_AMOUNT") == 45000          # kept
 
 
-def test_the_refresh_job_runs_quietly_but_its_warnings_and_other_jobs_still_log(caplog):
+def test_the_refresh_job_runs_quietly_but_its_warnings_and_other_jobs_still_log(caplog, monkeypatch):
     executor_logger = logging.getLogger(bot_sync.APSCHEDULER_EXECUTOR_LOGGER)
-    before = list(executor_logger.filters)
+    # A bot test earlier in the worker leaves the filter on this process-wide logger: start as a fresh bot process does.
+    monkeypatch.setattr(executor_logger, "filters", [])
 
     class JobQueue:
         def __init__(self):
@@ -226,23 +227,20 @@ def test_the_refresh_job_runs_quietly_but_its_warnings_and_other_jobs_still_log(
     class Application:
         job_queue = JobQueue()
 
-    try:
-        bot_sync.schedule_settings_refresh(Application(), db=None)
-        bot_sync.schedule_settings_refresh(Application(), db=None)   # a second bot start adds no second filter
-        assert Application.job_queue.jobs == [("settings-snapshot-refresh", 10)] * 2
-        assert len(executor_logger.filters) == len(before) + 1
+    bot_sync.schedule_settings_refresh(Application(), db=None)
+    bot_sync.schedule_settings_refresh(Application(), db=None)   # a second bot start adds no second filter
+    assert Application.job_queue.jobs == [("settings-snapshot-refresh", 10)] * 2
+    assert len(executor_logger.filters) == 1
 
-        with caplog.at_level(logging.INFO, logger=bot_sync.APSCHEDULER_EXECUTOR_LOGGER):
-            executor_logger.info('Running job "settings-snapshot-refresh (trigger: interval[0:00:10])"')
-            executor_logger.info('Job "settings-snapshot-refresh (trigger: interval[0:00:10])" executed successfully')
-            executor_logger.info('Running job "address_form_sweep (trigger: interval[0:10:00])"')
-            executor_logger.warning('Run time of job "settings-snapshot-refresh" was missed by 0:00:03')
-        assert [r.getMessage() for r in caplog.records] == [
-            'Running job "address_form_sweep (trigger: interval[0:10:00])"',
-            'Run time of job "settings-snapshot-refresh" was missed by 0:00:03',
-        ]
-    finally:
-        executor_logger.filters[:] = before
+    with caplog.at_level(logging.INFO, logger=bot_sync.APSCHEDULER_EXECUTOR_LOGGER):
+        executor_logger.info('Running job "settings-snapshot-refresh (trigger: interval[0:00:10])"')
+        executor_logger.info('Job "settings-snapshot-refresh (trigger: interval[0:00:10])" executed successfully')
+        executor_logger.info('Running job "address_form_sweep (trigger: interval[0:10:00])"')
+        executor_logger.warning('Run time of job "settings-snapshot-refresh" was missed by 0:00:03')
+    assert [r.getMessage() for r in caplog.records] == [
+        'Running job "address_form_sweep (trigger: interval[0:10:00])"',
+        'Run time of job "settings-snapshot-refresh" was missed by 0:00:03',
+    ]
 
 
 # ── no app_settings table yet (code deployed before its migration; a test database without the table) ────────────

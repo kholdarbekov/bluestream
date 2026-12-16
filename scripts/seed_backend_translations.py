@@ -3513,6 +3513,11 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Foydalanuvchining Telegram profili ulanmagan.',
         'ru': 'У пользователя нет привязанного аккаунта Telegram.'
     },
+    'error.tryout.convert_outlet_needs_approval': {
+        'en': "This try-out was left at a shop or office that has not been approved, so it cannot be converted to a customer. If the outlet is still active, approve it first.",
+        'uz': "Bu sinov tasdiqlanmagan do‘kon yoki ofisda qoldirilgan, shuning uchun uni mijozga aylantirib bo‘lmaydi. Agar savdo nuqtasi hali faol bo‘lsa, avval uni tasdiqlang.",
+        'ru': 'Этот пробник оставлен в магазине или офисе, который не одобрен, поэтому его нельзя конвертировать в клиента. Если точка ещё активна, сначала одобрите её.'
+    },
 
     # ============================================================================
     # Success Messages (success.*)
@@ -7534,7 +7539,7 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.action': _ui_tr('Action', 'Amal', 'Действие'),
     'ui.orders.actions': _ui_tr('Actions', 'Amallar', 'Действия'),
     'ui.orders.add_item': _ui_tr('Add Item'),
-    'ui.orders.address_required': _ui_tr('Please select a delivery address'),
+    'ui.orders.address_required': _ui_tr('Please select a delivery address', 'Yetkazib berish manzilini tanlang', 'Выберите адрес доставки'),
     'ui.orders.amount': _ui_tr('Amount', 'Summa', 'Сумма'),
     'ui.orders.amount_collected': _ui_tr('Collected', "Yig'ilgan", 'Собрано'),
     'ui.orders.amount_required': _ui_tr('Amount is required'),
@@ -7739,8 +7744,8 @@ ADMIN_UI_ORDER_TRANSLATIONS = {
     'ui.orders.select_address': _ui_tr('Select Delivery Address'),
     'ui.orders.select_address_placeholder': _ui_tr('Select an address'),
     'ui.orders.select_customer': _ui_tr('Select Customer'),
-    'ui.orders.select_customer_first': _ui_tr('Select a customer first'),
-    'ui.orders.select_payment_method': _ui_tr('Select a payment method'),
+    'ui.orders.select_customer_first': _ui_tr('Select a customer first', 'Avval mijozni tanlang', 'Сначала выберите клиента'),
+    'ui.orders.select_payment_method': _ui_tr('Select a payment method', "To'lov usulini tanlang", 'Выберите способ оплаты'),
     'ui.orders.select_product': _ui_tr('Select product'),
     'ui.orders.select_status_required': _ui_tr('Please select a status'),
     'ui.orders.start_date': _ui_tr('Start date', 'Boshlanish sanasi', 'Дата начала'),

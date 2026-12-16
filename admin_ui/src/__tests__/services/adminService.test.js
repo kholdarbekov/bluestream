@@ -116,6 +116,18 @@ describe('AdminService', () => {
 
       expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods');
     });
+
+    it('asks the menu at the chosen delivery address, with the basket', async () => {
+      api.get.mockResolvedValue({ data: { data: { available_methods: [] } } });
+      await adminService.getUserPaymentMethods(42, { deliveryAddressId: 9, items: [{ product_id: 5, quantity: 2 }] });
+      expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods', { params: { delivery_address_id: 9, items: '5:2' } });
+    });
+
+    it('asks at the address with no basket while no line is complete', async () => {
+      api.get.mockResolvedValue({ data: { data: { available_methods: [] } } });
+      await adminService.getUserPaymentMethods(42, { deliveryAddressId: 9, items: [] });
+      expect(api.get).toHaveBeenCalledWith('/admin/users/42/payment-methods', { params: { delivery_address_id: 9 } });
+    });
   });
 
   describe('getCustomerSubscriptionPaymentMethods', () => {

@@ -72,10 +72,11 @@ from business_app.services.bottle_tracking_service import (
     format_bottle_quantity,
 )
 from business_app.services.reorder_reminders.settings import ReorderReminderSettingsService
+from business_app.services.staff_service import StaffService
 from business_app.utils.bot_webhook import trigger_bot_webhook
 from business_app.utils.payment_projection import get_payment_projection, net_open_receivable_amount
 from business_app import db, redis_client
-from sqlalchemy import func
+from sqlalchemy import and_, func
 
 # Use standard logging that works in both Flask and Celery contexts
 # logger = logging.getLogger(__name__)
@@ -2828,17 +2829,27 @@ class NotificationService:
         if campaign.status == "scheduled" and campaign.started_at:
             raise ConflictError("Campaign has already started sending")
 
+    @staticmethod
+    def _campaign_audience_clause():
+        """Who an audience the backend builds may reach: a customer account that is not staff (D13 "marketing no").
+        Staff-ness is `StaffService.non_staff_clause()`, the role SSOT. Ids the admin chose are not filtered."""
+        return and_(User.role == UserRole.CUSTOMER, StaffService.non_staff_clause())
+
     def _resolve_notification_campaign_recipient_ids(self, campaign: NotificationCampaign) -> List[int]:
-        """Resolve campaign recipients and return a stable sorted list of ids."""
+        """Resolve campaign recipients and return a stable sorted list of ids.
+
+        Built audiences leave staff out (D13); ids the admin chose (specific_user_ids, a segment's user_ids)
+        are sent as chosen.
+        """
         if campaign.target_audience == "all_customers":
-            rows = User.query.filter(User.role == UserRole.CUSTOMER).with_entities(User.id).all()
+            rows = User.query.filter(self._campaign_audience_clause()).with_entities(User.id).all()
             return sorted({row.id for row in rows})
 
         if campaign.target_audience == "active_customers":
             rows = (
                 db.session.query(User.id)
                 .join(Order, Order.user_id == User.id)
-                .filter(User.role == UserRole.CUSTOMER)
+                .filter(self._campaign_audience_clause())
                 .distinct()
                 .all()
             )
@@ -2850,7 +2861,7 @@ class NotificationService:
             new_since = datetime.now(timezone.utc) - timedelta(days=new_days)
             rows = (
                 User.query.filter(
-                    User.role == UserRole.CUSTOMER,
+                    self._campaign_audience_clause(),
                     User.created_at >= new_since,
                 )
                 .with_entities(User.id)
@@ -2859,8 +2870,8 @@ class NotificationService:
             return sorted({row.id for row in rows})
 
         if campaign.target_audience == "loyalty_members":
-            # A loyalty_points row is not membership: ineligible entity users
-            # hold historical rows and must not be marketed loyalty.
+            # A loyalty_points row is not membership: ineligible entity users hold historical rows, and staff
+            # (any role) are never marketed (D13).
             from business_app.services.loyalty_service import LoyaltyService
 
             rows = db.session.query(LoyaltyPoints.user_id).distinct().all()
@@ -2869,7 +2880,7 @@ class NotificationService:
                 {
                     user.id
                     for user in User.query.filter(User.id.in_(candidate_ids)).all()
-                    if LoyaltyService.is_user_loyalty_eligible(user)
+                    if LoyaltyService.is_user_loyalty_eligible(user) and not StaffService.is_staff(user)
                 }
                 if candidate_ids
                 else set()
@@ -2892,7 +2903,7 @@ class NotificationService:
         """Resolve ids for a user segment criteria subset."""
         criteria = segment.criteria if isinstance(segment.criteria, dict) else {}
         remaining_keys = set(criteria.keys())
-        query = User.query.filter(User.role == UserRole.CUSTOMER)
+        query = User.query.filter(self._campaign_audience_clause())
 
         if "user_ids" in criteria:
             user_ids = criteria.get("user_ids") or []

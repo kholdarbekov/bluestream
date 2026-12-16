@@ -98,15 +98,23 @@ const getEntitySubtypeMeta = (t, subtype) => {
   return null;
 };
 
+// Customer type only. Staff is a role: the Staff tag reads the published `is_staff`. A legacy stored 'staff'
+// draws no type tag.
 const getUserTypeMeta = (t, userType) => {
   if (userType === 'entity') {
     return { color: 'gold', label: t('ui.users.user_type_entity', 'Entity') };
   }
-  if (userType === 'staff') {
-    return { color: 'blue', label: t('ui.users.user_type_staff', 'Staff') };
+  if (userType === 'individual') {
+    return { color: 'default', label: t('ui.users.user_type_individual', 'Individual') };
   }
-  return { color: 'default', label: t('ui.users.user_type_individual', 'Individual') };
+  return null;
 };
+
+// The one Staff tag. It reads the backend's `is_staff` (StaffService.is_staff) and never re-derives
+// staff-ness from user_type, role or staff_roles.
+const StaffTag = ({ t, isStaff, ...tagProps }) => (
+  isStaff ? <Tag color="blue" {...tagProps}>{t('ui.users.user_type_staff', 'Staff')}</Tag> : null
+);
 
 const Users = () => {
   const defaultPageSize = usePageSize();
@@ -153,7 +161,9 @@ const Users = () => {
   const [addressForm] = Form.useForm();
   const selectedUserType = Form.useWatch('user_type', createForm);
   const selectedEntitySubtype = Form.useWatch('entity_subtype', createForm);
-  const isEditingStaffUser = editingUser?.user_type === 'staff';
+  // The retired stored type 'staff' (backend `has_legacy_staff_type`) locks the field.
+  // Staff-ness is the published `is_staff` and never locks it (Phase 1, O8).
+  const isLegacyStaffType = editingUser?.user_type === 'staff';
 
   const queryClient = useQueryClient();
   const selectedUserTypeMeta = getUserTypeMeta(t, selectedUser?.user_type);
@@ -658,9 +668,15 @@ const Users = () => {
                 {responsive.isMobileDevice ? 'TG' : 'Telegram'}
               </Tag>
             )}
-            <Tag color={getUserTypeMeta(t, record.user_type).color} size="small">
-              {getUserTypeMeta(t, record.user_type).label}
-            </Tag>
+            {(() => {
+              const typeMeta = getUserTypeMeta(t, record.user_type);
+              return typeMeta ? (
+                <Tag color={typeMeta.color} size="small">
+                  {typeMeta.label}
+                </Tag>
+              ) : null;
+            })()}
+            <StaffTag t={t} isStaff={record.is_staff} size="small" />
             {(() => {
               const subtypeMeta = getEntitySubtypeMeta(t, record.entity_subtype);
               return subtypeMeta ? (
@@ -1289,9 +1305,13 @@ const Users = () => {
                       </div>
                       <div style={{ marginBottom: 8 }}>
                         <strong>{t('ui.users.user_type', 'User Type')}:</strong>
-                        <Tag color={selectedUserTypeMeta.color} style={{ marginLeft: 8 }}>
-                          {selectedUserTypeMeta.label}
-                        </Tag>
+                        {selectedUserTypeMeta ? (
+                          <Tag color={selectedUserTypeMeta.color} style={{ marginLeft: 8 }}>
+                            {selectedUserTypeMeta.label}
+                          </Tag>
+                        ) : (
+                          <span style={{ marginLeft: 8 }}>{t('ui.users.na')}</span>
+                        )}
                       </div>
                       <div style={{ marginBottom: 8 }}>
                         <strong>{t('ui.users.tax_id', 'Tax ID')}:</strong> {selectedUser.tax_id || t('ui.users.na')}
@@ -1305,6 +1325,7 @@ const Users = () => {
                     <Tag color={selectedUser.role === 'admin' ? 'red' : 'blue'} style={{ marginLeft: 8 }}>
                       {selectedUser.role.toUpperCase()}
                     </Tag>
+                    <StaffTag t={t} isStaff={selectedUser.is_staff} style={{ marginLeft: 8 }} />
                   </div>
                   <div style={{ marginBottom: 8 }}>
                     <strong>{t('ui.users.status')}:</strong>
@@ -2344,11 +2365,11 @@ const Users = () => {
                 label={t('ui.users.user_type', 'User Type')}
               >
                 <Select
-                  allowClear={!isEditingStaffUser}
-                  disabled={isEditingStaffUser}
+                  allowClear={!isLegacyStaffType}
+                  disabled={isLegacyStaffType}
                   placeholder={t('ui.users.select_user_type', 'Select user type')}
                 >
-                  {(isEditingStaffUser
+                  {(isLegacyStaffType
                     ? [{ value: 'staff', labelKey: 'ui.users.user_type_staff', fallback: 'Staff' }]
                     : USER_TYPE_OPTIONS
                   ).map((option) => (
@@ -2374,7 +2395,7 @@ const Users = () => {
                   }
                 ]}
               >
-                <Input placeholder={t('ui.users.enter_company_name_optional', 'Enter company name (optional)')} />
+                <Input disabled={isLegacyStaffType} placeholder={t('ui.users.enter_company_name_optional', 'Enter company name (optional)')} />
               </Form.Item>
             </Col>
           </Row>
@@ -2450,7 +2471,8 @@ const Users = () => {
             rules={[
               {
                 validator: (_, value) => {
-                  if (!value) {
+                  // A legacy staff row keeps its stored tax ID untouched (O9), so a malformed one cannot block the save.
+                  if (!value || isLegacyStaffType) {
                     return Promise.resolve();
                   }
                   if (/^[A-Z0-9-]{5,20}$/.test(value)) {
@@ -2461,7 +2483,7 @@ const Users = () => {
               }
             ]}
           >
-            <Input placeholder={t('ui.users.enter_tax_id_optional', 'Enter tax ID (optional)')} />
+            <Input disabled={isLegacyStaffType} placeholder={t('ui.users.enter_tax_id_optional', 'Enter tax ID (optional)')} />
           </Form.Item>
 
           {selectedUserType === 'entity' && (

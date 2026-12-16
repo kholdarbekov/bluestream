@@ -135,6 +135,8 @@ it('sends the picked day and window with the new order', async () => {
   const address = (await within(dialog).findByText('Select an address')).closest('.ant-select');
   fireEvent.mouseDown(address.querySelector('.ant-select-selector'));
   fireEvent.click(await screen.findByText('Home: Chilonzor 5 (Default)'));
+  // The menu is asked at the address; its default method is chosen once it arrives. Lines are picked after that.
+  await waitFor(() => expect(within(dialog).getByText('Payment Method').closest('.ant-form-item').querySelector('.ant-select-selection-item')).not.toBeNull());
 
   const product = within(dialog).getByText('Select product').closest('.ant-select');
   fireEvent.mouseDown(product.querySelector('.ant-select-selector'));

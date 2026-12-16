@@ -141,6 +141,11 @@ const toTryoutFormValues = (tryout) => ({
   outcome: tryout?.outcome,
 });
 
+// Why Convert is not drawn: the backend's own text (`convert_refusal_message`), never a rule derived here.
+const ConvertRefusalNote = ({ text }) => (text ? (
+  <Text type="secondary" style={{ fontSize: 12 }} data-testid="convert-refusal-reason">{text}</Text>
+) : null);
+
 // C12: the self-approval refusal a Convert click can still meet after `can_convert` drew it.
 const SELF_APPROVAL = 'SALES_OUTLET_SELF_APPROVAL';
 
@@ -515,7 +520,9 @@ const Tryouts = () => {
             >
               {t('convert', { defaultValue: 'Convert' })}
             </AsyncButton>
-          ) : null}
+          ) : (
+            <ConvertRefusalNote text={record.convert_refusal_message} />
+          )}
         </Space>
       ),
     },
@@ -657,7 +664,9 @@ const Tryouts = () => {
               >
                 {t('convert', { defaultValue: 'Convert' })}
               </AsyncButton>
-            ) : null}
+            ) : (
+              <ConvertRefusalNote text={selectedTryout?.convert_refusal_message} />
+            )}
           </Space>
         )}
       >

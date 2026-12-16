@@ -228,18 +228,12 @@ class TokenService:
     @staticmethod
     def storefront_may_renew(user: User) -> bool:
         """The one rule for the storefront's renewals (customer page auth and `POST /auth/refresh-cookie`): a
-        customer's login only. A customer-role user who is staff is not one: staff routes read their roles from
-        the database, so a revived customer-role access token would still open them. Staff means either reading:
-        the storefront's (`User.is_staff_user`, where a stored user type of individual or entity wins over
-        `staff_roles`) or the staff gate's and staff login's (`StaffService._extract_staff_roles`, whatever the
-        user type). Both are asked, so a user typed individual who holds staff roles is refused too."""
+        customer's login only. A customer-role user who is staff (`StaffService.is_staff`: a staff role in `role` or
+        `staff_roles`, whatever the stored user type) is not one, because staff routes read their roles from the
+        database and a revived customer-role access token would still open them."""
         from business_app.services.staff_service import StaffService  # lazy: it imports the session services
 
-        return (
-            getattr(user.role, "value", user.role) == UserRole.CUSTOMER.value
-            and not user.is_staff_user
-            and not StaffService._extract_staff_roles(user)
-        )
+        return getattr(user.role, "value", user.role) == UserRole.CUSTOMER.value and not StaffService.is_staff(user)
 
     def refresh_access_token(
         self, refresh_token: str, csrf_value: Optional[str] = None, *, storefront: bool = False

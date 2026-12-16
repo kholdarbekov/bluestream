@@ -347,14 +347,17 @@ class AdminService {
     return response.data;
   }
 
-  // The customer's order menu. `items` is the basket being built (`[{product_id, quantity}]`, the paid lines the create
-  // will post): sent as the `items` query (`product_id:quantity`, comma-joined, spec 2026-11-18 §6.4), so the menu is
-  // the one the create accepts for that basket. No complete line yet asks the menu with no basket.
-  async getUserPaymentMethods(userId, { items } = {}) {
+  // The customer's order menu at the chosen delivery address and basket: the menu the create accepts for that address
+  // and those lines (Bank Transfer depends on the address). `deliveryAddressId` is sent as `delivery_address_id`.
+  // `items` is the basket being built (`[{product_id, quantity}]`, the paid lines the create will post): sent as the
+  // `items` query (`product_id:quantity`, comma-joined, spec 2026-11-18 §6.4). No complete line yet asks with no basket.
+  async getUserPaymentMethods(userId, { deliveryAddressId, items } = {}) {
+    const params = {};
+    if (deliveryAddressId) params.delivery_address_id = deliveryAddressId;
     const basket = (items || []).map((line) => `${line.product_id}:${line.quantity}`).join(',');
-    const response = basket
-      ? await api.get(`/admin/users/${userId}/payment-methods`, { params: { items: basket } })
-      : await api.get(`/admin/users/${userId}/payment-methods`);
+    if (basket) params.items = basket;
+    const url = `/admin/users/${userId}/payment-methods`;
+    const response = Object.keys(params).length ? await api.get(url, { params }) : await api.get(url);
     return response.data;
   }
 

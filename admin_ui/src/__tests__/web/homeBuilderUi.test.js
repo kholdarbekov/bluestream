@@ -9,6 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { siteHelpers } from '../../testing/siteHelpers';
+
 const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
@@ -43,6 +45,7 @@ const page = async () => {
   const toasts = [];
   const thrown = [];
   window.addEventListener('error', (e) => thrown.push(e.error || e.message));
+  window.AE = siteHelpers();
   window.CURRENT_USER = null;
   window.API_BASE_URL = '/api/v1';
   window.getPageData = (id) => (id === 'subscription-constructor-data' ? ISLAND : null);
@@ -123,6 +126,26 @@ describe('the product card and its quantity control', () => {
   });
 });
 
+describe('text a manager saves on a product', () => {
+  it('stays text: a quote in its image address or its name adds no attribute to the card or the review', async () => {
+    const { builder, $1, window, thrown } = await page();
+    const image = 'x" onerror="window.hacked=1';
+    const name = 'Вода "19 л" \' onfocus="window.hacked=1" <b>';
+    builder.products = [{ ...PRODUCT, product_name: name, images: [image] }];
+    builder.renderProducts();
+
+    const picture = $1('.product-card .product-image');
+    expect(picture.getAttribute('src')).toBe(image);
+    expect($1('.product-card .product-name').textContent).toBe(name);
+    expect($1('.product-card .quantity-control').getAttribute('aria-label')).toContain(name);
+    const added = [...window.document.querySelectorAll('#subscription-constructor *')]
+      .flatMap((el) => el.getAttributeNames()).filter((attribute) => attribute.startsWith('on'));
+    expect(added).toEqual([]);
+    expect(builder.escapeHtml(`"'<>&`)).toBe('&quot;&#39;&lt;&gt;&amp;');
+    expect(thrown).toEqual([]);
+  });
+});
+
 describe('the stepper', () => {
   it('marks the steps done and current, and the phone line names the step with its progress', async () => {
     const { builder, $1, window } = await page();
@@ -195,6 +218,7 @@ const startedPage = async (catalog) => {
   const { window } = dom;
   const toasts = [];
   const asked = [];
+  window.AE = siteHelpers();
   window.CURRENT_USER = null;
   window.API_BASE_URL = '/api/v1';
   window.getPageData = (id) => (id === 'subscription-constructor-data' ? ISLAND : null);

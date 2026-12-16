@@ -276,6 +276,34 @@ class TestDiversionTask:
         assert result["suggested"] is False
         broadcast.assert_called_once_with(pool.order_id, exclude_driver_user_id=None)
 
+    @pytest.mark.parametrize("taken_off_driving", ["deactivated", "role removed"])
+    def test_a_person_taken_off_driving_gets_no_offer(self, app, db, driver, customer, taken_off_driving):
+        """The same best-fit driver as in the first test, so only who may drive (the rule the broadcast reads,
+        `BottleTrackingService.active_drivers_query`) can stop the offer."""
+        committed = _make_delivery(
+            db, customer.id, driver.id, "ORD-DV-9", 41.300, 69.330, DeliveryStatus.IN_TRANSIT
+        )
+        _commit_to(db, committed)
+        pool = _make_delivery(
+            db, customer.id, None, "POOL-DV-9", 41.3004, 69.2504, DeliveryStatus.SCHEDULED
+        )
+        if taken_off_driving == "deactivated":
+            DeliveryPerson.query.filter_by(user_id=driver.id).one().is_active = False
+        else:
+            driver.role = UserRole.CUSTOMER
+            driver.staff_roles = []
+        db.session.commit()
+        with app.app_context():
+            with patch(
+                "business_app.utils.bot_webhook._send_staff_bot_webhook", return_value=True
+            ) as hook, patch(
+                "business_app.tasks.staff_tasks.notify_staff_new_order.delay"
+            ) as broadcast:
+                result = evaluate_pool_insertion_suggestions_task.run(pool.id)
+        assert result["suggested"] is False
+        assert hook.call_args_list == []
+        broadcast.assert_called_once_with(pool.order_id, exclude_driver_user_id=None)
+
     def test_accepting_the_diversion_never_reverts_the_committed_status(
         self, app, db, driver, customer
     ):

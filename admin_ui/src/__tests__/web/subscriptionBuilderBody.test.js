@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
+import { siteHelpers } from '../../testing/siteHelpers';
+
 const REPO = path.resolve(process.cwd(), '..');
 const SOURCE = fs.readFileSync(path.join(REPO, 'business_app/static/js/subscription-constructor.js'), 'utf8');
 const TEMPLATE = fs.readFileSync(path.join(REPO, 'business_app/templates/frontend/index.html'), 'utf8');
@@ -26,6 +28,7 @@ const load = ({ slots = SLOTS } = {}) => {
   const requests = [];
   const sandbox = {
     console: { error() {}, log() {}, warn() {} },
+    window: { AE: siteHelpers() },
     CURRENT_USER: { id: 1 },
     API_BASE_URL: '/api/v1',
     getPageData: (id) => (id === 'subscription-constructor-data' ? WORDS : null),
@@ -331,6 +334,7 @@ const builderPage = async ({ slots = SLOTS, lang = 'en', answer = () => undefine
   );
   const { window } = dom;
   const requests = [];
+  window.AE = siteHelpers();
   window.CURRENT_USER = { id: 1 };
   window.API_BASE_URL = '/api/v1';
   window.getPageData = (id) => (id === 'subscription-constructor-data' ? (ISLAND[lang] || WORDS) : null);

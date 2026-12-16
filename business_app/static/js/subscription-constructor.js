@@ -1318,10 +1318,9 @@ class SubscriptionConstructor {
         return (CONSTRUCTOR_PAGE.weekday_names || [])[weekday] || '';
     }
 
+    // The site's one escape (pages/base.js): it covers quotes too, and these values go into attributes.
     escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return window.AE.escapeHtml(text);
     }
 
     showLoading() {

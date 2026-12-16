@@ -12,6 +12,7 @@ caller-supplied file_id would turn a bot token into an open Telegram download pr
 import logging
 import mimetypes
 import os
+import re
 from typing import Optional
 from urllib.parse import quote
 
@@ -29,7 +30,11 @@ logger = logging.getLogger(__name__)
 # Telegram's own file_path lifetime is ~3600s; stay comfortably inside it.
 FILE_PATH_TTL_SECONDS = 2700
 
-_INLINE_PREFIXES = ("image/", "video/", "audio/")
+# What a browser may open from our own address: these image types, and any one video or audio type. The type is the
+# sender's word, so everything else is only downloaded: an SVG or an HTML page would run its script as the admin who
+# opened it. The whole value must match, because a browser reads "video/mp4, text/html" as its last type.
+_INLINE_TYPE = re.compile(r"image/(?:jpeg|png|gif|webp)|(?:video|audio)/[a-z0-9][a-z0-9.+-]*")
+_DOWNLOAD_TYPE = "application/octet-stream"
 
 
 class TelegramFileProxy:
@@ -93,11 +98,15 @@ class TelegramFileProxy:
         if upstream.status_code >= 400:
             raise AttachmentUnavailableError(f"Telegram download returned {upstream.status_code}")
 
-        mime = mime or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+        declared = (mime or mimetypes.guess_type(file_path)[0] or "").split(";")[0].strip().lower()
+        inline = _INLINE_TYPE.fullmatch(declared) is not None
         filename = filename or os.path.basename(file_path)
-        disposition = "inline" if mime.startswith(_INLINE_PREFIXES) else "attachment"
+        disposition = "inline" if inline else "attachment"
 
-        response = Response(stream_with_context(upstream.iter_content(chunk_size=8192)), mimetype=mime)
+        response = Response(
+            stream_with_context(upstream.iter_content(chunk_size=8192)), mimetype=declared if inline else _DOWNLOAD_TYPE
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Disposition"] = self._content_disposition_header(disposition, filename)
         response.headers["Cache-Control"] = f"private, max-age={get_setting('ATTACHMENT_BROWSER_CACHE_SECONDS')}"
         content_length = upstream.headers.get("Content-Length")

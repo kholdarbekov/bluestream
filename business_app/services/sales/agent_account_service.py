@@ -7,6 +7,7 @@ from sqlalchemy import or_
 from business_app import db
 from business_app.models.sales import SalesAgentProfile
 from business_app.models.user import User
+from business_app.services.admin_account_guard import check_may_change_account
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
 from business_app.services.staff_service import StaffService
 from business_app.utils.exceptions import NotFoundError
@@ -167,6 +168,7 @@ class SalesAgentAccountService:
         profile = SalesAgentAccountService.profile_for(user_id)
         if profile is None:
             raise NotFoundError("Sales agent not found", error_code="STAFF_USER_NOT_FOUND")
+        check_may_change_account(profile.user, actor_id)  # before the write
         profile.is_active = bool(is_active)
         db.session.commit()
         StaffService._log_activity(

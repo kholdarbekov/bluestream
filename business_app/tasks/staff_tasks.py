@@ -112,9 +112,9 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
         # Celery's ContextTask already runs this task inside app.app_context()
         # (see tasks/celery_app.py); do NOT build a second app with create_app()
         # here — it re-ran env validation per order and was pure overhead.
-        from business_app import db
         from business_app.models.delivery import Delivery, DeliveryPerson
         from business_app.models.user import User
+        from business_app.services.bottle_tracking_service import BottleTrackingService
         from business_app.services.staff_service import StaffService
 
         # Read the delivery when the broadcast SENDS, not when it was queued. It
@@ -133,11 +133,12 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
             )
             return
 
-        # Get all active delivery persons who haven't muted notifications
+        # Every driver working now (THE active-driver rule: role, account and profile switch, so a person taken off
+        # driving gets no customer's name and address) who has a profile and has not muted notifications.
         query = (
-            db.session.query(User.id, User.telegram_id)
-            .join(DeliveryPerson, DeliveryPerson.user_id == User.id)
-            .filter(DeliveryPerson.notifications_muted == False, User.telegram_id.isnot(None), User.status == "active")
+            BottleTrackingService.active_drivers_query()
+            .filter(DeliveryPerson.notifications_muted.is_(False), User.telegram_id.isnot(None))
+            .with_entities(User.id, User.telegram_id)
         )
         if exclude_driver_user_id is not None:
             query = query.filter(User.id != exclude_driver_user_id)
@@ -153,8 +154,6 @@ def notify_staff_new_order(self, order_id: int, order_info: dict = None, exclude
         # B-14: each recipient's Accept refusal (`accept_block`), so the bot draws the remedy instead of an Accept
         # that can only be refused. `joinable` is one answer for all: only a driver with no trip is refused for one,
         # and for them any open trip is joinable.
-        from business_app.services.bottle_tracking_service import BottleTrackingService
-
         accept_block_codes = {str(dp.telegram_id): _recipient_accept_block(delivery, dp.id) for dp in recipients}
         session_refused = next(
             (dp.id for dp in recipients if accept_block_codes[str(dp.telegram_id)] == "BOTTLE_SESSION_REQUIRED"), None

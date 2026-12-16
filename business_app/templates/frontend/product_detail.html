@@ -246,7 +246,8 @@
     <section class="ae-section ae-section--tight shop-pd__about" aria-labelledby="shop-pd-description">
         <div class="ae-container">
             <h2 class="ae-section-head__title" id="shop-pd-description">{{ 'web.shop.product.description'|t }}</h2>
-            <div class="ae-prose">{{ product.description|safe }}</div>
+            {#- Plain text, never `|safe`: a manager writes it, and a script here would run as the admin who opens the page. -#}
+            <div class="ae-prose ae-prose--plain">{{ product.description }}</div>
         </div>
     </section>
     {% endif %}

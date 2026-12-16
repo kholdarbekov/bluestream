@@ -105,6 +105,69 @@ def test_proxy_serves_documents_as_downloads(app, db, monkeypatch):
     assert "receipt.pdf" in r.headers["Content-Disposition"]
 
 
+def _served(app, monkeypatch, stored_type, name):
+    """What the admin panel gets for an attachment whose customer said it is `stored_type`."""
+    admin = _user(email="proxy_type_admin@example.com", role=UserRole.ADMIN)
+    customer = _user(email="proxy_type@example.com", telegram_id="tg-proxy-type")
+    msg = SupportConversationService().record_inbound_message(
+        customer.id, content=None, message_type=SupportMessageType.DOCUMENT,
+        telegram_file_id="file-type", attachment_mime_type=stored_type,
+        attachment_file_name=name, attachment_size=2048,
+    )
+    _fake_telegram(monkeypatch)
+    response = app.test_client().get(
+        f"/api/v1/admin/support/messages/{msg.id}/attachment", headers=_admin_headers(admin)
+    )
+    assert response.status_code == 200, response.get_data()
+    return response
+
+
+@pytest.mark.parametrize(
+    "stored_type",
+    [
+        "image/svg+xml",
+        "IMAGE/SVG+XML",
+        "image/svg+xml; charset=utf-8",
+        "text/html",
+        "application/xhtml+xml",
+        # A browser reads a list as its last type.
+        "video/mp4, text/html",
+        "image/png,text/html",
+        "audio/",
+    ],
+)
+def test_a_file_that_could_run_a_script_is_only_downloaded(app, db, monkeypatch, stored_type):
+    """The type is what the customer sent. A drawing (SVG) or a page opened from our own address runs its script with
+    the rights of the admin who opened it (owner, 2026-12-16)."""
+    response = _served(app, monkeypatch, stored_type, "chizma.svg")
+
+    assert response.headers["Content-Type"] == "application/octet-stream"
+    assert response.headers["Content-Disposition"].startswith("attachment")
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.data == b"JPEGBYTES"
+
+
+@pytest.mark.parametrize(
+    "stored_type, sent_type",
+    [
+        ("image/jpeg", "image/jpeg"),
+        ("image/PNG", "image/png"),
+        ("image/webp", "image/webp"),
+        ("image/gif", "image/gif"),
+        ("video/mp4", "video/mp4"),
+        ("video/quicktime", "video/quicktime"),
+        ("audio/ogg", "audio/ogg"),
+        ("audio/x-m4a", "audio/x-m4a"),
+        ("audio/ogg; codecs=opus", "audio/ogg"),
+    ],
+)
+def test_a_photo_a_video_and_a_voice_note_still_open_in_the_inbox(app, db, monkeypatch, stored_type, sent_type):
+    response = _served(app, monkeypatch, stored_type, "media")
+
+    assert response.headers["Content-Type"] == sent_type
+    assert response.headers["Content-Disposition"].startswith("inline")
+
+
 def test_oversize_attachment_is_refused_without_calling_telegram(app, db, monkeypatch):
     """Telegram's Bot API cannot download over 20 MB; do not even try."""
     admin = _user(email="proxy_admin3@example.com", role=UserRole.ADMIN)

@@ -24,6 +24,7 @@ from business_app.services.cod_collect_ceiling import (
     resolve_collect_scope,
 )
 from business_app.services.address_guard_service import assert_not_duplicate
+from business_app.services.admin_account_guard import check_may_change_account, is_not_an_admin
 from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.session_revocation_service import SessionRevocationService
 from business_app.utils.address_helpers import get_address_line
@@ -216,6 +217,22 @@ class StaffService:
             return
         user.first_name = parts[0]
         user.last_name = " ".join(parts[1:]) if len(parts) > 1 else None
+
+    @staticmethod
+    def set_account_role(user: User, new_role: str) -> None:
+        """Set `users.role` and end the account's logins, for the caller to commit (with Redis down this raises).
+
+        Becoming an admin also disconnects the Telegram of an account with a staff-bot role: whoever opened its invite
+        earlier, maybe not its owner, would sign in to the staff bot as an admin. They link again with an invite, which
+        only an admin can make now. Without a staff-bot role there was no invite, and none can be made to link again,
+        so the Telegram stays.
+        """
+        roles_before = SessionRevocationService.roles_of(user)
+        if new_role == UserRole.ADMIN.value and not user.is_admin and StaffService._extract_staff_roles(user):
+            user.telegram_id = None
+            user.telegram_username = None
+        user.role = UserRole(new_role)
+        SessionRevocationService.revoke_on_role_change(user, roles_before)
 
     @staticmethod
     def _extract_staff_roles(user: User) -> List[str]:
@@ -563,6 +580,9 @@ class StaffService:
                 db.session.add(user)
                 db.session.flush()
 
+        if not creating_new_user:
+            check_may_change_account(user, created_by)  # before the first write to `user`
+
         if DeliveryPerson.query.filter_by(user_id=user.id).first():
             raise ConflictError(
                 "Delivery person profile already exists for this user", error_code="STAFF_DELIVERY_PERSON_EXISTS"
@@ -677,6 +697,7 @@ class StaffService:
                 "Delivery person is missing linked user", error_code="STAFF_DELIVERY_PERSON_LINK_MISSING"
             )
 
+        check_may_change_account(user, updated_by)  # before any write
         if "is_active" in updates and not bool(updates.get("is_active")):
             StaffService.assert_driver_can_be_deactivated(user.id)  # before any write
 
@@ -777,7 +798,9 @@ class StaffService:
         return status_value
 
     @staticmethod
-    def _create_or_attach_staff_user(staff_data: Dict[str, Any], role: UserRole) -> Tuple[User, bool]:
+    def _create_or_attach_staff_user(
+        staff_data: Dict[str, Any], role: UserRole, *, actor_id: Optional[int]
+    ) -> Tuple[User, bool]:
         """Find (by user_id or phone) or create the User behind a non-driver staff member,
         then apply the profile fields every staff kind shares. Returns (user, created).
 
@@ -817,6 +840,9 @@ class StaffService:
                 )
                 db.session.add(user)
                 db.session.flush()
+
+        if not creating_new_user:
+            check_may_change_account(user, actor_id)  # before the first write to `user`
 
         new_status = StaffService._requested_status(staff_data)
         if new_status is not None and not creating_new_user:
@@ -859,7 +885,9 @@ class StaffService:
         Create operator account (or grant operator role to an existing user).
         """
         staff_data = staff_data or {}
-        user, creating_new_user = StaffService._create_or_attach_staff_user(staff_data, UserRole.OPERATOR)
+        user, creating_new_user = StaffService._create_or_attach_staff_user(
+            staff_data, UserRole.OPERATOR, actor_id=created_by
+        )
 
         roles_before = SessionRevocationService.roles_of(user)
         roles = StaffService._extract_staff_roles(user)
@@ -977,6 +1005,7 @@ class StaffService:
         if UserRole.OPERATOR.value not in roles:
             raise ValidationError("User does not have operator role", error_code="STAFF_OPERATOR_ROLE_REQUIRED")
 
+        check_may_change_account(user, updated_by)  # before any write
         final_roles = StaffService._operator_roles_after(user, roles, updates)
         new_status = StaffService._requested_status(updates)
         StaffService.assert_driver_may_leave(user, new_status=new_status, staff_roles=final_roles)  # before any write
@@ -1064,7 +1093,9 @@ class StaffService:
         from business_app.models.sales import SalesAgentProfile
 
         staff_data = staff_data or {}
-        user, creating_new_user = StaffService._create_or_attach_staff_user(staff_data, UserRole.SALES_AGENT)
+        user, creating_new_user = StaffService._create_or_attach_staff_user(
+            staff_data, UserRole.SALES_AGENT, actor_id=created_by
+        )
         if SalesAgentProfile.query.filter_by(user_id=user.id).first():
             raise ConflictError(
                 "Sales agent profile already exists for this user", error_code="STAFF_SALES_AGENT_EXISTS"
@@ -1114,7 +1145,7 @@ class StaffService:
             raise ValidationError("User is not a sales agent", error_code="SALES_AGENT_PROFILE_REQUIRED")
 
         updates["user_id"] = user_id
-        user, _ = StaffService._create_or_attach_staff_user(updates, UserRole.SALES_AGENT)
+        user, _ = StaffService._create_or_attach_staff_user(updates, UserRole.SALES_AGENT, actor_id=updated_by)
         if "districts" in updates:
             profile.districts = StaffService._validate_districts(updates.get("districts"))
         if "weekly_new_outlet_target" in updates:
@@ -1154,6 +1185,7 @@ class StaffService:
         if not user:
             raise NotFoundError("User not found", error_code="STAFF_USER_NOT_FOUND")
 
+        check_may_change_account(user, updated_by)  # before any write
         normalized_roles = StaffService._normalize_staff_roles_input(staff_roles)
         if not normalized_roles:
             raise ValidationError("At least one staff role is required", error_code="STAFF_ROLE_REQUIRED")
@@ -1266,6 +1298,9 @@ class StaffService:
             user = User.query.get(invited_user_id)
             if not user:
                 raise NotFoundError("Staff account from invite token was not found", error_code="STAFF_USER_NOT_FOUND")
+            # Asked again here: the account may have become an admin's after a manager made the link.
+            if user.is_admin and is_not_an_admin(payload.get("issued_by")):
+                raise ForbiddenError("Invite token is no longer valid", error_code="STAFF_INVALID_INVITE_TOKEN")
 
             existing = User.query.filter(
                 User.telegram_id == telegram_id,

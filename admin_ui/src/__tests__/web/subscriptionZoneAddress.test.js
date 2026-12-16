@@ -16,6 +16,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
 
+import { siteHelpers } from '../../testing/siteHelpers';
+
 const REPO = path.resolve(process.cwd(), '..');
 // Repo files named in this test (never user input).
 // eslint-disable-next-line security/detect-non-literal-fs-filename
@@ -65,6 +67,7 @@ const builderPage = async () => {
   );
   const { window } = dom;
   const asked = [];
+  window.AE = siteHelpers();
   window.CURRENT_USER = { id: 7 };
   window.API_BASE_URL = '/api/v1';
   window.getPageData = (id) => (id === 'subscription-constructor-data' ? BUILDER_ISLAND : null);

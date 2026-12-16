@@ -11,18 +11,18 @@ from business_app.models.order import Order
 from business_app.models.product import Product
 from business_app.models.review import Review
 from business_app.models.user import User
+from business_app.services.admin_account_guard import check_may_assign_roles, check_may_change_account
 from business_app.services.delivery_service import DeliveryService
 from business_app.services.self_decision import (
     OWN_ACCOUNT_OUT_OF_SERVICE,
     OWN_ACCOUNT_STATUS_REFUSAL,
     takes_own_account_out_of_service,
 )
-from business_app.services.session_revocation_service import SessionRevocationService
 from business_app.services.staff_service import StaffService
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
 from business_app.services.product_fiscal_service import ProductFiscalService
 from business_app.services.product_service import clear_cached_product_lists
-from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
+from business_app.utils.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from shared.enums import OrderStatus, UserRole, UserStatus
 from shared.status_transitions import is_valid_order_transition
 
@@ -99,6 +99,9 @@ class AdminBulkActionService:
 
     @staticmethod
     def _bulk_action_users(action, user_ids, parameters, reason, admin_id):
+        if action == "assign_role":
+            check_may_assign_roles(admin_id)  # the whole request: no row of it is a manager's to change
+
         success_count = 0
         failed_count = 0
         errors = []
@@ -124,6 +127,8 @@ class AdminBulkActionService:
                     )
                     continue
 
+                check_may_change_account(user, admin_id)
+
                 # One guard for every action that takes a driver out of service, ahead of any write.
                 if action in DRIVER_LEAVING_ACTIONS:
                     StaffService.assert_driver_can_be_deactivated(user.id)
@@ -138,11 +143,9 @@ class AdminBulkActionService:
                     new_role = parameters.get("role")
                     if new_role in ASSIGNABLE_ROLES:
                         old_role = user.role
-                        roles_before = SessionRevocationService.roles_of(user)
-                        user.role = UserRole(new_role)
                         # The new role applies at once: the person's logins end (owner decision R9c).
                         # With Redis down this raises, and the user's change rolls back below.
-                        SessionRevocationService.revoke_on_role_change(user, roles_before)
+                        StaffService.set_account_role(user, new_role)
                         current_app.logger.info("Assigned role %s to user %s (was %s)", new_role, user_id, old_role)
                     else:
                         failed_count += 1
@@ -152,9 +155,9 @@ class AdminBulkActionService:
                 db.session.commit()
                 success_count += 1
 
-            except ConflictError as e:
-                # An expected refusal (a driver who holds van stock): this user is untouched, the rest go on, and
-                # the code reaches the page.
+            except (ConflictError, ForbiddenError) as e:
+                # An expected refusal (a driver who holds van stock, an admin's account): this user is untouched, the
+                # rest go on, and the code reaches the page.
                 db.session.rollback()
                 failed_count += 1
                 errors.append({"user_id": user_id, "error": e.message, "error_code": e.error_code})

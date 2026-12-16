@@ -53,6 +53,8 @@ from business_app.services.payment_service import PaymentService
 from business_app.services.review_service import ReviewService
 from business_app.services.admin_report_service import AdminReportService
 from business_app.services.admin_bulk_action_service import AdminBulkActionService
+from business_app.services.admin_account_guard import check_may_change_account
+from business_app.services.blog_translation_guard import check_may_write_translation
 from business_app.services.self_decision import OWN_ACCOUNT_STATUS_REFUSAL, takes_own_account_out_of_service
 from business_app.services.admin_delivery_service import AdminDeliveryService
 from business_app.services.admin_loyalty_service import AdminLoyaltyService
@@ -1467,15 +1469,8 @@ def update_user_status(user_id):
         new_status = data.get("status")
         reason = data.get("reason", "")
 
-        # Prevent privilege escalation - operators cannot modify admin/manager accounts
-        current_user = g.current_user
-        current_role_value = current_user.role.value if hasattr(current_user.role, "value") else current_user.role
-        user_role_value = user.role.value if hasattr(user.role, "value") else user.role
-        if current_role_value == UserRole.OPERATOR.value and user_role_value in [
-            UserRole.ADMIN.value,
-            UserRole.MANAGER.value,
-        ]:
-            return forbidden_response("Insufficient permissions to modify this user")
+        # Operators never get here (`manager_or_higher_required`); a manager may not block or unblock an admin.
+        check_may_change_account(user, current_user_id)
 
         # No one takes their own account out of service: any status but active (inactive, banned, ...) would lock
         # them out of signing in.
@@ -1515,6 +1510,8 @@ def update_user_status(user_id):
 
         return success_response(data={"user": serialize_user_admin(user)}, message="User status updated successfully")
 
+    except ForbiddenError:
+        raise
     except ConflictError as e:
         return conflict_response(e.message, error_code=e.error_code)
     except Exception as e:
@@ -6898,7 +6895,7 @@ def perform_bulk_action():
             message=f'Bulk action completed: {result["success_count"]} succeeded, {result["failed_count"]} failed',
         )
 
-    except ConflictError:
+    except (ConflictError, ForbiddenError):
         raise
     except Exception as e:
         current_app.logger.error(f"Perform bulk action error: {e}")
@@ -9847,6 +9844,7 @@ def create_translation():
             field_name = data["field_name"]
             language = data["language"]
             content = data["content"]
+            check_may_write_translation(f"{entity_type}.{field_name}.{entity_id}", get_jwt_identity())
 
             # Use unified Translation model
             success = Translation.set_entity_translation(
@@ -9871,6 +9869,7 @@ def create_translation():
 
         elif all(field in data for field in ["key", "language", "value"]):
             # Static translation
+            check_may_write_translation(data["key"], get_jwt_identity())
             existing = Translation.query.filter_by(key=data["key"], language=data["language"]).first()
 
             if existing:
@@ -9899,6 +9898,8 @@ def create_translation():
 
         return created_response(message="Translation created successfully")
 
+    except ForbiddenError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Create translation error: {e}")
@@ -9913,6 +9914,7 @@ def update_translation(translation_id):
     """Update an existing translation"""
     try:
         translation = Translation.query.get_or_404(translation_id)
+        check_may_write_translation(translation.key, get_jwt_identity())
         data = request.get_json()
 
         # Update fields
@@ -9938,6 +9940,8 @@ def update_translation(translation_id):
 
         return success_response(message=get_translation("api.admin.success.translation_updated"))
 
+    except ForbiddenError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Update translation error: {e}")
@@ -9951,6 +9955,7 @@ def delete_translation(translation_id):
     """Delete a translation"""
     try:
         translation = Translation.query.get_or_404(translation_id)
+        check_may_write_translation(translation.key, get_jwt_identity())
 
         # Check if it's a telegram translation before deletion
         is_telegram = translation.category == "telegram"
@@ -9964,6 +9969,8 @@ def delete_translation(translation_id):
 
         return success_response(message=get_translation("api.admin.success.translation_deleted"))
 
+    except ForbiddenError:
+        raise
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Delete translation error: {e}")
@@ -11568,6 +11575,8 @@ def create_staff_delivery_person():
             data={"delivery_person": _serialize_staff_delivery_person_data(delivery_person)},
             message="Delivery person created successfully",
         )
+    except ForbiddenError:
+        raise
     except (ValidationError, ConflictError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:
@@ -11703,6 +11712,8 @@ def update_staff_delivery_person(person_id):
             data={"delivery_person": _serialize_staff_delivery_person_data(delivery_person)},
             message="Delivery person updated successfully",
         )
+    except ForbiddenError:
+        raise
     except ConflictError as e:
         return _staff_conflict_response(e)
     except (ValidationError, NotFoundError) as e:
@@ -11838,6 +11849,8 @@ def create_staff_operator():
             data={"operator": user.to_dict()},
             message="Operator created successfully",
         )
+    except ForbiddenError:
+        raise
     except ConflictError as e:
         return _staff_conflict_response(e)
     except (ValidationError, NotFoundError) as e:
@@ -11863,6 +11876,8 @@ def update_staff_operator(user_id):
             data={"operator": user.to_dict()},
             message="Operator updated successfully",
         )
+    except ForbiddenError:
+        raise
     except ConflictError as e:
         return _staff_conflict_response(e)
     except (ValidationError, NotFoundError) as e:
@@ -11893,6 +11908,8 @@ def update_staff_user_roles(user_id):
             data={"user": user.to_dict()},
             message="Staff roles updated successfully",
         )
+    except ForbiddenError:
+        raise
     except ConflictError as e:
         return _staff_conflict_response(e)
     except (ValidationError, NotFoundError) as e:
@@ -12659,6 +12676,8 @@ def generate_staff_invite_link():
         user = User.query.get(user_id)
         if not user:
             return not_found_response("Staff user not found")
+        # Whoever opens the link signs in as this account and takes over its Telegram link.
+        check_may_change_account(user, get_jwt_identity())
 
         staff_roles = user.staff_roles or []
         if role and role not in staff_roles:
@@ -12708,6 +12727,8 @@ def generate_staff_invite_link():
             }
         )
 
+    except ForbiddenError:
+        raise
     except Exception as e:
         current_app.logger.error(f"Generate invite link error: {e}")
         return internal_error_response("Failed to generate invite link")

@@ -122,3 +122,75 @@ def test_notify_staff_new_order_builds_order_info_with_delivery_window(app, db):
         "kind": "after",
         "label": "after 19:00",
     }
+
+
+def _broadcast_to(order, driver_telegram_id):
+    """Whether a new-order push for `order` goes to this Telegram account. A second, working driver always gets it,
+    so "nobody was sent anything" can never read as a pass."""
+    other = User.query.filter_by(telegram_id="900900901").one()
+    with patch("business_app.tasks.staff_tasks._send_staff_webhook", return_value=True) as webhook_mock:
+        notify_staff_new_order.run(order_id=order.id, order_info={"order_number": "X"})
+    recipients = webhook_mock.call_args.args[1]["delivery_person_telegram_ids"]
+    assert other.telegram_id in recipients
+    return driver_telegram_id in recipients
+
+
+def _seed_working_colleague():
+    colleague = User(
+        email="colleague@example.com",
+        phone="+998900000010",
+        password_hash="x",
+        first_name="Col",
+        last_name="League",
+        role=UserRole.CUSTOMER,
+        staff_roles=["delivery_driver"],
+        telegram_id="900900901",
+        status="active",
+        is_verified=True,
+    )
+    _db.session.add(colleague)
+    _db.session.flush()
+    _db.session.add(DeliveryPerson(user_id=colleague.id, full_name="Col League", phone=colleague.phone, is_active=True))
+    _db.session.commit()
+    return colleague
+
+
+def _seed_offered_order(customer):
+    order = Order(user_id=customer.id, status=OrderStatus.CONFIRMED, total_amount=1000, order_source="web")
+    _db.session.add(order)
+    _db.session.commit()
+    _seed_open_delivery(order)
+    return order
+
+
+def test_a_deactivated_driver_gets_no_new_order_push(app, db):
+    """The card carries the customer's name and address, and his customer account stays active (2026-12-16)."""
+    driver = _seed_active_driver()
+    order = _seed_offered_order(_seed_working_colleague())
+    assert _broadcast_to(order, driver.telegram_id)
+
+    DeliveryPerson.query.filter_by(user_id=driver.id).one().is_active = False
+    _db.session.commit()
+
+    assert not _broadcast_to(order, driver.telegram_id)
+
+
+def test_a_person_without_the_driver_role_gets_no_new_order_push(app, db):
+    driver = _seed_active_driver()
+    order = _seed_offered_order(_seed_working_colleague())
+    assert _broadcast_to(order, driver.telegram_id)
+
+    driver.role = UserRole.CUSTOMER
+    driver.staff_roles = []
+    _db.session.commit()
+
+    assert not _broadcast_to(order, driver.telegram_id)
+
+
+def test_a_driver_who_muted_notifications_still_gets_no_new_order_push(app, db):
+    driver = _seed_active_driver()
+    order = _seed_offered_order(_seed_working_colleague())
+    DeliveryPerson.query.filter_by(user_id=driver.id).one().notifications_muted = True
+    _db.session.commit()
+
+    assert not _broadcast_to(order, driver.telegram_id)

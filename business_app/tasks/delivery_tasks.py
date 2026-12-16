@@ -522,19 +522,13 @@ def evaluate_pool_insertion_suggestions_task(self, delivery_id: int):
         best: Dict[str, Any] = {}
         try:
             min_gain = float(current_app.config["ROUTE_DIVERSION_MIN_GAIN_MINUTES"])
-            # Candidate drivers: active + available + currently working hours
-            # + not muted + account active -- the SAME filter set the
-            # broadcast applies (staff_tasks.py's notify_staff_new_order),
-            # so a muted/deactivated driver can't receive the targeted push
-            # either (review fix 6: this is now the only targeted push).
+            # Candidates: the drivers the broadcast goes to (THE active-driver
+            # rule, not muted; staff_tasks.py's notify_staff_new_order) who are
+            # also available and in their working hours.
             candidates = (
-                DeliveryPerson.query.join(User, User.id == DeliveryPerson.user_id)
-                .filter(
-                    DeliveryPerson.is_active.is_(True),
-                    DeliveryPerson.is_available.is_(True),
-                    DeliveryPerson.notifications_muted.is_(False),
-                    User.status == "active",
-                )
+                BottleTrackingService.active_drivers_query()
+                .filter(DeliveryPerson.is_available.is_(True), DeliveryPerson.notifications_muted.is_(False))
+                .with_entities(DeliveryPerson)
                 .all()
             )
             candidates = [c for c in candidates if c.is_working_now]

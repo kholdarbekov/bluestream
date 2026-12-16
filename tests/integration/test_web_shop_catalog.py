@@ -274,7 +274,7 @@ def test_the_product_page_shows_a_description_only_when_there_is_one_and_a_low_s
     app, db, offer_skus, shop_copy
 ):
     product = offer_skus.p19
-    product.description = "<p>Artesian water.</p>"
+    product.description = "Artesian water."
     product.track_inventory = True
     product.stock_quantity = 5
     product.min_stock_level = 10  # the restock threshold the products API rates "low" by

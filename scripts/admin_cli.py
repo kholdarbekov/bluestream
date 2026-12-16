@@ -26,6 +26,7 @@ import logging
 from flask import Flask
 from business_app import create_app
 from business_app.services.auth_service import AuthService
+from business_app.services.staff_service import StaffService
 from business_app.models.user import User
 from business_app.utils.exceptions import ConflictError, ValidationError
 from shared.enums import UserRole, UserStatus
@@ -124,7 +125,7 @@ def change_user_role(app: Flask, email: str, new_role: str):
                 return False
 
             old_role = user.role
-            user.role = new_role
+            StaffService.set_account_role(user, new_role)
             db.session.commit()
 
             print(f"✓ Successfully changed role for {email}")

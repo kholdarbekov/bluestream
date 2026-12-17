@@ -26,6 +26,7 @@ from shared.staff_constants import (
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
     STOCK_EVENTS,
+    STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
     STOCK_UNKNOWN_LINE_FAMILIES,
 )
 from shared.i18n_rendering import humanise_key, render_translation, system_default_language
@@ -236,6 +237,11 @@ class Translation:
 
         keys.update(BaseHandler.error_copy_keys())
 
+        # What a person whose staff role is gone reads, also looked up out of a dict value.
+        from staff_bot.utils.auth_refusals import SESSION_ENDING_COPY
+
+        keys.update(SESSION_ENDING_COPY.values())
+
         # The status-step confirm's question and ✅ Yes, read per status (spec 2026-12-11
         # driver-status-step-confirmations). Derived from the set the keyboard and handler use.
         from staff_bot.keyboards.delivery import DeliveryKeyboards
@@ -265,6 +271,7 @@ class Translation:
                 keys.add(f"{prefix}.{member.value}")
         # The neutral line an unknown value reads in the families whose renderer asks for one (O21b).
         keys.update(f"{prefix}.unknown" for prefix in STOCK_UNKNOWN_LINE_FAMILIES)
+        keys.add(STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY)
 
         # The outlet card and its lists build these three families with
         # f-strings from BACKEND-supplied values: `keyboards/sales.py`

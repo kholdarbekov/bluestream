@@ -61,7 +61,8 @@ import AddressMapPicker from '../components/AddressMapPicker';
 import { formatLocalDate, formatLocaleDateTime } from '../utils/dateUtils';
 import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
 import confirmPossibleDuplicate from '../components/addressDuplicateConfirm';
-import { holdsStockRefusalText } from '../components/vanStock/refusalText';
+import HoldingsWarning from '../components/staff/HoldingsWarning';
+import { staffRefusalText } from '../utils/staffRefusals';
 import { describeReminderSetting, REMINDER_SETTING_STATE } from '../utils/reorderReminderSetting';
 import exportUtils from '../utils/exportUtils';
 
@@ -206,9 +207,9 @@ const Users = () => {
     },
 
     onError: (error) => {
-      // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
-      // adminService named the code in the request, so api.js stayed silent and this is its one message.
-      message.error(holdsStockRefusalText(t, error) || t('ui.users.status_update_failed'));
+      // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) and the only active admin (LAST_ADMIN)
+      // are worded here; adminService named the codes, so api.js stayed silent and this is the one message.
+      message.error(staffRefusalText(t, error) || t('ui.users.status_update_failed'));
     },
   });
 
@@ -838,7 +839,7 @@ const Users = () => {
                 label: t('ui.users.activate'),
                 disabled: record.status === 'active',
                 // eslint-disable-next-line no-use-before-define
-                onClick: () => handleStatusChange(record.id, 'active')
+                onClick: () => handleStatusChange(record, 'active')
               },
               // Only statuses PUT /admin/users/<id>/status accepts (`UserStatus`): it refuses "suspended".
               {
@@ -846,7 +847,7 @@ const Users = () => {
                 label: t('ui.users.deactivate', 'Deactivate'),
                 disabled: record.status === 'inactive',
                 // eslint-disable-next-line no-use-before-define
-                onClick: () => handleStatusChange(record.id, 'inactive')
+                onClick: () => handleStatusChange(record, 'inactive')
               },
               {
                 key: 'ban',
@@ -854,7 +855,7 @@ const Users = () => {
                 danger: true,
                 disabled: record.status === 'banned',
                 // eslint-disable-next-line no-use-before-define
-                onClick: () => handleStatusChange(record.id, 'banned')
+                onClick: () => handleStatusChange(record, 'banned')
               },
               // Show unlock option if account is locked
               ...(record.account_locked_until && new Date(record.account_locked_until) > new Date() ? [{
@@ -956,13 +957,19 @@ const Users = () => {
     createUserMutation.mutate(payload);
   };
 
-  const handleStatusChange = (userId, status) => {
+  const handleStatusChange = (user, status) => {
     Modal.confirm({
       title: `${t('ui.users.change_status_title')} ${t(`ui.users.status_${status}`).toLowerCase()}?`,
-      content: t('ui.users.change_status_confirm'),
+      content: (
+        <>
+          <p>{t('ui.users.change_status_confirm')}</p>
+          {/* Switching staff off also lists what they still hold; it only warns. */}
+          {user.is_staff && status !== 'active' && <HoldingsWarning userId={user.id} t={t} />}
+        </>
+      ),
       onOk: () => {
         updateUserMutation.mutate({
-          userId,
+          userId: user.id,
           status,
           reason: `${t('ui.users.status_changed_by_admin')}`
         });

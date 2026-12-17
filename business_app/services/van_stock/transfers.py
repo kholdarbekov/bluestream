@@ -14,7 +14,8 @@ Where the units land is worked out now, `VanStockService.receiving_van(receiver)
 case (`to_case`); a surplus opens a `transfer_over` case holding nothing (Correct to N moves it from the sending van).
 Both cases name the sender (`driver_id`) and the receiver (`second_driver_id`), and are announced through
 `VanStockAlerts.case_opened`. A reject, or the sender's **Cancel** while pending (`cancel`), returns every line from
-transit to the sending van (`transfer_return`); a reject alerts Slack at once. Both drivers, and the landing van's
+transit to the sending van (`transfer_return`); a reject alerts Slack at once. The office may cancel a pending one too
+(`office_cancel`, spec 2026-12-16 §5.4), which also records who and why. Both drivers, and the landing van's
 accountable driver, are pushed `transfer_outcome` with both numbers. An answer or cancel to a transfer that is no
 longer pending is 409 `STOCK_ANSWER_STALE`; one to a transfer that is not his is 404 `STOCK_TRANSFER_NOT_FOUND`.
 
@@ -89,7 +90,7 @@ def _lines(transfer_id: int) -> List[Tuple[Product, StockTransferLine]]:
 
 
 def _name(user_id: Optional[int]) -> Optional[str]:
-    return labels_by_id(User, [user_id], lambda u: u.full_name).get(user_id)
+    return labels_by_id(User, [user_id], lambda u: u.person_label).get(user_id)
 
 
 def _van_name(vehicle_id: Optional[int]) -> Optional[str]:
@@ -128,10 +129,11 @@ def _outgoing_row(transfer: StockTransfer) -> Dict[str, Any]:
 
 def _outcome(transfer: StockTransfer) -> Dict[str, Any]:
     """How a transfer ended, with both numbers: the answer's and the cancel's reply, and the `transfer_outcome`
-    push."""
+    push. `cancelled_by_office` tells an office cancel from the sender's own, so the drivers read who cancelled."""
     return {
         "transfer_id": transfer.id,
         "status": transfer.status,
+        "cancelled_by_office": transfer.cancelled_by_user_id is not None,
         "sender_name": _name(transfer.sender_user_id),
         "receiver_name": _name(transfer.receiver_user_id),
         "from_vehicle_name": _van_name(transfer.from_vehicle_id),
@@ -294,7 +296,9 @@ class StockTransfers:
             .all()
         )
         people = labels_by_id(
-            User, (u for t in transfers for u in (t.sender_user_id, t.receiver_user_id)), lambda u: u.full_name
+            User,
+            (u for t in transfers for u in (t.sender_user_id, t.receiver_user_id, t.cancelled_by_user_id)),
+            lambda u: u.person_label,
         )
         vans = {
             v.id: v
@@ -335,6 +339,9 @@ class StockTransfers:
                 "sent_at": _iso(t.sent_at),
                 "answered_at": _iso(t.answered_at),
                 "alert_sent_at": _iso(t.alert_sent_at),
+                # Both null unless the office cancelled it (`office_cancel`).
+                "cancelled_by_name": people.get(t.cancelled_by_user_id),
+                "cancel_reason": t.cancel_reason,
                 "age_hours": age_hours(t),
                 "lines": lines[t.id],
             }
@@ -342,7 +349,7 @@ class StockTransfers:
         ]
         return {"items": items, "page": params.page, "per_page": params.per_page, "total": total}
 
-    # --- The receiver's answer, and the sender's cancel -----------------------------------------------------------
+    # --- The receiver's answer, and a cancel: the sender's or the office's ------------------------------------------
 
     @staticmethod
     def answer(
@@ -468,6 +475,33 @@ class StockTransfers:
         transfer = db.session.get(StockTransfer, transfer_id)
         if transfer is None or transfer.sender_user_id != sender_id:
             raise _not_found()
+        return StockTransfers._cancel_pending(transfer, sender_id)
+
+    @staticmethod
+    def office_cancel(transfer_id: int, actor_user_id: int, reason: str) -> Dict[str, Any]:
+        """`POST /admin/van-stock/transfers/<id>/cancel`: the office takes a pending transfer back for the sender (spec
+        2026-12-16 §5.4), as his own cancel does, and the row records who and why. Returns `_outcome`; both drivers are
+        pushed `transfer_outcome`. 404 `STOCK_TRANSFER_NOT_FOUND`; 409 `STOCK_ANSWER_STALE` once it is answered or
+        cancelled."""
+        transfer = StockTransfers._office_cancel(transfer_id, actor_user_id, reason)
+        return StockTransfers._tell(transfer, transfer.sender_user_id, transfer.receiver_user_id)
+
+    @staticmethod
+    @transactional
+    def _office_cancel(transfer_id: int, actor_user_id: int, reason: str) -> StockTransfer:
+        transfer = db.session.get(StockTransfer, transfer_id)
+        if transfer is None:
+            raise _not_found()
+        transfer = StockTransfers._cancel_pending(transfer, actor_user_id)
+        transfer.cancelled_by_user_id = actor_user_id
+        transfer.cancel_reason = reason
+        return transfer
+
+    @staticmethod
+    def _cancel_pending(transfer: StockTransfer, actor_user_id: int) -> StockTransfer:
+        """Both cancels, in the caller's transaction: the locks, the PENDING check under them, `cancelled`, and every
+        line from transit back onto the sending van, moved by `actor_user_id`."""
+        transfer_id = transfer.id
         sent = [product.id for product, _line in _lines(transfer_id)]
         _lock_products(sent)
         _lock_holdings([transfer.from_vehicle_id], sent)
@@ -476,7 +510,7 @@ class StockTransfers:
         # The moment it stopped waiting (the digest's time for a cancel).
         transfer.answered_at = timezone_utils.get_utc_now()
         db.session.flush()
-        _back_to_sender(transfer, sender_id)
+        _back_to_sender(transfer, actor_user_id)
         return transfer
 
     @staticmethod

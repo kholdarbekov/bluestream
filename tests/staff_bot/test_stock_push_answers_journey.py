@@ -61,7 +61,7 @@ DRIVER_TG = DEFAULT_DRIVER_TELEGRAM_ID
 LOAD_ANSWER = "/api/v1/staff/stock/loads/{}/answer"
 COUNT_ANSWER = "/api/v1/staff/stock/counts/{}/answer"
 EXPLANATION = "/api/v1/staff/stock/cases/{}/explanation"
-STALE = "This is already recorded, so nothing was changed."
+STALE = "This is already closed, so nothing was changed."
 
 _UNAVAILABLE_BODY = json.dumps({"success": False, "message": "Service unavailable"})
 

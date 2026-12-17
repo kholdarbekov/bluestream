@@ -34,6 +34,7 @@ from shared.staff_constants import (  # noqa: E402
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
     STOCK_EVENTS,
+    STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
     STOCK_UNKNOWN_LINE_FAMILIES,
 )
 from shared.enums import (  # noqa: E402
@@ -443,6 +444,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Session expired. Please login again.",
         "uz": "Sessiya tugadi. Qayta kiring.",
         "ru": "Сессия истекла. Войдите снова.",
+    },
+    # The staff role is gone, so "login again" can never work (`staff_bot/utils/auth_refusals.py::SESSION_ENDING_COPY`).
+    "staff.no_longer_staff": {
+        "en": "You no longer have staff access.",
+        "uz": "Sizda endi xodimlar botiga kirish huquqi yo'q.",  # NATIVE-READ
+        "ru": "У вас больше нет доступа к боту сотрудников.",  # NATIVE-READ
     },
     "staff.unauthorized": {
         "en": "You are not allowed to perform this action.",
@@ -2400,6 +2407,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "↩️ {sender} {receiver} ga 🚚 tovar berishni bekor qildi. Tovar {from_van} ga qaytdi:",  # NATIVE-READ
         "ru": "↩️ {sender} отменил передачу 🚚 товара для {receiver}. Он вернулся в {from_van}:",  # NATIVE-READ
     },
+    # `cancelled` when the office did it (`_outcome`'s `cancelled_by_office`): both drivers read it.
+    "staff.stock.transfer_status.cancelled_by_office": {
+        "en": "↩️ The office cancelled the 🚚 van stock transfer from {sender} to {receiver}. It is back on {from_van}:",
+        "uz": "↩️ Ofis {sender} dan {receiver} ga 🚚 tovar o'tkazmasini bekor qildi. Tovar {from_van} ga qaytdi:",  # NATIVE-READ
+        "ru": "↩️ Офис отменил передачу 🚚 товара от {sender} для {receiver}. Он вернулся в {from_van}:",  # NATIVE-READ
+    },
     # A transfer status this bot has no sentence for (a newer backend): a neutral line with the same placeholders.
     "staff.stock.transfer_status.unknown": {
         "en": "🚚 Transfer {sender} → {receiver}: status updated",
@@ -2749,9 +2762,9 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "ru": "Некоторых товаров сейчас нет в наличии. Измените корзину и повторите.",
     },
     "staff.error.api.stock_answer_stale": {
-        "en": "This is already recorded, so nothing was changed.",
-        "uz": "Bu allaqachon qayd qilingan, shuning uchun hech narsa o'zgarmadi.",  # NATIVE-READ
-        "ru": "Это уже записано, поэтому ничего не изменилось.",  # NATIVE-READ
+        "en": "This is already closed, so nothing was changed.",
+        "uz": "Bu allaqachon yopilgan, shuning uchun hech narsa o'zgarmadi.",  # NATIVE-READ
+        "ru": "Это уже закрыто, поэтому ничего не изменилось.",  # NATIVE-READ
     },
     # Van-to-van transfers (spec 2026-11-18 §6.17).
     "staff.error.api.stock_transfer_blocked": {
@@ -3850,6 +3863,12 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "❌ {receiver} rejected transfer #{ref}. {lines} are back on your trip.",
         "uz": "❌ {receiver} #{ref} o'tkazmangizni rad etdi. {lines} reysingizga qaytdi.",  # NATIVE-READ
         "ru": "❌ {receiver} отклонил передачу #{ref}. {lines} вернулись в ваш рейс.",  # NATIVE-READ
+    },
+    # The same push when the office did it (`cancelled_by_office`): the receiver never answered.
+    "staff.bottles.notify.transfer_cancelled_by_office": {
+        "en": "❌ The office cancelled transfer #{ref} to {receiver}. {lines} are back on your trip.",
+        "uz": "❌ Ofis {receiver} ga #{ref} o'tkazmangizni bekor qildi. {lines} reysingizga qaytdi.",  # NATIVE-READ
+        "ru": "❌ Офис отменил передачу #{ref} для {receiver}. {lines} вернулись в ваш рейс.",  # NATIVE-READ
     },
     "staff.bottles.notify.transfer_rejected_trip_closed": {
         "en": "Your trip was already closed; its difference was recalculated.",
@@ -5351,6 +5370,7 @@ def _add_dynamic_keys(keys: Set[str]) -> None:
         for member in enum_cls:
             keys.add(f"{prefix}.{member.value}")
     keys.update(f"{prefix}.unknown" for prefix in STOCK_UNKNOWN_LINE_FAMILIES)
+    keys.add(STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY)
 
     # The outlet card families — the twin of
     # `staff_bot/i18n.py::_add_dynamic_family_keys`. The stage/type tuples

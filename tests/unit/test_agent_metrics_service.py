@@ -21,7 +21,7 @@ from business_app.models.sales import Outlet, OutletStageHistory, SalesAgentProf
 from business_app.models.sales_visits import SalesAgentDayPlan, Visit, VisitStockCheck
 from business_app.services.sales.agent_account_service import SalesAgentAccountService
 from business_app.services.sales.agent_metrics_service import METRIC_GROUPS, METRIC_KEYS, AgentMetricsService
-from shared.enums import OrderStatus
+from shared.enums import OrderStatus, UserRole
 from tests.unit.test_sales_agent_role import make_sales_agent_user
 
 pytestmark = pytest.mark.unit
@@ -369,6 +369,70 @@ def test_rows_for_period_lists_every_active_agent_once_sorted_by_name(db, seeded
     assert rows[0]["revenue_delivered_paid"] == EXPECTED["revenue_delivered_paid"]
 
 
+# The first instant of local 2026-09-09, the window's first day: one second earlier is 09-08.
+FIRST_INSTANT = _at(8, 19)
+
+
+def _started_a_visit(db, agent, customer):
+    shop = _outlet(db, name="Bahor", created_at=datetime(2026, 8, 1, 6, tzinfo=UTC))
+    _visit(db, agent=agent, outlet=shop, started_at=FIRST_INSTANT)
+
+
+def _had_a_plan_day(db, agent, customer):
+    _plan(db, agent, 9, due=3)
+
+
+def _placed_an_order(db, agent, customer):
+    _order(db, customer=customer, agent=agent, number="SA_000201_26", created_at=FIRST_INSTANT,
+           status=OrderStatus.PENDING, total=Decimal("60000.00"))
+
+
+def _registered_an_outlet(db, agent, customer):
+    _outlet(db, name="Bahor", stage="prospect", onboarded=agent, created_at=FIRST_INSTANT)
+
+
+@pytest.mark.parametrize(
+    "work,key,value",
+    [
+        (_started_a_visit, "completed_visits", 1),
+        (_had_a_plan_day, "planned_visits", 3),
+        (_placed_an_order, "orders_placed", 1),
+        (_registered_an_outlet, "new_outlets_registered", 1),
+    ],
+    ids=["visit", "plan_day", "order", "outlet"],
+)
+def test_each_kind_of_work_keeps_a_retired_agent_in_the_table(db, sample_user, work, key, value):
+    """Any ONE of the four is enough, and only for a period that holds it.
+
+    The agent is fully out: no role and an inactive profile. The profile ROW is what still says
+    "this person was a sales agent".
+    """
+    retired = _agent(db, phone="+998901234590", first_name="Zafar", profile_active=False)
+    retired.role = UserRole.CUSTOMER
+    retired.staff_roles = []
+    db.session.commit()
+    work(db, retired, sample_user)
+
+    rows = AgentMetricsService.rows_for_period(START_DATE, END_DATE, now=FROZEN_UTC)
+
+    assert [(row["agent_user_id"], row["agent_name"], row[key]) for row in rows] == [
+        (retired.id, "Zafar Agent", value)
+    ]
+    # The work is on 09-09. The period that ends the day before and the one that starts the day
+    # after both leave the agent out.
+    assert AgentMetricsService.rows_for_period(date(2026, 9, 2), date(2026, 9, 8), now=FROZEN_UTC) == []
+    assert AgentMetricsService.rows_for_period(date(2026, 9, 10), END_DATE, now=FROZEN_UTC) == []
+
+
+def test_a_manager_who_placed_an_order_is_not_an_agent(db, sample_user):
+    """Operators and admins place orders too. Without a sales-agent profile the work alone does not
+    put a person in the agents' table."""
+    manager = make_sales_agent_user(db, phone="+998901234591", role=UserRole.MANAGER)
+    _placed_an_order(db, manager, sample_user)
+
+    assert AgentMetricsService.rows_for_period(START_DATE, END_DATE, now=FROZEN_UTC) == []
+
+
 def test_rows_for_period_can_be_narrowed_to_named_agents(db, seeded_week):
     rows = AgentMetricsService.rows_for_period(
         START_DATE, END_DATE, now=FROZEN_UTC, agent_user_ids=[seeded_week.agent_b.id]
@@ -378,13 +442,14 @@ def test_rows_for_period_can_be_narrowed_to_named_agents(db, seeded_week):
 
 
 def test_active_agents_is_the_roster_every_phase_three_surface_reports_on(db, seeded_week):
-    """R1/SSOT: the nightly plan snapshot and the metrics rows must never disagree about
-    who is an agent, or plan-vs-fact gets a denominator for somebody the report omits.
+    """R1/SSOT: whoever the nightly plan snapshot counts is in the metrics rows too, or
+    plan-vs-fact gets a denominator for somebody the report omits. (The rows also keep whoever
+    worked in the period and has left since.)
 
     A CHARACTERIZATION pin on Task 1's helper, not a new rule: `active_agents()` ships in
     Task 1 (role + active profile + an ACTIVE user row) and this task reads it. It is pinned
-    from here because THIS is the file that would notice the day the metrics rows and the
-    snapshot stopped enumerating the same people."""
+    from here because THIS is the file that would notice the day the metrics rows stopped
+    listing somebody the snapshot counts."""
     inactive = _agent(db, phone="+998901234586", first_name="Zarina", profile_active=False)
     plain = make_sales_agent_user(db, phone="+998901234587")   # role, but no profile row at all
 
@@ -441,9 +506,10 @@ def test_today_counters_answer_for_every_id_asked_about(db, seeded_week):
 def test_the_snapshot_job_and_the_metrics_rows_read_the_same_roster(db, seeded_week):
     """R1/SSOT: "an active sales agent" has ONE expression.
 
-    If the nightly snapshot enumerated a different roster from the report, plan-vs-fact
-    would hold a denominator for somebody the report never lists (or, worse, publish
-    `plan_source: "none"` for an agent who was snapshotted all along).
+    Nobody who is not active worked in this period, so the report's rows are exactly the
+    snapshot's roster. If the snapshot enumerated somebody the report does not list, plan-vs-fact
+    would hold a denominator nobody sees (or, worse, publish `plan_source: "none"` for an agent
+    who was snapshotted all along).
     """
     from business_app.services.sales.day_plan_service import AgentDayPlanService
 

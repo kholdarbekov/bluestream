@@ -461,11 +461,7 @@ class VanStockDigest:
         hours = get_setting("STOCK_UNANSWERED_DIGEST_HOURS")
         cutoff = w.now - timedelta(hours=hours)
         counts = (
-            StockCount.query.filter(
-                StockCount.answer.is_(None),
-                StockCount.answering_driver_id.isnot(None),
-                StockCount.counted_at <= cutoff,
-            )
+            StockCount.query.filter(StockCount.awaiting_answer_clause(), StockCount.counted_at <= cutoff)
             .order_by(StockCount.counted_at, StockCount.id)
             .all()
         )

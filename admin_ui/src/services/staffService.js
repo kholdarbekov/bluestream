@@ -3,11 +3,14 @@
  * API client for staff management operations (Phase 6)
  */
 import api from './api';
+import { STAFF_ACCOUNT_CODES } from '../utils/staffRefusals';
 import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 
-// The writes that can deactivate a driver or take his role away: a driver who still has van stock business is refused
-// with STAFF_DRIVER_HOLDS_STOCK, which every caller words itself (`holdsStockRefusalText`), so api.js stays silent.
-const HOLDS_STOCK_CONFIG = { handledErrorCodes: STAFF_HOLDS_STOCK_CODES };
+// The writes that can deactivate a person or take a role away: a driver who still has van stock business is refused
+// with STAFF_DRIVER_HOLDS_STOCK and the only active admin with LAST_ADMIN. Every caller words them itself
+// (`staffRefusalText`; the Roles tab, whose write never answers LAST_ADMIN, `holdsStockRefusalText`), so api.js stays
+// silent.
+const HOLDS_STOCK_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
 
 class StaffServiceClass {
   // ─── Delivery Persons ─────────────────────────────────
@@ -90,6 +93,15 @@ class StaffServiceClass {
     return api.put(`/admin/staff/users/${userId}/roles`, { staff_roles: staffRoles }, HOLDS_STOCK_CONFIG);
   }
 
+  /**
+   * What a person still holds, for the Deactivate warning: `blocks[]` of { code, count, amount, ids }.
+   * The warning itself says when the list cannot be read (HoldingsWarning.js), so api.js stays silent.
+   * @param {number} userId - User ID, never a delivery person (profile) ID
+   */
+  getStaffHoldings(userId) {
+    return api.get(`/admin/staff/users/${userId}/holdings`, { callerShowsFailure: true });
+  }
+
   // ─── Sales Agents ─────────────────────────────────────
 
   /**
@@ -133,7 +145,7 @@ class StaffServiceClass {
    * @param {boolean} isActive
    */
   setSalesAgentActive(userId, isActive) {
-    return api.put(`/admin/staff/sales-agents/${userId}/active`, { is_active: isActive });
+    return api.put(`/admin/staff/sales-agents/${userId}/active`, { is_active: isActive }, HOLDS_STOCK_CONFIG);
   }
 
   // ─── Staff Overview ───────────────────────────────────

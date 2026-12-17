@@ -131,11 +131,11 @@ def set_sales_agent_active(user_id):
 @jwt_required()
 @manager_or_higher_required
 def list_agent_metrics():
-    # EVERY active agent in ONE pass, deliberately unpaginated. The Agent-performance tab
-    # draws a row per agent and exports exactly those rows, and the Sales-agents page draws
-    # the same numbers in its cards; calling the per-agent route N times would run twenty
-    # aggregates twenty times per render AND make the CSV a different query from the table
-    # it claims to export.
+    # EVERY agent of the period (active, or worked in it) in ONE pass, deliberately
+    # unpaginated. The Agent-performance tab draws a row per agent and exports exactly those
+    # rows, and the Sales-agents page draws the same numbers in its cards; calling the
+    # per-agent route N times would run twenty aggregates twenty times per render AND make
+    # the CSV a different query from the table it claims to export.
     start_date, end_date = DateRangeQuery.model_validate(request.args.to_dict()).window()
     return success_response(
         data={

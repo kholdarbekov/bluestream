@@ -11,7 +11,11 @@ from business_app.models.order import Order
 from business_app.models.product import Product
 from business_app.models.review import Review
 from business_app.models.user import User
-from business_app.services.admin_account_guard import check_may_assign_roles, check_may_change_account
+from business_app.services.admin_account_guard import (
+    check_leaves_an_active_admin,
+    check_may_assign_roles,
+    check_may_change_account,
+)
 from business_app.services.delivery_service import DeliveryService
 from business_app.services.self_decision import (
     OWN_ACCOUNT_OUT_OF_SERVICE,
@@ -129,8 +133,10 @@ class AdminBulkActionService:
 
                 check_may_change_account(user, admin_id)
 
-                # One guard for every action that takes a driver out of service, ahead of any write.
+                # The guards for every action that takes an account out of service, ahead of any write. Assign role
+                # asks for the last admin inside `set_account_role`.
                 if action in DRIVER_LEAVING_ACTIONS:
+                    check_leaves_an_active_admin(user)
                     StaffService.assert_driver_can_be_deactivated(user.id)
                 elif action == "assign_role" and parameters.get("role") in ASSIGNABLE_ROLES:
                     StaffService.assert_driver_may_leave(user, new_role=parameters["role"])
@@ -156,8 +162,8 @@ class AdminBulkActionService:
                 success_count += 1
 
             except (ConflictError, ForbiddenError) as e:
-                # An expected refusal (a driver who holds van stock, an admin's account): this user is untouched, the
-                # rest go on, and the code reaches the page.
+                # An expected refusal (a driver who holds van stock, an admin's account, the last admin): this user
+                # is untouched, the rest go on, and the code reaches the page.
                 db.session.rollback()
                 failed_count += 1
                 errors.append({"user_id": user_id, "error": e.message, "error_code": e.error_code})

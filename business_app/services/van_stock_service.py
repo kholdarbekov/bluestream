@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import aliased
 
 from business_app import db
 from business_app.models.bottle import DriverBottleSession
@@ -29,6 +30,7 @@ from business_app.models.van_stock import (
     StockCount,
     StockCountLine,
     StockHolding,
+    StockLoad,
     StockMovement,
     StockTransfer,
     StockTransferLine,
@@ -240,18 +242,23 @@ def _pending_transfers(vehicle_id: int):
     )
 
 
-def _van_holds_units(vehicle_id: int) -> bool:
-    """The van holds at least one unit."""
-    return (
-        db.session.query(StockHolding.id)
+def _units_on_vans(vehicle_ids: Iterable[int]) -> Dict[int, int]:
+    """`{van id: units of every accessory}` of those of `vehicle_ids` that hold at least one unit. One statement."""
+    rows = (
+        db.session.query(StockHolding.vehicle_id, func.sum(StockHolding.quantity))
         .filter(
             StockHolding.place == StockPlace.VEHICLE.value,
-            StockHolding.vehicle_id == vehicle_id,
+            StockHolding.vehicle_id.in_(list(vehicle_ids)),
             StockHolding.quantity > 0,
         )
-        .first()
-        is not None
+        .group_by(StockHolding.vehicle_id)
     )
+    return {int(vehicle_id): int(units) for vehicle_id, units in rows}
+
+
+def _ids(query, model) -> List[int]:
+    """The ids of `model`'s rows the query finds, ascending."""
+    return sorted(int(row_id) for (row_id,) in query.with_entities(model.id))
 
 
 def _incoming_transfers(driver_user_id: int):
@@ -282,6 +289,19 @@ def _van_open_trip(vehicle_id_column) -> List[Any]:
         DriverBottleSession.status == DriverBottleSessionStatus.OPEN,
         DriverBottleSession.reopened_at.is_(None),
     ]
+
+
+def _latest_trip_id(vehicle_id):
+    """THE "latest trip of this van": the id of its newest trip by `started_at`, any status, as a scalar subquery
+    against a van id or a van id column (`_accountable`, `_vans_answered_by`)."""
+    trip = aliased(DriverBottleSession)  # the enclosing query reads the trips table itself
+    return (
+        db.session.query(trip.id)
+        .filter(trip.vehicle_id == vehicle_id)
+        .order_by(trip.started_at.desc(), trip.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
 
 
 def _count_place(vehicle_id: Optional[int]):
@@ -316,6 +336,19 @@ def _open_cases(vehicle_id: int, *, naming_driver_id: Optional[int] = None):
 def _recount_pending(vehicle_id: Optional[int]):
     """The counts of this van (None = the warehouse) a driver disagreed with whose recount is not done yet."""
     return StockCount.query.filter(_count_place(vehicle_id), StockCount.recount_pending.is_(True))
+
+
+class DriverStockBusiness(NamedTuple):
+    """What a person still has to do with van stock (`VanStockService.driver_stock_business`). Every list holds
+    distinct ids, ascending."""
+
+    held_vehicle_ids: List[int]  # the vans he answers for that hold units
+    held_units: int  # the units on them
+    transfer_ids: List[int]  # pending: his own (sent or received), or of a van he answers for
+    case_ids: List[int]  # open, naming him
+    recount_ids: List[int]  # counts he disagreed with whose recount is not done
+    waiting_count_ids: List[int]  # counts waiting for his answer
+    waiting_load_ids: List[int]  # loads he has not answered
 
 
 class CaseMove(NamedTuple):
@@ -370,7 +403,7 @@ class VanStockService:
     @staticmethod
     def vehicle_holds_stock(vehicle_id: int) -> Optional[str]:
         """The first reason the van still has stock business (one of `HOLD_REASONS`), or None when it has none."""
-        if _van_holds_units(vehicle_id):
+        if _units_on_vans([vehicle_id]):
             return "holds_units"
         if VanStockService.open_trip(vehicle_id) is not None:
             return "open_trip"
@@ -382,33 +415,54 @@ class VanStockService:
 
     @staticmethod
     def _vans_answered_by(driver_user_id: int) -> List[int]:
-        """The vans this driver answers for (`accountable_driver`): among the vans of his own trips, those whose
-        latest trip is still his while he is an active driver."""
-        van_ids = (
-            db.session.query(DriverBottleSession.vehicle_id)
-            .filter(DriverBottleSession.driver_user_id == driver_user_id, DriverBottleSession.vehicle_id.isnot(None))
-            .distinct()
-            .all()
+        """The vans this person answers for, ascending: every van whose own latest trip (`_latest_trip_id`) is his,
+        which can be several. Unlike `accountable_driver` it does not ask whether he is still an active driver: a van
+        he left loaded stays his after he is switched off. One statement."""
+        rows = (
+            db.session.query(Vehicle.id)
+            .join(DriverBottleSession, DriverBottleSession.id == _latest_trip_id(Vehicle.id))
+            .filter(DriverBottleSession.driver_user_id == int(driver_user_id))
+            .order_by(Vehicle.id)
         )
-        return [van_id for (van_id,) in van_ids if VanStockService.accountable_driver(van_id) == driver_user_id]
+        return [int(van_id) for (van_id,) in rows]
+
+    @staticmethod
+    def driver_stock_business(driver_user_id: int) -> DriverStockBusiness:
+        """Everything in van stock this person still has to do with (`DriverStockBusiness`), for an active driver and
+        for one already switched off. Read-only, no lock."""
+        uid = int(driver_user_id)
+        vans = VanStockService._vans_answered_by(uid)
+        held = _units_on_vans(vans)
+        transfers = [_outgoing_transfers(uid), _incoming_transfers(uid), *(_pending_transfers(van) for van in vans)]
+        return DriverStockBusiness(
+            held_vehicle_ids=sorted(held),
+            held_units=sum(held.values()),
+            transfer_ids=sorted({i for query in transfers for i in _ids(query, StockTransfer)}),
+            case_ids=_ids(
+                StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, naming(uid)), StockCase
+            ),
+            recount_ids=_ids(
+                StockCount.query.filter(StockCount.recount_pending.is_(True), StockCount.answering_driver_id == uid),
+                StockCount,
+            ),
+            waiting_count_ids=_ids(
+                StockCount.query.filter(StockCount.awaiting_answer_clause(), StockCount.answering_driver_id == uid),
+                StockCount,
+            ),
+            waiting_load_ids=_ids(
+                StockLoad.query.filter(StockLoad.answer.is_(None), StockLoad.accountable_driver_id == uid), StockLoad
+            ),
+        )
 
     @staticmethod
     def holds_stock(driver_user_id: int) -> bool:
-        """Whether the driver still has van-stock business, so he cannot be deactivated (spec §6.22): a van he
+        """Whether the driver still has van-stock business that keeps him from being deactivated (spec §6.22): a van he
         answers for holds units or has a pending transfer, a pending transfer is his own (sender or receiver), or an
-        open case names him (`driver_id` or `second_driver_id`). The one driver-deactivation guard
+        open case names him (`driver_id` or `second_driver_id`). Read from `driver_stock_business`, whose pending
+        recounts and unanswered counts and loads do not refuse it. The one driver-deactivation guard
         (`StaffService.assert_driver_can_be_deactivated`) is its only caller."""
-        driver_user_id = int(driver_user_id)
-        for van_id in VanStockService._vans_answered_by(driver_user_id):
-            if _van_holds_units(van_id) or _pending_transfers(van_id).first() is not None:
-                return True
-        if (
-            _outgoing_transfers(driver_user_id).first() is not None
-            or _incoming_transfers(driver_user_id).first() is not None
-        ):
-            return True
-        named = StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, naming(driver_user_id))
-        return named.first() is not None
+        business = VanStockService.driver_stock_business(driver_user_id)
+        return bool(business.held_vehicle_ids or business.transfer_ids or business.case_ids)
 
     # --- Who answers for a van, and which van a driver delivers from (spec §6.12) --------------------------------
 
@@ -432,19 +486,12 @@ class VanStockService:
 
     @staticmethod
     def _accountable(vehicle_id: int):
-        """`(driver id, since)` of the van's latest trip by `started_at` (any status) while its driver is an active
-        driver (`BottleTrackingService.active_drivers_query`), or None. One statement."""
-        latest = (
-            db.session.query(DriverBottleSession.id)
-            .filter(DriverBottleSession.vehicle_id == vehicle_id)
-            .order_by(DriverBottleSession.started_at.desc(), DriverBottleSession.id.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
+        """`(driver id, since)` of the van's latest trip (`_latest_trip_id`) while its driver is an active driver
+        (`BottleTrackingService.active_drivers_query`), or None. One statement."""
         return (
             BottleTrackingService.active_drivers_query()
             .join(DriverBottleSession, DriverBottleSession.driver_user_id == User.id)
-            .filter(DriverBottleSession.id == latest)
+            .filter(DriverBottleSession.id == _latest_trip_id(vehicle_id))
             .with_entities(User.id, DriverBottleSession.started_at)
             .first()
         )
@@ -698,10 +745,15 @@ class VanStockService:
     @staticmethod
     def _recipients(driver_user_id: int) -> List[Dict[str, Any]]:
         """THE list of drivers a transfer can go to: `[{driver_id, name, vehicle_name}]`, every driver on another
-        active van (`drivers_on`: its open trip's crew, or its accountable driver), vans by name and drivers by name."""
+        active van (`drivers_on`: its open trip's crew, or its accountable driver) who is an active driver
+        (`BottleTrackingService.is_active_driver`, as `transfer_block` asks), vans by name and drivers by name."""
         own = VanStockService.vehicle_for(driver_user_id).vehicle_id
         vans = Vehicle.query.filter(Vehicle.is_active.is_(True)).order_by(Vehicle.name, Vehicle.id).all()
-        on_van = {v.id: VanStockService.drivers_on(v.id) for v in vans if v.id != own}
+        on_van = {
+            v.id: [d for d in VanStockService.drivers_on(v.id) if BottleTrackingService.is_active_driver(d)]
+            for v in vans
+            if v.id != own
+        }
         names = labels_by_id(User, (d for drivers in on_van.values() for d in drivers), lambda u: u.full_name)
         return [
             {"driver_id": driver_id, "name": names.get(driver_id), "vehicle_name": vehicle.name}
@@ -724,16 +776,17 @@ class VanStockService:
         """Why this Send is refused now (a `StockTransferBlock` value), or None (spec §6.17, `STOCK_TRANSFER_BLOCKED`),
         in the spec's order:
         `not_accountable` (the sender does not answer for the van he delivers from, `sending_van`);
-        `receiver_no_vehicle` (the receiver is on no active van, `receiving_van`); `same_vehicle` (he is on the
-        sender's van); `open_case` (an open case concerns either van, `_open_cases`); `recount_pending` (either van's
-        disputed count waits for its recount); `promised_to_stops` (a line's `quantity` is more than the sending
-        van's `free_units`, the units it has not promised to its stops under way). Read under the Send's product
-        locks."""
+        `receiver_no_vehicle` (the receiver is on no active van, `receiving_van`, or is no active driver any more,
+        `BottleTrackingService.is_active_driver`: a co-driver stays on his trip when he is deactivated);
+        `same_vehicle` (he is on the sender's van); `open_case` (an open case concerns either van, `_open_cases`);
+        `recount_pending` (either van's disputed count waits for its recount); `promised_to_stops` (a line's
+        `quantity` is more than the sending van's `free_units`, the units it has not promised to its stops under
+        way). Read under the Send's product locks."""
         sending = VanStockService.sending_van(sender_id)
         if sending is None:
             return StockTransferBlock.NOT_ACCOUNTABLE.value
         receiving = VanStockService.receiving_van(receiver_id)
-        if receiving is None:
+        if receiving is None or not BottleTrackingService.is_active_driver(receiver_id):
             return StockTransferBlock.RECEIVER_NO_VEHICLE.value
         if receiving == sending:
             return StockTransferBlock.SAME_VEHICLE.value

@@ -9,6 +9,7 @@ from flask_jwt_extended import create_access_token, create_refresh_token
 
 from business_app.services.staff_service import StaffService
 from business_app.models.delivery import DeliveryPerson
+from business_app.models.sales import SalesAgentProfile
 from business_app.utils.exceptions import ForbiddenError
 from shared.enums import UserStatus
 
@@ -103,6 +104,39 @@ class TestRequireStaffRolesDeactivation:
         response = client.get(STAFF_ENDPOINT, headers=_auth_headers(app, delivery_driver.id))
 
         assert response.status_code == 200
+
+
+OPERATOR_ENDPOINT = "/api/v1/staff/operator/orders/recent"
+
+
+@pytest.mark.unit
+class TestASwitchedOffProfileBlocksOnlyWhoHoldsItsRole:
+    """An operator who used to drive, or to sell, keeps the old profile row, switched off. It blocks the staff bot
+    while the role is held, for the operator's work too, and no longer once the role is gone."""
+
+    @pytest.fixture(params=["delivery_driver", "sales_agent"])
+    def switched_off_role(self, request, db, operator_user):
+        """The role whose profile on the operator's account is off; the operator does not hold it."""
+        if request.param == "delivery_driver":
+            _make_delivery_person(db, operator_user, is_active=False)
+        else:
+            db.session.add(SalesAgentProfile(user_id=operator_user.id, is_active=False, districts=["chilanzar"]))
+            db.session.commit()
+        return request.param
+
+    def test_a_left_over_profile_does_not_block_the_operator(self, app, client, operator_user, switched_off_role):
+        response = client.get(OPERATOR_ENDPOINT, headers=_auth_headers(app, operator_user.id))
+
+        assert response.status_code == 200, response.get_json()
+        assert response.get_json()["data"] == {"items": [], "total": 0}
+
+    def test_the_profile_of_a_held_role_blocks_the_operator(self, app, client, db, operator_user, switched_off_role):
+        operator_user.staff_roles = ["operator", switched_off_role]
+        db.session.commit()
+
+        response = client.get(OPERATOR_ENDPOINT, headers=_auth_headers(app, operator_user.id))
+
+        assert (response.status_code, response.get_json()["error_code"]) == (403, "STAFF_ACCOUNT_DEACTIVATED")
 
 
 def _load_staff_translations():

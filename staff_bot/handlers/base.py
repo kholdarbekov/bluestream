@@ -18,6 +18,7 @@ from staff_bot.keyboards.common import CommonKeyboards
 from staff_bot.keyboards.delivery import DeliveryKeyboards
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils import auth_refusals, flow_state
+from staff_bot.utils.staff_session import end_session_if_access_ended
 # Module-level so this module carries the same `api_client` seam every
 # handler module does — the guard below reads the backend, and a test that
 # swaps a handler module's client has to be able to swap this one too.
@@ -859,11 +860,15 @@ class BaseHandler:
                 "Staff re-auth failed for user %s: status=%s error=%s",
                 user_id, response.status_code, response.error
             )
-            if response.status_code in (401, 403, 404):
+            error_code = getattr(response, 'error_code', None)
+            ended = await end_session_if_access_ended(
+                user_id, context.user_data, error_code, token_manager=token_manager, bot=context.bot,
+            )
+            if not ended and response.status_code in (401, 403, 404):
                 context.user_data['authenticated'] = False
             # A switched-off account: "session expired" would send them to
             # /start, which is refused the same way. Keep the real reason.
-            auth_refusals.remember(user_id, getattr(response, 'error_code', None))
+            auth_refusals.remember(user_id, error_code)
             return None
 
         data = response.data or {}

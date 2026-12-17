@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import {
-  Alert, Card, Space, Table, Tag, Typography,
+  Alert, Button, Card, Space, Table, Tag, Typography,
 } from 'antd';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import vanStockService from '../../services/vanStockService';
 import { formatDateTime } from '../../utils/dateUtils';
+import OfficeReasonModal from '../staff/OfficeReasonModal';
 import FilterSelect from './FilterSelect';
 import { listParams } from './filterOptions';
+import { handledRefusalText } from './refusalText';
 import { TRANSFER_STATUSES, stockWord, stockWordOptions } from './stockWords';
 import { vanLabel } from './vanLabel';
 import { usePageSize } from '../../hooks/useAdminUiSettings';
@@ -54,8 +56,29 @@ const Waiting = ({ row }) => {
   );
 };
 
+// Who in the office cancelled it, and why; nothing for any other end.
+const OfficeCancel = ({ row }) => {
+  const { t } = useTranslation();
+  return row.cancelled_by_name ? (
+    <div>
+      <Text type="secondary">
+        {t('staff:van_stock_office_cancelled_by', 'Cancelled by the office: {{name}}. {{reason}}', {
+          name: row.cancelled_by_name, reason: row.cancel_reason,
+        })}
+      </Text>
+    </div>
+  ) : null;
+};
+
+const CancelButton = ({ row, onCancel }) => {
+  const { t } = useTranslation();
+  return row.status === 'pending' ? (
+    <Button size="small" danger onClick={() => onCancel(row)}>{t('staff:van_stock_cancel_transfer', 'Cancel transfer')}</Button>
+  ) : null;
+};
+
 // The transfer a Slack alert links to (`?transfer=<id>`), read through the Transfers list by id: one item, or none.
-const LinkedTransfer = ({ id }) => {
+const LinkedTransfer = ({ id, onCancel }) => {
   const { t } = useTranslation();
   const linked = useQuery({
     queryKey: [...TRANSFERS_KEY, 'one', id],
@@ -82,7 +105,9 @@ const LinkedTransfer = ({ id }) => {
             <Text type="secondary">{formatDateTime(row.sent_at)}</Text>
             <Waiting row={row} />
           </Space>
+          <OfficeCancel row={row} />
           <Lines row={row} />
+          <div style={{ marginTop: 8 }}><CancelButton row={row} onCancel={onCancel} /></div>
         </div>
       )}
     </Card>
@@ -93,13 +118,15 @@ const LinkedTransfer = ({ id }) => {
  * The Transfers tab (spec 2026-11-18 §6.17, §6.23): van-to-van transfers as the backend pages them, newest first, by
  * status (pending until the admin picks another, or clears it for every transfer), with how long each pending one has
  * waited. `linkedId` is a Slack alert's `?transfer=<id>`: that transfer is
- * shown first and its row in the list is marked.
+ * shown first and its row in the list is marked. A pending one can be cancelled by the office (spec 2026-12-16 §5.4);
+ * `onChanged` reads the page's lists again.
  */
-const TransfersTab = ({ linkedId }) => {
+const TransfersTab = ({ linkedId, onChanged }) => {
   const perPage = usePageSize();
   const { t } = useTranslation();
   const [status, setStatus] = useState('pending');
   const [page, setPage] = useState(1);
+  const [cancelling, setCancelling] = useState(null);
   const params = listParams(page, perPage, { status });
   const list = useQuery({
     queryKey: [...TRANSFERS_KEY, 'page', params],
@@ -112,13 +139,18 @@ const TransfersTab = ({ linkedId }) => {
     { title: t('staff:van_stock_transfers_col_people', 'From → to'), key: 'people', render: (_, row) => people(row) },
     { title: t('staff:van_stock_vans_label', 'Vans'), key: 'vans', render: (_, row) => vans(row) },
     { title: t('staff:van_stock_col_product', 'Product'), key: 'lines', render: (_, row) => <Lines row={row} /> },
-    { title: t('staff:van_stock_vans_col_status', 'Status'), dataIndex: 'status', render: (value) => stockWord(t, 'transferStatus', value) },
+    {
+      title: t('staff:van_stock_vans_col_status', 'Status'),
+      key: 'status',
+      render: (_, row) => <>{stockWord(t, 'transferStatus', row.status)}<OfficeCancel row={row} /></>,
+    },
     { title: t('staff:van_stock_transfers_col_waiting', 'Waiting / answered'), key: 'waiting', render: (_, row) => <Waiting row={row} /> },
+    { title: t('staff:van_stock_col_actions', 'Actions'), key: 'actions', render: (_, row) => <CancelButton row={row} onCancel={setCancelling} /> },
   ];
 
   return (
     <div>
-      {linkedId && <LinkedTransfer id={linkedId} />}
+      {linkedId && <LinkedTransfer id={linkedId} onCancel={setCancelling} />}
       <Space wrap style={{ marginBottom: 16 }}>
         <FilterSelect
           label={t('staff:van_stock_transfers_status', 'Transfer status')}
@@ -150,6 +182,19 @@ const TransfersTab = ({ linkedId }) => {
         }}
         scroll={{ x: 'max-content' }}
         locale={{ emptyText: t('staff:van_stock_transfers_empty', 'No transfers yet') }}
+      />
+      <OfficeReasonModal
+        open={Boolean(cancelling)}
+        title={t('staff:van_stock_cancel_transfer', 'Cancel transfer')}
+        text={t('staff:van_stock_cancel_transfer_text', "The units go back to {{name}}'s van. Both drivers get a message.", {
+          name: cancelling?.sender_name,
+        })}
+        okText={t('staff:van_stock_cancel_transfer', 'Cancel transfer')}
+        doneText={t('staff:van_stock_transfer_cancelled', 'Transfer cancelled')}
+        onSubmit={(reason) => vanStockService.cancelTransfer(cancelling.id, reason)}
+        onSettled={onChanged}
+        errorText={(error) => handledRefusalText(t, error)}
+        onClose={() => setCancelling(null)}
       />
     </div>
   );

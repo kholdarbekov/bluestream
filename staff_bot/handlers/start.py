@@ -11,6 +11,7 @@ from staff_bot.i18n import i18n
 from staff_bot.api_client import api_client
 from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils import auth_refusals
+from staff_bot.utils.staff_session import end_session_if_access_ended, had_staff_session
 from shared.constants import STAFF_INVITE_START_PREFIX
 from shared.staff_constants import STAFF_BOT_ROLES
 
@@ -28,43 +29,43 @@ class StartHandler(BaseHandler):
         user_id = update.effective_user.id
         logger.info(f"Staff bot /start from user {user_id}")
         context.user_data.pop('invite_token', None)
+        # The account's stored staff-bot roles, parsed: asyncpg returns the column as text, where '[]' is truthy.
+        user = await self.user_repo.get_user_by_telegram_id(user_id)
+        stored_roles = self._normalize_staff_roles(user.get('staff_roles')) if user else []
+        roles = [role for role in stored_roles if role in STAFF_BOT_ROLES]
+
         # /start is a hard reset to the top of the bot. Drop any in-progress flow
         # flags so a driver who restarts mid-collection isn't left with a stale
         # flow that mis-routes their next text update.
+        # Given the update it also sends the offers held back for them, so only to someone with a role.
         from staff_bot.utils import flow_state
-        await flow_state.clear_pending_flows(context, update)
+        await flow_state.clear_pending_flows(context, update if roles else None)
 
         # Check if user is already authenticated
-        if context.user_data.get('authenticated'):
-            user = await self.user_repo.get_user_by_telegram_id(user_id)
-            if user and user.get('staff_roles'):
-                language = i18n.normalize_language(context.user_data.get('language'))
-                context.user_data['language'] = language
-                await update.message.reply_text(
-                    i18n.get('staff.welcome_back', language, name=user.get('first_name', '')),
-                    reply_markup=MenuKeyboards.main_menu(
-                        language, context.user_data.get('staff_roles', [])
-                    )
-                )
-                return ConversationHandler.END
-
-        # Check if telegram_id is already linked to a staff account
-        user = await self.user_repo.get_user_by_telegram_id(user_id)
-        if user:
-            staff_roles = user.get('staff_roles') or []
-            if isinstance(staff_roles, str):
-                import json
-                staff_roles = json.loads(staff_roles)
-
-            if any(role in STAFF_BOT_ROLES for role in staff_roles):
-                # Already linked - authenticate via backend to issue fresh JWT.
-                context.user_data['language'] = i18n.normalize_language(
-                    user.get('preferred_language') or context.user_data.get('language')
-                )
+        if user and context.user_data.get('authenticated'):
+            if not roles:
+                # The role may sit on the account alone (`users.role`), so the backend decides, not the bot.
                 return await self._authenticate_with_binding(update, context)
+            language = i18n.normalize_language(context.user_data.get('language'))
+            context.user_data['language'] = language
+            context.user_data['staff_roles'] = roles
+            await update.message.reply_text(
+                i18n.get('staff.welcome_back', language, name=user.get('first_name', '')),
+                reply_markup=MenuKeyboards.main_menu(language, roles)
+            )
+            return ConversationHandler.END
+
+        invite_arg = context.args[0].strip() if getattr(context, 'args', None) else ''
+
+        # Already linked to a staff account, or was until now (the session went with a restart, its route card did
+        # not): the backend issues a fresh JWT or ends what is left. An invite link is a new start, read below.
+        if roles or (user and not invite_arg and await had_staff_session(user_id, context.user_data)):
+            context.user_data['language'] = i18n.normalize_language(
+                user.get('preferred_language') or context.user_data.get('language')
+            )
+            return await self._authenticate_with_binding(update, context)
 
         # Capture optional invite token passed via deep link
-        invite_arg = context.args[0].strip() if getattr(context, 'args', None) else ''
         if invite_arg.startswith(STAFF_INVITE_START_PREFIX):
             context.user_data['invite_token'] = invite_arg[len(STAFF_INVITE_START_PREFIX):]
         elif invite_arg:
@@ -220,6 +221,12 @@ class StartHandler(BaseHandler):
                     # The same sentence the silent re-login and every other
                     # refusal of this code shows: the map decides it.
                     login_message = i18n.get(self.API_ERROR_CODE_KEY_MAP[code], language)
+                elif await end_session_if_access_ended(
+                    user_id, context.user_data, code,
+                    token_manager=context.bot_data.get('token_manager'), bot=context.bot,
+                ):
+                    # They were staff until now. Someone who never was one reads "not staff" below.
+                    login_message = i18n.get(auth_refusals.SESSION_ENDING_COPY[code], language)
                 elif code == 'STAFF_INVALID_INVITE_TOKEN':
                     login_message = i18n.get('staff.error.api.invalid_invite', language)
                 else:

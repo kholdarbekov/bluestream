@@ -710,7 +710,7 @@ async def test_help_for_a_sales_agent_renders_its_markup(monkeypatch):
 
 
 async def test_driver_cannot_open_the_sales_hub(monkeypatch):
-    row = FakeStaffDatabase().staff_user
+    row = {**FakeStaffDatabase().staff_user, "preferred_language": "en"}
     harness = await build_staff_harness(monkeypatch, translations=_table(), database=FakeStaffDatabase(staff_user=row))
     harness.backend.route("POST", LOGIN, lambda _c: {
         "access_token": "a", "refresh_token": "r", "expires_in": 3600,

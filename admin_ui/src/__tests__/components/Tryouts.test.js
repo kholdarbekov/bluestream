@@ -221,6 +221,7 @@ describe('Tryouts Page', () => {
           {
             user_id: 9,
             full_name: 'Driver One',
+            can_be_assigned: true,
           },
         ],
       },
@@ -315,5 +316,63 @@ describe('Tryouts Page', () => {
     expect(document.body.textContent).toContain('Qty');
     expect(document.body.textContent).toContain('Contact Notes');
     expect(document.body.textContent).toContain('Delivery Notes');
+  });
+
+  // What the page sends when the office opens Edit and presses Save without touching a field.
+  const saveUntouchedEdit = async (overrides) => {
+    tryoutService.getTryouts.mockResolvedValue({ ...listResponse, items: [{ ...detailResponse, ...overrides }] });
+    tryoutService.updateTryout.mockResolvedValue({ ...detailResponse, ...overrides });
+    await renderPage();
+    await waitForText('TRY_000001_26');
+
+    await act(async () => {
+      findButtonByText('Edit').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await flush();
+      await flush();
+    });
+    await act(async () => {
+      document.querySelector('.ant-modal form').dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(tryoutService.updateTryout).toHaveBeenCalledTimes(1);
+    const [tryoutId, payload] = tryoutService.updateTryout.mock.calls[0];
+    expect(tryoutId).toBe(1);
+    return payload;
+  };
+
+  const HANDED_OVER_BY_A_DRIVER_WHO_LEFT = {
+    handoff_completed_at: '2026-03-01T09:00:00Z',
+    assigned_handoff_driver: { user_id: 8, name: 'Driver Who Left' },
+  };
+
+  it.each([
+    ['in the pool', { user_id: null, name: null }, undefined],
+    ['with someone else', { user_id: 9, name: 'Driver One' }, 9],
+    ['already done', null, undefined],
+  ])('after the hand-off, a save never sends the hand-off driver: pickup %s', async (_, openTaskDriver, sent) => {
+    const payload = await saveUntouchedEdit({
+      ...HANDED_OVER_BY_A_DRIVER_WHO_LEFT,
+      assigned_pickup_driver: openTaskDriver || { user_id: 8, name: 'Driver Who Left' },
+      open_task_driver: openTaskDriver,
+    });
+
+    expect(payload.assigned_driver_user_id).toBe(sent);
+    expect(payload.notes).toBe('Bring back bottles on next route');
+    // Locked on the form, and the backend refuses any `items` once the hand-off is done.
+    expect(payload.items).toBeUndefined();
+  });
+
+  it('before the hand-off, a save sends the hand-off driver and the items', async () => {
+    const payload = await saveUntouchedEdit({
+      handoff_completed_at: null,
+      assigned_handoff_driver: { user_id: 9, name: 'Driver One' },
+      open_task_driver: { user_id: 9, name: 'Driver One' },
+    });
+
+    expect(payload.assigned_driver_user_id).toBe(9);
+    expect(payload.items).toEqual([{ product_id: 5, quantity: 3 }]);
   });
 });

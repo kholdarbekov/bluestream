@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from flask import current_app
 
-from business_app.serializers.bottle_serializers import transfer_lines
+from business_app.serializers.bottle_serializers import cancelled_by_office, transfer_lines
 from business_app.tasks.staff_tasks import push_bottle_event
 from business_app.utils import slack_alerts
 from shared.constants import DISPLAY_TIMEZONE
@@ -35,7 +35,7 @@ BOTTLE_TRACKING_PATH = "/delivery/bottles"
 
 
 def _display_name(user) -> str:
-    return user.full_name if user else ""
+    return user.person_label if user else ""
 
 
 def _push(recipient, event: str, payload: dict) -> None:
@@ -129,13 +129,14 @@ def notify_transfer_outcome_to_sender(transfer, *, auto_closed: bool, admins_ale
 
 
 def notify_transfer_rejected_to_sender(transfer, *, sender_trip_was_closed: bool) -> None:
-    """The sender: the receiver rejected the transfer, so every line is back on the trip it left. Rendered by
-    staff_bot/webhook_server.py::_render_bottle_event.
+    """The sender: the receiver rejected the transfer, or the office cancelled it, so every line is back on the trip it
+    left. Rendered by staff_bot/webhook_server.py::_render_bottle_event.
 
-    `transfer_rejected`: {"id", "transfer_ref", "receiver_name", "lines", "sender_trip_was_closed"}
+    `transfer_rejected`: {"id", "transfer_ref", "receiver_name", "lines", "sender_trip_was_closed",
+                          "cancelled_by_office"}
         `lines` is every line of the transfer as declared (`transfer_lines`: full, empty, then each one-way unit;
         nothing counted). `sender_trip_was_closed` is True when that trip had closed before the reject, so its
-        discrepancies were recomputed.
+        discrepancies were recomputed. `cancelled_by_office` is True when the office did it, not the receiver.
     """
     payload = {
         "id": transfer.id,
@@ -143,6 +144,7 @@ def notify_transfer_rejected_to_sender(transfer, *, sender_trip_was_closed: bool
         "receiver_name": _display_name(transfer.receiver_driver),
         "lines": transfer_lines(transfer),
         "sender_trip_was_closed": bool(sender_trip_was_closed),
+        "cancelled_by_office": cancelled_by_office(transfer),
     }
     _push(transfer.sender_driver, BOTTLE_EVENT_TRANSFER_REJECTED, payload)
 

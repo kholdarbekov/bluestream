@@ -50,6 +50,14 @@ The receiver's Reject (spec 2026-11-18 §6.7) locks the transfer row, then the s
   auto-close reads the trip under its lock: behind a reject it reads the units back on board; ahead of one it still
   reads the rejected transfer pending. Either way the trip stays open.
 
+The office's two actions (spec 2026-12-16 §5.4) take the drivers' own locks:
+
+* Cancel transfer against the receiver's Confirm, and against a second Cancel of the same transfer. Each locks the
+  transfer before its PENDING check, as Reject does: the second waits and is refused with BOTTLE_TRANSFER_NOT_PENDING,
+  so the bottles move, or go back, once.
+* Take off trip against the co-driver's On the way tap. Both lock his DeliveryPerson row first, so the removal waits,
+  then counts the stop the tap promised bottles to and is refused.
+
 `with_for_update` compiles to nothing on SQLite, so this runs on a real, fully-migrated Postgres database (`pg_app`,
 the shared harness in tests/integration/conftest.py). The interleaving is forced, the way
 test_on_the_way_concurrency_pg_e2e.py forces its own: the first tap is held right after the read its lock protects,
@@ -101,8 +109,9 @@ from tests.integration.pg_race_harness import (
     finish,
     make_user,
     start_thread,
+    tables_waited_on,
 )
-from tests.integration.test_on_the_way_concurrency_pg_e2e import _crew_member
+from tests.integration.test_on_the_way_concurrency_pg_e2e import _crew_member, _crew_world, _taps_on_the_way
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401 -- a fixture
 from tests.integration.trip_unit_builders import (
     bind,
@@ -123,6 +132,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures(
 TRANSFERS = "/api/v1/staff/bottles/transfers"
 CONFIRM = TRANSFERS + "/{}/confirm"
 REJECT = TRANSFERS + "/{}/reject"
+OFFICE_CANCEL = "/api/v1/admin/bottles/transfers/{}/cancel"
+TAKE_OFF = "/api/v1/admin/bottles/sessions/{}/members/{}/remove"
 RESOLVE = "/api/v1/admin/bottles/transfers/{}/resolve"
 CLOSE_SESSION = "/api/v1/staff/bottles/session/close"
 FORCE_CLOSE = "/api/v1/admin/bottles/sessions/{}/force-close"
@@ -1253,3 +1264,156 @@ def test_a_second_tap_that_meets_the_held_trip_only_after_its_own_commit_is_seen
 
     assert slowed.is_set(), "the confirm never reached its line-head step"
     _assert_the_same_trip_stays_open(pg_db, enqueued, slack, world, reject, confirm)
+
+
+# --------------------------------------------------------------------------- #
+# The office's Cancel transfer and Take off trip (spec 2026-12-16 §5.4)
+# --------------------------------------------------------------------------- #
+
+
+def _office_cancel_world(pg_db):
+    """Aziz (12 full, 4 empties, 8 x 10 L) handed Bobur, who is on a trip of his own, 10 full + 4 empties + 6 x 10 L.
+    `cancels` is the office's Cancel transfer, `confirms` Bobur's one-tap Confirm, `moved` reads every counter."""
+    admin = make_user(pg_db, "+998901251043", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    sender = trip_driver(pg_db, "Aziz", telegram_id="900000201")
+    receiver = trip_driver(pg_db, "Bobur", telegram_id="900000202")
+    small_id = ten_litre(pg_db, trip_category(pg_db)).id
+    sender_trip_id = trip(pg_db, sender, bottles=12, units={small_id: 8}, collected=4).id
+    landing_id = trip(pg_db, receiver, bottles=5).id
+    transfer_id = (
+        BottleTrackingService()
+        .initiate_bottle_transfer(sender.id, receiver.id, full_quantity=10, empty_quantity=4, units={small_id: 6})
+        .id
+    )
+    admin_id, admin_headers, receiver_headers = admin.id, admin_bearer(admin), bearer(receiver)
+
+    def cancels(client):
+        return client.post(
+            OFFICE_CANCEL.format(transfer_id), json={"reason": "Bobur left the company"}, headers=admin_headers
+        )
+
+    def confirms(client):
+        return client.post(CONFIRM.format(transfer_id), json={"confirmAsDeclared": True}, headers=receiver_headers)
+
+    def moved():
+        """(what left Aziz's trip, what landed on Bobur's), each as (full, empties, 10 L)."""
+        pg_db.session.expire_all()
+        sent_from = pg_db.session.get(DriverBottleSession, sender_trip_id)
+        landing = pg_db.session.get(DriverBottleSession, landing_id)
+        return (
+            (
+                sent_from.bottles_transferred_out,
+                sent_from.empties_transferred_out,
+                sum(line.transferred_out for line in sent_from.unit_lines),
+            ),
+            (
+                landing.bottles_transferred_in,
+                landing.empties_transferred_in,
+                sum(line.transferred_in for line in landing.unit_lines),
+            ),
+        )
+
+    return SimpleNamespace(
+        transfer_id=transfer_id, admin_id=admin_id, cancels=cancels, confirms=confirms, moved=moved
+    )
+
+
+@pytest.mark.parametrize("first", ["cancel", "confirm"])
+def test_an_office_cancel_and_the_receivers_confirm(pg_app, pg_db, monkeypatch, enqueued, first):  # noqa: F811
+    """The office presses Cancel transfer while Bobur taps Confirm. Whichever comes second waits on the transfer row,
+    reads what the first wrote and is refused with BOTTLE_TRANSFER_NOT_PENDING; the counters are the winner's."""
+    slack = _spy(monkeypatch, slack_alerts, "send_slack_alert", result=True)
+    world = _office_cancel_world(pg_db)
+
+    if first == "cancel":
+        # Held right after the cancel has locked the transfer, then the sender's trip, before it writes anything.
+        (cancel_status, cancel_body), (confirm_status, confirm_body) = double_tap(
+            pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.cancels, second_tap=world.confirms
+        )
+    else:
+        # Held right after the confirm's PENDING check passed, where it picks the landing trip, before it credits.
+        (confirm_status, confirm_body), (cancel_status, cancel_body) = double_tap(
+            pg_app,
+            pg_db,
+            monkeypatch,
+            held_method="_receiver_session_for",
+            first_tap=world.confirms,
+            second_tap=world.cancels,
+        )
+
+    told = [
+        (event, payload.get("cancelled_by_office")) for event, payload in _sender_events(enqueued, 900000201)
+    ]
+    moved = world.moved()
+    transfer = pg_db.session.get(DriverBottleTransfer, world.transfer_id)
+    if first == "cancel":
+        assert cancel_status == 200, cancel_body
+        assert (cancel_body["data"]["status"], cancel_body["data"]["cancelled_by_office"]) == ("rejected", True)
+        assert (confirm_status, confirm_body["error_code"]) == (409, "BOTTLE_TRANSFER_NOT_PENDING")
+        assert (transfer.status, transfer.resolved_by_user_id) == (DriverBottleTransferStatus.REJECTED, world.admin_id)
+        assert moved == ((0, 0, 0), (0, 0, 0))
+        assert told == [("transfer_rejected", True)]
+    else:
+        assert confirm_status == 200, confirm_body
+        assert (cancel_status, cancel_body["error_code"]) == (409, "BOTTLE_TRANSFER_NOT_PENDING")
+        assert (transfer.status, transfer.resolved_by_user_id, transfer.resolution_notes) == (
+            DriverBottleTransferStatus.CONFIRMED,
+            None,
+            None,
+        )
+        assert moved == ((10, 4, 6), (10, 4, 6))
+        assert told == [("transfer_confirmed", None)]
+    assert slack == []
+
+
+def test_two_office_cancels_of_one_transfer_give_the_bottles_back_once(
+    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811
+):
+    """Two people in the office press the same Cancel transfer at the same moment."""
+    world = _office_cancel_world(pg_db)
+
+    (first_status, first_body), (second_status, second_body) = double_tap(
+        pg_app, pg_db, monkeypatch, held_method="_lock_session", first_tap=world.cancels, second_tap=world.cancels
+    )
+
+    assert first_status == 200, first_body
+    assert (second_status, second_body["error_code"]) == (409, "BOTTLE_TRANSFER_NOT_PENDING")
+    # Once: a second return would read (-10, -4, -6).
+    assert world.moved() == ((0, 0, 0), (0, 0, 0))
+    assert [event for event, _payload in _sender_events(enqueued, 900000201)] == ["transfer_rejected"]
+
+
+def test_taking_a_co_driver_off_waits_for_his_on_the_way_tap(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
+    """The co-driver sets off with 8 of the crew's 10 bottles while the office takes him off the trip. Read without his
+    lock, the removal would see no stop on its way and leave those bottles promised by nobody on the trip."""
+    admin = make_user(pg_db, "+998901251053", role=UserRole.ADMIN, user_type=UserType.STAFF)
+    world = _crew_world(pg_db)
+    co_driver, stop = world.stops["co_driver"]
+    co_driver_id, admin_headers = co_driver.id, admin_bearer(admin)
+    waited_on = []
+
+    def takes_off(client):
+        return client.post(
+            TAKE_OFF.format(world.session_id, co_driver_id), json={"reason": "He left"}, headers=admin_headers
+        )
+
+    (tap_status, tap_body), (removal_status, removal_body) = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        held_method="_lock_delivery_persons",
+        first_tap=_taps_on_the_way(co_driver, stop.id),
+        second_tap=takes_off,
+        on_waiter_seen=lambda db: waited_on.extend(tables_waited_on(db)),
+    )
+
+    assert waited_on == ["delivery_persons"]
+    assert tap_status == 200, tap_body
+    assert removal_status == 409, removal_body
+    assert (removal_body["error_code"], removal_body["details"]) == (
+        "BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS",
+        {"count": 1},
+    )
+    pg_db.session.expire_all()
+    membership = DriverSessionMembership.query.filter_by(member_driver_id=co_driver_id).one()
+    assert (membership.status, membership.notes) == (DriverSessionMembershipStatus.ACTIVE, None)

@@ -159,6 +159,8 @@ def test_a_short_count_opens_a_case_and_tells_the_driver(
         "answering_driver_name": "Aziz",
         "counted_at": _iso(NOW),
         "answer": None,
+        "can_close_answer": True,
+        "answer_closed": None,
         # Published once (`VanStockService.counts_differing`, as the Stock tab's last count reads it): the page never
         # works it out from the lines.
         "matched": False,

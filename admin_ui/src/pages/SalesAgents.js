@@ -14,6 +14,8 @@ import staffService from '../services/staffService';
 import api from '../services/api';
 import { useAuthStore } from '../stores/authStore';
 import AgentPayTab from '../components/sales/pay/AgentPayTab';
+import confirmDeactivate from '../components/staff/confirmDeactivate';
+import { staffRefusalText } from '../utils/staffRefusals';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
@@ -77,7 +79,9 @@ const SalesAgents = () => {
             message.success(t('sales_agents:agent_updated', 'Sales agent updated'));
             queryClient.invalidateQueries({ queryKey: ['salesAgents'] });
         },
-        onError: (err) => message.error(err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred')),
+        onError: (err) => message.error(
+            staffRefusalText(t, err) || err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred'),
+        ),
     });
 
     const inviteMutation = useMutation({
@@ -151,6 +155,16 @@ const SalesAgents = () => {
         message.success(t('sales_agents:link_copied', 'Link copied'));
     };
 
+    // Switching an agent off asks first; switching on is sent at once.
+    const handleActiveChange = (record, isActive) => {
+        const send = () => activeMutation.mutate({ userId: record.user_id, isActive });
+        if (isActive) {
+            send();
+            return;
+        }
+        confirmDeactivate({ t, userId: record.user_id, name: record.full_name || record.phone, onConfirm: send });
+    };
+
     const columns = [
         {
             title: t('sales_agents:contact_name', 'Name'),
@@ -197,7 +211,7 @@ const SalesAgents = () => {
                 <Switch
                     checked={Boolean(record.is_active)}
                     loading={activeMutation.isPending && activeMutation.variables?.userId === record.user_id}
-                    onChange={(checked) => activeMutation.mutate({ userId: record.user_id, isActive: checked })}
+                    onChange={(checked) => handleActiveChange(record, checked)}
                 />
             ),
         },

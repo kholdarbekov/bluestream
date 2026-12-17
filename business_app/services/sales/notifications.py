@@ -14,6 +14,7 @@ from business_app.tasks.sales_agent_tasks import (
     push_sales_event,
 )
 from business_app.utils import local_windows
+from shared.enums import UserRole
 from shared.staff_constants import SALES_EVENT_PAY_PENALTY_CONFIRMED, SALES_EVENT_PAY_STATEMENT_APPROVED
 
 logger = logging.getLogger(__name__)
@@ -28,9 +29,22 @@ def _agent_for(outlet: Outlet) -> Optional[User]:
     return User.query.get(agent_id) if agent_id else None
 
 
-def notify_agent_event(outlet: Outlet, event: str) -> None:
-    agent = _agent_for(outlet)
+def _reachable(agent: Optional[User]) -> Optional[User]:
+    """`agent` when the staff bot would let them in as a sales agent (`StaffService.may_use_staff_bot_as`) and they
+    have a chat, else None. Every push to an agent here asks it: somebody who left keeps their Telegram, which is also
+    their customer login."""
+    from business_app.services.staff_service import StaffService
+
     if agent is None or not agent.telegram_id:
+        return None
+    return agent if StaffService.may_use_staff_bot_as(agent, UserRole.SALES_AGENT.value) else None
+
+
+def notify_agent_event(outlet: Outlet, event: str) -> None:
+    """News about the shop itself, for the agent whose plan it is on. When that agent cannot be reached nobody is
+    told, the person who signed the shop up included."""
+    agent = _reachable(_agent_for(outlet))
+    if agent is None:
         return
     push_sales_event.delay(
         int(agent.telegram_id),
@@ -68,17 +82,18 @@ def notify_agent_order_event(
     one: a covering agent (one onboarded the store, a manager later reassigned
     it) passes `get_for_agent` and can place the order, and routing by the
     outlet then told an agent who placed nothing that "the store confirmed" while
-    the one standing at the counter heard nothing at all. `_agent_for` remains the
-    fallback for an order with no creator on it.
+    the one standing at the counter heard nothing at all. `_agent_for` is the
+    fallback for an order with no creator on it, or whose creator cannot be reached
+    (`_reachable`): the shop's current agent hears instead, under the same check,
+    and with no such agent nobody does.
 
     `event_id` is the decision's own id when it has one (`order-approval:<id>:approved`), which
     the staff bot dedups on. A store's answer has none; its `.delay` call then keeps its old
     shape and the task keys on its own id.
     """
-    agent = User.query.get(order.created_by_staff_id) if order.created_by_staff_id else None
+    placer = User.query.get(order.created_by_staff_id) if order.created_by_staff_id else None
+    agent = _reachable(placer) or _reachable(_agent_for(outlet))
     if agent is None:
-        agent = _agent_for(outlet)
-    if agent is None or not agent.telegram_id:
         return
     push_sales_event.delay(
         int(agent.telegram_id),
@@ -129,15 +144,16 @@ def _push_failed(what: str, subject: str) -> None:
 
 
 def notify_pay_penalty_confirmed(penalty) -> None:
-    """After commit: tell the penalised agent, and nobody else (C6, T-VISIB-4).
+    """After commit: tell the penalised agent, and nobody else (C6, T-VISIB-4). One who cannot be reached
+    (`_reachable`: no chat, or no longer a current agent) is not told, and no one is told instead.
 
     The event id is the penalty's own, so a double-clicked confirm or a retried task is one
     message (§7.5). Best effort: a push that cannot be queued is logged, never raised.
     """
     penalty_id = penalty.id
     try:
-        agent = penalty.agent
-        if agent is None or not agent.telegram_id:
+        agent = _reachable(penalty.agent)
+        if agent is None:
             return
         push_sales_event.delay(
             int(agent.telegram_id),
@@ -222,8 +238,8 @@ def notify_pay_statements_approved(period) -> None:
     """After `approve` commits: one push per statement of the month, each to its own agent and
     nobody else (C6, T-VISIB-4).
 
-    An agent without a chat is skipped, and so is one `StaffService.assert_staff_active`
-    refuses: a deactivated leaver cannot open "My earnings", and the admin surfaces (A2's tag,
+    An agent without a chat is skipped, and so is one the staff bot would not let in as a sales
+    agent (`_reachable`): a leaver cannot open "My earnings", and the admin surfaces (A2's tag,
     the drawer, A16 `owed_to_date`) stay the authoritative ones (§7.5, R34). The event id is the
     statement's own, so a retried task or a re-enqueue is one message.
 
@@ -253,15 +269,8 @@ def notify_pay_statements_approved(period) -> None:
 
 
 def _push_statement_approved(statement) -> None:
-    from business_app.services.staff_service import StaffService
-    from business_app.utils.exceptions import ForbiddenError
-
-    agent = statement.agent
-    if agent is None or not agent.telegram_id:
-        return
-    try:
-        StaffService.assert_staff_active(agent)
-    except ForbiddenError:
+    agent = _reachable(statement.agent)
+    if agent is None:
         return
     push_sales_event.delay(
         int(agent.telegram_id),

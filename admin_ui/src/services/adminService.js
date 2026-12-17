@@ -1,5 +1,6 @@
 import api, { getCookie } from './api';
 import { PRODUCT_SAVE_REFUSAL_CODES } from '../utils/productRefusals';
+import { STAFF_ACCOUNT_CODES } from '../utils/staffRefusals';
 import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 
 // A customer's video (up to Telegram's 20 MB) comes through the Pi and Telegram; the instance-wide
@@ -25,9 +26,9 @@ const CONTRACT_PRICES_CONFIG = { handledErrorCodes: ['CONTRACT_BANK_PRICE_CASH_O
 export const CONTRACT_ADDRESSES_CONFIG = {
   handledErrorCodes: ['CONTRACT_ADDRESS_OVERLAP', 'CONTRACT_ADDRESS_FOREIGN'],
 };
-// A status change that deactivates a driver who still has van stock business is refused (STAFF_DRIVER_HOLDS_STOCK);
-// the Users page words it itself (`holdsStockRefusalText`).
-const USER_STATUS_CONFIG = { handledErrorCodes: STAFF_HOLDS_STOCK_CODES };
+// A status change that deactivates a driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) or the only
+// active admin (LAST_ADMIN) is refused; the Users page words it itself (`staffRefusalText`).
+const USER_STATUS_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
 
 // The `error_code`s the basket quote refuses with, read off `_admin_order_request` and `OrderService.price_order`: the
 // order's lines and minimums. The quote panel prints their sentence itself, so api.js does not toast them too.
@@ -1678,6 +1679,12 @@ class AdminService {
     return response.data;
   }
 
+  // The office takes a co-driver off an open trip (`driverUserId` is the member row's `member_driver_id`).
+  async removeBottleSessionMember(sessionId, driverUserId, reason, config) {
+    const response = await api.post(`/admin/bottles/sessions/${sessionId}/members/${driverUserId}/remove`, { reason }, config);
+    return response.data;
+  }
+
   // --- Bottle Transfers ---
 
   async getBottleTransfers(params = {}) {
@@ -1688,6 +1695,12 @@ class AdminService {
   // `config.handledErrorCodes`: refusals the Resolve modal explains itself (see rescheduleOrder).
   async resolveBottleTransferDispute(transferId, data, config) {
     const response = await api.post(`/admin/bottles/transfers/${transferId}/resolve`, data, config);
+    return response.data;
+  }
+
+  // The office cancels a transfer its receiver has not answered.
+  async cancelBottleTransfer(transferId, reason, config) {
+    const response = await api.post(`/admin/bottles/transfers/${transferId}/cancel`, { reason }, config);
     return response.data;
   }
 

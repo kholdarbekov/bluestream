@@ -51,6 +51,7 @@ const SNAPSHOT = {
     routes: [{
       route_id: 1,
       driver_id: 5,
+      driver_name: 'Ali',
       manual_override: false,
       total_distance_km: 18.2,
       estimated_duration_minutes: 62,
@@ -103,6 +104,21 @@ describe('Dispatch page', () => {
     renderPage();
     expect(await screen.findByTestId('ops-map')).toBeInTheDocument();
     expect(await screen.findByTestId('stop-row-11')).toBeInTheDocument();
+  });
+
+  // `drivers[]` holds active drivers only, so the name comes with the route.
+  it('names the driver of a route who is not in the drivers list', async () => {
+    adminService.getDispatchSnapshot.mockResolvedValueOnce({
+      data: {
+        ...SNAPSHOT.data,
+        drivers: [],
+        routes: [{ ...SNAPSHOT.data.routes[0], driver_id: 41, driver_name: 'Bobur Karimov' }],
+      },
+    });
+    renderPage();
+
+    expect(await screen.findByText('Bobur Karimov')).toBeInTheDocument();
+    expect(screen.queryByText('#41')).not.toBeInTheDocument();
   });
 
   it('surfaces the ungeocoded-order count instead of hiding it', async () => {
@@ -432,6 +448,7 @@ describe('Dispatch page route geometry (fetched for every visible route)', () =>
           {
             route_id: 2,
             driver_id: 6,
+            driver_name: 'Vali',
             manual_override: false,
             total_distance_km: 5.4,
             estimated_duration_minutes: 21,

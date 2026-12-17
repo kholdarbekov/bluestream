@@ -44,13 +44,14 @@ class SalesAgentAccountService:
 
         The role, an ACTIVE profile and an active user row — ONE expression, because
         the nightly plan snapshot (which must write a row per agent, including a
-        zero-due one), the *Sales agents* summary card and Task 2's
-        `AgentMetricsService.rows_for_period` count the same population. A page whose
-        card disagrees with its own table is a page nobody trusts, and a snapshot that
-        held a denominator for somebody the report never lists is worse.
+        zero-due one) and the *Sales agents* summary card count the same population.
 
-        USER rows, not ids: the metrics rows publish `agent_name` and `phone` beside
-        the numbers, and a second id-only helper beside this one would be exactly the
+        `AgentMetricsService.rows_for_period` is wider on purpose: it lists these agents
+        plus everyone with an agent profile who worked in its window, so a past result
+        keeps an agent who has left since. Anyone snapshotted here has a plan day, so the
+        report of that day always lists them.
+
+        USER rows, not ids: a second id-only helper beside this one would be exactly the
         duplicate expression it exists to prevent. Callers that want ids write
         `[agent.id for agent in active_agents()]`.
 
@@ -82,7 +83,7 @@ class SalesAgentAccountService:
             "phone": user.phone,
             "email": user.email,
             "status": user.status.value if hasattr(user.status, "value") else user.status,
-            "staff_roles": user.staff_roles or [],
+            "staff_roles": StaffService._extract_staff_roles(user),
             "telegram_linked": bool(user.telegram_id),
             "is_active": bool(profile.is_active) if profile else False,
             "districts": list(profile.districts or []) if profile else [],

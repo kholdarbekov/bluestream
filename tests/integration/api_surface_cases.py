@@ -121,6 +121,7 @@ API_SURFACE_CASES = [
     ('GET', '/api/v1/admin/staff/overview', 'admin.get_admin_staff_overview'),
     ('GET', '/api/v1/admin/staff/sales-agents', 'admin_sales.list_sales_agents'),
     ('GET', '/api/v1/admin/staff/sales-agents/1', 'admin_sales.get_sales_agent'),
+    ('GET', '/api/v1/admin/staff/users/1/holdings', 'admin.get_staff_holdings'),
     ('GET', '/api/v1/admin/subscriptions', 'admin.get_subscriptions'),
     ('GET', '/api/v1/admin/subscriptions/1', 'admin.get_subscription'),
     ('GET', '/api/v1/admin/subscriptions/analytics', 'admin.get_subscription_analytics'),

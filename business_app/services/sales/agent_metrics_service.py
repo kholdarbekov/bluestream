@@ -23,13 +23,13 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from flask import current_app
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from business_app import db
 from business_app.models.order import Order, OrderItem
-from business_app.models.sales import Outlet, OutletStageHistory
-from business_app.models.sales_visits import Visit, VisitStockCheck
+from business_app.models.sales import Outlet, OutletStageHistory, SalesAgentProfile
+from business_app.models.sales_visits import SalesAgentDayPlan, Visit, VisitStockCheck
 from business_app.models.user import User
 from business_app.services.sales.pay_rules import agent_placed_clause, order_is_earned
 from business_app.services.sales.visit_rules import presence_seconds
@@ -375,6 +375,67 @@ class AgentMetricsService:
         return AgentMetricsService.pct(float(accepted or 0), float(suggested or 0))
 
     @staticmethod
+    def _agents_for_period(start_date: date, end_date: date) -> List[User]:
+        """Every active agent, plus everyone with an agent profile who worked in the window.
+
+        A past result keeps the person who made it (remove-from-staff spec §6.7): an agent who
+        was switched off, or lost the role, after the period still has their row in it. "Worked"
+        is any one of a visit they started, a plan day they had (they were expected to work, so
+        the visits they missed still count), an order they placed, or an outlet they registered.
+        An outlet of theirs that was activated later is the office's act, not theirs.
+
+        The profile ROW is required, active or not: operators and admins also place orders and
+        register outlets, and they are not sales agents.
+        """
+        # Imported here, not at module scope: `agent_account_service` imports THIS module at
+        # the top (its row counters read `today_counters`), and a top-level import back
+        # would close the cycle.
+        from business_app.services.sales.agent_account_service import SalesAgentAccountService
+
+        start_utc, end_utc = window_bounds(start_date, end_date)
+        started_a_visit = (
+            select(Visit.id)
+            .where(Visit.agent_user_id == User.id, Visit.started_at >= start_utc, Visit.started_at < end_utc)
+            .exists()
+        )
+        had_a_plan_day = (
+            select(SalesAgentDayPlan.id)
+            .where(
+                SalesAgentDayPlan.agent_user_id == User.id,
+                SalesAgentDayPlan.plan_date >= start_date,
+                SalesAgentDayPlan.plan_date <= end_date,
+            )
+            .exists()
+        )
+        placed_an_order = (
+            select(Order.id)
+            .where(agent_placed_clause([User.id]), Order.created_at >= start_utc, Order.created_at < end_utc)
+            .exists()
+        )
+        registered_an_outlet = (
+            select(Outlet.id)
+            .where(
+                Outlet.onboarded_by_user_id == User.id,
+                Outlet.created_at >= start_utc,
+                Outlet.created_at < end_utc,
+            )
+            .exists()
+        )
+        return (
+            User.query.join(SalesAgentProfile, SalesAgentProfile.user_id == User.id)
+            .filter(
+                or_(
+                    and_(*SalesAgentAccountService.active_agent_clauses()),
+                    started_a_visit,
+                    had_a_plan_day,
+                    placed_an_order,
+                    registered_an_outlet,
+                )
+            )
+            .all()
+        )
+
+    @staticmethod
     def rows_for_period(
         start_date: date,
         end_date: date,
@@ -382,7 +443,7 @@ class AgentMetricsService:
         now: Optional[datetime] = None,
         agent_user_ids: Optional[List[int]] = None,
     ) -> List[Dict[str, Any]]:
-        """One row per active sales agent: identity, then the twenty keys.
+        """One row per sales agent of the period (`_agents_for_period`): identity, then the twenty keys.
 
         The *Agent performance* tab, `GET /admin/sales/agents/metrics` and the weekly email
         all want the same table, so it is built once, here. `compute` is called per agent
@@ -393,13 +454,8 @@ class AgentMetricsService:
         a stable order between the table, the CSV and the email (the digest's tiebreak
         lesson: an identical sort key otherwise leaves the order to the query planner).
         """
-        # Imported here, not at module scope: `agent_account_service` imports THIS module at
-        # the top (its row counters read `today_counters`), and a top-level import back
-        # would close the cycle.
-        from business_app.services.sales.agent_account_service import SalesAgentAccountService
-
         if agent_user_ids is None:
-            agents = SalesAgentAccountService.active_agents()
+            agents = AgentMetricsService._agents_for_period(start_date, end_date)
         elif agent_user_ids:
             agents = User.query.filter(User.id.in_(agent_user_ids)).all()
         else:
@@ -407,13 +463,13 @@ class AgentMetricsService:
         rows = [
             {
                 "agent_user_id": agent.id,
-                "agent_name": agent.full_name,
+                "agent_name": agent.person_label,
                 "phone": agent.phone,
                 **AgentMetricsService.compute(agent.id, start_date, end_date, now=now),
             }
             for agent in agents
         ]
-        rows.sort(key=lambda row: ((row["agent_name"] or "").lower(), row["agent_user_id"]))
+        rows.sort(key=lambda row: (row["agent_name"].lower(), row["agent_user_id"]))
         return rows
 
     @staticmethod

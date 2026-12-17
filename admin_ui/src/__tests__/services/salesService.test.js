@@ -92,7 +92,7 @@ describe('salesService phase-3 read methods', () => {
     expect(result.metrics.plan_vs_fact_pct).toBe(81.8);
   });
 
-  it('reads every active agent in one pass for the performance tab', async () => {
+  it('reads every agent of the period in one pass for the performance tab', async () => {
     api.get.mockResolvedValue(envelope({
       agents: [
         { agent_user_id: 41, agent_name: 'Sardor Alimov', phone: '+998901234577', completed_visits: 18 },

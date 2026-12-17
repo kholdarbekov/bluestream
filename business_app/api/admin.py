@@ -53,7 +53,11 @@ from business_app.services.payment_service import PaymentService
 from business_app.services.review_service import ReviewService
 from business_app.services.admin_report_service import AdminReportService
 from business_app.services.admin_bulk_action_service import AdminBulkActionService
-from business_app.services.admin_account_guard import check_may_change_account
+from business_app.services.admin_account_guard import (
+    check_leaves_an_active_admin,
+    check_may_change_account,
+    is_not_an_admin,
+)
 from business_app.services.blog_translation_guard import check_may_write_translation
 from business_app.services.self_decision import OWN_ACCOUNT_STATUS_REFUSAL, takes_own_account_out_of_service
 from business_app.services.admin_delivery_service import AdminDeliveryService
@@ -1485,6 +1489,7 @@ def update_user_status(user_id):
         if user_status != UserStatus.ACTIVE:
             from business_app.services.staff_service import StaffService
 
+            check_leaves_an_active_admin(user)
             StaffService.assert_driver_can_be_deactivated(user_id)  # a driver holding van stock stays; before any write
 
         user.status
@@ -11510,10 +11515,15 @@ def upload_file():
 # ============================================================================
 
 
+# The refusals the admin staff routes answer as a 409 with their code.
+_STAFF_CONFLICT_CODES = frozenset({"STAFF_DRIVER_HOLDS_STOCK", "LAST_ADMIN"})
+
+
 def _staff_conflict_response(e):
-    """The one answer of the admin staff routes to a `ConflictError`: a driver who holds van stock is 409 with its
-    code; every other conflict (a phone or email already used) keeps the 400 these routes always gave."""
-    if e.error_code == "STAFF_DRIVER_HOLDS_STOCK":
+    """The one answer of the admin staff routes to a `ConflictError`: a driver who holds van stock and the last active
+    admin are 409 with their code; every other conflict (a phone or email already used) keeps the 400 these routes
+    always gave."""
+    if e.error_code in _STAFF_CONFLICT_CODES:
         return conflict_response(e.message, error_code=e.error_code)
     return error_response(str(e), status_code=400)
 
@@ -11529,6 +11539,7 @@ def _serialize_staff_delivery_person_data(dp: DeliveryPerson, active_delivery_co
         current_active_deliveries=active_delivery_count,
     )
     data["user_id"] = dp.user_id
+    data["staff_roles"] = StaffService._extract_staff_roles(dp.user) if dp.user else []
     data["employee_id"] = dp.employee_id
     data["vehicle_capacity_kg"] = dp.vehicle_capacity_kg
     data["working_hours_start"] = dp.working_hours_start
@@ -11545,16 +11556,28 @@ def _serialize_staff_delivery_person_data(dp: DeliveryPerson, active_delivery_co
 
 
 def _serialize_delivery_person_admin_items(delivery_people):
-    """Serialize delivery-person rows with live workload counts."""
+    """Serialize delivery-person rows with live workload counts and `can_be_assigned`: whether the person may work as
+    a driver right now (`BottleTrackingService.active_drivers_query`), which the profile's `is_active` does not say."""
+    from business_app.services.bottle_tracking_service import BottleTrackingService
     from business_app.services.staff_service import StaffService
 
     delivery_people = list(delivery_people or [])
-    active_counts = StaffService.get_active_delivery_counts([person.user_id for person in delivery_people])
+    user_ids = [person.user_id for person in delivery_people]
+    active_counts = StaffService.get_active_delivery_counts(user_ids)
+    active_driver_ids = {
+        user_id
+        for (user_id,) in BottleTrackingService.active_drivers_query()
+        .filter(User.id.in_(user_ids))
+        .with_entities(User.id)
+    }
     return [
-        serialize_delivery_person_admin(
-            person,
-            current_active_deliveries=active_counts.get(person.user_id, 0),
-        )
+        {
+            **serialize_delivery_person_admin(
+                person,
+                current_active_deliveries=active_counts.get(person.user_id, 0),
+            ),
+            "can_be_assigned": person.user_id in active_driver_ids,
+        }
         for person in delivery_people
     ]
 
@@ -11755,6 +11778,8 @@ def toggle_staff_mute_notifications(person_id):
 def get_staff_operators():
     """List operators with filtering and pagination"""
     try:
+        from business_app.services.staff_service import StaffService
+
         page = int(request.args.get("page", 1))
         per_page = min(int(request.args.get("per_page", 20)), 100)
         search = request.args.get("search", "").strip()
@@ -11800,7 +11825,7 @@ def get_staff_operators():
                     "email": user.email,
                     "status": user.status.value if hasattr(user.status, "value") else user.status,
                     "role": user.role.value if hasattr(user.role, "value") else user.role,
-                    "staff_roles": user.staff_roles or [],
+                    "staff_roles": StaffService._extract_staff_roles(user),
                     "last_login": user.last_login.isoformat() if user.last_login else None,
                     "created_at": user.created_at.isoformat() if user.created_at else None,
                     "orders_today": orders_today,
@@ -11864,7 +11889,7 @@ def create_staff_operator():
 @jwt_required()
 @manager_or_higher_required
 def update_staff_operator(user_id):
-    """Edit operator profile fields and staff roles."""
+    """Edit operator profile fields and staff roles. `kept_roles`: roles not sent that the person still holds."""
     try:
         from business_app.services.staff_service import StaffService
 
@@ -11873,7 +11898,10 @@ def update_staff_operator(user_id):
         user = StaffService.update_operator(user_id, payload, updated_by=actor_id)
 
         return success_response(
-            data={"operator": user.to_dict()},
+            data={
+                "operator": user.to_dict(),
+                "kept_roles": StaffService.kept_roles(user, payload.get("staff_roles")),
+            },
             message="Operator updated successfully",
         )
     except ForbiddenError:
@@ -11892,20 +11920,26 @@ def update_staff_operator(user_id):
 @manager_or_higher_required
 @validate_json(["staff_roles"])
 def update_staff_user_roles(user_id):
-    """Update dual-role assignment for any staff user."""
+    """Set a person's staff roles. Answers the real roles after the save (`staff_roles`), whether they `changed`, and
+    `kept_roles`: roles not sent that the person still holds."""
     try:
         from business_app.services.staff_service import StaffService
 
         payload = request.get_json() or {}
         actor_id = int(get_jwt_identity())
-        user = StaffService.update_staff_roles(
+        change = StaffService.update_staff_roles(
             user_id=user_id,
             staff_roles=payload.get("staff_roles"),
             updated_by=actor_id,
         )
 
         return success_response(
-            data={"user": user.to_dict()},
+            data={
+                "user": change.user.to_dict(),
+                "staff_roles": change.staff_roles,
+                "changed": change.changed,
+                "kept_roles": change.kept_roles,
+            },
             message="Staff roles updated successfully",
         )
     except ForbiddenError:
@@ -11917,6 +11951,19 @@ def update_staff_user_roles(user_id):
     except Exception as e:
         current_app.logger.error(f"Update staff roles error: {e}")
         return internal_error_response("Failed to update staff roles")
+
+
+@admin_bp.route("/staff/users/<int:user_id>/holdings", methods=["GET"])
+@handle_api_exception
+@jwt_required()
+@manager_or_higher_required
+def get_staff_holdings(user_id):
+    """What a person still holds, for the Staff page's Deactivate warning: `blocks`, what the office must settle, and
+    `notes`. Each row is `{code, count, amount, ids}`. Pay figures are sent to an admin only."""
+    from business_app.services.staff_departure.holdings import StaffHoldings
+
+    published = StaffHoldings.report(user_id).to_dict(show_pay=not is_not_an_admin(get_jwt_identity()))
+    return success_response(data={"blocks": published["blocks"], "notes": published["notes"]})
 
 
 @admin_bp.route("/staff/overview", methods=["GET"])
@@ -12656,6 +12703,8 @@ def get_order_payment_timeline_admin(order_id):
 def generate_staff_invite_link():
     """Generate a one-time staff bot invite link for first-time Telegram binding."""
     try:
+        from business_app.services.staff_service import StaffService
+
         data = request.get_json() or {}
         user_id = data.get("user_id")
         role = data.get("role")
@@ -12679,7 +12728,7 @@ def generate_staff_invite_link():
         # Whoever opens the link signs in as this account and takes over its Telegram link.
         check_may_change_account(user, get_jwt_identity())
 
-        staff_roles = user.staff_roles or []
+        staff_roles = StaffService._extract_staff_roles(user)
         if role and role not in staff_roles:
             return validation_error_response("Requested role is not assigned to this user")
         if not staff_roles:

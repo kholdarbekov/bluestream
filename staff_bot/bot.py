@@ -66,6 +66,7 @@ from shared.settings.bot_sync import load_settings_snapshot, schedule_settings_r
 from staff_bot.i18n import i18n
 from staff_bot.api_client import api_client
 from staff_bot.utils import auth_refusals, location_nudge
+from staff_bot.utils.staff_session import end_session_refused_mid_request
 from staff_bot.utils.answered_callbacks import build_staff_bot
 from webhook_server import webhook_server
 from staff_bot.token_manager import TokenManager
@@ -2508,11 +2509,14 @@ class StaffBot:
             MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_message)
         )
 
-        # The location nudge, LAST: group 2 runs after every earlier group has finished, so the tap's own reply is
-        # already out and any flow that tap armed is visible to the mid-flow check.
+        # The location nudge, after the tap's handlers: group 2 runs after every earlier group has finished, so the
+        # tap's own reply is already out and any flow that tap armed is visible to the mid-flow check.
         self.application.add_handler(
             TypeHandler(Update, location_nudge.make_handler(self._is_navigation_tap)), group=2
         )
+
+        # After everything that can ask the backend: a session whose renewal was refused inside a request ends here.
+        self.application.add_handler(TypeHandler(Update, end_session_refused_mid_request), group=3)
 
         logger.info("Staff bot handlers setup completed")
 

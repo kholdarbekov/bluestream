@@ -300,7 +300,7 @@ SETTINGS = {
             "label": "Hisoblarni nofaol qilish muddati",
             "description": "Shuncha kun davomida kirmagan va undan oldinroq yaratilgan hisob haftalik nofaol "
             "hisoblarni tozalashda nofaol qilinadi va uning ochiq kirishlari tugatiladi. Nofaol hisob admin uni "
-            "qayta faol qilmaguncha tizimga kira olmaydi.",
+            "qayta faol qilmaguncha tizimga kira olmaydi. Xodimlar hisoblari o'tkazib yuboriladi.",
             "warning": "Kichikroq son keyingi haftalik tozalashda haqiqiy mijozlarni nofaol qiladi; nofaol hisob admin "
             "uni qayta faol qilmaguncha tizimga kira olmaydi.",
         },
@@ -308,7 +308,8 @@ SETTINGS = {
             "label": "Делать аккаунты неактивными через",
             "description": "Аккаунт, в который не входили столько дней и который создан раньше этого срока, "
             "еженедельная очистка неактивных аккаунтов делает неактивным и завершает его открытые входы. Неактивный "
-            "аккаунт не может войти, пока администратор снова не сделает его активным.",
+            "аккаунт не может войти, пока администратор снова не сделает его активным. Аккаунты сотрудников "
+            "пропускаются.",
             "warning": "Меньшее число сделает неактивными реальных клиентов при следующей еженедельной очистке; "
             "неактивный аккаунт не может войти, пока администратор снова не сделает его активным.",
         },
@@ -1161,12 +1162,14 @@ SETTINGS = {
         "uz": {
             "label": "Sog'liq tekshiruvi: ogohlantirishgacha nofaol bo'lishi kerak hisoblar",
             "description": "Kunlik sessiyalar sog'liq tekshiruvi nofaol qilish muddati davomida tizimga kirmagan "
-            "faol hisoblar bundan ko'p bo'lsa, jurnalga ogohlantirish yozadi. Faqat jurnalga yozadi.",
+            "faol mijoz hisoblari bundan ko'p bo'lsa, jurnalga ogohlantirish yozadi. Xodimlar hisoblari sanalmaydi. "
+            "Faqat jurnalga yozadi.",  # NATIVE-READ
         },
         "ru": {
             "label": "Проверка состояния: аккаунтов к отключению до предупреждения",
             "description": "Ежедневная проверка состояния сессий пишет в журнал предупреждение, если активных "
-            "аккаунтов без входа в течение срока до отключения больше этого числа. Только пишет в журнал.",
+            "аккаунтов клиентов без входа в течение срока до отключения больше этого числа. Аккаунты сотрудников не "
+            "считаются. Только пишет в журнал.",  # NATIVE-READ
         },
     },
     # ── Request sizes ──

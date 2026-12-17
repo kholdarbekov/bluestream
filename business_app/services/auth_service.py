@@ -1588,13 +1588,9 @@ class AuthService:
             and current_subtype_value != EntitySubtype.GROCERY_STORE.value
         )
         if becoming_entity or becoming_grocery:
-            has_grouped_address = (
-                db.session.query(UserAddress.id)
-                .filter(UserAddress.user_id == user_id, UserAddress.address_group_id.isnot(None))
-                .first()
-                is not None
-            )
-            if user.canonical_customer_id is not None or has_grouped_address:
+            from business_app.services.customer_link_service import CustomerLinkService
+
+            if CustomerLinkService.is_linked_or_grouped(user):
                 raise ValidationError(
                     "Unlink this account and remove its addresses from place groups "
                     "before converting it to an entity/grocery account",

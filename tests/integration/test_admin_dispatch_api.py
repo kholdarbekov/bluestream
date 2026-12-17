@@ -22,8 +22,9 @@ tests below add that delivery via a real `Order` + `UserAddress` and point
 brief.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -553,3 +554,80 @@ class TestGeometry:
         body = resp.get_json()["data"]
         assert body["geometry"] is None
         assert body["approximate"] is True
+
+
+class TestRouteDriverName:
+    """`routes[].driver_name`: the board names a route's driver from the route itself. `drivers[]` holds active
+    drivers only (it feeds the assign menu), so a person who is no longer a driver is not in it."""
+
+    @staticmethod
+    def _snapshot(client, headers, day):
+        resp = client.get(f"/api/v1/admin/dispatch/snapshot?date={day.isoformat()}", headers=headers)
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        return resp.get_json()["data"]
+
+    @staticmethod
+    def _route_of_yesterday(db, driver):
+        """A route row for yesterday (noon in Tashkent); returns that day."""
+        from business_app.models.delivery import DeliveryRoute
+        from business_app.services.dispatch_service import DispatchService
+
+        yesterday = DispatchService.today() - timedelta(days=1)
+        db.session.add(
+            DeliveryRoute(
+                name="r", delivery_person_id=driver.id,
+                start_location_lat=41.3, start_location_lng=69.2,
+                route_date=datetime.combine(yesterday, time(12, 0), tzinfo=ZoneInfo("Asia/Tashkent")),
+                optimized_order=[],
+            )
+        )
+        db.session.commit()
+        return yesterday
+
+    def test_a_past_route_names_a_driver_who_is_no_longer_active(
+        self, client, db, admin_auth_headers, second_delivery_driver
+    ):
+        from business_app.models.delivery import DeliveryPerson
+        from shared.enums import UserRole
+
+        driver = second_delivery_driver
+        DeliveryPerson.query.filter_by(user_id=driver.id).one().is_active = False
+        driver.role = UserRole.CUSTOMER
+        yesterday = self._route_of_yesterday(db, driver)
+
+        data = self._snapshot(client, admin_auth_headers, yesterday)
+
+        assert [r["driver_id"] for r in data["routes"]] == [driver.id]
+        assert data["routes"][0]["driver_name"] == "Second Driver"
+        assert driver.id not in [d["driver_id"] for d in data["drivers"]]
+
+    def test_a_driver_with_work_but_no_route_row_is_named_too(
+        self, client, db, admin_auth_headers, delivery_driver, sample_user
+    ):
+        from business_app.services.dispatch_service import DispatchService
+
+        delivery = _make_geocoded_delivery(
+            db, sample_user, order_number="ORD-NAME-1", lat=41.31, lng=69.25, driver_id=delivery_driver.id
+        )
+        db.session.commit()
+
+        data = self._snapshot(client, admin_auth_headers, DispatchService.today())
+
+        assert [r["driver_id"] for r in data["routes"]] == [delivery_driver.id]
+        route = data["routes"][0]
+        assert route["route_id"] is None
+        assert [s["delivery_id"] for s in route["stops"]] == [delivery.id]
+        assert route["driver_name"] == "Delivery Driver"
+
+    @pytest.mark.parametrize("phone", ["+998901234569", None], ids=["phone", "id"])
+    def test_a_driver_with_no_name_is_named_by_phone_else_by_id(
+        self, client, db, admin_auth_headers, delivery_driver, phone
+    ):
+        delivery_driver.first_name = None
+        delivery_driver.last_name = None
+        delivery_driver.phone = phone
+        yesterday = self._route_of_yesterday(db, delivery_driver)
+
+        data = self._snapshot(client, admin_auth_headers, yesterday)
+
+        assert [r["driver_name"] for r in data["routes"]] == [phone or f"#{delivery_driver.id}"]

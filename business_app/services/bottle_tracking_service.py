@@ -245,10 +245,10 @@ class TransferCountOutcome:
 
 
 class TransferRejectOutcome(NamedTuple):
-    """What `BottleTrackingService.reject_bottle_transfer` answers: the transfer as rejected, whether the sender's trip
-    had closed before the reject (so its discrepancies were recomputed), and whether the admins' Slack alerts channel
-    took the reject alert. The reject route publishes the first two, its lines named by `line_head` (as for a count,
-    `TransferCountOutcome`)."""
+    """What `BottleTrackingService.reject_bottle_transfer` and `office_cancel_transfer` answer: the transfer as
+    rejected, whether the sender's trip had closed before that (so its discrepancies were recomputed), and whether the
+    admins' Slack alerts channel took the reject alert (never asked for an office cancel). Both routes publish the first
+    two, the lines named by `line_head` (as for a count, `TransferCountOutcome`)."""
 
     transfer: DriverBottleTransfer
     sender_trip_was_closed: bool
@@ -3738,7 +3738,9 @@ class BottleTrackingService:
              one user-id-ordered statement, so his join, a reopening edit of his closed trip and this open queue on
              one row and no stop of theirs moves into On the way during the check. Loading happens AT the depot, so
              his stored position is then anchored there (his DeliveryPerson row; see `_anchor_actor_at_warehouse`),
-             and flushed.
+             and flushed. Before the anchor the opener is asked again whether he is still an active driver
+             (`StaffService.assert_driver_still_active`): an open that waited for his removal or deactivation is
+             refused with the staff-bot door's 403. The opener only, never the van's other drivers.
           3. `LOCK TABLE driver_bottle_sessions IN ROW EXCLUSIVE MODE`, then the products the setting counts: a save of
              the setting (SHARE) waits for this open, or this open reads what it committed. Then the refusals: the
              driver's own open trip, or a trip he co-drives (`_assert_free_to_open`, before any van step); on a van,
@@ -3752,6 +3754,8 @@ class BottleTrackingService:
         The DB partial unique indexes on (driver_user_id) and on (vehicle_id) WHERE the trip is open are a second
         safety net against concurrent opens.
         """
+        from business_app.services.staff_service import StaffService
+
         # Imported here: the van-stock service imports this module.
         from business_app.services.van_stock.trip_open import VanStockTripOpen
 
@@ -3760,6 +3764,7 @@ class BottleTrackingService:
         units = dict(units or {})
         locked_accessories = VanStockTripOpen.lock_accessories()
         self._lock_delivery_persons(VanStockTripOpen.drivers_to_lock(driver_user_id, vehicle_id))
+        StaffService.assert_driver_still_active(driver_user_id)
         self._anchor_actor_at_warehouse(driver_user_id, actor_user_id)
         db.session.flush()
         self.lock_trip_table("ROW EXCLUSIVE")
@@ -4292,7 +4297,7 @@ class BottleTrackingService:
         """The orders of the stops these drivers have set off on with bottles from their truck: the delivery On the
         way or Arrived (`DELIVERY_BOTTLES_PROMISED_STATES`), owned by one of them, its order one a driver holds
         (`DRIVER_HELD_ORDER_STATUSES`, the ETA engine's own set). An order closed on the Orders page while its
-        delivery stayed on the road no longer counts. Read by the crew's free full bottles and by `leave_session`.
+        delivery stayed on the road no longer counts. Read by the crew's free full bottles and by `_end_membership`.
         """
         return Order.query.join(DeliveryModel, DeliveryModel.order_id == Order.id).filter(
             DeliveryModel.delivery_person_id.in_(list(driver_ids)),
@@ -4686,12 +4691,16 @@ class BottleTrackingService:
         Locks, in the spec's order (DeliveryPerson rows, then the trip), before any rule is read:
           1. The joiner's DeliveryPerson row FOR UPDATE. His own open writes that row first (the depot anchor), so a
              join and his open queue here, and the later one is refused for the earlier (BOTTLE_SESSION_ALREADY_OPEN
-             behind an open, BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE for an open behind a join).
+             behind an open, BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE for an open behind a join). Under it he must
+             still be an active driver (`is_active_driver`), else BOTTLE_JOIN_REQUEST_STALE: the trip's owner reads
+             this answer (an Approve or an Invite), so never a STAFF_ACCOUNT_* code, which the staff bot would take for
+             the owner's own refusal.
           2. The trip's row (`_lock_session`, re-read), the lock a close takes: a join behind a close sees it closed
              (BOTTLE_SESSION_NOT_OPEN), and a close behind a join revokes the membership it wrote.
         `_assert_can_join` then reads the trip the lock re-read.
 
         Raises:
+          - ConflictError if the driver is no longer an active driver.
           - ConflictError if the driver already has their own OPEN session.
           - ConflictError if the driver is already an active member of another session.
           - NotFoundError if the target session is not found.
@@ -4701,6 +4710,8 @@ class BottleTrackingService:
         # JWT identities arrive as str (`sub`); every column compared below is int.
         member_driver_id = int(member_driver_id)
         self._lock_delivery_persons([member_driver_id])
+        if not self.is_active_driver(member_driver_id):
+            raise self._stale_join_request()
         self._lock_session(session_id)
         session = self._assert_can_join(member_driver_id, session_id)
 
@@ -4738,21 +4749,69 @@ class BottleTrackingService:
                 "No active co-driver session membership found",
                 error_code="BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND",
             )
-        promised = self.promised_stops_query([int(member_driver_id)]).count()
+        self._end_membership(membership, status=DriverSessionMembershipStatus.LEFT)
+        logger.info(
+            "[BOTTLE] leave_session member=%s left session=%s",
+            member_driver_id,
+            membership.session_id,
+        )
+        return membership
+
+    @transactional
+    def office_remove_member(
+        self, session_id: int, driver_user_id: int, actor_user_id: int, reason: str
+    ) -> DriverSessionMembership:
+        """The office takes a co-driver off a trip (spec 2026-12-16 §5.4): his membership becomes REVOKED (he did not
+        leave himself), and its notes say who did it and why. The trip, its other co-drivers and his Assigned and
+        Picked-up stops do not change.
+
+        Locks as a join (`_join_session`): his DeliveryPerson row, which his On the way tap takes too, then the trip's
+        row; his membership is read after both. NotFoundError BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND unless he is an active
+        co-driver of this trip (a closed trip has none); ConflictError BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS as for
+        his own leave (`_end_membership`).
+        """
+        self._lock_delivery_persons([driver_user_id])
+        self._lock_session(session_id)
+        membership = self.get_active_membership(driver_user_id)
+        if membership is None or membership.session_id != session_id:
+            raise NotFoundError(
+                "This driver is not an active co-driver of this trip",
+                error_code="BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND",
+            )
+        actor = db.session.get(User, actor_user_id)
+        self._end_membership(
+            membership,
+            status=DriverSessionMembershipStatus.REVOKED,
+            note=f"Taken off by {actor.person_label} (#{actor.id}): {reason}",
+        )
+        logger.info(
+            "[BOTTLE] office_remove_member member=%s session=%s actor=%s", driver_user_id, session_id, actor_user_id
+        )
+        return membership
+
+    def _end_membership(
+        self,
+        membership: DriverSessionMembership,
+        *,
+        status: DriverSessionMembershipStatus,
+        note: Optional[str] = None,
+    ) -> DriverSessionMembership:
+        """THE end of one ACTIVE co-driver membership while its trip goes on: refused with
+        BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS (details `count`) while he owns a stop the crew's bottles are promised
+        to (`promised_stops_query`), else `status` and `left_at`, with `note` on a new line after any notes it has.
+        Flushes, never commits: the caller owns the transaction and any lock."""
+        promised = self.promised_stops_query([membership.member_driver_id]).count()
         if promised:
             raise ConflictError(
                 f"Finish your {promised} stop(s) on the way before leaving the session",
                 details={"count": int(promised)},
                 error_code="BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS",
             )
-        membership.status = DriverSessionMembershipStatus.LEFT
+        membership.status = status
         membership.left_at = self._utc_now()
+        if note:
+            membership.notes = f"{membership.notes}\n{note}" if membership.notes else note
         db.session.flush()
-        logger.info(
-            "[BOTTLE] leave_session member=%s left session=%s",
-            member_driver_id,
-            membership.session_id,
-        )
         return membership
 
     def _add_codriver_for_owner(
@@ -4918,6 +4977,15 @@ class BottleTrackingService:
             StaffService.staff_role_member_filter("delivery_driver"),
             User.status == UserStatus.ACTIVE,
             or_(DeliveryPerson.id.is_(None), DeliveryPerson.is_active.is_(True)),
+        )
+
+    @staticmethod
+    def is_active_driver(user_id: int) -> bool:
+        """Whether this person may work as a driver right now (`active_drivers_query`). Selects a column, so a lock the
+        caller has just waited for is seen: never an account or profile this session loaded before it."""
+        return (
+            BottleTrackingService.active_drivers_query().filter(User.id == int(user_id)).with_entities(User.id).first()
+            is not None
         )
 
     def _transfer_recipients_query(self, sender_driver_id: int):
@@ -5225,10 +5293,14 @@ class BottleTrackingService:
         his users row locked instead, FOR NO KEY UPDATE, so rows that only point at him never wait on it: his open, his
         join and a count or resolve that opens him a trip still queue on one row. A no-op on SQLite.
 
-        `key_share=True` takes the DeliveryPerson row FOR KEY SHARE instead (the users row is unchanged): it still
-        queues behind, and holds off, the FOR UPDATE above, but never a plain UPDATE of the row (his counters, his
-        position, his cash collected), which paths that hold an Order or payment row write. For a holder that only
-        needs his open and his join kept out (an order edit's reopen check, `OrderEditService._lock_bound_driver`)."""
+        `key_share=True` takes the DeliveryPerson row FOR KEY SHARE instead: it still queues behind, and holds off, the
+        FOR UPDATE above, but never a plain UPDATE of the row (his counters, his position, his cash collected), which
+        paths that hold an Order or payment row write. The users row of a driver with no profile is then taken FOR
+        SHARE: it queues behind, and holds off, the FOR NO KEY UPDATE above. Either way two `key_share` holders never
+        wait for each other, so one that holds an Order row and one that is about to take it cannot deadlock. For a
+        holder that only needs his open, his join and his removal kept out (an order edit's reopen check,
+        `OrderEditService._lock_bound_driver`; a bottle send's receiver, `_record_bottle_transfer`; the collector of
+        a new cash collection, `CashCollectionService.lock_settlement_entry`)."""
         ids = sorted({int(user_id) for user_id in user_ids})
         if not ids:
             return
@@ -5245,7 +5317,8 @@ class BottleTrackingService:
                 db.session.query(User.id)
                 .filter(User.id.in_(without_profile))
                 .order_by(User.id)
-                .with_for_update(key_share=True)
+                # FOR SHARE for a `key_share` holder, else FOR NO KEY UPDATE.
+                .with_for_update(read=key_share, key_share=not key_share)
                 .all()
             )
 
@@ -5361,7 +5434,7 @@ class BottleTrackingService:
         crew's DeliveryPerson rows (`_lock_crew_of`), even when it puts nothing on the trip, so it serializes with the
         owner's close, which checks the co-drivers' accessory stops under the same rows. Then the early return of an
         order with nothing for the trip. Delivered and Picked up take no such lock (a Delivered already holds its
-        product rows, and takes no DeliveryPerson lock after them).
+        product rows, and takes no DeliveryPerson row FOR UPDATE after them).
         """
         order = getattr(delivery, "order", None)
         if not order:
@@ -5707,9 +5780,10 @@ class BottleTrackingService:
         counter; the receiver's are credited when they count them. The transfer keeps one unit line for every line on
         the sender's trip, declared 0 when nothing of it was sent, so the receiver answers exactly those.
 
-        The sender's session row is locked (and re-read) first, and its lines are read after that lock, so two sends,
-        or a send racing a delivery, cannot both spend the same bottles or units. A transfer path never locks a
-        DeliveryPerson row or a product row (the lock order).
+        The receiver's DeliveryPerson row is taken first, FOR KEY SHARE (`_lock_delivery_persons`, before any trip row:
+        the lock order), so a send and his removal queue on it and whether he may receive is read after it. Then the
+        sender's session row is locked (and re-read), and its lines are read after that lock, so two sends, or a send
+        racing a delivery, cannot both spend the same bottles or units. A transfer path never locks a product row.
         """
         # JWT identities arrive as str (`sub`); every column compared below is int.
         sender_driver_id = int(sender_driver_id)
@@ -5726,6 +5800,7 @@ class BottleTrackingService:
         ):
             raise ValidationError("Transfer quantities cannot be negative")
 
+        self._lock_delivery_persons([receiver_driver_id], key_share=True)
         sender_session = self._get_open_session_or_raise(sender_driver_id, lock=True)
         receiver = self._transfer_recipients_query(sender_driver_id).filter(User.id == receiver_driver_id).first()
         if receiver is None:
@@ -6165,6 +6240,7 @@ class BottleTrackingService:
             options=[
                 joinedload(DriverBottleTransfer.sender_driver),
                 joinedload(DriverBottleTransfer.receiver_driver),
+                joinedload(DriverBottleTransfer.resolved_by),
                 selectinload(DriverBottleTransfer.unit_lines).joinedload(DriverBottleTransferUnit.product),
             ],
             populate_existing=True,
@@ -6187,13 +6263,15 @@ class BottleTrackingService:
 
     @staticmethod
     def _kept_as_read(transfer: DriverBottleTransfer) -> DriverBottleTransfer:
-        """Detach the transfer, both its drivers and its unit lines with their products, every column loaded, so no
-        later commit or rollback expires them and nothing reloads them: the answer `confirm_bottle_transfer` falls back
-        on when its final read fails. The steps read the transfer afresh, so none of them uses this copy."""
+        """Detach the transfer, both its drivers, who settled it in the office and its unit lines with their products,
+        every column loaded, so no later commit or rollback expires them and nothing reloads them: the answer a count,
+        a reject or an office cancel falls back on when its final read fails. The steps read the transfer afresh, so
+        none of them uses this copy."""
         rows = (
             transfer,
             transfer.sender_driver,
             transfer.receiver_driver,
+            transfer.resolved_by,
             *transfer.unit_lines,
             *(line.product for line in transfer.unit_lines),
         )
@@ -6262,19 +6340,33 @@ class BottleTrackingService:
         drivers and its lines (the read right after the commit stands in if that read fails), whether the sender's trip
         had closed, whether Slack took the alert, and the returnable line read right after the commit (`line_head`).
         """
-        sender_trip_was_closed = self._record_transfer_reject(transfer_id, receiver_driver_id)
+        return self._reject_outcome(transfer_id, self._record_transfer_reject(transfer_id, receiver_driver_id))
+
+    def office_cancel_transfer(self, transfer_id: int, actor_user_id: int, reason: str) -> TransferRejectOutcome:
+        """The office cancels a pending transfer its receiver never answered (spec 2026-12-16 §5.4): every line goes
+        back as at his own reject (`_record_office_cancel`), then the same steps after the commit, less the Slack alert
+        (its text says the receiver rejected, and the office did this itself)."""
+        sender_trip_was_closed = self._record_office_cancel(transfer_id, actor_user_id, reason)
+        return self._reject_outcome(transfer_id, sender_trip_was_closed, alert_admins=False)
+
+    def _reject_outcome(
+        self, transfer_id: int, sender_trip_was_closed: bool, *, alert_admins: bool = True
+    ) -> TransferRejectOutcome:
+        """The steps after a reject or an office cancel has committed, and the answer both give."""
         line_head = self._after_commit_step(transfer_id, "line head", self.returnable_line_head)
-        as_committed, admins_alerted = self._after_transfer_rejected(transfer_id, sender_trip_was_closed)
+        as_committed, admins_alerted = self._after_transfer_rejected(
+            transfer_id, sender_trip_was_closed, alert_admins=alert_admins
+        )
         transfer = self._after_commit_step(
             transfer_id, "final read", lambda: self._committed_transfer(transfer_id), as_committed
         )
         return TransferRejectOutcome(transfer, sender_trip_was_closed, admins_alerted, line_head)
 
     def _after_transfer_rejected(
-        self, transfer_id: int, sender_trip_was_closed: bool
+        self, transfer_id: int, sender_trip_was_closed: bool, *, alert_admins: bool = True
     ) -> Tuple[Optional[DriverBottleTransfer], bool]:
-        """The post-commit steps of `reject_bottle_transfer`, each reading the transfer afresh (`_committed_transfer`)
-        inside its own guard (`_after_commit_step`): the admins' Slack alert (every time), the sender's push, then the
+        """The post-commit steps of `_reject_outcome`, each reading the transfer afresh (`_committed_transfer`) inside
+        its own guard (`_after_commit_step`): the admins' Slack alert (`alert_admins`), the sender's push, then the
         pool re-offer when full bottles went back to a trip that is OPEN (`_gains_capacity`; a closed trip's bottles
         are at the depot). The alert and the push run even when the read right after the commit failed, since each
         reads the transfer itself; only the re-offer needs that read (its full-bottle count) and is skipped without it.
@@ -6286,7 +6378,7 @@ class BottleTrackingService:
             return self._after_commit_step(transfer_id, name, run, default)
 
         rejected = step("read", lambda: self._kept_as_read(self._committed_transfer(transfer_id)))
-        alerted = step(
+        alerted = alert_admins and step(
             "reject alert",
             lambda: bottle_notifications.notify_admins_transfer_rejected(
                 self._committed_transfer(transfer_id), sender_trip_was_closed=sender_trip_was_closed
@@ -6312,19 +6404,8 @@ class BottleTrackingService:
     @transactional
     def _record_transfer_reject(self, transfer_id: int, receiver_driver_id: int) -> bool:
         """The named receiver rejects a PENDING transfer (spec 2026-11-18 §6.7): every line goes back to the trip it
-        left (`sender_session_id`), even a closed one. Returns whether that trip had closed (`sender_trip_was_closed`).
-
-        Every line's `transferred_out` there drops by what it declared: the full bottles, the empties and each one-way
-        unit line. A trip that is no longer OPEN gets both its discrepancies recomputed (`_recompute_discrepancies`),
-        as the office resolve does: they were computed at close from the counters this reject corrects. The transfer
-        becomes REJECTED with `rejected_at`; its `confirmed_*` stay empty, nothing is credited to the receiver and
-        nothing opens for him. Another driver, the sender included: BOTTLE_TRANSFER_NOT_RECEIVER; a transfer already
-        confirmed, disputed, resolved or rejected: BOTTLE_TRANSFER_NOT_PENDING.
-
-        Locks, in the count's order: the transfer row before its status check, then the sender's trip row. A close
-        takes DeliveryPerson → trip row and never a transfer row, so the two serialize on the trip row without a cycle:
-        a close behind a reject seals the restored counters, a reject behind a close recomputes the sealed trip.
-        """
+        left (`_return_pending_transfer`). Returns whether that trip had closed (`sender_trip_was_closed`). Another
+        driver, the sender included: BOTTLE_TRANSFER_NOT_RECEIVER, judged before the status."""
         # JWT identities arrive as str (`sub`); every column compared below is int.
         receiver_driver_id = int(receiver_driver_id)
         transfer = self._lock_transfer(transfer_id)
@@ -6335,6 +6416,37 @@ class BottleTrackingService:
                 "Only the designated receiver can reject this transfer",
                 error_code="BOTTLE_TRANSFER_NOT_RECEIVER",
             )
+        return self._return_pending_transfer(transfer)
+
+    @transactional
+    def _record_office_cancel(self, transfer_id: int, actor_user_id: int, reason: str) -> bool:
+        """Any PENDING transfer goes back (`_return_pending_transfer`), stored as a reject the office settled: who in
+        `resolved_by_user_id`, why in `resolution_notes` (`bottle_serializers.cancelled_by_office` reads it back).
+        `resolved_at` stays NULL: the ETA plan reads it as trip activity. Returns `sender_trip_was_closed`."""
+        transfer = self._lock_transfer(transfer_id)
+        if not transfer:
+            raise NotFoundError("Transfer not found", error_code="BOTTLE_TRANSFER_NOT_FOUND")
+        sender_trip_was_closed = self._return_pending_transfer(transfer)
+        transfer.resolved_by_user_id = actor_user_id
+        transfer.resolution_notes = reason
+        return sender_trip_was_closed
+
+    def _return_pending_transfer(self, transfer: DriverBottleTransfer) -> bool:
+        """THE way a PENDING transfer goes back, in the caller's transaction, `transfer` locked by it
+        (`_lock_transfer`): every line returns to the trip it left (`sender_session_id`), even a closed one. Returns
+        whether that trip had closed (`sender_trip_was_closed`).
+
+        Every line's `transferred_out` there drops by what it declared: the full bottles, the empties and each one-way
+        unit line. A trip that is no longer OPEN gets both its discrepancies recomputed (`_recompute_discrepancies`),
+        as the office resolve does: they were computed at close from the counters this corrects. The transfer becomes
+        REJECTED with `rejected_at`; its `confirmed_*` stay empty, nothing is credited to the receiver and nothing
+        opens for him. A transfer already confirmed, disputed, resolved or rejected: BOTTLE_TRANSFER_NOT_PENDING.
+
+        Locks, in the count's order: the transfer row (the caller's) before its status check, then the sender's trip
+        row. A close takes DeliveryPerson → trip row and never a transfer row, so the two serialize on the trip row
+        without a cycle: a close behind this seals the restored counters, this behind a close recomputes the sealed
+        trip.
+        """
         if transfer.status != DriverBottleTransferStatus.PENDING:
             raise ConflictError(
                 f"Transfer is already {transfer.status.value}",
@@ -6783,8 +6895,12 @@ class BottleTrackingService:
             .joinedload(Order.order_items)
             .joinedload(OrderItem.product),
             joinedload(DriverBottleSession.session_orders).joinedload(DriverBottleSessionOrder.accepted_by_driver),
-            joinedload(DriverBottleSession.transfers_out).joinedload(DriverBottleTransfer.receiver_driver),
-            joinedload(DriverBottleSession.transfers_in).joinedload(DriverBottleTransfer.sender_driver),
+            joinedload(DriverBottleSession.transfers_out).options(
+                joinedload(DriverBottleTransfer.receiver_driver), joinedload(DriverBottleTransfer.resolved_by)
+            ),
+            joinedload(DriverBottleSession.transfers_in).options(
+                joinedload(DriverBottleTransfer.sender_driver), joinedload(DriverBottleTransfer.resolved_by)
+            ),
             joinedload(DriverBottleSession.memberships).joinedload(DriverSessionMembership.member_driver),
             joinedload(DriverBottleSession.unit_lines).joinedload(DriverBottleSessionUnit.product),
         ).get(session_id)
@@ -6891,6 +7007,7 @@ class BottleTrackingService:
         query = DriverBottleTransfer.query.options(
             joinedload(DriverBottleTransfer.sender_driver),
             joinedload(DriverBottleTransfer.receiver_driver),
+            joinedload(DriverBottleTransfer.resolved_by),
             selectinload(DriverBottleTransfer.unit_lines).joinedload(DriverBottleTransferUnit.product),
         )
 

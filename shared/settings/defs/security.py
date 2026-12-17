@@ -511,7 +511,7 @@ DEFS: List[SettingDef] = [
         label="Set accounts inactive after",
         description="An account with no sign-in for this many days, and created longer ago than that, is set to "
         "inactive by the weekly inactive-account cleanup, and its open sign-ins are ended. An inactive account "
-        "cannot sign in until an admin makes it active again.",
+        "cannot sign in until an admin makes it active again. Staff accounts are skipped.",
         unit="days",
         min=90,
         max=3650,
@@ -1131,8 +1131,8 @@ DEFS: List[SettingDef] = [
         100,
         section="cleanup",
         label="Health check: accounts due to go inactive before a warning",
-        description="The daily session health check logs a warning when more active accounts than this have gone "
-        "without a sign-in for the set-inactive time. It only logs.",
+        description="The daily session health check logs a warning when more active customer accounts than this "
+        "have gone without a sign-in for the set-inactive time. Staff accounts are not counted. It only logs.",
         min=1,
         max=10000000,
         services=("celery_worker",),

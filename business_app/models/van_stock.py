@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
 )
 from sqlalchemy.sql import text as sa_text
 
@@ -160,14 +161,38 @@ class StockCount(db.Model, OneClockTimestamps):
     load_id = Column(
         Integer, ForeignKey("stock_loads.id", name="fk_stock_counts_load_id", use_alter=True), nullable=True
     )
+    # The office closed it without the driver's answer (spec 2026-12-16 §5.4): never an "agreed", so `answer` stays
+    # NULL.
+    answer_closed_at = Column(DateTime(timezone=True), nullable=True)
+    answer_closed_by_user_id = Column(
+        Integer, ForeignKey("users.id", name="fk_stock_counts_answer_closed_by_user_id"), nullable=True
+    )
+    answer_closed_reason = Column(String(500), nullable=True)
+
+    @property
+    def awaits_answer(self) -> bool:
+        """Whether the count still waits for its driver: a driver answers it, he has not, and the office has not
+        closed it. `awaiting_answer_clause` is the same rule in SQL."""
+        return self.answering_driver_id is not None and self.answer is None and self.answer_closed_at is None
+
+    @staticmethod
+    def awaiting_answer_clause():
+        """`awaits_answer` as a filter."""
+        return and_(
+            StockCount.answering_driver_id.isnot(None),
+            StockCount.answer.is_(None),
+            StockCount.answer_closed_at.is_(None),
+        )
 
     @property
     def cases_decidable(self) -> bool:
         """Whether a manager may decide this count's cases (spec §6.15). True for a recount (blind and final), for a
-        count nobody answers (a warehouse count, or a van with no accountable driver), once the driver agreed, and
-        `STOCK_UNANSWERED_DIGEST_HOURS` after the count with no answer (the one clock). A disagreed office or
-        handover count is never decidable: its recount replaces it."""
+        count nobody answers (a warehouse count, or a van with no accountable driver), once the driver agreed or the
+        office closed the count without his answer, and `STOCK_UNANSWERED_DIGEST_HOURS` after the count with no answer
+        (the one clock). A disagreed office or handover count is never decidable: its recount replaces it."""
         if self.kind == StockCountKind.RECOUNT.value or self.answering_driver_id is None:
+            return True
+        if self.answer_closed_at is not None:
             return True
         if self.answer is not None:
             return self.answer == StockCountAnswer.AGREED.value
@@ -269,6 +294,11 @@ class StockTransfer(db.Model, OneClockTimestamps):
     sent_at = Column(DateTime(timezone=True), default=_now, nullable=False)
     answered_at = Column(DateTime(timezone=True), nullable=True)
     alert_sent_at = Column(DateTime(timezone=True), nullable=True)
+    # Set only when the office cancelled it (spec 2026-12-16 §5.4); the sender's own cancel leaves both NULL.
+    cancelled_by_user_id = Column(
+        Integer, ForeignKey("users.id", name="fk_stock_transfers_cancelled_by_user_id"), nullable=True
+    )
+    cancel_reason = Column(String(500), nullable=True)
 
 
 class StockTransferLine(db.Model):

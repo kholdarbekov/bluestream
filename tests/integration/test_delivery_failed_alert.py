@@ -309,7 +309,14 @@ def test_each_operator_admin_and_manager_gets_one_alert_and_the_admin_who_marked
         telegram_id="700000007",
         language="ru",
     )
-    # Never recipients: the staff bot refuses a deactivated staff profile, an inactive
+    # An operator who used to drive: the old delivery profile is off, and the driver role is gone.
+    former_driver = _staff(
+        db, phone="+998901310009", first_name="Rustam", role=UserRole.OPERATOR, telegram_id="700000011"
+    )
+    db.session.add(
+        DeliveryPerson(user_id=former_driver.id, full_name="Rustam Staff", phone=former_driver.phone, is_active=False)
+    )
+    # Never recipients: the staff bot refuses the deactivated profile of a role still held, an inactive
     # account gets nothing, and a person with no Telegram id cannot be reached.
     deactivated = _staff(
         db,
@@ -386,6 +393,7 @@ def test_each_operator_admin_and_manager_gets_one_alert_and_the_admin_who_marked
         to(700000003, is_operator=True, language="uz"),
         to(700000004, is_operator=False, language="en"),
         to(700000007, is_operator=False, language="ru"),
+        to(700000011, is_operator=True, language="en"),
     ]
 
 

@@ -210,6 +210,18 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_paid": "Fine Paid",
         "event_initial_balance": "Initial Balance",
         "event_tryout_transfer": "Try-out transfer",
+        # The office's two actions (spec 2026-12-16 §5.4): Cancel transfer, Take off this trip.
+        "cancel_transfer": "Cancel transfer",
+        "cancel_transfer_text": "The bottles go back to {{name}}'s trip. {{name}} gets a message.",
+        "transfer_cancelled": "Transfer cancelled",
+        "office_cancelled": "Cancelled by the office",
+        "office_cancelled_by": "Cancelled by the office: {{name}}. {{reason}}",
+        "transfer_not_pending": "This transfer is no longer waiting. The list is up to date now.",
+        "take_off_trip": "Take off this trip",
+        "take_off_trip_text": "{{name}} stops riding on this trip. The trip stays open.",
+        "taken_off_trip": "Taken off the trip",
+        "take_off_has_stops": "{{n}} stops of this driver are on the way. Finish them or give them to another driver first.",
+        "take_off_not_member": "This driver is no longer on this trip",
     },
     "uz": {
         "trip_col_loaded": "Yuklangan",  # NATIVE-READ
@@ -375,6 +387,17 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_paid": "Jarima to'landi",
         "event_initial_balance": "Boshlang'ich balans",
         "event_tryout_transfer": "Sinov o'tkazmasi",
+        "cancel_transfer": "O'tkazmani bekor qilish",  # NATIVE-READ
+        "cancel_transfer_text": "Idishlar {{name}} reysiga qaytadi. {{name}} xabar oladi.",  # NATIVE-READ
+        "transfer_cancelled": "O'tkazma bekor qilindi",  # NATIVE-READ
+        "office_cancelled": "Ofis bekor qilgan",  # NATIVE-READ
+        "office_cancelled_by": "Ofis bekor qildi: {{name}}. {{reason}}",  # NATIVE-READ
+        "transfer_not_pending": "Bu o'tkazma endi kutilmayapti. Ro'yxat yangilandi.",  # NATIVE-READ
+        "take_off_trip": "Reysdan chiqarish",  # NATIVE-READ
+        "take_off_trip_text": "{{name}} bu reysdan chiqadi. Reys ochiq qoladi.",  # NATIVE-READ
+        "taken_off_trip": "Reysdan chiqarildi",  # NATIVE-READ
+        "take_off_has_stops": "Bu haydovchining {{n}} ta buyurtmasi yo'lda. Avval ularni yakunlang yoki boshqa haydovchiga bering.",  # NATIVE-READ
+        "take_off_not_member": "Bu haydovchi endi bu reysda emas",  # NATIVE-READ
     },
     "ru": {
         "trip_col_loaded": "Загружено",  # NATIVE-READ
@@ -540,6 +563,17 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_fine_paid": "Штраф оплачен",
         "event_initial_balance": "Начальный баланс",
         "event_tryout_transfer": "Перенос пробной выдачи",
+        "cancel_transfer": "Отменить передачу",  # NATIVE-READ
+        "cancel_transfer_text": "Бутыли вернутся в рейс водителя {{name}}. {{name}} получит сообщение.",  # NATIVE-READ
+        "transfer_cancelled": "Передача отменена",  # NATIVE-READ
+        "office_cancelled": "Отменено офисом",  # NATIVE-READ
+        "office_cancelled_by": "Отменил офис: {{name}}. {{reason}}",  # NATIVE-READ
+        "transfer_not_pending": "Эта передача больше не ожидает ответа. Список обновлён.",  # NATIVE-READ
+        "take_off_trip": "Снять с рейса",  # NATIVE-READ
+        "take_off_trip_text": "{{name}} больше не едет в этом рейсе. Рейс остаётся открытым.",  # NATIVE-READ
+        "taken_off_trip": "Снят с рейса",  # NATIVE-READ
+        "take_off_has_stops": "У этого водителя в пути заказов: {{n}}. Сначала завершите их или передайте другому водителю.",  # NATIVE-READ
+        "take_off_not_member": "Этого водителя уже нет в этом рейсе",  # NATIVE-READ
     },
 }
 

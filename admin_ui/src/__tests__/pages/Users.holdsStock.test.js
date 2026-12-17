@@ -70,6 +70,7 @@ const DRIVER = {
   user_type: 'individual',
   status: 'active',
   role: 'delivery_driver',
+  is_staff: true,
   created_at: '2026-01-01T00:00:00+00:00',
 };
 // `update_user_status`'s ConflictError answer: conflict_response(e.message, error_code=...), 409, `data.error_code`.
@@ -83,6 +84,7 @@ const holdsStock = () => Object.assign(new Error('Request failed with status cod
 const renderPage = () => {
   api.get.mockImplementation(async (url) => {
     if (url === '/admin/users') return { data: { success: true, data: { items: [DRIVER] }, meta: { total: 1, page: 1, per_page: 20 } } };
+    if (url === '/admin/staff/users/41/holdings') return { data: { success: true, data: { blocks: [], notes: [] } } };
     return { data: { success: true, data: {} } };
   });
   api.put.mockResolvedValue({ data: { success: true, data: { user: DRIVER } } });
@@ -139,7 +141,7 @@ it.each([['Deactivate', 'inactive'], ['ui.users.ban', 'banned']])(
     const [url, body, config] = api.put.mock.calls[0];
     expect(url).toBe('/admin/users/41/status');
     expect(body.status).toBe(status);
-    expect(config).toStrictEqual({ handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK'] });
+    expect(config).toStrictEqual({ handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] });
     await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1));
     expect(message.error).toHaveBeenCalledWith(COPY);
   },

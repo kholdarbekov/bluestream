@@ -24,7 +24,11 @@ from business_app.services.cod_collect_ceiling import (
     resolve_collect_scope,
 )
 from business_app.services.address_guard_service import assert_not_duplicate
-from business_app.services.admin_account_guard import check_may_change_account, is_not_an_admin
+from business_app.services.admin_account_guard import (
+    check_leaves_an_active_admin,
+    check_may_change_account,
+    is_not_an_admin,
+)
 from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.session_revocation_service import SessionRevocationService
 from business_app.utils.address_helpers import get_address_line
@@ -87,6 +91,16 @@ class ProgressBlock(NamedTuple):
 
     code: Optional[str] = None
     details: Optional[Dict[str, Any]] = None
+
+
+class StaffRolesChange(NamedTuple):
+    """What a Roles-tab save did (`StaffService.update_staff_roles`): the real roles after it, whether they differ from
+    the ones before, and the roles that stayed although they were not asked for (`StaffService.kept_roles`)."""
+
+    user: User
+    staff_roles: List[str]
+    changed: bool
+    kept_roles: List[str]
 
 
 class StaffService:
@@ -226,7 +240,15 @@ class StaffService:
         earlier, maybe not its owner, would sign in to the staff bot as an admin. They link again with an invite, which
         only an admin can make now. Without a staff-bot role there was no invite, and none can be made to link again,
         so the Telegram stays.
+
+        The only active admin keeps the role (409 `LAST_ADMIN`). The account's users row is then locked FOR NO KEY
+        UPDATE and read again: a staff-bot login may just have linked a Telegram or written `staff_roles`, and the
+        logins must end after that login was saved. The fresh read discards pending edits of `user`, so call this
+        before any other write to it.
         """
+        if new_role != UserRole.ADMIN.value:
+            check_leaves_an_active_admin(user)
+        db.session.get(User, user.id, with_for_update={"key_share": True}, populate_existing=True)
         roles_before = SessionRevocationService.roles_of(user)
         if new_role == UserRole.ADMIN.value and not user.is_admin and StaffService._extract_staff_roles(user):
             user.telegram_id = None
@@ -243,6 +265,16 @@ class StaffService:
             normalized.append(role_value)
 
         return normalized
+
+    @staticmethod
+    def kept_roles(user: User, requested: Any) -> List[str]:
+        """The real roles a saved edit left although it did not ask for them: one a profile backs
+        (`_keep_profile_backed_roles`), one `users.role` holds, or the operator role on an operator's own form.
+        Empty when the edit sent no roles (`requested` is None). Ask after the save."""
+        if requested is None:
+            return []
+        asked_for = StaffService._normalize_staff_roles_input(requested)
+        return [role for role in StaffService._extract_staff_roles(user) if role not in asked_for]
 
     @staticmethod
     def is_staff(user: Optional[User]) -> bool:
@@ -350,10 +382,11 @@ class StaffService:
         """
         delivery_person = DeliveryPerson.query.filter_by(user_id=user.id).first()
         if delivery_person is not None and not delivery_person.is_active:
-            raise ForbiddenError(
-                "Your delivery account has been deactivated",
-                error_code="STAFF_ACCOUNT_DEACTIVATED",
-            )
+            raise StaffService._delivery_account_deactivated()
+
+    @staticmethod
+    def _delivery_account_deactivated() -> ForbiddenError:
+        return ForbiddenError("Your delivery account has been deactivated", error_code="STAFF_ACCOUNT_DEACTIVATED")
 
     @staticmethod
     def assert_delivery_person_active_by_user_id(user_id) -> None:
@@ -369,22 +402,81 @@ class StaffService:
 
     @staticmethod
     def assert_staff_active(user: User) -> None:
-        """Block staff-bot access for any deactivated staff profile.
+        """Block staff-bot access for a deactivated staff profile of a role the person holds.
 
         DeliveryPerson.is_active (drivers) and SalesAgentProfile.is_active (sales
         agents) are the role-specific switches; User.status is deliberately NOT
         consulted here so a deactivated agent keeps their customer-bot account.
-        No-op for staff with no profile row (operators).
+        A profile outlives its role, so one left over from a role no longer held
+        blocks nothing. A held role's switched-off profile blocks the whole staff
+        bot, the person's other roles included. No-op for a held role with no
+        profile row.
         """
         from business_app.models.sales import SalesAgentProfile
 
-        StaffService.assert_delivery_person_active(user)
+        held = StaffService._extract_staff_roles(user)
+        if UserRole.DELIVERY_DRIVER.value in held:
+            StaffService.assert_delivery_person_active(user)
+        if UserRole.SALES_AGENT.value not in held:
+            return
         profile = SalesAgentProfile.query.filter_by(user_id=user.id).first()
         if profile is not None and not profile.is_active:
             raise ForbiddenError(
                 "Your sales agent account has been deactivated",
                 error_code="STAFF_ACCOUNT_DEACTIVATED",
             )
+
+    @staticmethod
+    def assert_holds_staff_role(account, *required_roles: str) -> List[str]:
+        """The staff-bot door's first two questions, in its order: is the account active (STAFF_ACCOUNT_INACTIVE), and
+        does it hold one of `required_roles` (STAFF_NO_ROLE; none given: not asked). Returns the roles it holds.
+
+        `account` is a User, or a row with its `status`, `role` and `staff_roles`.
+        """
+        if StaffService._normalize_role_value(account.status) != UserStatus.ACTIVE.value:
+            raise ForbiddenError("Staff account is not active", error_code="STAFF_ACCOUNT_INACTIVE")
+        held = StaffService._extract_staff_roles(account)
+        if required_roles and not any(role in held for role in required_roles):
+            raise ForbiddenError("User does not have a staff role", error_code="STAFF_NO_ROLE")
+        return held
+
+    @staticmethod
+    def assert_may_use_staff_bot(user: User, *required_roles: str) -> List[str]:
+        """The whole staff-bot door, as `require_staff_roles` asks it: `assert_holds_staff_role`, then no held role's
+        profile an admin has deactivated (`assert_staff_active`). Returns the roles the person holds."""
+        held = StaffService.assert_holds_staff_role(user, *required_roles)
+        StaffService.assert_staff_active(user)
+        return held
+
+    @staticmethod
+    def may_use_staff_bot_as(user: Optional[User], role: str) -> bool:
+        """Whether the staff bot would let this person work as `role` right now: the yes/no form of
+        `require_staff_roles(role)`."""
+        if user is None:
+            return False
+        try:
+            StaffService.assert_may_use_staff_bot(user, role)
+        except ForbiddenError:
+            return False
+        return True
+
+    @staticmethod
+    def assert_driver_still_active(user_id: int) -> None:
+        """The staff-bot door's answer, asked again for a driver's OWN tap once his row is locked: he passed the door
+        (`require_staff_roles`) before the lock, and may have been removed or deactivated while it waited.
+
+        Returns when he is an active driver (`BottleTrackingService.is_active_driver`). Otherwise ForbiddenError with
+        the door's code and text, in its order: STAFF_ACCOUNT_INACTIVE, STAFF_NO_ROLE, STAFF_ACCOUNT_DEACTIVATED. Reads
+        columns, never the account the door loaded into this session before the lock. Never for a third party: the
+        staff bot takes these codes as the caller's own refusal.
+        """
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        if BottleTrackingService.is_active_driver(user_id):
+            return
+        account = db.session.query(User.status, User.role, User.staff_roles).filter(User.id == int(user_id)).one()
+        StaffService.assert_holds_staff_role(account, UserRole.DELIVERY_DRIVER.value)
+        raise StaffService._delivery_account_deactivated()
 
     @staticmethod
     def assert_staff_active_by_user_id(user_id) -> None:
@@ -683,6 +775,8 @@ class StaffService:
     ) -> DeliveryPerson:
         """
         Update delivery person profile and linked user fields for admin panel.
+
+        Never touches the person's staff roles: a profile outlives the role, and saving one must not hand it back.
         """
         from business_app.utils.helpers import format_phone_number
 
@@ -767,13 +861,6 @@ class StaffService:
         if "emergency_contact_phone" in updates:
             delivery_person.emergency_contact_phone = (updates.get("emergency_contact_phone") or "").strip() or None
 
-        roles_before = SessionRevocationService.roles_of(user)
-        roles = StaffService._extract_staff_roles(user)
-        if UserRole.DELIVERY_DRIVER.value not in roles:
-            roles.append(UserRole.DELIVERY_DRIVER.value)
-        user.staff_roles = roles
-        SessionRevocationService.revoke_on_role_change(user, roles_before)
-
         db.session.commit()
 
         StaffService._log_activity(
@@ -846,6 +933,8 @@ class StaffService:
 
         new_status = StaffService._requested_status(staff_data)
         if new_status is not None and not creating_new_user:
+            if new_status != UserStatus.ACTIVE.value:
+                check_leaves_an_active_admin(user)
             StaffService.assert_driver_may_leave(user, new_status=new_status)  # before the first write to `user`
 
         if "phone" in staff_data and staff_data.get("phone") and not creating_new_user:
@@ -957,30 +1046,32 @@ class StaffService:
 
     @staticmethod
     def _keep_profile_backed_roles(user: User, roles: List[str]) -> List[str]:
-        """Append every staff role whose backing profile row still exists.
+        """Append the driver and the sales-agent role when the person holds it now AND its profile row exists.
 
-        An omitted role normally means "remove it", but not while a `DeliveryPerson` or
-        `SalesAgentProfile` row is still live for this user: dropping the role there strands the
-        profile and locks the person out of the staff bot that reads it, silently, from an edit
-        that was only ever about a phone number. Both write paths onto ``staff_roles``
-        (``update_operator`` and ``update_staff_roles``) call this, so the rule cannot drift into
-        two answers.
+        An omitted role normally means "remove it", but not for a role the person works in with a
+        `DeliveryPerson` or `SalesAgentProfile` row: dropping it there strands the profile and locks
+        the person out of the staff bot that reads it, silently, from an edit that was only ever
+        about a phone number. The profile row alone pins nothing: it outlives the role, and a role
+        somebody no longer holds is never added back. Both write paths that can omit a role
+        (``update_operator`` and ``update_staff_roles``) call this before they write, so the rule
+        cannot drift into two answers.
         """
         from business_app.models.sales import SalesAgentProfile
 
+        held = StaffService._extract_staff_roles(user)
         kept = list(roles)
-        if UserRole.DELIVERY_DRIVER.value not in kept:
+        if UserRole.DELIVERY_DRIVER.value in held and UserRole.DELIVERY_DRIVER.value not in kept:
             if DeliveryPerson.query.filter_by(user_id=user.id).first() is not None:
                 kept.append(UserRole.DELIVERY_DRIVER.value)
-        if UserRole.SALES_AGENT.value not in kept:
+        if UserRole.SALES_AGENT.value in held and UserRole.SALES_AGENT.value not in kept:
             if SalesAgentProfile.query.filter_by(user_id=user.id).first() is not None:
                 kept.append(UserRole.SALES_AGENT.value)
         return kept
 
     @staticmethod
     def _operator_roles_after(user: User, roles: List[str], updates: Dict[str, Any]) -> List[str]:
-        """The staff roles an operator edit leaves: the ones sent (or his current `roles`), plus operator, plus every
-        role a live profile backs (`_keep_profile_backed_roles`)."""
+        """The staff roles an operator edit leaves: the ones sent (or his current `roles`), plus operator, plus the
+        driver and sales-agent roles he holds now with a profile row (`_keep_profile_backed_roles`)."""
         provided_roles = updates.get("staff_roles")
         if provided_roles is not None:
             roles = StaffService._normalize_staff_roles_input(provided_roles)
@@ -1008,6 +1099,8 @@ class StaffService:
         check_may_change_account(user, updated_by)  # before any write
         final_roles = StaffService._operator_roles_after(user, roles, updates)
         new_status = StaffService._requested_status(updates)
+        if new_status not in (None, UserStatus.ACTIVE.value):
+            check_leaves_an_active_admin(user)
         StaffService.assert_driver_may_leave(user, new_status=new_status, staff_roles=final_roles)  # before any write
 
         if "first_name" in updates and updates.get("first_name") is not None:
@@ -1136,7 +1229,10 @@ class StaffService:
 
     @staticmethod
     def update_sales_agent(user_id: int, updates: Dict[str, Any], updated_by: Optional[int] = None) -> User:
-        """Edit a sales agent's user fields and profile (districts, target, employment, notes, is_active)."""
+        """Edit a sales agent's user fields and profile (districts, target, employment, notes, is_active).
+
+        Never touches the person's staff roles: a profile outlives the role, and saving one must not hand it back.
+        """
         from business_app.models.sales import SalesAgentProfile
 
         updates = dict(updates or {})
@@ -1157,13 +1253,6 @@ class StaffService:
         if "is_active" in updates:
             profile.is_active = bool(updates.get("is_active"))
 
-        roles_before = SessionRevocationService.roles_of(user)
-        roles = StaffService._extract_staff_roles(user)
-        if UserRole.SALES_AGENT.value not in roles:
-            roles.append(UserRole.SALES_AGENT.value)
-        user.staff_roles = roles
-        SessionRevocationService.revoke_on_role_change(user, roles_before)
-
         db.session.commit()
 
         StaffService._log_activity(
@@ -1177,9 +1266,9 @@ class StaffService:
         return user
 
     @staticmethod
-    def update_staff_roles(user_id: int, staff_roles: Any, updated_by: Optional[int] = None) -> User:
+    def update_staff_roles(user_id: int, staff_roles: Any, updated_by: Optional[int] = None) -> StaffRolesChange:
         """
-        Update staff_roles for a user while keeping delivery profile consistency.
+        Set a person's staff roles. A role that cannot be dropped here stays, and the answer names it (`kept_roles`).
         """
         user = User.query.get(user_id)
         if not user:
@@ -1195,6 +1284,7 @@ class StaffService:
 
         roles_before = SessionRevocationService.roles_of(user)
         user.staff_roles = normalized_roles
+        changed = SessionRevocationService.roles_of(user) != roles_before
         SessionRevocationService.revoke_on_role_change(user, roles_before)
         db.session.commit()
 
@@ -1206,7 +1296,12 @@ class StaffService:
             metadata_={"operation": "admin_update_roles", "staff_roles": normalized_roles},
         )
 
-        return user
+        return StaffRolesChange(
+            user=user,
+            staff_roles=StaffService._extract_staff_roles(user),
+            changed=changed,
+            kept_roles=StaffService.kept_roles(user, staff_roles),
+        )
 
     @staticmethod
     def _consume_invite_payload(invite_token: str) -> Dict[str, Any]:
@@ -1257,6 +1352,9 @@ class StaffService:
         Authenticate a staff member by pre-bound Telegram ID or one-time invite token.
         Issues a JWT token for subsequent API calls.
 
+        The account's users row is locked FOR NO KEY UPDATE and read again before anything is decided on it: this
+        writes `staff_roles` back, so a login racing a removal or a promotion must see what that committed.
+
         Args:
             telegram_id: Telegram user ID to link
             invite_token: Optional one-time invite token for first-time Telegram binding
@@ -1277,9 +1375,17 @@ class StaffService:
 
         # Path A: Telegram ID already pre-linked by admin.
         user = User.query.filter_by(telegram_id=telegram_id).first()
+        if user:
+            user = db.session.get(User, user.id, with_for_update={"key_share": True}, populate_existing=True)
+            # Disconnected while this login waited: a promotion to admin, or an unlink.
+            if user is None or user.telegram_id != telegram_id:
+                raise ForbiddenError(
+                    "This Telegram account is not approved for staff bot access",
+                    error_code="STAFF_TELEGRAM_NOT_APPROVED",
+                )
 
         # Path B: First-time binding using one-time invite token.
-        if not user:
+        else:
             if not invite_token:
                 raise ForbiddenError(
                     "This Telegram account is not approved for staff bot access",
@@ -1295,7 +1401,8 @@ class StaffService:
                     "Invite token payload must include user_id", error_code="STAFF_INVITE_PAYLOAD_USER_ID_REQUIRED"
                 )
 
-            user = User.query.get(invited_user_id)
+            # Before `telegram_id` is set below: the fresh read would discard it.
+            user = db.session.get(User, invited_user_id, with_for_update={"key_share": True}, populate_existing=True)
             if not user:
                 raise NotFoundError("Staff account from invite token was not found", error_code="STAFF_USER_NOT_FOUND")
             # Asked again here: the account may have become an admin's after a manager made the link.
@@ -2181,7 +2288,13 @@ class StaffService:
             and is_ledger_receivable(order_payment)
         )
 
-        if is_cash_order or settle_electronic_as_cash or settle_receivable_in_place:
+        # This Delivered posts a cash collection in the acting user's name. One answer for everything that follows from
+        # it: his row's lock, the settlement batch, the name the order's own steps get, and the post itself.
+        posts_collection = new_status == "delivered" and (
+            is_cash_order or settle_electronic_as_cash or settle_receivable_in_place
+        )
+
+        if posts_collection:
             from business_app.services.cash_collection_service import CashCollectionService
 
             cash_collection_service = CashCollectionService()
@@ -2264,9 +2377,19 @@ class StaffService:
             elif new_status == "delivered":
                 delivery.delivered_at = now
                 delivery.actual_delivery_time = now
-                dp = StaffService.lock_driver_counter_rows([delivery.delivery_person_id]).get(
+                # The stop's driver and whoever marks it (the office, on the admin Delivery page): two rows, in one
+                # statement, so they cannot cross a trip open that locks both. Only the stop's driver gets the counters.
+                dp = StaffService.lock_driver_counter_rows([delivery.delivery_person_id, staff_user_id]).get(
                     delivery.delivery_person_id
                 )
+                if posts_collection:
+                    # The collector's own row, for the collection posted below (the Delivered exception of THE lock
+                    # order, rung 3). With a profile it is held already; without one this is his users row, taken here
+                    # because his join and his bottle count take that row and then the trip row, which
+                    # `update_order_status` locks before the collection is posted.
+                    from business_app.services.bottle_tracking_service import BottleTrackingService
+
+                    BottleTrackingService._lock_delivery_persons([staff_user_id], key_share=True)
                 if dp:
                     dp.total_deliveries = (dp.total_deliveries or 0) + 1
                     dp.successful_deliveries = (dp.successful_deliveries or 0) + 1
@@ -2334,11 +2457,7 @@ class StaffService:
             # not roll back, so the customer is told a rolled-back payment was
             # confirmed. Holding the batch first makes every later single-row lock
             # a re-request of a row we already own.
-            if (
-                new_status == "delivered"
-                and (is_cash_order or settle_electronic_as_cash or settle_receivable_in_place)
-                and cash_collection_service
-            ):
+            if posts_collection:
                 cash_collection_service.lock_order_settlement_candidates(
                     delivery.order,
                     source="delivery_completion",
@@ -2372,11 +2491,7 @@ class StaffService:
                             actor_role=actor_role,
                             override_missing_units=override_missing_units,
                             # The cash collection below names the acting user as the collector.
-                            cash_collector_user_id=(
-                                staff_user_id
-                                if is_cash_order or settle_electronic_as_cash or settle_receivable_in_place
-                                else None
-                            ),
+                            cash_collector_user_id=staff_user_id if posts_collection else None,
                         )
                 else:
                     from business_app.services.order_service import OrderService
@@ -2401,11 +2516,7 @@ class StaffService:
             # Cash collection runs in the same transaction as the status update so
             # a downstream failure rolls the delivery state back rather than
             # leaving the system half-applied.
-            if (
-                new_status == "delivered"
-                and (is_cash_order or settle_electronic_as_cash or settle_receivable_in_place)
-                and cash_collection_service
-            ):
+            if posts_collection:
                 # For unsuccessful electronic orders, convert to CASH first so the
                 # existing delivery_completion collection can post against a CASH payment.
                 if settle_electronic_as_cash:

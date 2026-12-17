@@ -508,12 +508,16 @@ def _render_bottle_event(event: str, payload: dict, language: str) -> Tuple[str,
         return text, DeliveryKeyboards.pending_transfer_list(language, [payload])
     receiver = escape_html(payload.get('receiver_name') or unknown)
     if event == BOTTLE_EVENT_TRANSFER_REJECTED:
-        text = i18n.get(
-            'staff.bottles.notify.transfer_rejected', language,
-            receiver=receiver,
-            ref=escape_html((payload.get('transfer_ref') or '')[:8]),
-            lines=format_transfer_lines(language, lines, field='declared'),
-        )
+        values = {
+            'receiver': receiver,
+            'ref': escape_html((payload.get('transfer_ref') or '')[:8]),
+            'lines': format_transfer_lines(language, lines, field='declared'),
+        }
+        # The backend says when the office took it back, not the receiver; a push without the key reads as his reject.
+        if payload.get('cancelled_by_office'):
+            text = i18n.get('staff.bottles.notify.transfer_cancelled_by_office', language, **values)
+        else:
+            text = i18n.get('staff.bottles.notify.transfer_rejected', language, **values)
         # The backend says whether the trip had closed, so its discrepancies were recomputed.
         if payload.get('sender_trip_was_closed'):
             text = f"{text}\n{i18n.get('staff.bottles.notify.transfer_rejected_trip_closed', language)}"

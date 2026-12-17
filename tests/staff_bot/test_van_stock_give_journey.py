@@ -86,7 +86,7 @@ PUSH_MESSAGE = 7001
 # The spec's own wording (§6.17), word for word.
 RECEIVE_ONE_PUMP = "Aziz sizga 🚚 tovar bermoqda: Qo'l nasosi. Nechta oldingiz?"
 CHOICE = ["💧 Suv", "🚚 Mashinadagi tovar", "⬅️ Orqaga"]
-STALE = "❌ Bu allaqachon qayd qilingan, shuning uchun hech narsa o'zgarmadi."
+STALE = "❌ Bu allaqachon yopilgan, shuning uchun hech narsa o'zgarmadi."
 SLIP = "Iltimos, musbat son kiriting."
 
 
@@ -862,6 +862,7 @@ async def test_a_sender_with_only_a_sent_transfer_reaches_it_from_my_trip_and_ca
     assert pushed(w, "transfer_outcome", OTHER_TG) == {
         "transfer_id": transfer.id,
         "status": "cancelled",
+        "cancelled_by_office": False,
         "sender_name": "Bobur",
         "receiver_name": "Aziz",
         "from_vehicle_name": "Damas",

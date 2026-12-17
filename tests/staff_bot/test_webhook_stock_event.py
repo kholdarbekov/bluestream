@@ -29,6 +29,7 @@ from business_app.services.van_stock.transfers import StockTransfers
 from shared.staff_constants import STOCK_EVENTS
 from staff_bot import webhook_server as webhook_module
 from staff_bot.config import config as staff_config
+from staff_bot.i18n import Translation
 from staff_bot.webhook_server import StaffWebhookServer
 from tests.integration._prepayment_payout_helpers import driver_headers
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `aziz`, `bobur`, `pump`, `van`, ...)
@@ -67,6 +68,7 @@ B_TG = 910000002
 COUNT_ANSWER = "/api/v1/staff/stock/counts/{}/answer"
 LOAD_ANSWER = "/api/v1/staff/stock/loads/{}/answer"
 TRANSFERS = "/api/v1/staff/stock/transfers"
+ADMIN_TRANSFERS = "/api/v1/admin/van-stock/transfers"
 
 # Every van-stock string the bot can draw, as the seed curates it, plus the shared words a render borrows.
 COPY_KEYS = tuple(sorted(key for key in _SEED.STAFF_TRANSLATIONS if key.startswith("staff.stock."))) + (
@@ -264,6 +266,16 @@ def an_outcome(w, answer="different") -> dict:
         }[answer]
         _ok(w.client.post(f"{url}/answer", json=body, headers=driver_headers(w.app, w.bobur)), 200)
     return pushed(w, "transfer_outcome", A_TG)
+
+
+def an_office_cancel(w) -> dict:
+    """The office cancels the pending transfer on the Van stock page: the one outcome both drivers are pushed."""
+    transfer_id = _two_vans_and_a_transfer(w)
+    body = {"reason": "Aziz left the company"}
+    _ok(w.client.post(f"{ADMIN_TRANSFERS}/{transfer_id}/cancel", json=body, headers=w.manager), 200)
+    outcome = pushed(w, "transfer_outcome", A_TG)
+    assert pushed(w, "transfer_outcome", B_TG) == outcome
+    return outcome
 
 
 def a_reminder(w, telegram_id=B_TG) -> dict:
@@ -594,6 +606,55 @@ async def test_each_transfer_outcome_has_its_own_first_line(monkeypatch, world, 
         assert await post(door, body_for("transfer_outcome", payload)) == 200
 
     assert [call.text for call in _sent(door)] == [expected]
+
+
+OFFICE_CANCELLED = {
+    "en": "↩️ The office cancelled the 🚚 van stock transfer from Aziz to Bobur. It is back on Damas:\n"
+    "• Qo'l nasosi: sent 2",
+    "uz": "↩️ Ofis Aziz dan Bobur ga 🚚 tovar o'tkazmasini bekor qildi. Tovar Damas ga qaytdi:\n"
+    "• Qo'l nasosi: berildi 2",
+    "ru": "↩️ Офис отменил передачу 🚚 товара от Aziz для Bobur. Он вернулся в Damas:\n• Qo'l nasosi: передано 2",
+}
+SENDER_CANCELLED = {
+    "en": "↩️ Aziz cancelled the 🚚 van stock transfer to Bobur. It is back on Damas:\n• Qo'l nasosi: sent 2",
+    "uz": "↩️ Aziz Bobur ga 🚚 tovar berishni bekor qildi. Tovar Damas ga qaytdi:\n• Qo'l nasosi: berildi 2",
+    "ru": "↩️ Aziz отменил передачу 🚚 товара для Bobur. Он вернулся в Damas:\n• Qo'l nasosi: передано 2",
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+async def test_an_office_cancel_tells_both_drivers_that_the_office_cancelled(monkeypatch, world, language):
+    payload = an_office_cancel(world)
+    assert (payload["status"], payload["cancelled_by_office"]) == ("cancelled", True)
+
+    async with stock_door(monkeypatch, language=language) as door:
+        for telegram_id in (A_TG, B_TG):
+            body = body_for("transfer_outcome", payload, telegram_id=telegram_id, event_id=f"to-{telegram_id}")
+            assert await post(door, body) == 200
+
+    assert [(call.params["chat_id"], call.text) for call in _sent(door)] == [
+        (A_TG, OFFICE_CANCELLED[language]),
+        (B_TG, OFFICE_CANCELLED[language]),
+    ]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+async def test_a_drivers_own_cancel_and_a_payload_without_the_key_name_the_sender(monkeypatch, world, language):
+    payload = an_outcome(world, "cancelled")
+    assert payload["cancelled_by_office"] is False
+    # A push published before the key existed.
+    older = {key: value for key, value in payload.items() if key != "cancelled_by_office"}
+
+    async with stock_door(monkeypatch, language=language) as door:
+        assert await post(door, body_for("transfer_outcome", payload)) == 200
+        assert await post(door, body_for("transfer_outcome", older)) == 200
+
+    assert [call.text for call in _sent(door)] == [SENDER_CANCELLED[language]] * 2
+
+
+def test_the_office_cancel_text_is_required_by_health():
+    """`/health` is red until the row is seeded, as for the family's other texts."""
+    assert "staff.stock.transfer_status.cancelled_by_office" in Translation().get_required_staff_keys()
 
 
 async def test_the_sender_is_reminded_in_his_own_words(monkeypatch, world):

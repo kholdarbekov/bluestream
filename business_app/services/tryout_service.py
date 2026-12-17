@@ -25,6 +25,7 @@ from business_app.models.user import User, UserAddress
 from business_app.services.auth_service import AuthService
 from business_app.services.inventory_service import InventoryService
 from business_app.services.maps_service import MapsService
+from business_app.services.staff_service import StaffService
 from business_app.services.stock_ownership import is_van_stock_owned
 from business_app.services.sales.replenishment_service import effective_line_qty_max
 from shared.enums import (
@@ -52,6 +53,9 @@ class TryoutService:
 
     TRANSFER_NOTE = "Bottles moved to customer balance"
 
+    # A task still to be done: in the pool, or with a driver.
+    OPEN_TASK_STATUSES = (TryoutTaskStatus.OPEN, TryoutTaskStatus.ASSIGNED)
+
     @staticmethod
     def _as_decimal(value: Any) -> Decimal:
         return Decimal(str(value or 0))
@@ -75,7 +79,8 @@ class TryoutService:
         task became invisible to every real driver. Reject the wrong space loudly.
 
         Inactive drivers are accepted so existing assignments to deactivated staff
-        stay editable rather than 500-ing on the next save.
+        stay editable rather than 500-ing on the next save. A NEW assignment also
+        asks `_hold_driver_or_refuse`.
         """
         if value is None or value == "":
             return None
@@ -83,6 +88,23 @@ class TryoutService:
         if not TryoutService._is_delivery_driver(user_id):
             raise ValidationError("assigned_driver_user_id must be the user id of a delivery driver")
         return user_id
+
+    @staticmethod
+    def _hold_driver(user_id: int) -> bool:
+        """Whether this person may work as a driver right now, held until this transaction ends: his DeliveryPerson row
+        FOR KEY SHARE (`BottleTrackingService._lock_delivery_persons`), so his removal waits for this task write and
+        finds the task, or this write waited for the removal and reads him gone."""
+        from business_app.services.bottle_tracking_service import BottleTrackingService
+
+        BottleTrackingService._lock_delivery_persons([user_id], key_share=True)
+        return BottleTrackingService.is_active_driver(user_id)
+
+    @staticmethod
+    def _hold_driver_or_refuse(user_id: Optional[int]) -> None:
+        """`_hold_driver` for a driver the office names on a task (None: nobody named); refused when he may no longer
+        drive, as `DeliveryAssignmentService.assign_driver` refuses him a delivery."""
+        if user_id is not None and not TryoutService._hold_driver(user_id):
+            raise NotFoundError("Driver not found", error_code="STAFF_DRIVER_NOT_FOUND")
 
     @staticmethod
     def _driver_user_id_or_actor(value: Any, actor_user_id: Any) -> Optional[int]:
@@ -100,10 +122,15 @@ class TryoutService:
         row. Re-rejecting stored data would make every task the old code corrupted
         impossible to complete — an outage strictly worse than the display bug. A bad
         stored value is dropped here instead, which self-heals the row.
+
+        The actor is written in only while he may still drive (`_hold_driver`): a late
+        "Handed over" from someone just removed is booked, because the bottles really
+        moved, and leaves the task and its pickup without a driver. Completing a
+        hand-off locks its product rows before calling this (`_lock_tryout`).
         """
         if TryoutService._is_delivery_driver(value):
             return int(value)
-        if TryoutService._is_delivery_driver(actor_user_id):
+        if TryoutService._is_delivery_driver(actor_user_id) and TryoutService._hold_driver(actor_user_id):
             return int(actor_user_id)
         return None
 
@@ -512,6 +539,11 @@ class TryoutService:
         return built_items
 
     @staticmethod
+    def _contact_name(contact: TrialContact) -> Tuple[str, str]:
+        """First and last name as `_update_trial_contact` writes them, so stray spaces are not a new name."""
+        return (contact.first_name or "").strip(), (contact.last_name or "").strip()
+
+    @staticmethod
     def _update_trial_contact(contact: TrialContact, payload: Dict[str, Any]) -> None:
         if "first_name" in payload and payload.get("first_name"):
             contact.first_name = payload["first_name"].strip()
@@ -552,14 +584,17 @@ class TryoutService:
         db.session.flush()
 
     @staticmethod
+    def _is_open_task(task: TryoutTask) -> bool:
+        return TryoutTaskStatus(task.status) in TryoutService.OPEN_TASK_STATUSES
+
+    @staticmethod
     def _get_open_handoff_task(tryout: ProductTryout) -> Optional[TryoutTask]:
         return next(
             (
                 task
                 for task in (tryout.tasks or [])
                 if TryoutService._status_value(task.task_type) == TryoutTaskType.HANDOFF.value
-                and TryoutService._status_value(task.status)
-                in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
+                and TryoutService._is_open_task(task)
             ),
             None,
         )
@@ -570,13 +605,17 @@ class TryoutService:
             task
             for task in (tryout.tasks or [])
             if TryoutService._status_value(task.task_type) == TryoutTaskType.PICKUP.value
-            and TryoutService._status_value(task.status)
-            in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
+            and TryoutService._is_open_task(task)
         ]
 
     @staticmethod
     def _get_open_pickup_task(tryout: ProductTryout) -> Optional[TryoutTask]:
         return next(iter(TryoutService._open_pickup_tasks(tryout)), None)
+
+    @staticmethod
+    def _get_open_task(tryout: ProductTryout) -> Optional[TryoutTask]:
+        """The task a driver sent with an edit goes to (`update_tryout`): the hand-off, then the pickup."""
+        return TryoutService._get_open_handoff_task(tryout) or TryoutService._get_open_pickup_task(tryout)
 
     @staticmethod
     def _assign_tryout_number(tryout: ProductTryout) -> None:
@@ -695,10 +734,7 @@ class TryoutService:
             return
 
         pickup_state = TryoutService._compute_pickup_state(tryout)
-        has_open_tasks = any(
-            TryoutService._status_value(task.status) in {TryoutTaskStatus.OPEN.value, TryoutTaskStatus.ASSIGNED.value}
-            for task in (tryout.tasks or [])
-        )
+        has_open_tasks = any(TryoutService._is_open_task(task) for task in (tryout.tasks or []))
 
         if pickup_state == "returned" and not has_open_tasks:
             tryout.status = TryoutStatus.CLOSED
@@ -840,6 +876,15 @@ class TryoutService:
         }
 
     @staticmethod
+    def _serialize_task_driver(task: Optional[TryoutTask]) -> Optional[Dict[str, Any]]:
+        if not task:
+            return None
+        return {
+            "user_id": task.assigned_driver_user_id,
+            "name": task.assigned_driver.full_name if task.assigned_driver else None,
+        }
+
+    @staticmethod
     def serialize_tryout(tryout: ProductTryout) -> Dict[str, Any]:
         outstanding_products = TryoutService._serialize_outstanding_products(tryout)
         handoff_task = next(
@@ -886,28 +931,11 @@ class TryoutService:
             "pickup_state": TryoutService._compute_pickup_state(tryout),
             "outstanding_bottles_total": sum(row["units"] for row in outstanding_products),
             "outstanding_bottle_products": outstanding_products,
-            "assigned_handoff_driver": (
-                {
-                    "user_id": handoff_task.assigned_driver_user_id,
-                    "name": (
-                        handoff_task.assigned_driver.full_name
-                        if handoff_task and handoff_task.assigned_driver
-                        else None
-                    ),
-                }
-                if handoff_task
-                else None
-            ),
-            "assigned_pickup_driver": (
-                {
-                    "user_id": pickup_task.assigned_driver_user_id,
-                    "name": (
-                        pickup_task.assigned_driver.full_name if pickup_task and pickup_task.assigned_driver else None
-                    ),
-                }
-                if pickup_task
-                else None
-            ),
+            "assigned_handoff_driver": TryoutService._serialize_task_driver(handoff_task),
+            "assigned_pickup_driver": TryoutService._serialize_task_driver(pickup_task),
+            # The edit form's driver: the one `update_tryout` compares a sent driver with. The two above also name the
+            # driver of a finished task, and sending him back would be a new assignment.
+            "open_task_driver": TryoutService._serialize_task_driver(TryoutService._get_open_task(tryout)),
             "converted_user": (
                 {
                     "id": converted_user.id,
@@ -956,6 +984,10 @@ class TryoutService:
 
         assigned_driver_user_id = TryoutService._resolve_driver_user_id(payload.get("assigned_driver_user_id"))
         complete_handoff = bool(payload.get("complete_handoff"))
+        if complete_handoff:
+            # Before the driver's row (`_lock_tryout`).
+            InventoryService.lock_product_rows(item_data["product"].id for item_data in built_items)
+        TryoutService._hold_driver_or_refuse(assigned_driver_user_id)
 
         if complete_handoff:
             handoff_task = TryoutService._create_task(
@@ -1084,7 +1116,9 @@ class TryoutService:
         whose key would refuse a second one) books with nothing else to stop a second pass. Two completions (the
         driver's Handed over and the office's Complete, or the office saving it twice) queue here, and the later one
         reads, after the lock, that the earlier one did it. Taken before the hand-off's product and trip locks, and by
-        no path after one. A no-op on SQLite.
+        no path after one. The row of the driver a task is given to (`_hold_driver`) comes after the product rows a
+        completed hand-off takes and before any trip row: a trip open takes the accessories' product rows and then his
+        row, so the other order would deadlock with it. A no-op on SQLite.
         """
         db.session.query(ProductTryout.id).filter(ProductTryout.id == tryout_id).with_for_update(key_share=True).all()
 
@@ -1096,6 +1130,8 @@ class TryoutService:
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
             return TryoutService._load_tryout(task.tryout_id)
 
+        # Before the driver's row (`_lock_tryout`).
+        InventoryService.lock_product_rows(item.product_id for item in task.tryout.items)
         task.status = TryoutTaskStatus.COMPLETED
         task.completed_at = datetime.now(UTC)
         task.completed_by_user_id = actor_user_id
@@ -1109,16 +1145,19 @@ class TryoutService:
 
     @staticmethod
     def create_task(tryout_id: int, payload: Dict[str, Any], actor_user_id: int) -> TryoutTask:
+        TryoutService._lock_tryout(tryout_id)
         tryout = TryoutService._load_tryout(tryout_id)
         task_type = TryoutTaskType(payload["task_type"])
         if task_type == TryoutTaskType.PICKUP and TryoutService._compute_total_returnables_due(tryout) <= 0:
             raise ValidationError("Pickup task cannot be created for a try-out without returnable bottles")
         due_at = payload.get("due_at") or (tryout.return_due_at if task_type == TryoutTaskType.PICKUP else None)
+        assigned_driver_user_id = TryoutService._resolve_driver_user_id(payload.get("assigned_driver_user_id"))
+        TryoutService._hold_driver_or_refuse(assigned_driver_user_id)
         task = TryoutService._create_task(
             tryout,
             task_type,
             actor_user_id,
-            assigned_driver_user_id=TryoutService._resolve_driver_user_id(payload.get("assigned_driver_user_id")),
+            assigned_driver_user_id=assigned_driver_user_id,
             due_at=due_at,
             notes=payload.get("notes"),
         )
@@ -1151,7 +1190,9 @@ class TryoutService:
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:
             raise ConflictError("Completed task cannot be reassigned")
         TryoutService._refuse_cancelled_task(task)
-        task.assigned_driver_user_id = TryoutService._resolve_driver_user_id(driver_user_id)
+        assigned_driver_user_id = TryoutService._resolve_driver_user_id(driver_user_id)
+        TryoutService._hold_driver_or_refuse(assigned_driver_user_id)
+        task.assigned_driver_user_id = assigned_driver_user_id
         task.status = TryoutTaskStatus.ASSIGNED
         db.session.commit()
         return TryoutService._load_task(task.id)
@@ -1164,6 +1205,9 @@ class TryoutService:
         TryoutService._refuse_cancelled_task(task)
         if task.assigned_driver_user_id and task.assigned_driver_user_id != driver_user_id:
             raise ConflictError("Task is already assigned to another driver", error_code="TRYOUT_TASK_TAKEN")
+        if not TryoutService._hold_driver(driver_user_id):
+            # His own tap, and he passed the staff-bot door before the lock: the door's answer.
+            StaffService.assert_driver_still_active(driver_user_id)
         task.assigned_driver_user_id = driver_user_id
         task.status = TryoutTaskStatus.ASSIGNED
         db.session.commit()
@@ -1190,7 +1234,8 @@ class TryoutService:
         task.assigned_driver_user_id = TryoutService._driver_user_id_or_actor(
             task.assigned_driver_user_id, actor_user_id
         )
-        task.status = TryoutTaskStatus.ASSIGNED
+        # What is left to collect stays with its driver, or in the pool when it has none.
+        task.status = TryoutTaskStatus.ASSIGNED if task.assigned_driver_user_id else TryoutTaskStatus.OPEN
 
         tryout = task.tryout
         outstanding = TryoutService.get_outstanding_bottles_by_product(tryout)
@@ -1327,6 +1372,7 @@ class TryoutService:
         tryout = TryoutService._load_tryout(tryout_id)
         contact_updated = False
         address_updated = False
+        name_before, phone_before = TryoutService._contact_name(tryout.trial_contact), tryout.trial_contact.phone
         # Before any write: a moved pin the zone refuses changes nothing (the try-out's own pin re-sent is kept).
         address_pin = TryoutService._address_pin(payload["address"], editing=tryout) if payload.get("address") else None
 
@@ -1364,13 +1410,23 @@ class TryoutService:
             tryout.address_snapshot = snapshot
 
         assigned_driver_user_id = TryoutService._resolve_driver_user_id(payload.get("assigned_driver_user_id"))
+        completes_handoff = bool(payload.get("complete_handoff")) and not tryout.handoff_completed_at
+        if completes_handoff:
+            # Before the driver's row (`_lock_tryout`).
+            InventoryService.lock_product_rows(item.product_id for item in tryout.items)
         if assigned_driver_user_id:
-            task = TryoutService._get_open_handoff_task(tryout) or TryoutService._get_open_pickup_task(tryout)
+            task = TryoutService._get_open_task(tryout)
+            # The form re-sends `open_task_driver` on every save: only a driver the open task does not already have is
+            # a new assignment, so a try-out of a deactivated driver stays editable. With no open task, only a
+            # hand-off completed here would name him (its task is made below).
+            current_driver_user_id = task.assigned_driver_user_id if task else None
+            if (task or completes_handoff) and current_driver_user_id != assigned_driver_user_id:
+                TryoutService._hold_driver_or_refuse(assigned_driver_user_id)
             if task:
                 task.assigned_driver_user_id = assigned_driver_user_id
                 task.status = TryoutTaskStatus.ASSIGNED
 
-        if payload.get("complete_handoff") and not tryout.handoff_completed_at:
+        if completes_handoff:
             handoff_task = TryoutService._get_open_handoff_task(tryout)
             if not handoff_task:
                 handoff_task = TryoutService._create_task(
@@ -1390,17 +1446,24 @@ class TryoutService:
             handoff_task.completed_by_user_id = actor_user_id
             TryoutService._apply_handoff(tryout, handoff_task, actor_user_id, payload.get("notes"))
 
-        if tryout.converted_user_id and contact_updated and actor_user_id:
+        # The form sends the contact with every save, and the contact does not follow the account: only what this save
+        # changes is synced, so a customer's newer name or phone is never set back to the try-out's old one.
+        contact = tryout.trial_contact
+        name_changed = TryoutService._contact_name(contact) != name_before
+        phone_changed = contact.phone != phone_before
+        if tryout.converted_user_id and actor_user_id and (name_changed or phone_changed):
             # D19/I3: the try-out's company is a hint and never classifies the account. Only the person's name and
-            # phone sync; type, company, tax ID and subtype are left as they are, and the email is passed back as
-            # it is because `update_user_by_admin` writes it unconditionally.
-            auth_service = AuthService()
-            auth_service.update_user_by_admin(
-                tryout.converted_user_id,
-                first_name=tryout.trial_contact.first_name,
-                last_name=tryout.trial_contact.last_name,
-                phone=tryout.trial_contact.phone,
-                email=tryout.converted_user.email,
+            # phone sync; type, company, tax ID and subtype are left as they are. `update_user_by_admin` writes name,
+            # phone and email unconditionally, so what did not change is passed back as the account has it (an
+            # account with no first name takes the contact's: the write needs one).
+            account = tryout.converted_user
+            named = contact if name_changed or not (account.first_name or "").strip() else account
+            AuthService().update_user_by_admin(
+                account.id,
+                first_name=named.first_name,
+                last_name=named.last_name,
+                phone=contact.phone if phone_changed else account.phone,
+                email=account.email,
                 updated_by_admin_id=actor_user_id,
             )
 
@@ -1692,7 +1755,7 @@ class TryoutService:
             .joinedload(TryoutBottleLedger.product),
             joinedload(TryoutTask.assigned_driver),
         ).filter(
-            TryoutTask.status.in_([TryoutTaskStatus.OPEN, TryoutTaskStatus.ASSIGNED]),
+            TryoutTask.status.in_(TryoutService.OPEN_TASK_STATUSES),
         )
         if include_pool:
             query = query.filter(

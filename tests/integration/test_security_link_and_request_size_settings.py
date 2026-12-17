@@ -230,13 +230,13 @@ def test_the_connect_telegram_link_life_follows_the_page(app, db, admin, sample_
 
 
 def test_the_staff_invite_life_follows_the_page(app, db, admin, sample_user):  # noqa: F811
-    sample_user.staff_roles = ["driver"]
+    sample_user.staff_roles = ["delivery_driver"]
     db.session.commit()
 
     def invite(**extra):
         response = app.test_client(use_cookies=False).post(
             "/api/v1/admin/staff/invite-link",
-            json={"user_id": sample_user.id, "role": "driver", **extra},
+            json={"user_id": sample_user.id, "role": "delivery_driver", **extra},
             headers=admin,
         )
         assert response.status_code == 200, response.get_data(as_text=True)
@@ -254,13 +254,13 @@ def test_the_staff_invite_life_follows_the_page(app, db, admin, sample_user):  #
 def test_a_caller_cannot_choose_the_staff_invite_life(app, db, admin, sample_user):  # noqa: F811
     """Owner decision 40i (2026-12-14): the API took a `ttl_seconds` from the body (the admin UI never sends one), so
     any caller could mint a week-long invite past the page's value. Longer or shorter, the page's value applies."""
-    sample_user.staff_roles = ["driver"]
+    sample_user.staff_roles = ["delivery_driver"]
     db.session.commit()
 
     for asked in (604800, 60, "junk"):
         response = app.test_client(use_cookies=False).post(
             "/api/v1/admin/staff/invite-link",
-            json={"user_id": sample_user.id, "role": "driver", "ttl_seconds": asked},
+            json={"user_id": sample_user.id, "role": "delivery_driver", "ttl_seconds": asked},
             headers=admin,
         )
         assert response.status_code == 200, response.get_data(as_text=True)

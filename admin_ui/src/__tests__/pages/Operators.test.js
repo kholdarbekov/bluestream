@@ -2,13 +2,17 @@ import React from 'react';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
+import { message } from 'antd';
 
 import Operators from '../../pages/Operators';
 import staffService from '../../services/staffService';
 
 vi.mock('../../services/staffService');
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key, opts) => (typeof opts === 'string' ? opts : opts?.defaultValue) || key }),
+  useTranslation: () => ({
+    t: (key, opts, vars) => ((typeof opts === 'string' ? opts : opts?.defaultValue) || key)
+      .replace(/\{\{(\w+)\}\}/g, (token, name) => vars?.[name] ?? token),
+  }),
 }));
 vi.mock('antd', async () => {
   const actual = await vi.importActual('antd');
@@ -35,7 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   staffService.getOperators.mockResolvedValue(LIST);
   staffService.createOperator.mockResolvedValue({ data: { data: { operator: OPERATOR } } });
-  staffService.updateOperator.mockResolvedValue({ data: { data: { operator: OPERATOR } } });
+  staffService.updateOperator.mockResolvedValue({ data: { data: { operator: OPERATOR, kept_roles: [] } } });
 });
 
 it('omits email when creating an operator with the field left blank', async () => {
@@ -66,4 +70,27 @@ it('still clears the email when an operator is edited and the field is emptied',
 
   await waitFor(() => expect(staffService.updateOperator).toHaveBeenCalledTimes(1));
   expect(staffService.updateOperator.mock.calls[0][1].email).toBeNull();
+});
+
+it.each([
+  {
+    name: 'a role that stays is named instead of the success message',
+    keptRoles: ['sales_agent'],
+    warnings: [['Saved, but these roles stay: staff:sales_agent. They cannot be taken away here.']],
+    successes: [],
+  },
+  { name: 'nothing kept is a plain success', keptRoles: [], warnings: [], successes: [['staff:operator_updated']] },
+])('after an edit, $name', async ({ keptRoles, warnings, successes }) => {
+  staffService.updateOperator.mockResolvedValue({ data: { data: { operator: OPERATOR, kept_roles: keptRoles } } });
+  render(<Operators />, { wrapper: createWrapper() });
+  await screen.findByRole('row', { name: /Dilnoza/ });
+  fireEvent.click(screen.getByRole('button', { name: /Edit/ }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
+
+  await waitFor(() => expect(message.warning.mock.calls.length + message.success.mock.calls.length).toBe(1));
+  expect(message.warning.mock.calls).toEqual(warnings);
+  expect(message.success.mock.calls).toEqual(successes);
+  // The other fields were saved, so the editor closes either way.
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });

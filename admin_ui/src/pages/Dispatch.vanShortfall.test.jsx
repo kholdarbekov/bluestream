@@ -58,6 +58,7 @@ const SNAPSHOT = {
   routes: [{
     route_id: 1,
     driver_id: 5,
+    driver_name: 'Ali',
     manual_override: false,
     total_distance_km: 4.1,
     estimated_duration_minutes: 12,

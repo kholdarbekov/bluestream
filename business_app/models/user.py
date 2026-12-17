@@ -154,6 +154,12 @@ class User(db.Model, TimestampMixin):
         return joined_name(self.first_name, self.last_name)
 
     @property
+    def person_label(self) -> str:
+        """How staff screens and staff messages name this person: the full name, else the phone, else `#<id>`; never
+        blank. Never in a text a customer reads (those use `greeting_name`)."""
+        return self.full_name or self.phone or f"#{self.id}"
+
+    @property
     def greeting_name(self) -> Optional[str]:
         """The name to greet with, or None (`shared.user_names.greeting_name`)."""
         return _greeting_name(

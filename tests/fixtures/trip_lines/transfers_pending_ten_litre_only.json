@@ -7,6 +7,7 @@
  },
  "response": [
   {
+   "cancelled_by_office": false,
    "confirmed_at": null,
    "confirmed_empty": null,
    "confirmed_empty_quantity": null,
@@ -68,6 +69,7 @@
    "rejected_at": null,
    "resolution_notes": null,
    "resolved_at": null,
+   "resolved_by_name": null,
    "resolved_by_user_id": null,
    "sender_driver_id": 1,
    "sender_name": "Aziz",

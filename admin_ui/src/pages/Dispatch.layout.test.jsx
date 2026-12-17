@@ -30,6 +30,7 @@ const SNAPSHOT = {
     {
       route_id: 1,
       driver_id: 5,
+      driver_name: 'Jahongir Elliev',
       manual_override: false,
       total_distance_km: 65.8,
       estimated_duration_minutes: 126,

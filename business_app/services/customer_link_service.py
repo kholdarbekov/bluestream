@@ -238,6 +238,17 @@ class CustomerLinkService:
         keys = self.customer_keys_by_user((user_id_a, user_id_b))
         return user_id_a != user_id_b and keys[user_id_a][0] == "canonical" and keys[user_id_a] == keys[user_id_b]
 
+    @staticmethod
+    def is_linked_or_grouped(user: User) -> bool:
+        """The account is in a customer cluster, or owns an address in a place group. Such an account must not become
+        an entity (the grocery fence of `AuthService.update_user_by_admin`)."""
+        if user.canonical_customer_id is not None:
+            return True
+        grouped = db.session.query(UserAddress.id).filter(
+            UserAddress.user_id == user.id, UserAddress.address_group_id.isnot(None)
+        )
+        return grouped.first() is not None
+
     def can_view_address_history(self, requester_user_id: int, address_id: int) -> bool:
         """Three-arm customer authorization for per-address bottle history
         (spec §7): own address OR own a member address of the same place group

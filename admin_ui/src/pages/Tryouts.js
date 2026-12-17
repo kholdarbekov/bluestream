@@ -131,15 +131,16 @@ const toTryoutFormValues = (tryout) => ({
     : TRYOUT_FORM_INITIAL_VALUES.items,
   notes: tryout?.notes,
   internal_notes: tryout?.internal_notes,
-  assigned_driver_user_id:
-    tryout?.assigned_handoff_driver?.user_id
-    || tryout?.assigned_pickup_driver?.user_id
-    || undefined,
+  // The driver the backend compares a save with; a finished hand-off's driver would be a new assignment.
+  assigned_driver_user_id: tryout?.open_task_driver?.user_id || undefined,
   complete_handoff: Boolean(tryout?.handoff_completed_at),
   return_due_at: tryout?.return_due_at ? dayjs(tryout.return_due_at) : null,
   status: tryout?.status,
   outcome: tryout?.outcome,
 });
+
+const driverLabel = (driver) => driver.full_name || driver.phone || `#${driver.user_id}`;
+const toDriverOption = (driver) => ({ value: driver.user_id, label: driverLabel(driver) });
 
 // Why Convert is not drawn: the backend's own text (`convert_refusal_message`), never a rule derived here.
 const ConvertRefusalNote = ({ text }) => (text ? (
@@ -227,6 +228,18 @@ const Tryouts = () => {
   // back to it silently targets an unrelated account. Drop any row the API
   // failed to publish a user_id for instead of guessing.
   const drivers = (driversData || []).filter((driver) => driver.user_id != null);
+  // A new assignment is offered only to the drivers the backend would accept; the list filter keeps everyone.
+  const assignableDriverOptions = drivers.filter((driver) => driver.can_be_assigned).map(toDriverOption);
+  // The driver the edited try-out already has stays selectable, by name, when he can no longer be assigned.
+  const currentDriver = tryoutFormTarget?.open_task_driver;
+  const tryoutFormDriverOptions = [...assignableDriverOptions];
+  if (currentDriver?.user_id && !assignableDriverOptions.some((option) => option.value === currentDriver.user_id)) {
+    const listed = drivers.find((driver) => driver.user_id === currentDriver.user_id);
+    tryoutFormDriverOptions.push({
+      value: currentDriver.user_id,
+      label: currentDriver.name || driverLabel(listed || currentDriver),
+    });
+  }
   const tryouts = data?.items || [];
   const summary = data?.summary || {};
 
@@ -396,6 +409,8 @@ const Tryouts = () => {
         tryoutId: tryoutFormTarget?.id,
         payload: {
           ...basePayload,
+          // Locked on the form after the hand-off, and the backend refuses any `items` then.
+          items: tryoutFormTarget?.handoff_completed_at ? undefined : basePayload.items,
           status: values.status || undefined,
           outcome: values.outcome || undefined,
         },
@@ -604,7 +619,7 @@ const Tryouts = () => {
             <Select allowClear placeholder={t('driver', { defaultValue: 'Driver' })} style={{ width: '100%' }} value={driverId} onChange={setDriverId}>
               {drivers.map((driver) => (
                 <Select.Option key={driver.user_id} value={driver.user_id}>
-                  {driver.full_name || driver.name || driver.phone}
+                  {driverLabel(driver)}
                 </Select.Option>
               ))}
             </Select>
@@ -803,7 +818,7 @@ const Tryouts = () => {
           <Row gutter={16}>
             <Col span={8}><Form.Item name="company_name" label={t('company', { defaultValue: 'Company' })}><Input /></Form.Item></Col>
             <Col span={8}><Form.Item name="preferred_language" label={t('language', { defaultValue: 'Language' })}><Select options={[{ value: 'uz', label: t('lang_uz', { defaultValue: 'Uzbek' }) }, { value: 'ru', label: t('lang_ru', { defaultValue: 'Russian' }) }, { value: 'en', label: t('lang_en', { defaultValue: 'English' }) }]} /></Form.Item></Col>
-            <Col span={8}><Form.Item name="assigned_driver_user_id" label={t('assign_driver', { defaultValue: 'Assign Driver' })}><Select allowClear options={drivers.map((driver) => ({ value: driver.user_id, label: driver.full_name || driver.name || driver.phone }))} /></Form.Item></Col>
+            <Col span={8}><Form.Item name="assigned_driver_user_id" label={t('assign_driver', { defaultValue: 'Assign Driver' })}><Select allowClear options={tryoutFormDriverOptions} /></Form.Item></Col>
           </Row>
           <Row gutter={16}>
             <Col span={12}><Form.Item name="full_address" label={t('full_address', { defaultValue: 'Full Address' })} rules={[{ required: true }]}><Input.TextArea rows={2} /></Form.Item></Col>
@@ -913,7 +928,7 @@ const Tryouts = () => {
             />
           </Form.Item>
           <Form.Item name="assignedDriverUserId" label={t('driver', { defaultValue: 'Driver' })} rules={[{ required: true }]}>
-            <Select options={drivers.map((driver) => ({ value: driver.user_id, label: driver.full_name || driver.name || driver.phone }))} />
+            <Select options={assignableDriverOptions} />
           </Form.Item>
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>
             <Space>

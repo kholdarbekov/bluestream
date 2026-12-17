@@ -14,7 +14,7 @@ import pytest
 from telegram.error import BadRequest
 
 from shared.staff_constants import BOTTLE_EVENTS
-from staff_bot.i18n import i18n
+from staff_bot.i18n import Translation, i18n
 
 pytestmark = pytest.mark.unit
 
@@ -39,6 +39,7 @@ KEYS = (
     "staff.bottles.notify.transfer_confirmed_lines", "staff.bottles.notify.transfer_disputed_lines",
     "staff.bottles.notify.transfer_disputed_lines_no_admin",
     "staff.bottles.notify.transfer_rejected", "staff.bottles.notify.transfer_rejected_trip_closed",
+    "staff.bottles.notify.transfer_cancelled_by_office",
     "staff.delivery.transfer_line_full", "staff.delivery.transfer_line_empty", "staff.delivery.transfer_line_product",
     "staff.trip.line_full", "staff.trip.empties_label",
     "staff.delivery.transfer_row_custom", "staff.delivery.transfer_row_custom_no_ref", "staff.delivery.transfer_row_reject",
@@ -71,7 +72,7 @@ PAYLOADS = {
             {"kind": "empty", "product_id": None, "product_name": None, "declared": 2, "confirmed": None},
             {"kind": "product", "product_id": 9, "product_name": "10 Litr suv", "declared": 3, "confirmed": None},
         ],
-        "sender_trip_was_closed": True,
+        "sender_trip_was_closed": True, "cancelled_by_office": False,
     },
     "join_requested": {"session_id": 12, "requester_id": 77, "requester_name": "Ali <&> Co"},
     "join_approved": {"session_id": 12, "owner_name": "Ali <&> Co"},
@@ -194,6 +195,51 @@ def test_the_rejected_push_names_the_lines_and_the_closed_trip(server, real_copy
         + closed_line
     )
     assert sent["reply_markup"] is None
+
+
+OFFICE_CANCELLED = {
+    "en": "❌ The office cancelled transfer #a1b2c3d4 to Ali &lt;&amp;&gt; Co. "
+    "18.9 L full 5 · empties 2 · 10 Litr suv 3 are back on your trip.",
+    "uz": "❌ Ofis Ali &lt;&amp;&gt; Co ga #a1b2c3d4 o'tkazmangizni bekor qildi. "
+    "18,9 L to'la 5 · bo'sh idish 2 · 10 Litr suv 3 reysingizga qaytdi.",
+    "ru": "❌ Офис отменил передачу #a1b2c3d4 для Ali &lt;&amp;&gt; Co. "
+    "18,9 л полных 5 · пустые бутыли 2 · 10 Litr suv 3 вернулись в ваш рейс.",
+}
+TRIP_CLOSED = {
+    "en": "Your trip was already closed; its difference was recalculated.",
+    "uz": "Reys yopilgan edi, farq qayta hisoblandi.",
+    "ru": "Рейс был закрыт, расхождение пересчитано.",
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_an_office_cancel_names_the_office_not_the_receiver(server, real_copy, language):
+    """The receiver did nothing, so the sentence says who did; the closed-trip line follows as for a reject."""
+    open_trip = _render_with(
+        server, "transfer_rejected", language, cancelled_by_office=True, sender_trip_was_closed=False
+    )
+    closed_trip = _render_with(
+        server, "transfer_rejected", language, cancelled_by_office=True, sender_trip_was_closed=True
+    )
+
+    assert open_trip == OFFICE_CANCELLED[language]
+    assert closed_trip == f"{OFFICE_CANCELLED[language]}\n{TRIP_CLOSED[language]}"
+    assert _sent(server)["reply_markup"] is None
+
+
+def test_a_push_from_before_the_office_could_cancel_reads_as_a_reject(server, real_copy):
+    payload = {key: value for key, value in PAYLOADS["transfer_rejected"].items() if key != "cancelled_by_office"}
+
+    _post(server, "transfer_rejected", payload=payload)
+
+    assert _sent(server)["text"].startswith("❌ Ali &lt;&amp;&gt; Co rejected transfer #a1b2c3d4. ")
+
+
+def test_the_office_cancel_text_is_required_by_health():
+    """`/health` is red until the row is seeded, as for its neighbours."""
+    assert {
+        "staff.bottles.notify.transfer_rejected", "staff.bottles.notify.transfer_cancelled_by_office",
+    } <= Translation().get_required_staff_keys()
 
 
 def test_a_join_request_push_carries_approve_and_decline_for_that_session_and_driver(server, real_copy):

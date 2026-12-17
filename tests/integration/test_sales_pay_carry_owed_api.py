@@ -494,7 +494,7 @@ def test_a_leaver_owes_the_shortfall_and_only_an_active_one_is_told(
 
     Employment ends on 31 October, so the -100,000 is owed, not carried: A5 writes no carry row.
     An active leaver is told `owed 100000`; a leaver whose profile was deactivated before the
-    approval is told nothing (`assert_staff_active` raises for them), and the admin surfaces are
+    approval is told nothing (`may_use_staff_bot_as` is False for them), and the admin surfaces are
     identical either way: A8's `owed`, A2's row and A16's `owed_to_date`. Once October is
     approved, A18 may not move the end date back (T-OWED-1 (d), the (c) direction): 409
     MONTH_LOCKED naming October, with the profile and the statement unchanged.

@@ -162,11 +162,12 @@ api.interceptors.response.use(
       localStorage.removeItem('admin_permissions');
       window.location.href = '/login';
       toast.error('Session expired. Please login again.');
-    } else if (error.config?.responseType === 'blob') {
+    } else if (error.config?.responseType === 'blob' || error.config?.callerShowsFailure) {
       // A blob caller owns its failure UI (a photo tile's "Photo unavailable", an export's own
       // message), and a Blob body leaves `message` as axios's bare "Request failed with status
       // code 404". One toast per request turned an outlet with 20 dead photos into 20 toasts.
       // After the 401 branch on purpose: a thumbnail still refreshes an expired session.
+      // `callerShowsFailure` is the same for a JSON read: its caller says every failure in its place.
     } else if (error.config?.handledErrorCodes?.includes(apiErrorCode(error))) {
       // The request named this code as one its caller explains itself, in the
       // admin's language, so a toast here would show the same refusal twice.

@@ -248,6 +248,8 @@ NOT_STAFF_FACING: dict[str, str] = {
     "BLOG_TRANSLATION_ADMIN_ONLY": f"{_NOT_ON_ROUTE} (blog_translation_guard: admin translation routes)",
     "ADMIN_ACCOUNT_PROTECTED": f"{_NOT_ON_ROUTE} (admin_account_guard.check_may_change_account: admin staff, "
     "user-status and bulk-action routes)",
+    "LAST_ADMIN": f"{_NOT_ON_ROUTE} (admin_account_guard.check_leaves_an_active_admin: admin staff, user-status and "
+    "bulk-action routes)",
     "STOCK_PRODUCT_NOT_FOUND": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; StockLedger.lock_products: the bot sends "
     f"only product ids the backend published){_FALLBACK}",
     "STOCK_PRODUCT_NOT_ACCESSORY": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; the bot builds its lines from "

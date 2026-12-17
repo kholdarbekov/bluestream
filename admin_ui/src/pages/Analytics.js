@@ -327,8 +327,9 @@ const Analytics = () => {
     enabled: activeTab === 'inactive',
   });
 
-  // Every active agent in ONE pass (R17): a 20-row table must never fan out into 20 calls. The
-  // window is the page's own period controls — this tab adds no picker of its own.
+  // Every agent of the period (the active ones and those who worked in it) in ONE pass (R17): a
+  // 20-row table must never fan out into 20 calls. The window is the page's own period controls —
+  // this tab adds no picker of its own.
   const {
     data: agentsMetrics,
     isLoading: agentsMetricsLoading,

@@ -2,7 +2,8 @@
 take-out-of-service routes; the stock page, its movement log, warehouse receipts and write-offs; blind counts of a van
 or the warehouse, and the recount of a count its driver disagreed with; the Handovers tab (the handover counts drivers
 make at a trip's open); loads onto a van after its count, and returns from it; the Cases tab and a case's decision;
-the Transfers list (the van-to-van transfers drivers made).
+the Transfers list (the van-to-van transfers drivers made). The office settles what a driver has not answered: Close
+without an answer on a count, Cancel transfer on a pending transfer (spec 2026-12-16 §5.4).
 
 Admins and managers: every route is guarded by `STOCK_MANAGE_PERMISSIONS`, and the admin UI shows the page by the same
 rule, the `can_manage_van_stock` permission. Write-offs are admins' only (`STOCK_WRITE_OFF_PERMISSIONS`, the
@@ -14,6 +15,7 @@ every published field.
 from flask import Blueprint, g, request
 from flask_jwt_extended import jwt_required
 
+from business_app.serializers.office_action_serializers import OfficeReasonBody
 from business_app.serializers.van_stock_serializers import (
     StockCaseDecide,
     StockCaseListQuery,
@@ -179,6 +181,20 @@ def list_stock_counts():
     return success_response(data=StockCounts.page(params))
 
 
+@admin_van_stock_bp.route("/van-stock/counts/<int:count_id>/close-answer", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@validate_admin_action(list(STOCK_MANAGE_PERMISSIONS))
+def close_stock_count_answer(count_id: int):
+    """Close without an answer, `{reason}`: the count's cases are decidable now; 200 with the count's row. 404
+    `STOCK_COUNT_NOT_FOUND`, 409 `STOCK_ANSWER_STALE` unless it waits for its driver (the row's `can_close_answer`)."""
+    payload = validated_json_payload(OfficeReasonBody)
+    if not isinstance(payload, dict):
+        return payload
+    count = StockCounts.close_answer(count_id, g.current_user.id, payload["reason"])
+    return success_response(data=StockCounts.row(count))
+
+
 @admin_van_stock_bp.route("/van-stock/handovers", methods=["GET"])
 @handle_api_exception
 @jwt_required()
@@ -271,6 +287,21 @@ def decide_stock_case(case_id: int):
 def list_stock_transfers():
     """The Transfers list, `?id&status&page&per_page`: `{items, page, per_page, total}`, newest first; each item `{id,
     status, from_vehicle, to_vehicle, sender_id, sender_name, receiver_id, receiver_name, sent_at, answered_at,
-    alert_sent_at, lines: [{product_id, name, sent, counted}]}`. `to_vehicle` is written at the receiver's answer."""
+    alert_sent_at, cancelled_by_name, cancel_reason, age_hours, lines: [{product_id, name, sent, counted}]}`.
+    `to_vehicle` is written at the receiver's answer; the two cancel fields are null unless the office cancelled it."""
     params = StockTransferListQuery.model_validate(request.args.to_dict())
     return success_response(data=StockTransfers.page(params))
+
+
+@admin_van_stock_bp.route("/van-stock/transfers/<int:transfer_id>/cancel", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@validate_admin_action(list(STOCK_MANAGE_PERMISSIONS))
+def cancel_stock_transfer(transfer_id: int):
+    """Cancel transfer, `{reason}`: a pending transfer's units go back to the sending van; 200 with its outcome, as the
+    driver's own cancel answers. 404 `STOCK_TRANSFER_NOT_FOUND`, 409 `STOCK_ANSWER_STALE` once it is answered or
+    cancelled."""
+    payload = validated_json_payload(OfficeReasonBody)
+    if not isinstance(payload, dict):
+        return payload
+    return success_response(data=StockTransfers.office_cancel(transfer_id, g.current_user.id, payload["reason"]))

@@ -46,6 +46,7 @@ from shared.staff_constants import (
     STOCK_COUNT_KIND_KEYS,
     STOCK_LOAD_KIND_KEYS,
     STOCK_SCREEN_CASE_KEYS,
+    STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
     STOCK_TRANSFER_STATUS_KEYS,
     STOCK_WRITE_OFF_REASON_KEYS,
 )
@@ -347,7 +348,12 @@ def transfer_outcome_text(payload: dict, language: str) -> str:
 
 
 def _render_transfer_outcome(payload: dict, language: str):
-    status_key = _family(STOCK_TRANSFER_STATUS_KEYS, payload.get("status"), or_unknown=True)
+    """The first line names who ended it: the office when the backend says so (`cancelled_by_office`; a payload without
+    the key reads as false), else the status's own sentence."""
+    if payload.get("cancelled_by_office"):
+        status_key = STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY
+    else:
+        status_key = _family(STOCK_TRANSFER_STATUS_KEYS, payload.get("status"), or_unknown=True)
     title = i18n.get(
         status_key,
         language,

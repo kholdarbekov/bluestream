@@ -1,3 +1,4 @@
+import { VAN_STOCK_HANDLED_CODES } from '../../services/vanStockService';
 import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../../utils/apiError';
 import { STAFF_HOLDS_STOCK_CODES } from '../../utils/vanStockRefusals';
 
@@ -42,6 +43,12 @@ export const vanStockRefusalText = (t, error) => {
   const key = refusalKey(apiErrorCode(error), details);
   return key ? t(`staff:${key}`, message, { lines: productLines(t, details?.lines) }) : message;
 };
+
+// The refusal text of a van-stock write whose failure the page explains itself (the codes api.js leaves untoasted); null
+// for any other failure, which the interceptor already toasted once.
+export const handledRefusalText = (t, error) => (
+  VAN_STOCK_HANDLED_CODES.includes(apiErrorCode(error)) ? vanStockRefusalText(t, error) : null
+);
 
 // The staff pages' and the Users page's STAFF_DRIVER_HOLDS_STOCK refusal, worded as above; null for any other failure,
 // which the page explains as it always did.

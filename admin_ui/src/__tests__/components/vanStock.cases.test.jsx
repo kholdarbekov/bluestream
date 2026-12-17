@@ -11,6 +11,7 @@
 import React from 'react';
 import axios, { AxiosError } from 'axios';
 import toast from 'react-hot-toast';
+import { message } from 'antd';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -182,6 +183,7 @@ beforeEach(() => {
   asManager();
 });
 afterEach(() => {
+  message.destroy(); // a toast outlives the test that raised it
   vi.useRealTimers();
   useAuthStore.setState({ user: null, permissions: {}, isAuthenticated: false });
 });
@@ -589,6 +591,230 @@ describe('the Counts tab', () => {
     const [flagged, plain] = rows.map((cell) => cell.closest('tr'));
     expect(flagged).toHaveTextContent(SEEDED_EN.van_stock_counts_flagged_own_recount);
     expect(plain).not.toHaveTextContent(SEEDED_EN.van_stock_counts_flagged_own_recount);
+  });
+
+  const CLOSED = { at: '2026-12-01T07:00:00+00:00', by_name: 'Malika Menejer', reason: 'Aziz left' };
+
+  it('closes a count without an answer', async () => {
+    let row = count({ can_close_answer: true, answer_closed: null });
+    const http = wire({
+      'get /admin/van-stock/counts': () => page([row]),
+      'post /admin/van-stock/counts/15/close-answer': () => {
+        row = count({ can_close_answer: false, answer_closed: CLOSED });
+        return row;
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    // The Cases tab was read before: what the close changes there is read again.
+    await user.click(await screen.findByRole('tab', { name: 'Cases' }));
+    await screen.findByTestId('van-stock-cases');
+    await user.click(screen.getByRole('tab', { name: 'Counts' }));
+    const table = within(await screen.findByTestId('van-stock-counts'));
+    expect(await table.findByText(SEEDED_EN.van_stock_count_no_answer)).toBeInTheDocument();
+    const lists = ['/admin/van-stock/cases', '/admin/van-stock/counts', '/admin/van-stock'];
+    const before = lists.map((url) => http.of('get', url).length);
+    await user.click(table.getByRole('button', { name: 'Close without an answer' }));
+
+    const box = await dialog('Close without an answer');
+    expect(box.getByText('Aziz can no longer answer this count. You can decide its cases now. A charge still needs evidence.')).toBeInTheDocument();
+    await user.type(box.getByLabelText('Reason'), 'Aziz left');
+    await user.click(box.getByRole('button', { name: 'Close without an answer' }));
+
+    expect(await screen.findByText('Count closed without an answer')).toBeInTheDocument();
+    expect(http.of('post', '/admin/van-stock/counts/15/close-answer').map((c) => c.body)).toEqual([{ reason: 'Aziz left' }]);
+    await waitFor(() => expect(lists.map((url) => http.of('get', url).length)).toEqual(before.map((n) => n + 1)));
+    // Who and why, in place of "No answer from the driver".
+    expect(await table.findByText('Closed without an answer: Malika Menejer. Aziz left')).toBeInTheDocument();
+    expect(table.queryByText(SEEDED_EN.van_stock_count_no_answer)).toBeNull();
+    expect(table.queryByRole('button', { name: 'Close without an answer' })).toBeNull();
+  });
+
+  it('offers Close only when the backend says so', async () => {
+    // Nobody answered either of them: the page does not work out which can be closed.
+    const closable = count({ can_close_answer: true, answer_closed: null });
+    const waiting = count({ id: 14, kind: 'office', can_close_answer: false, answer_closed: null });
+    wire({
+      'get /admin/van-stock/counts': (config) => (config.params?.id ? page([closable]) : page([closable, waiting])),
+    });
+    const user = userEvent.setup();
+    renderPage('/delivery/van-stock?count=15');
+
+    const table = within(await screen.findByTestId('van-stock-counts'));
+    const [first, second] = (await table.findAllByText('Damas 01A123BC')).map((cell) => within(cell.closest('tr')));
+    expect(first.getByRole('button', { name: 'Close without an answer' })).toBeInTheDocument();
+    expect(second.queryByRole('button', { name: 'Close without an answer' })).toBeNull();
+    const card = within(await screen.findByTestId('van-stock-linked-count'));
+    await user.click(await card.findByRole('button', { name: 'Close without an answer' }));
+    await dialog('Close without an answer');
+  });
+
+  it('shows no Close on a linked count the backend says is settled, and who closed it', async () => {
+    wire({ 'get /admin/van-stock/counts': page([count({ can_close_answer: false, answer_closed: CLOSED })]) });
+    renderPage('/delivery/van-stock?count=15');
+
+    const card = within(await screen.findByTestId('van-stock-linked-count'));
+    expect(await card.findByText('Closed without an answer: Malika Menejer. Aziz left')).toBeInTheDocument();
+    expect(card.queryByText(SEEDED_EN.van_stock_count_no_answer)).toBeNull();
+    expect(card.queryByRole('button', { name: 'Close without an answer' })).toBeNull();
+  });
+});
+
+describe('the Transfers tab: Cancel transfer', () => {
+  const transfer = (overrides = {}) => ({
+    id: 8, status: 'pending', from_vehicle: DAMAS, to_vehicle: null, sender_id: 31, sender_name: 'Aziz', receiver_id: 32,
+    receiver_name: 'Bobur', sent_at: '2026-11-29T07:00:00+00:00', answered_at: null, alert_sent_at: null,
+    cancelled_by_name: null, cancel_reason: null, age_hours: 26,
+    lines: [{ product_id: 11, name: "Qo'l nasosi", sent: 3, counted: null }],
+    ...overrides,
+  });
+  // The list as the route pages it: by id, or by status.
+  const transfersOf = (row) => (config) => page(config.params?.id || config.params?.status === row().status ? [row()] : []);
+
+  it.each([
+    ['row', 'van-stock-transfers'],
+    ['linked card', 'van-stock-linked-transfer'],
+  ])('cancels a pending transfer from the %s', async (_name, place) => {
+    let row = transfer();
+    const http = wire({
+      'get /admin/van-stock/transfers': transfersOf(() => row),
+      'post /admin/van-stock/transfers/8/cancel': () => {
+        row = transfer({ status: 'cancelled', answered_at: '2026-12-01T07:00:00+00:00', age_hours: null, cancelled_by_name: 'Malika Menejer', cancel_reason: 'Aziz left' });
+        return { transfer_id: 8, status: 'cancelled' };
+      },
+    });
+    const user = userEvent.setup();
+    renderPage('/delivery/van-stock?transfer=8');
+
+    const scope = within(await screen.findByTestId(place));
+    await user.click(await scope.findByRole('button', { name: 'Cancel transfer' }));
+    const box = await dialog('Cancel transfer');
+    expect(box.getByText("The units go back to Aziz's van. Both drivers get a message.")).toBeInTheDocument();
+    await user.type(box.getByLabelText('Reason'), 'Aziz left');
+    await user.click(box.getByRole('button', { name: 'Cancel transfer' }));
+
+    expect(await screen.findByText('Transfer cancelled')).toBeInTheDocument();
+    expect(http.of('post', '/admin/van-stock/transfers/8/cancel').map((c) => c.body)).toEqual([{ reason: 'Aziz left' }]);
+    const card = within(screen.getByTestId('van-stock-linked-transfer'));
+    expect(await card.findByText('Cancelled by the office: Malika Menejer. Aziz left')).toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Cancel transfer' })).toBeNull();
+    // Cancelled, it leaves the list of pending ones.
+    await waitFor(() => expect(within(screen.getByTestId('van-stock-transfers')).queryByText('Aziz → Bobur')).toBeNull());
+  });
+
+  it('offers no Cancel once answered, and names no office on a cancel of the driver himself', async () => {
+    const ended = ['received', 'different', 'rejected', 'cancelled'].map((status, i) => transfer({ id: 80 + i, status, age_hours: null }));
+    wire({ 'get /admin/van-stock/transfers': page(ended) });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'Transfers' }));
+
+    const table = within(await screen.findByTestId('van-stock-transfers'));
+    expect(await table.findAllByText('Aziz → Bobur')).toHaveLength(4);
+    expect(table.queryByRole('button', { name: 'Cancel transfer' })).toBeNull();
+    expect(table.queryByText(/Cancelled by the office/)).toBeNull();
+  });
+
+  it('words STOCK_ANSWER_STALE once', async () => {
+    let row = transfer();
+    wire({
+      // Unfiltered on purpose: the list read after the refusal returns the row, now answered.
+      'get /admin/van-stock/transfers': () => page([row]),
+      'post /admin/van-stock/transfers/8/cancel': () => {
+        row = transfer({ status: 'received', answered_at: '2026-12-01T06:59:00+00:00', age_hours: null });
+        return {
+          status: 409,
+          body: { error: 'Conflict', message: 'Plain English from the backend', status_code: 409, error_code: 'STOCK_ANSWER_STALE' },
+        };
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('tab', { name: 'Transfers' }));
+    const table = within(await screen.findByTestId('van-stock-transfers'));
+    await user.click(await table.findByRole('button', { name: 'Cancel transfer' }));
+    const box = await dialog('Cancel transfer');
+    await user.type(box.getByLabelText('Reason'), 'Aziz left');
+    await user.click(box.getByRole('button', { name: 'Cancel transfer' }));
+
+    // The refreshed row lost its button; the modal, its sentence and the reason stay.
+    expect(await table.findByText(word('transfer_status', 'received'))).toBeInTheDocument();
+    expect(table.queryByRole('button', { name: 'Cancel transfer' })).toBeNull();
+    expect(SEEDED_EN.van_stock_error_stock_answer_stale).toBeTruthy();
+    expect(screen.getAllByText(SEEDED_EN.van_stock_error_stock_answer_stale)).toHaveLength(1);
+    expect(box.getByText(SEEDED_EN.van_stock_error_stock_answer_stale)).toBeInTheDocument();
+    expect(box.getByLabelText('Reason')).toHaveValue('Aziz left');
+    expect(screen.queryByText('Plain English from the backend')).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+// The Vans tab stays mounted behind the others, so nothing but the page's refresh reads its list again.
+describe('the Vans tab after the office settles what held the van', () => {
+  const TAKE_OUT = 'Take out of service';
+  // Damas cannot leave service for `code` until `settled()`.
+  const vehicles = (code, settled) => () => ({ items: [{ ...DAMAS, is_active: true, deactivate_block_code: settled() ? null : code }] });
+  const openVans = async (user) => {
+    await user.click(await screen.findByRole('tab', { name: 'Vans' }));
+    return within(await screen.findByTestId('van-stock-vehicles'));
+  };
+
+  it('offers Take out of service once the pending transfer is cancelled', async () => {
+    let status = 'pending';
+    const row = () => ({
+      id: 8, status, from_vehicle: DAMAS, to_vehicle: null, sender_id: 31, sender_name: 'Aziz', receiver_id: 32,
+      receiver_name: 'Bobur', sent_at: '2026-11-29T07:00:00+00:00', answered_at: null, alert_sent_at: null,
+      cancelled_by_name: null, cancel_reason: null, age_hours: 26,
+      lines: [{ product_id: 11, name: "Qo'l nasosi", sent: 3, counted: null }],
+    });
+    wire({
+      'get /admin/vehicles': vehicles('transfer_pending', () => status === 'cancelled'),
+      'get /admin/van-stock/transfers': () => page([row()]),
+      'post /admin/van-stock/transfers/8/cancel': () => {
+        status = 'cancelled';
+        return { transfer_id: 8, status };
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    const vans = await openVans(user);
+    expect(await vans.findByText(SEEDED_EN.van_stock_vehicle_block_transfer_pending)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Transfers' }));
+    const table = within(await screen.findByTestId('van-stock-transfers'));
+    await user.click(await table.findByRole('button', { name: 'Cancel transfer' }));
+    const box = await dialog('Cancel transfer');
+    await user.type(box.getByLabelText('Reason'), 'Aziz left');
+    await user.click(box.getByRole('button', { name: 'Cancel transfer' }));
+    await screen.findByText('Transfer cancelled');
+
+    await openVans(user);
+    await waitFor(() => expect(vans.getByRole('button', { name: TAKE_OUT })).toBeEnabled());
+    expect(vans.queryByText(SEEDED_EN.van_stock_vehicle_block_transfer_pending)).toBeNull();
+  });
+
+  it('offers Take out of service once the open case is decided', async () => {
+    let row = caseRow();
+    wire({
+      'get /admin/vehicles': vehicles('open_case', () => row.status === 'decided'),
+      'get /admin/van-stock/cases': () => casesPage([row]),
+      'post /admin/van-stock/cases/70/decide': () => {
+        row = caseRow({ status: 'decided', decision: 'found' });
+        return row;
+      },
+    });
+    const user = userEvent.setup();
+    renderPage('/delivery/van-stock?case=70');
+    const box = await dialog(caseTitle());
+    const vans = await openVans(user);
+    expect(await vans.findByText(SEEDED_EN.van_stock_vehicle_block_open_case)).toBeInTheDocument();
+
+    await user.click(decisionRadio(box, 'found'));
+    await user.type(box.getByLabelText('Note'), 'In the cabin');
+    await user.click(box.getByRole('button', { name: 'Save decision' }));
+
+    await waitFor(() => expect(vans.getByRole('button', { name: TAKE_OUT })).toBeEnabled());
+    expect(vans.queryByText(SEEDED_EN.van_stock_vehicle_block_open_case)).toBeNull();
   });
 });
 

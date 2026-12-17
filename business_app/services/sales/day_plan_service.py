@@ -88,9 +88,9 @@ class AgentDayPlanService:
         # in a test or a probe files its rows against the same day every other reader sees.
         moment = ensure_utc(now) if now is not None else ensure_utc(local_windows.local_now())
         plan_date = local_date(moment)
-        # ONE expression of "an active sales agent" (R1): the same roster Task 2's
-        # `AgentMetricsService.rows_for_period` reports on, so a snapshot can never
-        # exist for an agent the report omits.
+        # ONE expression of "an active sales agent" (R1). `AgentMetricsService.rows_for_period`
+        # lists these agents and everyone who had a plan day in its window, so a snapshot can
+        # never exist for an agent the report omits.
         agent_ids = [agent.id for agent in SalesAgentAccountService.active_agents()]
         if not agent_ids:
             return 0

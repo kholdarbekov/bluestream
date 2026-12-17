@@ -141,8 +141,8 @@ def test_the_list_row_counts_todays_work_and_drops_a_written_off_outlet(db):
 def test_a_profile_without_the_role_is_not_an_active_agent(db):
     """B1: `active_agents()` counts the ROLE as well as the profile.
 
-    Nothing deletes a `SalesAgentProfile` when somebody stops being an agent (the profile is
-    what `update_staff_roles` reads to keep the role pinned), so without the role predicate
+    Nothing deletes a `SalesAgentProfile` when somebody stops being an agent (it outlives the
+    role, and never hands it back: `_keep_profile_backed_roles`), so without the role predicate
     the *Active agents* card would go on counting a person who is no longer a sales agent at
     all — a number beside a table that no longer lists them.
     """

@@ -42,7 +42,8 @@ import { Link } from 'react-router-dom';
 import adminService from '../services/adminService';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
-import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
+import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../utils/apiError';
+import OfficeReasonModal from '../components/staff/OfficeReasonModal';
 import { vanLabel } from '../components/vanStock/vanLabel';
 
 const { Text } = Typography;
@@ -273,6 +274,33 @@ const FineBalanceContext = ({ place }) => {
 // The refusal the Resolve modal explains itself (named in the request's handledErrorCodes).
 const RESOLVE_CO_DRIVING_CODE = 'BOTTLE_SESSION_MEMBERSHIP_ALREADY_ACTIVE';
 
+// The refusals of the two office actions (spec 2026-12-16 §5.4) that their modal explains itself, named in each
+// request's handledErrorCodes. The backend's sentence for the stops speaks to the driver, so the page words its own.
+const CANCEL_TRANSFER_HANDLED = { handledErrorCodes: ['BOTTLE_TRANSFER_NOT_PENDING'] };
+const TAKE_OFF_HANDLED = {
+  handledErrorCodes: ['BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS', 'BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND'],
+};
+
+// Null for any other failure: api.js has already shown it.
+const officeRefusalText = (t, error) => {
+  switch (apiErrorCode(error)) {
+    case 'BOTTLE_TRANSFER_NOT_PENDING':
+      return t('transfer_not_pending', { defaultValue: 'This transfer is no longer waiting. The list is up to date now.' });
+    case 'BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS':
+      return t('take_off_has_stops', {
+        defaultValue: '{{n}} stops of this driver are on the way. Finish them or give them to another driver first.',
+        n: apiErrorDetails(error)?.count,
+      });
+    case 'BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND':
+      return t('take_off_not_member', { defaultValue: 'This driver is no longer on this trip' });
+    default:
+      return null;
+  }
+};
+
+// A person in a sentence: his name, else his phone, else `#id`; never blank.
+const personLabel = (name, phone, id) => name || phone || `#${id}`;
+
 // The name of a trip or transfer line: its product's, or `#id` when the product row has no name.
 const lineName = (line) => line.product_name || `#${line.product_id}`;
 
@@ -413,6 +441,35 @@ const resolveLinesOf = (transfer) => {
   };
 };
 
+// A rejected transfer: the receiver refused it, or the office cancelled it (`cancelled_by_office`), then who and why.
+const RejectedStatus = ({ transfer, withTime = false }) => {
+  const { t } = useTranslation('bottle_tracking');
+  if (transfer.cancelled_by_office) {
+    return (
+      <>
+        <Tag color="orange">{t('office_cancelled', { defaultValue: 'Cancelled by the office' })}</Tag>
+        <Text type="secondary" style={{ display: 'block' }}>
+          {t('office_cancelled_by', {
+            defaultValue: 'Cancelled by the office: {{name}}. {{reason}}',
+            name: transfer.resolved_by_name,
+            reason: transfer.resolution_notes,
+          })}
+        </Text>
+      </>
+    );
+  }
+  return (
+    <>
+      <Tag color="orange">{t('transfer_status_rejected', { defaultValue: 'Rejected' })}</Tag>
+      {withTime && transfer.rejected_at && (
+        <Text type="secondary" style={{ display: 'block' }}>
+          {t('rejected_at', { defaultValue: 'Rejected at' })} {formatDateTimeShort(transfer.rejected_at)}
+        </Text>
+      )}
+    </>
+  );
+};
+
 const BottleTracking = () => {
   const defaultPageSize = usePageSize();
   const { t } = useTranslation('bottle_tracking');
@@ -473,6 +530,10 @@ const BottleTracking = () => {
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolveTarget, setResolveTarget] = useState(null);
   const resolveShape = resolveLinesOf(resolveTarget);
+
+  // The office's two actions: the pending transfer being cancelled, the co-driver being taken off the open trip.
+  const [cancelTransferTarget, setCancelTransferTarget] = useState(null);
+  const [takeOffTarget, setTakeOffTarget] = useState(null);
   const [resolveForm] = Form.useForm();
 
   // Modals
@@ -684,6 +745,13 @@ const BottleTracking = () => {
     queryClient.invalidateQueries({
       queryKey: ['bottle-transfers'],
     });
+  };
+
+  // What an office cancel or a Take off changes, read again after a success and after a refusal.
+  const refreshAfterOfficeAction = () => {
+    queryClient.invalidateQueries({ queryKey: ['bottle-transfers'] });
+    queryClient.invalidateQueries({ queryKey: ['bottle-sessions'] });
+    queryClient.invalidateQueries({ queryKey: ['bottle-session-detail'] });
   };
 
   // --- Mutations ---
@@ -1403,18 +1471,7 @@ const BottleTracking = () => {
               {
                 title: t('status', { defaultValue: 'Status' }), dataIndex: 'status', key: 'status',
                 render: (v, r) => {
-                  if (v === 'rejected') {
-                    return (
-                      <>
-                        <Tag color="orange">{t('transfer_status_rejected', { defaultValue: 'Rejected' })}</Tag>
-                        {r.rejected_at && (
-                          <Text type="secondary" style={{ display: 'block' }}>
-                            {t('rejected_at', { defaultValue: 'Rejected at' })} {formatDateTimeShort(r.rejected_at)}
-                          </Text>
-                        )}
-                      </>
-                    );
-                  }
+                  if (v === 'rejected') return <RejectedStatus transfer={r} withTime />;
                   const colors = { pending: 'blue', confirmed: 'green', disputed: 'red', resolved: 'default' };
                   // eslint-disable-next-line security/detect-object-injection
                   return <Tag color={colors[v] || 'default'}>{(v || '').toUpperCase()}</Tag>;
@@ -1422,11 +1479,20 @@ const BottleTracking = () => {
               },
               {
                 title: t('actions', { defaultValue: 'Actions' }), key: 'actions',
-                render: (_, record) => record.status === 'disputed' ? (
-                  <Button size="small" icon={<EditOutlined />} onClick={() => { setResolveTarget(record); setResolveOpen(true); }}>
-                    {t('resolve', { defaultValue: 'Resolve' })}
-                  </Button>
-                ) : null,
+                render: (_, record) => (
+                  <>
+                    {record.status === 'disputed' && (
+                      <Button size="small" icon={<EditOutlined />} onClick={() => { setResolveTarget(record); setResolveOpen(true); }}>
+                        {t('resolve', { defaultValue: 'Resolve' })}
+                      </Button>
+                    )}
+                    {record.status === 'pending' && (
+                      <Button size="small" danger onClick={() => setCancelTransferTarget(record)}>
+                        {t('cancel_transfer', { defaultValue: 'Cancel transfer' })}
+                      </Button>
+                    )}
+                  </>
+                ),
               },
             ]}
             dataSource={transfers}
@@ -1726,8 +1792,8 @@ const BottleTracking = () => {
                   {
                     title: t('status', { defaultValue: 'Status' }),
                     dataIndex: 'status',
-                    render: (v) => (v === 'rejected'
-                      ? <Tag color="orange">{t('transfer_status_rejected', { defaultValue: 'Rejected' })}</Tag>
+                    render: (v, r) => (v === 'rejected'
+                      ? <RejectedStatus transfer={r} />
                       : <Tag>{(v || '').toUpperCase()}</Tag>),
                   },
                 ]}
@@ -1745,19 +1811,31 @@ const BottleTracking = () => {
                   dataSource={sessionDetail.members}
                   rowKey={(r) => r.membership_id || r.member_driver_id}
                   columns={[
-                    { title: t('driver', { defaultValue: 'Driver' }), dataIndex: 'member_name', render: (v, r) => v || `Driver #${r.member_driver_id}` },
+                    { title: t('driver', { defaultValue: 'Driver' }), dataIndex: 'member_name', render: (v, r) => personLabel(v, r.member_phone, r.member_driver_id) },
                     {
                       title: t('status', { defaultValue: 'Status' }),
                       dataIndex: 'status',
-                      render: (v) => (
-                        // eslint-disable-next-line security/detect-object-injection
-                        <Tag color={{ active: 'blue', left: 'orange', revoked: 'red' }[v] || 'default'}>
-                          {(v || '').toUpperCase()}
-                        </Tag>
+                      render: (v, r) => (
+                        <>
+                          {/* eslint-disable-next-line security/detect-object-injection */}
+                          <Tag color={{ active: 'blue', left: 'orange', revoked: 'red' }[v] || 'default'}>
+                            {(v || '').toUpperCase()}
+                          </Tag>
+                          {r.notes && <Text type="secondary" style={{ display: 'block', whiteSpace: 'pre-line' }}>{r.notes}</Text>}
+                        </>
                       ),
                     },
                     { title: t('joined', { defaultValue: 'Joined' }), dataIndex: 'joined_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
                     { title: t('left', { defaultValue: 'Left' }), dataIndex: 'left_at', render: (v) => v ? formatDateTimeShort(v) : '—' },
+                    {
+                      title: t('actions', { defaultValue: 'Actions' }),
+                      key: 'actions',
+                      render: (_, r) => (sessionDetail.status === 'open' && r.status === 'active' ? (
+                        <Button size="small" danger onClick={() => setTakeOffTarget({ sessionId: sessionDetail.id, member: r })}>
+                          {t('take_off_trip', { defaultValue: 'Take off this trip' })}
+                        </Button>
+                      ) : null),
+                    },
                   ]}
                 />
               </>
@@ -1797,6 +1875,42 @@ const BottleTracking = () => {
           </>
         )}
       </Drawer>
+
+      {/* The office's two actions. Drawn here, not in their rows: the refresh after a refusal removes the button. */}
+      <OfficeReasonModal
+        open={Boolean(cancelTransferTarget)}
+        title={t('cancel_transfer', { defaultValue: 'Cancel transfer' })}
+        text={t('cancel_transfer_text', {
+          defaultValue: "The bottles go back to {{name}}'s trip. {{name}} gets a message.",
+          name: personLabel(
+            cancelTransferTarget?.sender_name, cancelTransferTarget?.sender_phone, cancelTransferTarget?.sender_driver_id,
+          ),
+        })}
+        okText={t('cancel_transfer', { defaultValue: 'Cancel transfer' })}
+        doneText={t('transfer_cancelled', { defaultValue: 'Transfer cancelled' })}
+        onSubmit={(reason) => adminService.cancelBottleTransfer(cancelTransferTarget.id, reason, CANCEL_TRANSFER_HANDLED)}
+        onSettled={refreshAfterOfficeAction}
+        errorText={(error) => officeRefusalText(t, error)}
+        onClose={() => setCancelTransferTarget(null)}
+      />
+      <OfficeReasonModal
+        open={Boolean(takeOffTarget)}
+        title={t('take_off_trip', { defaultValue: 'Take off this trip' })}
+        text={t('take_off_trip_text', {
+          defaultValue: '{{name}} stops riding on this trip. The trip stays open.',
+          name: personLabel(
+            takeOffTarget?.member.member_name, takeOffTarget?.member.member_phone, takeOffTarget?.member.member_driver_id,
+          ),
+        })}
+        okText={t('take_off_trip', { defaultValue: 'Take off this trip' })}
+        doneText={t('taken_off_trip', { defaultValue: 'Taken off the trip' })}
+        onSubmit={(reason) => adminService.removeBottleSessionMember(
+          takeOffTarget.sessionId, takeOffTarget.member.member_driver_id, reason, TAKE_OFF_HANDLED,
+        )}
+        onSettled={refreshAfterOfficeAction}
+        errorText={(error) => officeRefusalText(t, error)}
+        onClose={() => setTakeOffTarget(null)}
+      />
 
       {/* Force Close Trip Modal */}
       <Modal

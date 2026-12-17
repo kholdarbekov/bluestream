@@ -63,6 +63,11 @@ class CashFigures(NamedTuple):
         expenses): gross − on hand."""
         return self.gross - self.on_hand
 
+    @property
+    def is_empty(self) -> bool:
+        """Nothing was collected, is held or was handed in: each figure is zero, not just what remains to hand in."""
+        return not (self.gross or self.on_hand or self.handed_in)
+
     @classmethod
     def from_session(cls, session: DriverCashSession) -> "CashFigures":
         """The figures as ``refresh_expected_cash`` last stored them on the row."""

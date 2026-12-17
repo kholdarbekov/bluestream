@@ -690,6 +690,7 @@ def serialize_bottle_session(
                     "status": m.status.value if hasattr(m.status, "value") else m.status,
                     "joined_at": m.joined_at.isoformat() if m.joined_at else None,
                     "left_at": m.left_at.isoformat() if m.left_at else None,
+                    "notes": m.notes,
                 }
             )
         data["members"] = members_out
@@ -861,15 +862,26 @@ def transfer_lines(transfer, *, head: Optional["ReturnableLineHead"] = None) -> 
     ]
 
 
+def cancelled_by_office(transfer) -> bool:
+    """THE reading of an office cancel (`BottleTrackingService.office_cancel_transfer`): a rejected transfer somebody in
+    the office settled. The receiver's own reject names nobody in `resolved_by_user_id`."""
+    return transfer.status == DriverBottleTransferStatus.REJECTED and transfer.resolved_by_user_id is not None
+
+
 def serialize_bottle_transfer(transfer, *, head: Optional["ReturnableLineHead"] = None) -> Dict[str, Any]:
     """Serialize a DriverBottleTransfer with driver names and its full / empty split (spec 2026-11-09 §4.3).
 
     The `*_full` / `*_empty` / `*_total` keys are what the bot and the admin page read. A row confirmed before the
     split has no empties count (NULL), and it moved full bottles only, so it reads 0 empties. Not yet counted reads
     None for the three confirmed keys. `units` are its one-way unit lines (declared, confirmed, resolved), `lines`
-    every line in one shape (`transfer_lines`, which takes the `head` a caller already read).
+    every line in one shape (`transfer_lines`, which takes the `head` a caller already read). `resolved_by_name` is who
+    in the office resolved it or, with `cancelled_by_office`, cancelled it (why is in `resolution_notes`), else None.
     """
     data = transfer.to_dict()
+    # Read only when there is one: a detached copy (`_kept_as_read`) cannot look an absent person up.
+    resolved_by = transfer.resolved_by if transfer.resolved_by_user_id else None
+    data["cancelled_by_office"] = cancelled_by_office(transfer)
+    data["resolved_by_name"] = resolved_by.person_label if resolved_by else None
     data["units"] = [
         {
             "product_id": line.product_id,

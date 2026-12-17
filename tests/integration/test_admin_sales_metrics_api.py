@@ -113,17 +113,18 @@ def junior(db):
 
 @pytest.fixture
 def retired(db):
-    """A deactivated agent who worked today: the list route must not carry them."""
+    """A deactivated agent who worked today: on the report for any period holding today, off every other."""
     agent = _agent(db, phone="+998901234575", first_name="Zafar", is_active=False)
     _completed_visit(db, agent, _outlet(db, agent, "Yopilgan"), TODAY_00_30)
     return agent
 
 
-def test_the_list_route_answers_for_every_active_agent_in_one_pass(
+def test_the_list_route_answers_for_every_agent_with_work_in_the_period(
     client, admin_claim_headers, db, frozen_local_now, senior, junior, retired
 ):
-    """One request, one row per ACTIVE agent, sorted by name -- the Agent-performance tab
-    and the Sales-agents cards both draw off this, and neither may make N calls."""
+    """One request, one row per agent, sorted by name -- the Agent-performance tab draws off
+    this and may not make N calls. Zafar is deactivated, but he worked today: a past result
+    keeps the person who made it."""
     resp = client.get(
         LIST_URL,
         headers=admin_claim_headers,
@@ -134,14 +135,53 @@ def test_the_list_route_answers_for_every_active_agent_in_one_pass(
     assert (data["start_date"], data["end_date"]) == ("2026-09-17", "2026-09-17")
 
     rows = data["agents"]
-    assert [row["agent_name"] for row in rows] == ["Aziz Agent", "Sardor Agent"]
-    assert [row["agent_user_id"] for row in rows] == [junior.id, senior.id]
-    assert [row["phone"] for row in rows] == ["+998901234574", "+998901234573"]
-    # Zafar worked today and is deactivated: absent above, and absent here.
-    assert retired.id not in [row["agent_user_id"] for row in rows]
-    assert {row["agent_name"]: row["completed_visits"] for row in rows} == {"Aziz Agent": 2, "Sardor Agent": 1}
+    assert [row["agent_name"] for row in rows] == ["Aziz Agent", "Sardor Agent", "Zafar Agent"]
+    assert [row["agent_user_id"] for row in rows] == [junior.id, senior.id, retired.id]
+    assert [row["phone"] for row in rows] == ["+998901234574", "+998901234573", "+998901234575"]
+    assert {row["agent_name"]: row["completed_visits"] for row in rows} == {
+        "Aziz Agent": 2,
+        "Sardor Agent": 1,
+        "Zafar Agent": 1,
+    }
     for row in rows:
         assert set(row) == {"agent_user_id", "agent_name", "phone", *METRIC_KEYS}
+
+
+def test_an_agent_with_only_a_phone_is_named_by_it(
+    client, admin_claim_headers, db, frozen_local_now, senior, junior
+):
+    """Never a blank row in the table, its CSV or the weekly email, which all read these rows."""
+    junior.first_name = junior.last_name = None
+    db.session.commit()
+
+    resp = client.get(
+        LIST_URL,
+        headers=admin_claim_headers,
+        query_string={"start_date": "2026-09-17", "end_date": "2026-09-17"},
+    )
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    rows = resp.get_json()["data"]["agents"]
+    assert [(row["agent_user_id"], row["agent_name"]) for row in rows] == [
+        (junior.id, "+998901234574"),
+        (senior.id, "Sardor Agent"),
+    ]
+
+
+def test_a_retired_agent_is_absent_from_a_period_they_did_not_work(
+    client, admin_claim_headers, db, frozen_local_now, senior, junior, retired
+):
+    """Nobody worked on 09-01 or 09-02. The active agents are listed all the same, with zeroes;
+    Zafar's zero row would read as a bad week rather than as no week."""
+    resp = client.get(
+        LIST_URL,
+        headers=admin_claim_headers,
+        query_string={"start_date": "2026-09-01", "end_date": "2026-09-02"},
+    )
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    ids = [row["agent_user_id"] for row in resp.get_json()["data"]["agents"]]
+    assert retired.id not in ids
+    assert ids == [junior.id, senior.id]
 
 
 def test_the_default_window_is_the_last_seven_local_days_and_a_range_is_inclusive(

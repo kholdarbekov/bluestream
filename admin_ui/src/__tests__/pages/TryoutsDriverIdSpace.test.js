@@ -23,6 +23,10 @@ import tryoutService from '../../services/tryoutService';
  * the real endpoint never returned — which exercised the correct branch and left
  * the buggy fallback dead under test.
  */
+vi.mock('../../components/AddressMapPicker', () => ({
+  default: () => <div data-testid="address-map-picker">Map</div>,
+}));
+
 vi.mock('../../services/adminService', () => ({
   __esModule: true,
   default: {
@@ -77,6 +81,7 @@ describe('Tryouts driver Selects use the users.id space', () => {
           user_id: DRIVER_USER_ID,
           full_name: DRIVER_NAME,
           phone: '+998900000001',
+          can_be_assigned: true,
         }],
         total: 1,
       },
@@ -108,7 +113,7 @@ describe('Tryouts driver Selects use the users.id space', () => {
     // account — the exact failure mode that produced the production incident.
     adminService.getDeliveryPersonnel.mockResolvedValue({
       data: {
-        items: [{ id: DELIVERY_PERSON_ID, full_name: DRIVER_NAME, phone: '+998900000001' }],
+        items: [{ id: DELIVERY_PERSON_ID, full_name: DRIVER_NAME, phone: '+998900000001', can_be_assigned: true }],
         total: 1,
       },
     });
@@ -126,5 +131,101 @@ describe('Tryouts driver Selects use the users.id space', () => {
     expect(tryoutService.getTryouts).not.toHaveBeenCalledWith(
       expect.objectContaining({ driver_id: DELIVERY_PERSON_ID }),
     );
+  });
+});
+
+describe('Tryouts offers only drivers who can be assigned', () => {
+  const ACTIVE = { id: 7, user_id: 175, full_name: 'Nurdaulet', phone: '+998900000001', is_active: true, can_be_assigned: true };
+  // The profile is still active: only `can_be_assigned` says that he lost the role or the account.
+  const INACTIVE = { id: 8, user_id: 176, full_name: 'Profile Name', phone: '+998900000002', is_active: true, can_be_assigned: false };
+  const TRYOUT = {
+    id: 1,
+    tryout_number: 'TRY_000001_26',
+    status: 'active',
+    outcome: 'pending',
+    trial_contact: { first_name: 'Trial', full_name: 'Trial Customer', phone: '+998901112233' },
+    address_snapshot: { full_address: '12 Sample Street' },
+    items: [],
+    tasks: [{ id: 12, task_type: 'handoff', status: 'assigned' }],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    adminService.getProducts.mockResolvedValue({ data: { items: [], total: 0 } });
+    adminService.getDeliveryPersonnel.mockResolvedValue({ data: { items: [ACTIVE, INACTIVE], total: 2 } });
+    tryoutService.getTryouts.mockResolvedValue({ items: [TRYOUT], total: 1, summary: {} });
+  });
+
+  const clickButton = (label) => fireEvent.click(
+    Array.from(document.querySelectorAll('button')).find((button) => button.textContent.includes(label))
+  );
+
+  const renderPage = async () => {
+    render(<Tryouts />, { wrapper: createWrapper() });
+    await screen.findByText('TRY_000001_26');
+  };
+
+  // Opens one Select and returns the labels its own dropdown offers.
+  const offeredBy = async (select) => {
+    fireEvent.mouseDown(select.querySelector('.ant-select-selector'));
+    const listId = select.querySelector('input').getAttribute('aria-controls');
+    await waitFor(() => expect(document.getElementById(listId)).toBeTruthy());
+    return Array.from(
+      document.getElementById(listId).closest('.ant-select-dropdown').querySelectorAll('.ant-select-item-option-content')
+    ).map((node) => node.textContent);
+  };
+  const formSelect = (field) => document.getElementById(field).closest('.ant-select');
+
+  it('keeps an inactive driver in the filter but not in the create form', async () => {
+    await renderPage();
+
+    expect(await offeredBy(driverFilterSelector().closest('.ant-select'))).toEqual(['Nurdaulet', 'Profile Name']);
+
+    clickButton('Create Try-out');
+    expect(await offeredBy(formSelect('assigned_driver_user_id'))).toEqual(['Nurdaulet']);
+  });
+
+  it('does not offer an inactive driver in the Assign task form', async () => {
+    await renderPage();
+
+    clickButton('Assign');
+
+    expect(await offeredBy(formSelect('assignedDriverUserId'))).toEqual(['Nurdaulet']);
+  });
+
+  it.each([
+    ['his account name', [ACTIVE, INACTIVE], 'Account Name', 'Account Name'],
+    ['his account name when he has no driver profile', [ACTIVE], 'Account Name', 'Account Name'],
+    ['his phone when nothing holds a name', [ACTIVE, { ...INACTIVE, full_name: '' }], '', '+998900000002'],
+    ['his number, marked as one, when nothing else is known', [ACTIVE], '', '#176'],
+  ])('keeps the current inactive driver selectable on edit, by name: %s', async (_, personnel, name, label) => {
+    adminService.getDeliveryPersonnel.mockResolvedValue({ data: { items: personnel, total: personnel.length } });
+    tryoutService.getTryouts.mockResolvedValue({
+      items: [{ ...TRYOUT, open_task_driver: { user_id: INACTIVE.user_id, name } }],
+      total: 1,
+      summary: {},
+    });
+    await renderPage();
+
+    clickButton('Edit');
+
+    const select = formSelect('assigned_driver_user_id');
+    await waitFor(() => expect(select.querySelector('.ant-select-selection-item')?.textContent).toBe(label));
+    const offered = await offeredBy(select);
+    expect(offered).toEqual(['Nurdaulet', label]);
+    expect(offered.filter((text) => /^\d*$/.test(text))).toEqual([]);
+  });
+
+  it('lists the current driver once on edit when he can still be assigned', async () => {
+    tryoutService.getTryouts.mockResolvedValue({
+      items: [{ ...TRYOUT, open_task_driver: { user_id: ACTIVE.user_id, name: 'Nurdaulet' } }],
+      total: 1,
+      summary: {},
+    });
+    await renderPage();
+
+    clickButton('Edit');
+
+    expect(await offeredBy(formSelect('assigned_driver_user_id'))).toEqual(['Nurdaulet']);
   });
 });

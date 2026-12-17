@@ -3388,7 +3388,12 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # status (admin.update_route_status). The merge-preview route is untouched.
     # 717 -> 715: the Settings-page owner decisions (2026-12-14) removed POST /api/v1/orders/emergency (decision 6)
     # and the unused GET /api/v1/orders/delivery-slots (decision 41). Unrelated to place-merge.
-    assert len(routes) == 715
+    # 715 -> 716: the remove-from-staff groundwork (2026-12-16) added GET /api/v1/admin/staff/users/<int:user_id>/holdings
+    # 716 -> 718: ... and the office's POST /api/v1/admin/van-stock/transfers/<int:transfer_id>/cancel and
+    # POST /api/v1/admin/van-stock/counts/<int:count_id>/close-answer. Unrelated to place-merge.
+    # 718 -> 720: ... and its POST /api/v1/admin/bottles/transfers/<int:transfer_id>/cancel and
+    # POST /api/v1/admin/bottles/sessions/<int:session_id>/members/<int:driver_user_id>/remove. Unrelated to place-merge.
+    assert len(routes) == 720
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

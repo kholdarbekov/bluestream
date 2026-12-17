@@ -25,6 +25,7 @@ sys.path.insert(0, str(project_root))
 import logging
 from flask import Flask
 from business_app import create_app
+from business_app.services.admin_account_guard import check_leaves_an_active_admin
 from business_app.services.auth_service import AuthService
 from business_app.services.staff_service import StaffService
 from business_app.models.user import User
@@ -187,6 +188,7 @@ def deactivate_user(app: Flask, email: str):
                 print(f"❌ User not found: {email}")
                 return False
 
+            check_leaves_an_active_admin(user)  # before any write
             user.is_active = False
             user.status = UserStatus.INACTIVE.value
             db.session.commit()

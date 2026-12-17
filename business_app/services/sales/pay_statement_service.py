@@ -691,8 +691,8 @@ class SalesPayStatementService:
     @staticmethod
     def _approved_statements(agent_user_id: int):
         """The agent's statements in approved-or-paid months, newest month first, each with its
-        period: the one selection S1's last statement, S3 and S4 read. A closed month is under
-        review and never in it (I-14)."""
+        period: the one selection S1's last statement, S3, S4 and `unpaid_statements` read. A closed
+        month is under review and never in it (I-14)."""
         return (
             SalesPayStatement.query.join(SalesPayPeriod, SalesPayStatement.period_id == SalesPayPeriod.id)
             .options(contains_eager(SalesPayStatement.period))
@@ -701,6 +701,20 @@ class SalesPayStatementService:
                 SalesPayPeriod.status.in_(AGENT_STATEMENT_STATUSES),
             )
             .order_by(SalesPayPeriod.month_start.desc())
+        )
+
+    @staticmethod
+    def unpaid_statements(agent_user_id: int) -> List[SalesPayStatement]:
+        """What the company still owes the agent: the statements of approved months not marked paid that pay something.
+        A trial month is paid the old way and is never marked paid (C13), so it is not here."""
+        return (
+            SalesPayStatementService._approved_statements(agent_user_id)
+            .filter(
+                SalesPayPeriod.status == "approved",
+                SalesPayPeriod.is_shadow.is_(False),
+                SalesPayStatement.total_amount > 0,
+            )
+            .all()
         )
 
     @staticmethod

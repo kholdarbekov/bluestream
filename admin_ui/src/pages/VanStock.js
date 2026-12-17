@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 
 import vanStockService from '../services/vanStockService';
 import { usePermissions } from '../components/common/PermissionGuard';
-import VansTab from '../components/vanStock/VansTab';
+import VansTab, { VEHICLES_KEY } from '../components/vanStock/VansTab';
 import CasesTab from '../components/vanStock/CasesTab';
 import { CASES_KEY } from '../components/vanStock/caseParts';
 import HandoversTab, { HANDOVERS_KEY } from '../components/vanStock/HandoversTab';
@@ -222,8 +222,9 @@ const StockTab = ({ overview, canWriteOff, onAction }) => {
 };
 
 const TABS = ['stock', 'vans', 'handovers', 'movements', 'cases', 'counts', 'transfers'];
-// What a stock action or a case decision changes: the overview and every history list.
-const REFRESHED = [OVERVIEW_KEY, COUNTS_KEY, CASES_KEY, MOVEMENTS_KEY, TRANSFERS_KEY, HANDOVERS_KEY];
+// What a stock action, a case decision or an office close / cancel changes: the overview, the Vans tab (what keeps a van in
+// service) and every history list.
+const REFRESHED = [OVERVIEW_KEY, VEHICLES_KEY, COUNTS_KEY, CASES_KEY, MOVEMENTS_KEY, TRANSFERS_KEY, HANDOVERS_KEY];
 
 // The stock actions (spec 2026-11-18 §6.13, §6.15, §6.19): which dialog is open, for which van. Load is two dialogs:
 // the blind count (`loadCount`), then the load form after that count (`load`).
@@ -318,12 +319,12 @@ const VanStock = () => {
     {
       key: 'counts',
       label: t('staff:van_stock_tab_counts', 'Counts'),
-      children: <CountsTab linkedId={linkedOf('count')} />,
+      children: <CountsTab linkedId={linkedOf('count')} onChanged={refresh} />,
     },
     {
       key: 'transfers',
       label: t('staff:van_stock_tab_transfers', 'Transfers'),
-      children: <TransfersTab linkedId={linkedOf('transfer')} />,
+      children: <TransfersTab linkedId={linkedOf('transfer')} onChanged={refresh} />,
     },
   ];
 

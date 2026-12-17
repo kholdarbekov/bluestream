@@ -308,16 +308,7 @@ def require_staff_roles(*required_roles: str):
             if not user:
                 raise NotFoundError("User not found", error_code="STAFF_USER_NOT_FOUND")
 
-            status_value = user.status.value if hasattr(user.status, "value") else user.status
-            if status_value != UserStatus.ACTIVE.value:
-                raise ForbiddenError("Staff account is not active", error_code="STAFF_ACCOUNT_INACTIVE")
-
-            staff_roles = StaffService._extract_staff_roles(user)
-            if required_roles and not any(role in staff_roles for role in required_roles):
-                raise ForbiddenError("User does not have a staff role", error_code="STAFF_NO_ROLE")
-
-            # Block staff an admin has deactivated (DeliveryPerson.is_active / SalesAgentProfile.is_active).
-            StaffService.assert_staff_active(user)
+            staff_roles = StaffService.assert_may_use_staff_bot(user, *required_roles)
 
             g.current_user_id = current_user_id
             g.current_user = user

@@ -231,6 +231,19 @@ def test_every_family_key_names_a_code_or_reason_the_backend_writes():
 
 
 @pytest.mark.unit
+def test_a_count_nobody_answered_names_the_offices_way_out():
+    """Besides waiting, the office can close the count itself (the Counts tab's "Close without an answer")."""
+    key = "van_stock_case_block_waiting_for_answer"
+    ways_out = {
+        "en": ", or close the count without an answer",
+        "uz": " yoki sanoqni javobsiz yoping",
+        "ru": ", или закройте подсчёт без ответа",
+    }
+    for lang, way_out in ways_out.items():
+        assert _catalog()[lang][key].endswith(way_out), lang
+
+
+@pytest.mark.unit
 def test_placeholders_are_identical_in_every_language():
     """A dropped ``{{date}}`` is a fact the admin never sees."""
     catalog = _catalog()

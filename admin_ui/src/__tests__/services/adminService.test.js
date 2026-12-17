@@ -450,11 +450,12 @@ describe('AdminService', () => {
 
       const result = await adminService.updateUserStatus(1, 'inactive', 'Account suspended');
 
-      // A driver holding van stock is refused (STAFF_DRIVER_HOLDS_STOCK); the Users page words it itself.
+      // A driver holding van stock (STAFF_DRIVER_HOLDS_STOCK) and the only active admin (LAST_ADMIN) are refused;
+      // the Users page words both itself.
       expect(api.put).toHaveBeenCalledWith('/admin/users/1/status', {
         status: 'inactive',
         reason: 'Account suspended'
-      }, { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK'] });
+      }, { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] });
       expect(result).toEqual(mockResponse);
     });
 
@@ -1310,5 +1311,22 @@ describe('adminService address writes: the refusals the Users page explains itse
   it('a create silences only the duplicate question (a new address has no outlet)', async () => {
     await adminService.createUserAddress(7, { latitude: 1 });
     expect(api.post.mock.calls[0][2]).toEqual({ handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE'] });
+  });
+});
+
+// The Bottle tracking page tests mock this service whole, so a renamed path or body key is caught here or nowhere:
+// `OfficeReasonBody` (business_app/serializers/office_action_serializers.py) forbids any key but `reason`.
+describe('adminService office actions on bottles', () => {
+  const config = { handledErrorCodes: ['BOTTLE_TRANSFER_NOT_PENDING'] };
+  beforeEach(() => { vi.clearAllMocks(); api.post.mockResolvedValue({ data: { success: true } }); });
+
+  it('cancels a transfer with exactly the reason', async () => {
+    expect(await adminService.cancelBottleTransfer(7, 'Aziz left', config)).toEqual({ success: true });
+    expect(api.post.mock.calls).toEqual([['/admin/bottles/transfers/7/cancel', { reason: 'Aziz left' }, config]]);
+  });
+
+  it('takes a co-driver off a trip with exactly the reason', async () => {
+    expect(await adminService.removeBottleSessionMember(3, 12, 'Aziz left', config)).toEqual({ success: true });
+    expect(api.post.mock.calls).toEqual([['/admin/bottles/sessions/3/members/12/remove', { reason: 'Aziz left' }, config]]);
   });
 });

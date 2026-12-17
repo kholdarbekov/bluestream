@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import staffService from '../services/staffService';
 import { holdsStockRefusalText } from '../components/vanStock/refusalText';
+import { roleNames, rolesPartlyUpdatedText } from '../utils/staffRoles';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
 import { fetchAllPages } from '../utils/pagination';
 import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
@@ -20,6 +21,8 @@ import { usePageSize } from '../hooks/useAdminUiSettings';
 const { Title, Text } = Typography;
 const { TabPane } = Tabs;
 const { Option } = Select;
+
+const sameRoles = (a, b) => a.length === b.length && a.every((role) => b.includes(role));
 
 const StaffManagement = () => {
   const defaultPageSize = usePageSize();
@@ -96,20 +99,26 @@ const StaffManagement = () => {
     const updateRolesMutation = useMutation({
         mutationFn: ({ userId, roles }) => staffService.updateStaffRoles(userId, roles),
 
-        onSuccess: () => {
-            message.success(t('staff:roles_updated'));
-            queryClient.invalidateQueries({
-                queryKey: ['staffInviteDeliveryPersons'],
-            });
-            queryClient.invalidateQueries({
-                queryKey: ['staffInviteOperators'],
-            });
-            queryClient.invalidateQueries({
-                queryKey: ['staffInviteSalesAgents'],
-            });
+        onSuccess: async (res, { roles }) => {
+            const { changed, kept_roles: keptRoles } = res.data.data;
+            if (changed && keptRoles.length) {
+                message.warning(rolesPartlyUpdatedText(t, keptRoles));
+            } else if (changed) {
+                message.success(t('staff:roles_updated', 'Roles updated'));
+            } else if (keptRoles.length) {
+                message.warning(t('staff:roles_not_changed_kept', 'Nothing changed. These roles cannot be taken away here: {{roles}}', { roles: roleNames(t, keptRoles) }));
+            } else {
+                message.info(t('staff:roles_not_changed', 'Nothing changed'));
+            }
             queryClient.invalidateQueries({
                 queryKey: ['staffOverview'],
             });
+            await Promise.all(
+                ['staffInviteDeliveryPersons', 'staffInviteOperators', 'staffInviteSalesAgents']
+                    .map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+            );
+            // The lists are in: drop the saved draft, so the row shows the backend's answer. One edited meanwhile stays.
+            setRoleDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([, draft]) => draft !== roles)));
         },
 
         onError: (err) => {
@@ -129,69 +138,24 @@ const StaffManagement = () => {
     const operators = operatorsData || [];
     const salesAgents = salesAgentsData || [];
 
+    // One row per person. Every list publishes the same real roles; being on a list says nothing about a role, because
+    // a profile can be left over from one.
     const inviteCandidates = useMemo(() => {
         const byUserId = new Map();
-
-        for (const person of deliveryPersons) {
-            const userId = person.user_id;
-            if (!userId) {
-                continue;
+        const addPerson = (userId, row) => {
+            if (!userId || byUserId.has(userId)) {
+                return;
             }
-            const existing = byUserId.get(userId) || {
+            byUserId.set(userId, {
                 user_id: userId,
-                full_name: person.full_name || person.phone || `#${userId}`,
-                phone: person.phone,
-                roles: [],
-            };
-            if (!existing.roles.includes('delivery_driver')) {
-                existing.roles.push('delivery_driver');
-            }
-            byUserId.set(userId, existing);
-        }
-
-        for (const operator of operators) {
-            const userId = operator.id;
-            if (!userId) {
-                continue;
-            }
-            const existing = byUserId.get(userId) || {
-                user_id: userId,
-                full_name: operator.full_name || operator.phone || `#${userId}`,
-                phone: operator.phone,
-                roles: [],
-            };
-            if (!existing.roles.includes('operator')) {
-                existing.roles.push('operator');
-            }
-            for (const role of (operator.staff_roles || [])) {
-                if (!existing.roles.includes(role)) {
-                    existing.roles.push(role);
-                }
-            }
-            byUserId.set(userId, existing);
-        }
-
-        for (const agent of salesAgents) {
-            const userId = agent.user_id;
-            if (!userId) {
-                continue;
-            }
-            const existing = byUserId.get(userId) || {
-                user_id: userId,
-                full_name: agent.full_name || agent.phone || `#${userId}`,
-                phone: agent.phone,
-                roles: [],
-            };
-            if (!existing.roles.includes('sales_agent')) {
-                existing.roles.push('sales_agent');
-            }
-            for (const role of (agent.staff_roles || [])) {
-                if (!existing.roles.includes(role)) {
-                    existing.roles.push(role);
-                }
-            }
-            byUserId.set(userId, existing);
-        }
+                full_name: row.full_name || row.phone || `#${userId}`,
+                phone: row.phone,
+                roles: row.staff_roles || [],
+            });
+        };
+        deliveryPersons.forEach((person) => addPerson(person.user_id, person));
+        operators.forEach((operator) => addPerson(operator.id, operator));
+        salesAgents.forEach((agent) => addPerson(agent.user_id, agent));
 
         return Array.from(byUserId.values()).sort((a, b) => a.full_name.localeCompare(b.full_name));
     }, [deliveryPersons, operators, salesAgents]);
@@ -218,16 +182,21 @@ const StaffManagement = () => {
         message.success(t('staff:link_copied'));
     };
 
-    const getDraftRoles = (row) => roleDrafts[row.user_id] || row.roles || [];
+    const getDraftRoles = (row) => roleDrafts[row.user_id] || row.roles;
 
-    const handleRolesChange = (userId, roles) => {
-        setRoleDrafts((prev) => ({ ...prev, [userId]: roles }));
+    const isSavingRoles = (row) => updateRolesMutation.isPending && updateRolesMutation.variables?.userId === row.user_id;
+
+    // The published roles picked again are no edit: kept, the draft would show as one after the lists change. While the
+    // row's save is being read back, `row.roles` is the old list, so picking it is an edit.
+    const handleRolesChange = (row, roles) => {
+        const isEdit = isSavingRoles(row) || !sameRoles(roles, row.roles);
+        setRoleDrafts((prev) => ({ ...prev, [row.user_id]: isEdit ? roles : undefined }));
     };
 
     const saveRoles = (row) => {
         const roles = getDraftRoles(row);
-        if (!roles || roles.length === 0) {
-            message.warning(t('staff:select_role'));
+        if (roles.length === 0) {
+            message.warning(t('staff:select_role', 'Choose at least one role'));
             return;
         }
         updateRolesMutation.mutate({ userId: row.user_id, roles });
@@ -368,7 +337,7 @@ const StaffManagement = () => {
                     mode="multiple"
                     style={{ minWidth: 260 }}
                     value={getDraftRoles(row)}
-                    onChange={(roles) => handleRolesChange(row.user_id, roles)}
+                    onChange={(roles) => handleRolesChange(row, roles)}
                 >
                     <Option value="delivery_driver">{t('staff:delivery_driver')}</Option>
                     <Option value="operator">{t('staff:operator')}</Option>
@@ -383,7 +352,8 @@ const StaffManagement = () => {
                 <Button
                     type="primary"
                     onClick={() => saveRoles(row)}
-                    loading={updateRolesMutation.isPending && updateRolesMutation.variables?.userId === row.user_id}
+                    disabled={sameRoles(getDraftRoles(row), row.roles)}
+                    loading={isSavingRoles(row)}
                 >
                     {t('ui.common.save', 'Save')}
                 </Button>
@@ -407,7 +377,7 @@ const StaffManagement = () => {
                             showSearch
                             optionFilterProp="children"
                         >
-                            {inviteCandidates.map((item) => (
+                            {inviteCandidates.filter((item) => item.roles.length > 0).map((item) => (
                                 <Option key={item.user_id} value={item.user_id}>
                                     {item.full_name} {item.phone ? `(${item.phone})` : ''}
                                 </Option>

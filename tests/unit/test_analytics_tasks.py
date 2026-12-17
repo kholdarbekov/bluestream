@@ -9,17 +9,19 @@ and no report row was ever persisted.
 
 import inspect
 import json
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
 
 from business_app.models.analytics import AnalyticsReport
-from business_app.models.sales import SalesAgentProfile
+from business_app.models.sales import Outlet, SalesAgentProfile
+from business_app.models.sales_visits import Visit
 from business_app.models.user import User
 from business_app.services.notification_service import NotificationService
 from business_app.services.sales.agent_metrics_service import METRIC_KEYS, AgentMetricsService
 from business_app.tasks import analytics_tasks
-from business_app.utils.local_windows import previous_local_week
+from business_app.utils.local_windows import previous_local_week, window_bounds
 from business_app.utils.password_security import hash_password
 from shared.enums import UserRole, UserStatus, UserType
 from tests.unit.test_sales_agent_role import make_sales_agent_user
@@ -207,6 +209,42 @@ class TestGenerateWeeklyAgentPerformanceReport:
         # A Decimal leaking out of rows_for_period is the weekly-report
         # Decimal-JSON crash class: it would blow up on the JSON column commit.
         json.dumps(report.report_data)
+
+    def test_the_weekly_email_lists_an_agent_removed_after_last_week(self, db, admin_user, monkeypatch):
+        """Removed between Sunday and the Monday email: last week's work is still reported."""
+        calls = _install_notification_spy(monkeypatch)
+        removed = _sales_agent(db, phone="+998901234587", first_name="Zafar")
+        week_start, week_end = previous_local_week()
+        started_at = window_bounds(week_start, week_end)[0] + timedelta(hours=10)
+        outlet = Outlet(name="Bahor market", outlet_type="grocery_store", stage="active")
+        db.session.add(outlet)
+        db.session.flush()
+        db.session.add(
+            Visit(
+                outlet_id=outlet.id,
+                agent_user_id=removed.id,
+                status="completed",
+                current_step="close",
+                started_at=started_at,
+                ended_at=started_at + timedelta(minutes=20),
+                outcome="no_order",
+            )
+        )
+        removed.role = UserRole.CUSTOMER
+        removed.staff_roles = []
+        SalesAgentProfile.query.filter_by(user_id=removed.id).one().is_active = False
+        db.session.commit()
+
+        result = analytics_tasks.generate_weekly_agent_performance_report.run()
+
+        assert "error" not in result, f"task failed: {result}"
+        assert [args for args, _ in calls] == [(admin_user.id, "agent_performance")]
+        payload = calls[0][1]["template_data"]
+        assert [(row["agent_user_id"], row["agent_name"], row["completed_visits"]) for row in payload["agents"]] == [
+            (removed.id, "Zafar Agent", 1)
+        ]
+        assert payload["agent_count"] == 1
+        assert payload["top_agent_name"] == "Zafar Agent"
 
     def test_the_top_agent_is_the_highest_revenue_row_and_nulls_travel_as_null(self, db, admin_user, monkeypatch):
         """`top_agent_name` is a revenue maximum, not the first or last row, and

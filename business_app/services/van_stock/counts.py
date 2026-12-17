@@ -4,7 +4,8 @@ The driver answers a count (`answer`): Agree leaves its cases for a manager (dec
 `StockCount.cases_decidable`); Disagree closes the count's open cases by themselves as superseded (a short count's units
 go back to the van), marks the count `recount_pending` and tells Slack. A second office person recounts it (`submit`
 with `recount_of_id`, refused through `VanStockService.recount_block`), or an admin his own count, flagged: the recount
-is blind and final, its cases name the disputed count's driver, and he is told.
+is blind and final, its cases name the disputed count's driver, and he is told. The office may close a count its driver
+has not answered (`close_answer`, spec 2026-12-16 §5.4): its cases are decidable now and a later answer is stale.
 
 The Count screen gets empty boxes, one per `VanStockService.count_products()` (every active accessory, and every
 retired one still holding units), and never an expected figure (`dialog`). `submit` takes every accessory's product
@@ -79,6 +80,16 @@ def _vehicle(vehicle_id: Optional[int]) -> Optional[Vehicle]:
     return VehicleService.get(vehicle_id) if vehicle_id is not None else None
 
 
+def _not_found() -> NotFoundError:
+    return NotFoundError("Count not found", error_code="STOCK_COUNT_NOT_FOUND")
+
+
+def _stale() -> ConflictError:
+    return ConflictError(
+        "This count was already answered or closed", conflict_type="stale", error_code="STOCK_ANSWER_STALE"
+    )
+
+
 def count_lines(count_ids: Iterable[int]) -> Dict[int, List[Tuple[StockCountLine, Product]]]:
     """`{count id: [(line, product)]}`, each count's lines in the page's product order."""
     ids = list(count_ids)
@@ -115,7 +126,9 @@ def _rows(counts: List[StockCount]) -> List[Dict[str, Any]]:
     differing = VanStockService.counts_differing(c.id for c in counts)
     vans = {v.id: v for v in Vehicle.query.filter(Vehicle.id.in_({c.vehicle_id for c in counts} - {None})).all()}
     people = labels_by_id(
-        User, (u for c in counts for u in (c.counter_user_id, c.answering_driver_id)), lambda u: u.full_name
+        User,
+        (u for c in counts for u in (c.counter_user_id, c.answering_driver_id, c.answer_closed_by_user_id)),
+        lambda u: u.person_label,
     )
     cases: Dict[int, List[StockCase]] = {c.id: [] for c in counts}
     for case in StockCase.query.filter(StockCase.count_id.in_(list(cases))).order_by(StockCase.id).all():
@@ -129,6 +142,16 @@ def _rows(counts: List[StockCount]) -> List[Dict[str, Any]]:
             "answering_driver_name": people.get(count.answering_driver_id),
             "counted_at": _iso(count.counted_at),
             "answer": count.answer,
+            "can_close_answer": count.awaits_answer,
+            "answer_closed": (
+                None
+                if count.answer_closed_at is None
+                else {
+                    "at": _iso(count.answer_closed_at),
+                    "by_name": people.get(count.answer_closed_by_user_id),
+                    "reason": count.answer_closed_reason,
+                }
+            ),
             "matched": count.id not in differing,
             # An admin's recount of his own count (spec §6.15): the stored flag the Slack alert and the digest read.
             "flagged_self": bool(count.flagged_self),
@@ -432,8 +455,9 @@ class StockCounts:
 
         Disagree on an office or handover count supersedes its open cases (a short one's units go back to the van),
         sets `recount_pending` and tells Slack after the commit. A recount is final: its answer is only recorded.
-        404 `STOCK_COUNT_NOT_FOUND` for a count that is not his; 409 `STOCK_ANSWER_STALE` for a second answer, and for
-        a Disagree once any case of the count has been decided.
+        404 `STOCK_COUNT_NOT_FOUND` for a count that is not his; 409 `STOCK_ANSWER_STALE` for a second answer, for one
+        after the office closed the count (`close_answer`), and for a Disagree once any case of the count has been
+        decided.
         """
         count = StockCounts._answer(count_id, int(driver_user_id), answer)
         if answer is StockCountAnswer.DISAGREED and count.kind != StockCountKind.RECOUNT.value:
@@ -445,16 +469,14 @@ class StockCounts:
     def _answer(count_id: int, driver_user_id: int, answer: StockCountAnswer) -> StockCount:
         count = db.session.get(StockCount, count_id)
         if count is None or count.answering_driver_id != driver_user_id:
-            raise NotFoundError("Count not found", error_code="STOCK_COUNT_NOT_FOUND")
+            raise _not_found()
         supersede = answer is StockCountAnswer.DISAGREED and count.kind != StockCountKind.RECOUNT.value
         if supersede:
             # Every accessory's row first (lock order, as `_record`), then the count's own row.
             InventoryService.lock_product_rows({p.id for p in VanStockService.accessories()})
         count = StockCounts._lock_count(count_id)
-        if count.answer is not None:
-            raise ConflictError(
-                "This count was already answered", conflict_type="stale", error_code="STOCK_ANSWER_STALE"
-            )
+        if not count.awaits_answer:
+            raise _stale()
         if (
             supersede
             and StockCase.query.filter(
@@ -486,6 +508,24 @@ class StockCounts:
                 case.status = StockCaseStatus.SUPERSEDED.value
                 case.decision = StockCaseDecision.SUPERSEDED.value
                 case.decided_at = now
+        db.session.flush()
+        return count
+
+    @staticmethod
+    @transactional
+    def close_answer(count_id: int, actor_user_id: int, reason: str) -> StockCount:
+        """`POST /admin/van-stock/counts/<id>/close-answer`: the office stops waiting for the driver (spec 2026-12-16
+        §5.4), before or after 24 hours. Its cases are decidable now; `answer` stays NULL, so nothing reads "agreed",
+        and a charge still needs its evidence. No units move, so only the count's row is locked. 404
+        `STOCK_COUNT_NOT_FOUND`; 409 `STOCK_ANSWER_STALE` unless the count waits for its driver (`awaits_answer`)."""
+        count = StockCounts._lock_count(count_id)
+        if count is None:
+            raise _not_found()
+        if not count.awaits_answer:
+            raise _stale()
+        count.answer_closed_at = timezone_utils.get_utc_now()
+        count.answer_closed_by_user_id = actor_user_id
+        count.answer_closed_reason = reason
         db.session.flush()
         return count
 

@@ -107,7 +107,7 @@ def test_update_operator_keeps_profile_backed_roles_the_payload_omits(client, db
     The operator editor posts only the roles it can show, so a dual operator+agent edited for a
     phone number came back a plain operator: the `SalesAgentProfile` stayed live while the person
     lost the staff-bot role that reaches it (and the same held for a driver's `DeliveryPerson`).
-    `update_staff_roles` already force-keeps a role whose profile row exists; this path must apply
+    `update_staff_roles` already keeps a held role whose profile row exists; this path must apply
     the very same rule, which is why both now go through one helper.
     """
     from business_app.models.delivery import DeliveryPerson

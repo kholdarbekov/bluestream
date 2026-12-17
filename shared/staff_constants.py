@@ -178,7 +178,8 @@ BOTTLE_EVENT_TRANSFER_RECEIVED = 'transfer_received'
 # bottle_notifications.notify_transfer_outcome_to_sender.
 BOTTLE_EVENT_TRANSFER_CONFIRMED = 'transfer_confirmed'
 BOTTLE_EVENT_TRANSFER_DISPUTED = 'transfer_disputed'
-# The sender's answer when the receiver rejected the transfer (spec 2026-11-18 §6.7); payload documented on
+# The sender's answer when the receiver rejected the transfer (spec 2026-11-18 §6.7), or the office cancelled it
+# (`cancelled_by_office`, spec 2026-12-16 §5.4); payload documented on
 # bottle_notifications.notify_transfer_rejected_to_sender.
 BOTTLE_EVENT_TRANSFER_REJECTED = 'transfer_rejected'
 BOTTLE_EVENT_JOIN_REQUESTED = 'join_requested'
@@ -218,6 +219,8 @@ STOCK_CASE_KIND_KEYS = "staff.stock.case_kind"
 STOCK_CASE_DECISION_KEYS = "staff.stock.case_decision"
 STOCK_WRITE_OFF_REASON_KEYS = "staff.stock.write_off_reason"
 STOCK_TRANSFER_STATUS_KEYS = "staff.stock.transfer_status"
+# The family's one line that is no status: `cancelled` when the outcome says the office did it (`cancelled_by_office`).
+STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY = f"{STOCK_TRANSFER_STATUS_KEYS}.cancelled_by_office"
 
 
 class StockNoVanReason(Enum):

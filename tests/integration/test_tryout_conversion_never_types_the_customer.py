@@ -310,3 +310,111 @@ def test_saving_a_linked_persons_converted_tryout_with_a_company_is_not_refused(
     )
     assert saved.status_code == 200, saved.get_data(as_text=True)
     assert db.session.get(User, person.id).user_type == UserType.INDIVIDUAL
+
+
+def _edit_body(read: dict, *, contact: Optional[dict] = None, **changed) -> dict:
+    """The Edit form's Save of a try-out handed over already (`toTryoutFormValues`, `handleSubmitTryoutForm` in
+    Tryouts.js): the read sent back with no `items`, and the fields somebody typed in."""
+    person, place = read["trial_contact"], read["address_snapshot"]
+    return {
+        "trial_contact": {
+            **{
+                key: person[key]
+                for key in ("first_name", "last_name", "phone", "company_name", "preferred_language", "notes")
+            },
+            **(contact or {}),
+        },
+        "address": {
+            **{
+                key: place[key]
+                for key in ("label", "full_address", "district", "city", "latitude", "longitude", "delivery_notes")
+            },
+            "is_default": True,
+        },
+        "notes": read["notes"],
+        "internal_notes": read["internal_notes"],
+        "complete_handoff": True,
+        "status": read["status"],
+        "outcome": read["outcome"],
+        **changed,
+    }
+
+
+def _handed_over_then_converted(client, db, headers, product_id: int) -> Tuple[str, int, dict]:
+    """A try-out handed over, converted to a new account, whose owner then changed name and phone (the Users page's
+    Save). Returns the try-out's URL, the account's id and the try-out as the Edit form reads it."""
+    body = _save_body(product_id, phone="+998901112266", first_name="Trial", company_name=None)
+    created = client.post(ADMIN_TRYOUTS, json={**body, "complete_handoff": True}, headers=headers)
+    assert created.status_code == 201, created.get_data(as_text=True)
+    url = f"{ADMIN_TRYOUTS}/{created.get_json()['data']['tryout']['id']}"
+    converted = client.post(f"{url}/convert", json={}, headers=headers)
+    assert converted.status_code == 200, converted.get_data(as_text=True)
+    user_id = converted.get_json()["data"]["conversion"]["user"]["id"]
+    renamed = client.put(
+        f"/api/v1/admin/users/{user_id}",
+        json={"first_name": "Nodira", "last_name": "Karimova", "phone": "+998901112277"},
+        headers=headers,
+    )
+    assert renamed.status_code == 200, renamed.get_data(as_text=True)
+    read = client.get(url, headers=headers).get_json()["data"]["tryout"]
+    assert read["handoff_completed_at"]
+    assert (read["trial_contact"]["first_name"], read["trial_contact"]["phone"]) == ("Trial", "+998901112266")
+    return url, user_id, read
+
+
+def _person(db, user_id: int) -> Tuple[str, Optional[str], str]:
+    db.session.expire_all()
+    user = db.session.get(User, user_id)
+    return user.first_name, user.last_name, user.phone
+
+
+@pytest.mark.parametrize("old_phone_is", ["free", "taken_by_another_account"])
+def test_a_note_saved_on_a_converted_tryout_leaves_the_account_alone(
+    client, db, admin_claim_headers, sample_product, old_phone_is
+):
+    """The form sends the try-out's contact with every save. It is old by now, so it is not written to the account,
+    and an account that has the old phone since does not refuse the note."""
+    url, user_id, read = _handed_over_then_converted(client, db, admin_claim_headers, sample_product.id)
+    if old_phone_is == "taken_by_another_account":
+        make_customer(db, first_name="Vali", phone="+998901112266")
+
+    saved = client.put(url, json=_edit_body(read, notes="Call before coming"), headers=admin_claim_headers)
+
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert saved.get_json()["data"]["tryout"]["notes"] == "Call before coming"
+    assert _person(db, user_id) == ("Nodira", "Karimova", "+998901112277")
+
+
+@pytest.mark.parametrize(
+    "typed, expected",
+    [
+        ({"phone": "+998901112288"}, ("Nodira", "Karimova", "+998901112288")),
+        ({"first_name": "Dilnoza"}, ("Dilnoza", "Zone", "+998901112277")),
+        ({"last_name": "Aliyeva"}, ("Trial", "Aliyeva", "+998901112277")),
+    ],
+)
+def test_only_the_part_of_the_contact_the_save_changes_reaches_the_account(
+    client, db, admin_claim_headers, sample_product, typed, expected
+):
+    """O3 is kept: a typed name or phone is synced. The other of the two was not typed, so the account keeps its own.
+    First and last name go together: they are one name."""
+    url, user_id, read = _handed_over_then_converted(client, db, admin_claim_headers, sample_product.id)
+
+    saved = client.put(url, json=_edit_body(read, contact=typed), headers=admin_claim_headers)
+
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert _person(db, user_id) == expected
+
+
+def test_a_typed_phone_reaches_an_account_that_has_no_name(client, db, admin_claim_headers, sample_product):
+    """An account write needs a first name, so an account without one takes the contact's with the phone."""
+    nameless = make_customer(db, first_name=None, last_name=None)
+    tryout_id, _ = _convert(client, admin_claim_headers, sample_product.id, phone=nameless.phone, company_name=None)
+    url = f"{ADMIN_TRYOUTS}/{tryout_id}"
+    read = client.get(url, headers=admin_claim_headers).get_json()["data"]["tryout"]
+
+    body = {**_edit_body(read, contact={"phone": "+998901112299"}), "complete_handoff": False}
+    saved = client.put(url, json=body, headers=admin_claim_headers)
+
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert _person(db, nameless.id) == ("Trial", "Zone", "+998901112299")

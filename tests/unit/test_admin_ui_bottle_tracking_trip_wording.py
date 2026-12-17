@@ -36,9 +36,13 @@ def _catalog():
 
 
 def _inline_fallbacks():
-    """{key: defaultValue} for every `t('key', { defaultValue: '...' ...` call of the page."""
+    """{key: defaultValue} for every `t('key', { defaultValue: '...' ...` call of the page, in either quote (a text
+    with an apostrophe is written in double quotes)."""
     source = PAGE.read_text(encoding="utf-8")
-    return dict(re.findall(r"t\('([a-z_0-9]+)',\s*\{[^}]*?defaultValue:\s*'((?:[^'\\]|\\.)*)'", source))
+    calls = re.findall(
+        r"""t\('([a-z_0-9]+)',\s*\{[^}]*?defaultValue:\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""", source
+    )
+    return {key: single or double for key, single, double in calls}
 
 
 def test_no_seeded_bottle_tracking_value_says_session():
@@ -100,3 +104,20 @@ def test_the_staged_only_empties_keys_are_gone_from_the_seed():
     for lang, pairs in _catalog().items():
         for key in gone:
             assert key not in pairs, f"{key} still seeded in {lang}"
+
+
+def test_the_office_action_keys_are_seeded_and_equal_the_page_fallbacks():
+    """Cancel transfer and Take off this trip (spec 2026-12-16 §5.4)."""
+    catalog = _catalog()
+    fallbacks = _inline_fallbacks()
+    new_keys = (
+        "cancel_transfer", "cancel_transfer_text", "transfer_cancelled", "office_cancelled", "office_cancelled_by",
+        "transfer_not_pending", "take_off_trip", "take_off_trip_text", "taken_off_trip", "take_off_has_stops",
+        "take_off_not_member",
+    )
+    for key in new_keys:
+        placeholders = set(re.findall(r"\{\{(\w+)\}\}", catalog["en"][key]))
+        for lang in ("en", "uz", "ru"):
+            assert catalog[lang].get(key), f"{key} missing in {lang}"
+            assert set(re.findall(r"\{\{(\w+)\}\}", catalog[lang][key])) == placeholders, f"{key}:{lang}"
+        assert fallbacks[key] == catalog["en"][key], key

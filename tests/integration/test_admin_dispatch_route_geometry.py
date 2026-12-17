@@ -8,7 +8,7 @@ OSRM (never Google, owner rule 2026-11-03) and caches it under the route's `geom
 the stops in order and the start on a ~150 m grid (route audit 2026-12-12, §2D).
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -16,8 +16,18 @@ import pytest
 from business_app.models.delivery import Delivery, DeliveryRoute
 from business_app.models.order import Order
 from business_app.models.user import UserAddress
+from business_app.services import dispatch_service, route_optimization_service
+from business_app.services.dispatch_service import DispatchService
 from shared.enums import DeliveryStatus, OrderStatus
 from shared.settings import get_setting
+
+
+def _noon_of(day: date) -> datetime:
+    """Noon of an operator-local (Tashkent) day, as the UTC instant the columns store.
+
+    The app's day is Tashkent's. The host's `date.today()` and the UTC date are still yesterday between 00:00 and
+    05:00 there, so no test here takes a day from them."""
+    return datetime.combine(day, time(12), tzinfo=DispatchService._tz()).astimezone(timezone.utc)
 
 
 def _delivery(db, user, *, order_number, lat, lng, driver_id):
@@ -32,7 +42,7 @@ def _delivery(db, user, *, order_number, lat, lng, driver_id):
         order_number=order_number,
         status=OrderStatus.OUT_FOR_DELIVERY,
         delivery_address_id=address.id,
-        delivery_date=datetime.now(timezone.utc),
+        delivery_date=_noon_of(DispatchService.today()),
     )
     db.session.add(order)
     db.session.flush()
@@ -40,7 +50,7 @@ def _delivery(db, user, *, order_number, lat, lng, driver_id):
         order_id=order.id,
         delivery_person_id=driver_id,
         status=DeliveryStatus.ASSIGNED,
-        scheduled_date=datetime.now(timezone.utc),
+        scheduled_date=_noon_of(DispatchService.today()),
         scheduled_time_slot="09:00-12:00",
     )
     db.session.add(delivery)
@@ -54,7 +64,7 @@ def _route(db, driver_id, delivery_ids):
         delivery_person_id=driver_id,
         start_location_lat=41.30,
         start_location_lng=69.24,
-        route_date=datetime.now(timezone.utc),
+        route_date=_noon_of(DispatchService.today()),
         optimized_order=delivery_ids,
     )
     db.session.add(route)
@@ -315,16 +325,33 @@ class TestGeometryFollowsTheSelectedDay:
     """The polyline endpoint resolved the driver's route with `current_route(driver_id)` — today's, always — while
     the snapshot beside it took a `date`. Picking another day therefore redrew that day's orders under today's road."""
 
+    @pytest.fixture(
+        autouse=True,
+        params=[
+            pytest.param(datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc), id="13:00-local"),
+            pytest.param(datetime(2026, 12, 1, 21, 30, tzinfo=timezone.utc), id="02:30-local-utc-date-behind"),
+        ],
+    )
+    def wall_clock(self, request, monkeypatch):
+        """Every day question is asked at daytime and between 00:00 and 05:00 local, where the UTC date is behind."""
+        frozen_utc = request.param
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen_utc.astimezone(tz) if tz else frozen_utc.replace(tzinfo=None)
+
+        monkeypatch.setattr(dispatch_service, "datetime", _Frozen)
+        monkeypatch.setattr(route_optimization_service, "datetime", _Frozen)
+
     def test_asking_for_another_day_does_not_return_todays_route(
         self, client, db, admin_auth_headers, delivery_driver, sample_user
     ):
-        from datetime import date, timedelta
-
         today_stop = _delivery(db, sample_user, order_number="ORD-DAY-1", lat=41.31, lng=69.25,
                                driver_id=delivery_driver.id)
         _route(db, delivery_driver.id, [today_stop.id])
 
-        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        yesterday = (DispatchService.today() - timedelta(days=1)).isoformat()
         with _road() as get_route:
             data = _get(client, admin_auth_headers, delivery_driver.id, f"?date={yesterday}")
 
@@ -336,15 +363,13 @@ class TestGeometryFollowsTheSelectedDay:
     ):
         """As the snapshot lists it: a past day's route does not grow by a stop the driver holds today but that
         route never sequenced."""
-        from datetime import timedelta
-
         past = _delivery(db, sample_user, order_number="ORD-DAY-P", lat=41.31, lng=69.25,
                          driver_id=delivery_driver.id)
         _delivery(db, sample_user, order_number="ORD-DAY-T", lat=41.33, lng=69.29, driver_id=delivery_driver.id)
         route = _route(db, delivery_driver.id, [past.id])
-        route.route_date = datetime.now(timezone.utc) - timedelta(days=1)
+        yesterday = DispatchService.today() - timedelta(days=1)
+        route.route_date = _noon_of(yesterday)
         db.session.commit()
-        yesterday = route.route_date.date().isoformat()
 
         with _road() as get_route:
             _get(client, admin_auth_headers, delivery_driver.id, f"?date={yesterday}")

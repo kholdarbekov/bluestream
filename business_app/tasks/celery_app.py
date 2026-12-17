@@ -449,8 +449,8 @@ def make_celery(app=None):
             "task": "business_app.tasks.analytics_tasks.generate_weekly_business_report",
             "schedule": _cron(beat_values["SCHEDULE_WEEKLY_BUSINESS_REPORT_CRON"]),  # default Monday 08:00
         },
-        # Weekly sales-agent KPI report emailed to admins/managers: one row per
-        # active agent for the PREVIOUS local Mon-Sun week. The default 08:10 keeps it behind
+        # Weekly sales-agent KPI report emailed to admins/managers: one row per agent of the
+        # PREVIOUS local Mon-Sun week (active, or worked in it). The default 08:10 keeps it behind
         # weekly-business-report (08:00) so one slow run cannot delay the other.
         "weekly-agent-performance-report": {
             "task": "business_app.tasks.analytics_tasks.generate_weekly_agent_performance_report",

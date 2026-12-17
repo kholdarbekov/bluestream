@@ -8,6 +8,7 @@
  "response": {
   "items": [
    {
+    "cancelled_by_office": false,
     "confirmed_at": "<wall-clock>",
     "confirmed_empty": 0,
     "confirmed_empty_quantity": 0,
@@ -69,6 +70,7 @@
     "rejected_at": null,
     "resolution_notes": null,
     "resolved_at": null,
+    "resolved_by_name": null,
     "resolved_by_user_id": null,
     "sender_driver_id": 1,
     "sender_name": "Aziz",

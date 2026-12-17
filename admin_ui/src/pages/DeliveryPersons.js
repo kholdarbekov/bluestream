@@ -11,7 +11,8 @@ import {
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
-import { holdsStockRefusalText } from '../components/vanStock/refusalText';
+import { staffRefusalText } from '../utils/staffRefusals';
+import confirmDeactivate from '../components/staff/confirmDeactivate';
 import DeliveryMap from '../components/DeliveryMap';
 
 const { Title, Text } = Typography;
@@ -97,9 +98,9 @@ const DeliveryPersons = () => {
         },
 
         onError: (err) => {
-            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
-            // staffService named the code in the request, so api.js stayed silent and this is its one message.
-            const backendMessage = holdsStockRefusalText(t, err) || err?.response?.data?.message;
+            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) and the only active admin
+            // (LAST_ADMIN) are worded here; staffService named the codes, so api.js stayed silent: one message.
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -162,6 +163,16 @@ const DeliveryPersons = () => {
             vehicle_type: values.vehicle_type || null,
             vehicle_number: values.vehicle_number?.trim() || null,
         };
+        // Switching an active driver off asks first. The holdings belong to the account, not to the driver profile.
+        if (editingPerson?.is_active && !payload.is_active) {
+            confirmDeactivate({
+                t,
+                userId: editingPerson.user_id,
+                name: editingPerson.full_name || editingPerson.phone,
+                onConfirm: () => saveMutation.mutate(payload),
+            });
+            return;
+        }
         saveMutation.mutate(payload);
     };
 

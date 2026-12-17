@@ -19,8 +19,8 @@ from business_app.services.notification_service import NotificationService
 # This import adds no boot-path weight: create_app() already pulls both sales services
 # (via the admin_sales blueprint) before analytics_tasks is imported at all. What it does
 # depend on is a LIVE cycle -- agent_account_service.py imports AgentMetricsService at
-# module scope, and agent_metrics_service.py::rows_for_period holds the other half open by
-# importing SalesAgentAccountService INSIDE the function. Hoist that one to module level
+# module scope, and agent_metrics_service.py::_agents_for_period holds the other half open
+# by importing SalesAgentAccountService INSIDE the function. Hoist that one to module level
 # and create_app() itself fails (web app AND worker), naming agent_account_service rather
 # than this file; the Celery wiring test goes red along with most of the suite.
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
@@ -145,7 +145,8 @@ def generate_weekly_business_report():
 
 @shared_task(time_limit=3600, soft_time_limit=3300)
 def generate_weekly_agent_performance_report():
-    """Email admins/managers one KPI row per active sales agent for the PREVIOUS local week.
+    """Email admins/managers one KPI row per sales agent of the PREVIOUS local week: the active
+    ones, and anyone with an agent profile who worked in it (`AgentMetricsService.rows_for_period`).
 
     The window is the previous LOCAL Monday..Sunday, not "now minus 7 days":
     beat fires in DISPLAY_TIMEZONE, so the owner reads a week that starts where
@@ -168,7 +169,7 @@ def generate_weekly_agent_performance_report():
         # the same reason (R9); the two zero-states agree on purpose.
         if not agents:
             logger.info(
-                "No active sales agents for %s..%s - agent performance report skipped",
+                "No sales agents for %s..%s - agent performance report skipped",
                 week_start.isoformat(),
                 week_end.isoformat(),
             )

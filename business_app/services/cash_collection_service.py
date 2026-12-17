@@ -3793,16 +3793,31 @@ class CashCollectionService:
             notes=notes,
             manual_allocations=manual_allocations,
             bypass_driver_block_check=bypass_driver_block_check,
+            is_replay=replay_scope is not None,
         )
+        # A correction replays cash its collector took in the past: it keeps him whatever he is now (spec 2026-12-16
+        # remove-from-staff §6.5), so his role is not asked and his row is not locked (`adjust_event_amount` already
+        # holds its Orders, and his row comes before them).
+        new_cash_collector_id = collector_user_id if replay_scope is None else None
         # Entry lock (`lock_settlement_entry`; THE lock order above `lock_order_rows`): the stop's Delivery, when
-        # it names one, and the Order rows this collection may write (its order's, its batch's, its manual targets').
+        # it names one, the collector's own row, and the Order rows this collection may write (its order's, its
+        # batch's, its manual targets').
         batch_payment_ids = self._combine_candidate_ids(
             *self._scoped_candidate_payment_ids(scope=scope, order_id=order_id)
         )
         manual_payment_ids = {a["payment_id"] for a in (manual_allocations or []) if a.get("payment_id") is not None}
         self.lock_settlement_entry(
-            [order_id], payment_ids=batch_payment_ids | manual_payment_ids, delivery_ids=[delivery_id]
+            [order_id],
+            payment_ids=batch_payment_ids | manual_payment_ids,
+            delivery_ids=[delivery_id],
+            collector_user_id=new_cash_collector_id,
         )
+        if new_cash_collector_id:
+            # Asked again under his row: a removal may have committed while this waited for it. Columns, because the
+            # session still holds the user it read before the wait. Before his cash session is opened below.
+            self._assert_may_collect_cash(
+                db.session.query(User.role, User.staff_roles).filter(User.id == new_cash_collector_id).one()
+            )
         if source_enum == CashCollectionSource.PERSONAL_CARD_TRANSFER:
             # Acquire the WHOLE id-ordered candidate set — the transfer's target
             # included — BEFORE resolving it and before the target-first
@@ -4054,7 +4069,10 @@ class CashCollectionService:
         notes: Optional[str],
         manual_allocations: Optional[Iterable[Dict[str, Any]]],
         bypass_driver_block_check: bool = False,
+        is_replay: bool = False,
     ) -> None:
+        """Refuse a collection `post_collection` may not record. Unlocked reads. `is_replay`: a correction, whose
+        collector is not asked whether he is still a driver."""
         if source == CashCollectionSource.PERSONAL_CARD_TRANSFER:
             if order_id is None:
                 raise ValidationError("order_id is required for personal card transfer collections")
@@ -4096,8 +4114,8 @@ class CashCollectionService:
             collector = User.query.get(collector_user_id)
             if not collector:
                 raise NotFoundError("Collector user not found")
-            if not CashCollectionService.may_collect_cash(collector):
-                raise ValidationError("Collector must be an authorized delivery driver")
+            if not is_replay:
+                self._assert_may_collect_cash(collector)
 
             from business_app.services.driver_reconciliation_service import DriverReconciliationService
 
@@ -4244,6 +4262,12 @@ class CashCollectionService:
         role_values = {getattr(user.role, "value", user.role)}
         role_values.update(staff_roles)
         return UserRole.DELIVERY_DRIVER.value in role_values
+
+    @classmethod
+    def _assert_may_collect_cash(cls, collector: Any) -> None:
+        """Refuse a collector `may_collect_cash` does not accept: a `User`, or a row of his `role` and `staff_roles`."""
+        if not cls.may_collect_cash(collector):
+            raise ValidationError("Collector must be an authorized delivery driver")
 
     @classmethod
     def is_offline_settleable_electronic(cls, order) -> bool:
@@ -5065,7 +5089,13 @@ class CashCollectionService:
     #      (`SubscriptionService.lock_live_plans_for_products`).
     #   2. DeliveryPerson (DP) rows. FOR UPDATE (trip open, count, load, transfer, the taps into On the way /
     #      Arrived) only on paths that take no Order row, after their accessory product rows. Before Order rows only
-    #      FOR KEY SHARE (`OrderEditService._lock_bound_driver`).
+    #      FOR KEY SHARE (`OrderEditService._lock_bound_driver`; the collector of a new cash collection, whose row
+    #      comes after the stop's Delivery: rung 3). A bottle send takes its receiver's row FOR KEY SHARE
+    #      too, before its trip row (`BottleTrackingService._record_bottle_transfer`). A write of a try-out task takes
+    #      the row of the driver it gives the task to FOR KEY SHARE, after the try-out's row and the product rows of a
+    #      hand-off it completes, the order of a trip open (`TryoutService._lock_tryout`, `_hold_driver`). A driver
+    #      with no DP row has his users row locked instead, FOR NO KEY UPDATE, or FOR SHARE where the DP row is taken
+    #      FOR KEY SHARE (`BottleTrackingService._lock_delivery_persons`).
     #   3. The Delivery row of an order whose Delivery the transaction writes, before that order's row and the Order
     #      rows taken with it, FOR UPDATE (`OrderScheduleService._lock_delivery`) unless stated otherwise:
     #      `OrderScheduleService.lock_delivery_then_order` (reschedule, address change, agent approval, the store's
@@ -5075,6 +5105,12 @@ class CashCollectionService:
     #      included, which waits for the Delivery at its entry); `lock_settlement_entry` (a collection naming a stop,
     #      its correction, the collected-cash edit; FOR NO KEY UPDATE). Each of these entry helpers takes rung 3 and
     #      then rung 4, which is why rung 4 lists the same helpers again.
+    #      A new collection in a driver's name takes the collector's DP row FOR KEY SHARE between the two
+    #      (`lock_settlement_entry`): after the Delivery, which On the way and Arrived hold when they ask for his DP
+    #      row. The Delivered is the exception: it holds its Orders long before it posts its collection, so it takes
+    #      the collector's row with its counter rows (rung 6, before the trip row:
+    #      `StaffService.update_delivery_status`), and the collection re-requests it. Without a DP row that is his
+    #      users row FOR SHARE, after the Orders: a collection holds it FOR SHARE too, so neither waits for the other.
     #   4. Order rows, ascending, in ONE statement, FOR NO KEY UPDATE (`lock_order_rows`): the transaction's own
     #      order with every Order row its settlement may write, at its entry (`lock_for_delivered`,
     #      `lock_for_dead_transition`, `lock_settlement_entry`, `OrderEditService._lock_settlement_orders`,
@@ -5142,6 +5178,7 @@ class CashCollectionService:
         *,
         payment_ids: Iterable[int] = (),
         delivery_ids: Iterable[Optional[int]] = (),
+        collector_user_id: Optional[int] = None,
     ) -> None:
         """THE entry lock of a settlement that writes a Delivery row (a collection naming a stop, its correction, the
         collected-cash edit): the Delivery rows of ``delivery_ids`` (None dropped) its projections write
@@ -5151,7 +5188,13 @@ class CashCollectionService:
         holds the stop's Delivery and then wants the same Orders (``OrderService.lock_for_delivered``), so a settlement
         that took the Delivery only at its projection, after its Orders, deadlocked with it (lock audit L4). On the
         Delivered's own collection the Delivery is a re-request of the row the tap holds; a settlement naming no stop
-        takes its Orders only. Ids only; a no-op on SQLite."""
+        takes its Orders only. Ids only; a no-op on SQLite.
+
+        ``collector_user_id`` (a new collection in a driver's name) takes his own row between the two, FOR KEY SHARE
+        (``BottleTrackingService._lock_delivery_persons``): his removal waits for the collection and will find its
+        cash, and a collection behind his removal asks his role again (``post_collection``). After the Delivery,
+        because On the way and Arrived hold the Delivery and then want his row FOR UPDATE. Before the Orders, where
+        the row may only be taken FOR KEY SHARE (rung 2)."""
         deliveries = sorted({int(delivery_id) for delivery_id in delivery_ids if delivery_id is not None})
         if deliveries:
             (
@@ -5161,6 +5204,10 @@ class CashCollectionService:
                 .with_for_update(key_share=True)
                 .all()
             )
+        if collector_user_id:
+            from business_app.services.bottle_tracking_service import BottleTrackingService
+
+            BottleTrackingService._lock_delivery_persons([collector_user_id], key_share=True)
         CashCollectionService.lock_order_rows(order_ids, payment_ids=payment_ids)
 
     def lock_gateway_orders(self, order_id: Optional[int], *, debts_of_customer_id: Optional[int] = None) -> None:

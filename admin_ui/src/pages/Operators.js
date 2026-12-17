@@ -10,7 +10,9 @@ import {
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
-import { holdsStockRefusalText } from '../components/vanStock/refusalText';
+import { staffRefusalText } from '../utils/staffRefusals';
+import { rolesPartlyUpdatedText } from '../utils/staffRoles';
+import confirmDeactivate from '../components/staff/confirmDeactivate';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
@@ -54,8 +56,14 @@ const Operators = () => {
             return staffService.createOperator(payload);
         },
 
-        onSuccess: () => {
-            message.success(editingOperator ? t('staff:operator_updated') : t('staff:operator_created'));
+        onSuccess: (res) => {
+            // Only an edit answers `kept_roles`. The other fields were saved, so the editor closes either way.
+            const keptRoles = res?.data?.data?.kept_roles || [];
+            if (keptRoles.length) {
+                message.warning(rolesPartlyUpdatedText(t, keptRoles));
+            } else {
+                message.success(editingOperator ? t('staff:operator_updated') : t('staff:operator_created'));
+            }
             setEditorOpen(false);
             setEditingOperator(null);
             form.resetFields();
@@ -68,9 +76,9 @@ const Operators = () => {
         },
 
         onError: (err) => {
-            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
-            // staffService named the code in the request, so api.js stayed silent and this is its one message.
-            const backendMessage = holdsStockRefusalText(t, err) || err?.response?.data?.message;
+            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) and the only active admin
+            // (LAST_ADMIN) are worded here; staffService named the codes, so api.js stayed silent: one message.
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -134,6 +142,16 @@ const Operators = () => {
         // `exclude_unset` drop it rather than blanking an email the admin never saw.
         if (email === null && !editingOperator) {
             delete payload.email;
+        }
+        // Switching an active account off asks first.
+        if (editingOperator?.status === 'active' && ['inactive', 'banned'].includes(payload.status)) {
+            confirmDeactivate({
+                t,
+                userId: editingOperator.id,
+                name: editingOperator.full_name || editingOperator.phone,
+                onConfirm: () => saveMutation.mutate(payload),
+            });
+            return;
         }
         saveMutation.mutate(payload);
     };

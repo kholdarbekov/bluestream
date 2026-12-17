@@ -11,7 +11,8 @@ import jwt
 import pytest
 
 from business_app import redis_client
-from business_app.models.user import UserSession
+from business_app.models.user import User, UserSession
+from business_app.services.session_cleanup_service import SessionCleanupService
 from business_app.tasks import session_tasks
 from shared.enums import UserRole, UserStatus
 from shared.redis_keyspace import RedisKeyspace
@@ -119,6 +120,45 @@ def test_the_weekly_cleanup_sets_accounts_inactive_and_clears_bot_state_after_th
     db.session.expire_all()
 
     assert (UserStatus(sample_user.status), sample_user.bot_state is None) == (UserStatus.INACTIVE, True)
+
+
+def _accounts_without_a_sign_in_for_400_days():
+    """Four staff accounts, one per way to be staff, and one plain customer. Returns their ids by name."""
+    long_ago = datetime.now(timezone.utc) - timedelta(days=400)
+    accounts = {
+        "driver": {"role": UserRole.DELIVERY_DRIVER},
+        "operator_by_staff_roles": {"role": UserRole.CUSTOMER, "staff_roles": ["operator"]},
+        "admin": {"role": UserRole.ADMIN},
+        "manager": {"role": UserRole.MANAGER},
+        "customer": {"role": UserRole.CUSTOMER},
+    }
+    return {
+        name: _user(
+            email=f"long_away_{name}@example.com", status="active", last_login=long_ago, created_at=long_ago, **fields
+        ).id
+        for name, fields in accounts.items()
+    }
+
+
+def test_the_weekly_cleanup_never_switches_off_staff(app, db):
+    ids = _accounts_without_a_sign_in_for_400_days()
+
+    session_tasks.cleanup_inactive_users_task.run()
+    db.session.expire_all()
+
+    assert {name: UserStatus(db.session.get(User, user_id).status) for name, user_id in ids.items()} == {
+        "driver": UserStatus.ACTIVE,
+        "operator_by_staff_roles": UserStatus.ACTIVE,
+        "admin": UserStatus.ACTIVE,
+        "manager": UserStatus.ACTIVE,
+        "customer": UserStatus.INACTIVE,
+    }
+
+
+def test_the_cleanup_count_leaves_staff_out(app, db):
+    _accounts_without_a_sign_in_for_400_days()
+
+    assert SessionCleanupService().get_cleanup_statistics()["users_needing_cleanup"] == 1
 
 
 def test_the_daily_cleanup_clears_unused_email_verification_tokens_after_the_saved_days(app, db, admin, sample_user):

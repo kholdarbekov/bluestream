@@ -12,6 +12,7 @@ let api;
 let salesService;
 let adminService;
 let salesPayService;
+let staffService;
 
 beforeAll(async () => {
   // api.js fetches a CSRF token with the bare axios client the moment it is imported; answer it
@@ -21,6 +22,7 @@ beforeAll(async () => {
   salesService = (await import('../../services/salesService')).default;
   adminService = (await import('../../services/adminService')).default;
   salesPayService = (await import('../../services/salesPayService')).default;
+  staffService = (await import('../../services/staffService')).default;
 });
 
 const failWith = (status, data) => (config) => Promise.reject(
@@ -42,6 +44,23 @@ describe('api response interceptor', () => {
     api.defaults.adapter = failWith(status, body);
 
     await expect(salesService.getVisitPhotoBlob(31)).rejects.toMatchObject({ response: { status } });
+
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // The Deactivate dialog says itself that the list could not be checked, whatever went wrong.
+  it.each([403, 404, 500])('a failed holdings read (%i) rejects to its dialog without a toast', async (status) => {
+    api.defaults.adapter = failWith(status, { success: false, message: 'Plain English from the backend' });
+
+    await expect(staffService.getStaffHoldings(41)).rejects.toMatchObject({ response: { status } });
+
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('a holdings read that never reached the server rejects without a toast', async () => {
+    api.defaults.adapter = (config) => Promise.reject(new AxiosError('Network Error', AxiosError.ERR_NETWORK, config));
+
+    await expect(staffService.getStaffHoldings(41)).rejects.toMatchObject({ code: AxiosError.ERR_NETWORK });
 
     expect(toast.error).not.toHaveBeenCalled();
   });

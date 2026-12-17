@@ -819,3 +819,177 @@ describe('Transfers tab: unit lines, Rejected, Resolve', () => {
     expect(activeModal()).toBe(modal);
   });
 });
+
+// The office settles what a driver has not (spec 2026-12-16 §5.4): Cancel transfer, Take off this trip.
+describe('the office buttons', () => {
+  const tableBody = () => within(document.querySelector('.ant-tabs-tabpane-active .ant-table-tbody'));
+  const officeModal = async (title) => {
+    const titled = await screen.findByText(title, { selector: '.ant-modal-title' });
+    return within(titled.closest('.ant-modal-content'));
+  };
+  const listCalls = () => adminService.getBottleTransfers.mock.calls.filter(([params]) => params.per_page !== 1);
+  const openTransfers = async (items) => {
+    mockTransfers({ items });
+    const user = userEvent.setup();
+    render(<BottleTracking />, { wrapper: createWrapper() });
+    await user.click(tabLabel('Transfers'));
+    await screen.findAllByText('Sender Sam');
+    return user;
+  };
+  const refusal = (status, code, details) => Object.assign(new Error('refused'), {
+    response: { status, data: { error_code: code, message: "The backend's own sentence", ...(details ? { details } : {}) } },
+  });
+
+  const member = (overrides = {}) => ({
+    membership_id: 21, member_driver_id: 12, member_name: 'Receiver Rita', member_phone: '+998900000012', status: 'active',
+    joined_at: '2026-11-09T07:30:00', left_at: null, notes: null, ...overrides,
+  });
+  const openTrip = async (detail) => {
+    mockTransfers();
+    adminService.getBottleSessions.mockResolvedValue({ data: { items: [session()], total: 1 } });
+    adminService.getBottleSession.mockResolvedValue({ data: session(detail) });
+    const user = userEvent.setup();
+    await openSessionsTab(user);
+    await screen.findByText('Sender Sam');
+    await user.click(tableBody().getByText('Detail'));
+    const drawer = await waitFor(() => {
+      const d = document.querySelector('.ant-drawer-content');
+      expect(within(d).getByText('On board')).toBeInTheDocument();
+      return d;
+    });
+    return { user, drawer: within(drawer) };
+  };
+
+  it('cancels a pending transfer with the reason', async () => {
+    adminService.cancelBottleTransfer.mockResolvedValue({ success: true });
+    const user = await openTransfers([transfer({ status: 'pending' })]);
+    const before = listCalls().length;
+    await user.click(tableBody().getByRole('button', { name: 'Cancel transfer' }));
+
+    const modal = await officeModal('Cancel transfer');
+    expect(modal.getByText("The bottles go back to Sender Sam's trip. Sender Sam gets a message.")).toBeInTheDocument();
+    await user.type(modal.getByLabelText('Reason'), 'Aziz left');
+    await user.click(modal.getByRole('button', { name: 'Cancel transfer' }));
+
+    expect(await screen.findByText('Transfer cancelled')).toBeInTheDocument();
+    expect(adminService.cancelBottleTransfer.mock.calls).toEqual([
+      [7, 'Aziz left', { handledErrorCodes: ['BOTTLE_TRANSFER_NOT_PENDING'] }],
+    ]);
+    await waitFor(() => expect(listCalls().length).toBe(before + 1));
+  });
+
+  it('keeps the refusal on screen when the refreshed list no longer offers the button', async () => {
+    adminService.cancelBottleTransfer.mockRejectedValue(refusal(409, 'BOTTLE_TRANSFER_NOT_PENDING'));
+    const user = await openTransfers([transfer({ status: 'pending' })]);
+    await user.click(tableBody().getByRole('button', { name: 'Cancel transfer' }));
+    const modal = await officeModal('Cancel transfer');
+    await user.type(modal.getByLabelText('Reason'), 'Aziz left');
+    mockTransfers({ items: [transfer({ status: 'confirmed' })] });
+    await user.click(modal.getByRole('button', { name: 'Cancel transfer' }));
+
+    await waitFor(() => expect(tableBody().queryByRole('button', { name: 'Cancel transfer' })).toBeNull());
+    expect(modal.getByText('This transfer is no longer waiting. The list is up to date now.')).toBeInTheDocument();
+    expect(screen.queryByText("The backend's own sentence")).toBeNull();
+  });
+
+  it('offers Cancel only while pending', async () => {
+    await openTransfers([
+      ...['confirmed', 'disputed', 'resolved', 'rejected'].map((status, i) => transfer({ id: 70 + i, status })),
+    ]);
+    expect(tableBody().getAllByText('Sender Sam')).toHaveLength(4);
+    expect(tableBody().queryByRole('button', { name: 'Cancel transfer' })).toBeNull();
+  });
+
+  it('says the office cancelled it, who and why', async () => {
+    const cancelled = transfer({
+      status: 'rejected', rejected_at: '2026-11-09T09:30:00', cancelled_by_office: true, resolved_by_name: 'Malika Menejer',
+      resolution_notes: 'Aziz left',
+    });
+    await openTransfers([cancelled]);
+    const row = within((await screen.findByText('Sender Sam')).closest('tr'));
+    expect(row.getByText('Cancelled by the office', { selector: '.ant-tag' })).toBeInTheDocument();
+    expect(row.getByText('Cancelled by the office: Malika Menejer. Aziz left')).toBeInTheDocument();
+    expect(row.queryByText('Rejected')).toBeNull();
+    expect(row.queryByText(/Rejected at/)).toBeNull();
+  });
+
+  it('says the same in the trip drawer', async () => {
+    const cancelled = transfer({
+      status: 'rejected', rejected_at: '2026-11-09T09:30:00', cancelled_by_office: true, resolved_by_name: 'Malika Menejer',
+      resolution_notes: 'Aziz left',
+    });
+    const { drawer } = await openTrip({ members: [], transfers_out: [cancelled], transfers_in: [] });
+    expect(drawer.getByText('Cancelled by the office', { selector: '.ant-tag' })).toBeInTheDocument();
+    expect(drawer.getByText('Cancelled by the office: Malika Menejer. Aziz left')).toBeInTheDocument();
+    expect(drawer.queryByText('Rejected')).toBeNull();
+  });
+
+  it('takes a co-driver off an open trip', async () => {
+    adminService.removeBottleSessionMember.mockResolvedValue({ success: true });
+    const { user, drawer } = await openTrip({ members: [member()] });
+    const [sessionsBefore, detailsBefore] = [
+      adminService.getBottleSessions.mock.calls.length, adminService.getBottleSession.mock.calls.length,
+    ];
+    await user.click(drawer.getByRole('button', { name: 'Take off this trip' }));
+
+    const modal = await officeModal('Take off this trip');
+    expect(modal.getByText('Receiver Rita stops riding on this trip. The trip stays open.')).toBeInTheDocument();
+    await user.type(modal.getByLabelText('Reason'), 'Went home ill');
+    await user.click(modal.getByRole('button', { name: 'Take off this trip' }));
+
+    expect(await screen.findByText('Taken off the trip')).toBeInTheDocument();
+    expect(adminService.removeBottleSessionMember.mock.calls).toEqual([
+      [3, 12, 'Went home ill', {
+        handledErrorCodes: ['BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS', 'BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND'],
+      }],
+    ]);
+    await waitFor(() => {
+      expect(adminService.getBottleSessions).toHaveBeenCalledTimes(sessionsBefore + 1);
+      expect(adminService.getBottleSession).toHaveBeenCalledTimes(detailsBefore + 1);
+    });
+  });
+
+  it.each([
+    ['his phone', { member_name: '' }, '+998900000012'],
+    ['his id when there is no phone either', { member_name: null, member_phone: null }, '#12'],
+  ])('names a driver with no name by %s, in the row and in the modal', async (_name, who, label) => {
+    const { user, drawer } = await openTrip({ members: [member(who)] });
+    expect(drawer.getByText('ACTIVE').closest('tr').querySelector('td')).toHaveTextContent(new RegExp(`^\\${label}$`));
+    await user.click(drawer.getByRole('button', { name: 'Take off this trip' }));
+    const modal = await officeModal('Take off this trip');
+    expect(modal.getByText(`${label} stops riding on this trip. The trip stays open.`)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a closed trip', { status: 'closed', members: [member()] }],
+    ['a member already off', { members: [member({ status: 'revoked', left_at: '2026-11-09T09:00:00' }), member({ membership_id: 22, member_driver_id: 13, status: 'left' })] }],
+  ])('offers no Take off on %s', async (_name, detail) => {
+    const { drawer } = await openTrip(detail);
+    expect(drawer.getAllByText('Receiver Rita').length).toBeGreaterThan(0);
+    expect(drawer.queryByRole('button', { name: 'Take off this trip' })).toBeNull();
+  });
+
+  it('shows who took a co-driver off and why, under his status', async () => {
+    const notes = 'Taken off by Malika Menejer (#4): Went home ill';
+    const { drawer } = await openTrip({ members: [member({ status: 'revoked', left_at: '2026-11-09T09:00:00', notes })] });
+    expect(drawer.getByText('REVOKED').closest('td')).toHaveTextContent(notes);
+  });
+
+  it.each([
+    [
+      'stops on the way', 409, 'BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS', { count: 2 },
+      '2 stops of this driver are on the way. Finish them or give them to another driver first.',
+    ],
+    ['a driver already off', 404, 'BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND', undefined, 'This driver is no longer on this trip'],
+  ])('words a refusal for %s', async (_name, status, code, details, copy) => {
+    adminService.removeBottleSessionMember.mockRejectedValue(refusal(status, code, details));
+    const { user, drawer } = await openTrip({ members: [member()] });
+    await user.click(drawer.getByRole('button', { name: 'Take off this trip' }));
+    const modal = await officeModal('Take off this trip');
+    await user.type(modal.getByLabelText('Reason'), 'Went home ill');
+    await user.click(modal.getByRole('button', { name: 'Take off this trip' }));
+
+    expect(await modal.findByText(copy)).toBeInTheDocument();
+    expect(screen.queryByText("The backend's own sentence")).toBeNull();
+  });
+});

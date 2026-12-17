@@ -12,7 +12,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
-import { message } from 'antd';
+import { Modal, message } from 'antd';
 
 import DeliveryPersons from '../../pages/DeliveryPersons';
 import Operators from '../../pages/Operators';
@@ -40,7 +40,7 @@ vi.setConfig({ testTimeout: 20000 });
 
 const COPY = 'This driver still has van stock business: units on his van, a pending transfer or an open case. Settle it first';
 const SENTENCE = 'This driver still answers for van stock';
-const HANDLED = { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK'] };
+const HANDLED = { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] };
 // `_staff_conflict_response` -> conflict_response(e.message, error_code=...): 409, `data.error_code`.
 const holdsStock = () => Object.assign(new Error('Request failed with status code 409'), {
   response: { status: 409, data: { success: false, message: SENTENCE, data: { error_code: 'STAFF_DRIVER_HOLDS_STOCK' } } },
@@ -50,7 +50,7 @@ const DRIVER = {
   id: 14, user_id: 41, full_name: 'Aziz Driver', phone: '+998901234574', email: null, is_active: true, is_available: true,
   vehicle_type: null, vehicle_number: null, max_concurrent_deliveries: 3, working_hours_start: '09:00',
   working_hours_end: '18:00', total_deliveries: 0, current_active_deliveries: 0, average_rating: 0,
-  notifications_muted: false, staff_roles: ['delivery_driver'],
+  notifications_muted: false, staff_roles: ['operator', 'delivery_driver'],
 };
 const OPERATOR = {
   id: 41, first_name: 'Aziz', last_name: 'Driver', phone: '+998901234574', email: null, status: 'active',
@@ -64,6 +64,7 @@ const renderWith = (Page, route) => {
     if (url === '/admin/staff/operators') return page([OPERATOR]);
     if (url === '/admin/staff/sales-agents') return page([]);
     if (url === '/admin/staff/overview') return { data: { success: true, data: { overview: {} } } };
+    if (url === '/admin/staff/users/41/holdings') return { data: { success: true, data: { blocks: [], notes: [] } } };
     if (url === '/admin/settings/client') return { data: { success: true, data: {} } };
     throw new Error(`unexpected GET ${url}`);
   });
@@ -82,8 +83,19 @@ const expectCopyOnce = async () => {
   expect(message.error).toHaveBeenCalledWith(COPY);
 };
 
+// Deactivating asks first (deactivateWarning.test.js); the write goes out on OK.
+const confirmOk = async () => {
+  await waitFor(() => expect(document.querySelector('.ant-modal-confirm')).toBeTruthy());
+  expect(api.put).not.toHaveBeenCalled();
+  fireEvent.click(within(document.querySelector('.ant-modal-confirm')).getByRole('button', { name: 'Deactivate' }));
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  Modal.destroyAll();
 });
 
 it("DeliveryPersons: switching a driver off answers with the copy, not the backend's sentence", async () => {
@@ -93,6 +105,7 @@ it("DeliveryPersons: switching a driver off answers with the copy, not the backe
   const dialog = await screen.findByRole('dialog');
   fireEvent.click(within(dialog).getByRole('switch', { name: 'staff:active' }));
   fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
+  await confirmOk();
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body, config] = api.put.mock.calls[0];
@@ -113,6 +126,7 @@ it('Operators: an edit that sets the account inactive answers with the copy', as
   await waitFor(() => expect(option()).toBeTruthy());
   fireEvent.click(option());
   fireEvent.click(within(dialog).getByRole('button', { name: /Save/ }));
+  await confirmOk();
 
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   const [url, body, config] = api.put.mock.calls[0];

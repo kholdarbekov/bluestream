@@ -68,11 +68,6 @@ const Dispatch = () => {
   const routes = snapshot.routes || [];
   const drivers = snapshot.drivers || [];
 
-  const driverName = useMemo(
-    () => Object.fromEntries(drivers.map((d) => [d.driver_id, d.full_name])),
-    [drivers],
-  );
-
   // Real road geometry is a separate, per-driver endpoint (see
   // admin_dispatch.py's dispatch_route_geometry). Fetched for EVERY visible
   // route, not just a selected one — the product decision is always real
@@ -334,7 +329,7 @@ const Dispatch = () => {
                     />
                   )}
                   <DriverRoutePanel
-                    route={{ ...route, driver_name: driverName[route.driver_id] }}
+                    route={route}
                     drivers={drivers}
                     stops={orderedStops}
                     pinned={state.pinned}

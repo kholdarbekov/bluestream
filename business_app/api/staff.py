@@ -1183,11 +1183,12 @@ def answer_stock_transfer(transfer_id: int):
     """The receiver's blind count, `{lines: [{product_id, counted}]}` (one per product he was told of), or ❌ Olmadim,
     `{reject: true}` (spec 2026-11-18 §6.17).
 
-    200: `{transfer_id, status, sender_name, receiver_name, from_vehicle_name, to_vehicle_name, lines: [{product_id,
-    name, sent, counted}]}`. The units land on the van he is on now; a difference opens a transfer case; a reject
-    returns them to the sending van and alerts Slack. 404 `STOCK_TRANSFER_NOT_FOUND` for a transfer not sent to him;
-    409 `STOCK_ANSWER_STALE` once it is answered or cancelled; 409 `STOCK_TRANSFER_BLOCKED` `receiver_no_vehicle`
-    (or `same_vehicle`) for a count from a driver on no other van (he can still reject).
+    200: `{transfer_id, status, cancelled_by_office, sender_name, receiver_name, from_vehicle_name, to_vehicle_name,
+    lines: [{product_id, name, sent, counted}]}`. The units land on the van he is on now; a difference opens a transfer
+    case; a reject returns them to the sending van and alerts Slack. 404 `STOCK_TRANSFER_NOT_FOUND`
+    for a transfer not sent to him; 409 `STOCK_ANSWER_STALE` once it is answered or cancelled; 409
+    `STOCK_TRANSFER_BLOCKED` `receiver_no_vehicle` (or `same_vehicle`) for a count from a driver on no other van (he
+    can still reject).
     """
     from business_app.serializers.van_stock_serializers import StockTransferAnswerBody
     from business_app.services.van_stock.transfers import StockTransfers

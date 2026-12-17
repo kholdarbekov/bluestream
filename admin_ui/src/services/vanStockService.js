@@ -23,6 +23,9 @@ export const VAN_STOCK_HANDLED_CODES = [
   'STOCK_PRODUCT_NOT_FOUND',
   'STOCK_CASE_NOT_FOUND',
   'STOCK_CHARGE_EVIDENCE_REQUIRED',
+  'STOCK_ANSWER_STALE',
+  'STOCK_TRANSFER_NOT_FOUND',
+  'STOCK_COUNT_NOT_FOUND',
 ];
 const WRITE = { handledErrorCodes: VAN_STOCK_HANDLED_CODES };
 
@@ -53,6 +56,8 @@ const vanStockService = {
     }),
     submit: (body) => post('/admin/van-stock/counts', body),
     list: (params) => read('/admin/van-stock/counts', params),
+    // The office stops waiting for the driver's answer (a row's `can_close_answer`).
+    closeAnswer: (countId, reason) => post(`/admin/van-stock/counts/${countId}/close-answer`, { reason }),
   },
 
   // `{items, page, per_page, total}`, by `vehicle_id`.
@@ -75,6 +80,8 @@ const vanStockService = {
 
   // `{items, page, per_page, total}`, by `status`; `transfers({id})` is one transfer, or none (`?transfer=<id>`).
   transfers: (params) => read('/admin/van-stock/transfers', params),
+  // The office cancels a pending transfer: its units go back to the sending van.
+  cancelTransfer: (transferId, reason) => post(`/admin/van-stock/transfers/${transferId}/cancel`, { reason }),
 };
 
 export default vanStockService;

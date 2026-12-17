@@ -131,6 +131,32 @@ def _use_reset_link(app, token, new_password=NEW_PASSWORD):
     return reset
 
 
+SAME_SECOND_ATTEMPTS = 5
+
+
+def reset_within_one_second(app, user, emailed_reset_links, attempt, message, *, before=None):
+    """`attempt(password, reset_token, new_password)` from the start of a fresh second, with a fresh reset link, until
+    everything it does lands in that second; returns what that attempt returned.
+
+    The logins and the cut-off it writes must share one clock second, and a busy machine can cross one between them.
+    Such an attempt shows nothing about the product and is made again from the start, at most SAME_SECOND_ATTEMPTS
+    times; then the test fails with `message`. Each attempt really resets the password, so the next one signs in with
+    that one. `before(password)` runs in an earlier second than the attempt, and its answer is the attempt's fourth
+    argument."""
+    password = OLD_PASSWORD
+    for number in range(SAME_SECOND_ATTEMPTS):
+        new_password = f"{NEW_PASSWORD}{number or ''}"
+        earlier = (before(password),) if before else ()
+        reset_token = _ask_for_reset_link(app, user, emailed_reset_links)
+        next_second()
+        second = int(time.time())
+        answer = attempt(password, reset_token, new_password, *earlier)
+        if int(time.time()) == second:
+            return answer
+        password = new_password
+    pytest.fail(message)
+
+
 def _reset_password(app, user, emailed_reset_links, new_password=NEW_PASSWORD):
     _use_reset_link(app, _ask_for_reset_link(app, user, emailed_reset_links), new_password)
 
@@ -287,17 +313,23 @@ def test_with_production_tokens_a_login_from_the_cut_offs_own_second_is_refused_
     milliseconds: the login is refused at once, and so is the cookie the app re-minted for it.
     (The login's own pair is also blacklisted by the session bookkeeping; the re-minted cookie
     belongs to no tracked session, so only the cut-off refuses it.)"""
-    reset_token = _ask_for_reset_link(app, sample_user, emailed_reset_links)
-    next_second()
-    second = int(time.time())
-    login = sign_in(app, sample_user.email, OLD_PASSWORD)
-    device, _csrf = _logged_in_browser(app, login["access_token"])
-    busy = device.get(PROFILE)
-    assert busy.status_code == 200 and handed_back_login(busy)  # every signed-in request re-mints
 
-    _use_reset_link(app, reset_token)
+    def login_re_mint_and_cut_off(password, reset_token, new_password):
+        login = sign_in(app, sample_user.email, password)
+        device, _csrf = _logged_in_browser(app, login["access_token"])
+        busy = device.get(PROFILE)
+        assert busy.status_code == 200 and handed_back_login(busy)  # every signed-in request re-mints
+        _use_reset_link(app, reset_token, new_password)
+        return login, device
 
-    assert int(time.time()) == second, "the logins, the re-mint and the cut-off must share one second"
+    login, device = reset_within_one_second(
+        app,
+        sample_user,
+        emailed_reset_links,
+        login_re_mint_and_cut_off,
+        "the logins, the re-mint and the cut-off must share one second",
+    )
+
     assert doors(app, login) == SIGNED_OUT
     assert device.get(PROFILE).status_code == 401  # the browser now holds the re-minted cookie
 
@@ -308,14 +340,19 @@ def test_with_production_tokens_a_login_after_the_cut_off_in_its_own_second_is_k
     """R9b: a login right after a password reset, in the same second, was let through but
     never extended, so on production's 30-minute tokens it signed itself out within the half hour.
     It is now an ordinary login."""
-    sign_in(app, sample_user.email, OLD_PASSWORD)
-    reset_token = _ask_for_reset_link(app, sample_user, emailed_reset_links)
-    next_second()
-    second = int(time.time())
-    _use_reset_link(app, reset_token)
 
-    after = sign_in(app, sample_user.email, NEW_PASSWORD)
-    assert int(time.time()) == second, "the cut-off and the new login must share one second"
+    def cut_off_and_login(_password, reset_token, new_password, _earlier_login):
+        _use_reset_link(app, reset_token, new_password)
+        return sign_in(app, sample_user.email, new_password)
+
+    after = reset_within_one_second(
+        app,
+        sample_user,
+        emailed_reset_links,
+        cut_off_and_login,
+        "the cut-off and the new login must share one second",
+        before=lambda password: sign_in(app, sample_user.email, password),
+    )
 
     busy = profile(app, after)
     assert busy.status_code == 200
@@ -340,15 +377,24 @@ def test_with_production_tokens_a_token_from_before_the_millisecond_claim_keeps_
     """A token minted before the deploy has whole seconds only. One from an earlier second than the
     cut-off is refused; one from the cut-off's own second is let through until it expires, never
     extended, as before."""
-    older = reminted_before_the_millisecond_claim(app, sign_in(app, sample_user.email, OLD_PASSWORD))
-    reset_token = _ask_for_reset_link(app, sample_user, emailed_reset_links)
-    next_second()
-    second = int(time.time())
-    same_second = reminted_before_the_millisecond_claim(app, sign_in(app, sample_user.email, OLD_PASSWORD))
 
-    _use_reset_link(app, reset_token)
+    def seconds_token(password):
+        return reminted_before_the_millisecond_claim(app, sign_in(app, sample_user.email, password))
 
-    assert int(time.time()) == second, "the token and the cut-off must share one second"
+    def token_and_cut_off(password, reset_token, new_password, older):
+        same_second = seconds_token(password)
+        _use_reset_link(app, reset_token, new_password)
+        return older, same_second
+
+    older, same_second = reset_within_one_second(
+        app,
+        sample_user,
+        emailed_reset_links,
+        token_and_cut_off,
+        "the token and the cut-off must share one second",
+        before=seconds_token,
+    )
+
     assert profile(app, {"access_token": older}).status_code == 401
     let_through = profile(app, {"access_token": same_second})
     assert let_through.status_code == 200 and handed_back_login(let_through) is None

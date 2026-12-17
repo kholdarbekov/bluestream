@@ -80,7 +80,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_error_stock_override_forbidden": "Only an admin can mark this delivered without the units on record",
         "van_stock_case_block_not_open": "This case is already decided",
         "van_stock_case_block_decision_not_allowed": "This decision is not possible for this kind of case",
-        "van_stock_case_block_waiting_for_answer": "The driver has not answered the count yet. Wait for his answer, or a day after the count",
+        "van_stock_case_block_waiting_for_answer": "The driver has not answered the count yet. Wait for his answer or a day after the count, or close the count without an answer",
         "van_stock_case_block_warehouse_short": "The warehouse does not hold that many",
         "van_stock_case_block_sending_van_short": "The van the units come off does not have that many free units",
         "van_stock_case_block_no_driver": "There is no driver to charge, or no driver answers for the van to confirm the correction",
@@ -337,6 +337,18 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_not_on_board_trip_no_vehicle": "The driver's trip was opened without a van, so he has no van to deliver these units from",
         "van_stock_not_on_board_trip_reopened": "The driver is on an old trip that was reopened, so he has no van to deliver these units from",
         "van_stock_on_board_line": "{{needed}} × {{product}} needed, {{on_board}} on the van",
+        # The office settles what a driver has not answered (spec 2026-12-16 §5.4).
+        "van_stock_cancel_transfer": "Cancel transfer",
+        "van_stock_cancel_transfer_text": "The units go back to {{name}}'s van. Both drivers get a message.",
+        "van_stock_transfer_cancelled": "Transfer cancelled",
+        "van_stock_office_cancelled_by": "Cancelled by the office: {{name}}. {{reason}}",
+        "van_stock_close_answer": "Close without an answer",
+        "van_stock_close_answer_text": "{{name}} can no longer answer this count. You can decide its cases now. A charge still needs evidence.",
+        "van_stock_answer_closed": "Count closed without an answer",
+        "van_stock_answer_closed_by": "Closed without an answer: {{name}}. {{reason}}",
+        "van_stock_error_stock_answer_stale": "This was already answered or closed. The list is up to date now.",
+        "van_stock_error_stock_transfer_not_found": "This transfer no longer exists",
+        "van_stock_error_stock_count_not_found": "This count no longer exists",
     },
     "uz": {
         "van_stock_error_vehicle_not_found": "Bu mashina endi mavjud emas",  # NATIVE-READ
@@ -370,7 +382,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_error_stock_override_forbidden": "Mashinada qayd etilgan dona bo'lmasa, buyurtmani faqat admin baribir yetkazilgan deb belgilay oladi",  # NATIVE-READ
         "van_stock_case_block_not_open": "Bu holat bo'yicha allaqachon qaror qilingan",  # NATIVE-READ
         "van_stock_case_block_decision_not_allowed": "Bu turdagi holat uchun bunday qaror qilib bo'lmaydi",  # NATIVE-READ
-        "van_stock_case_block_waiting_for_answer": "Haydovchi hali sanoqqa javob bermadi. Uning javobini yoki sanoqdan keyin bir kun o'tishini kuting",  # NATIVE-READ
+        "van_stock_case_block_waiting_for_answer": "Haydovchi hali sanoqqa javob bermadi. Uning javobini yoki sanoqdan keyin bir kun o'tishini kuting yoki sanoqni javobsiz yoping",  # NATIVE-READ
         "van_stock_case_block_warehouse_short": "Omborda buncha dona yo'q",  # NATIVE-READ
         "van_stock_case_block_sending_van_short": "Tovar olinadigan mashinada buncha bo'sh dona yo'q",  # NATIVE-READ
         "van_stock_case_block_no_driver": "Undiriladigan haydovchi yo'q yoki tuzatishni tasdiqlaydigan, mashina uchun javobgar haydovchi yo'q",  # NATIVE-READ
@@ -623,6 +635,17 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_not_on_board_trip_no_vehicle": "Haydovchining reysi mashinasiz ochilgan, shuning uchun bu tovarni yetkazadigan mashinasi yo'q",  # NATIVE-READ
         "van_stock_not_on_board_trip_reopened": "Haydovchi qayta ochilgan eski reysda, shuning uchun bu tovarni yetkazadigan mashinasi yo'q",  # NATIVE-READ
         "van_stock_on_board_line": "{{needed}} ta {{product}} kerak, mashinada {{on_board}} ta",  # NATIVE-READ
+        "van_stock_cancel_transfer": "O'tkazmani bekor qilish",  # NATIVE-READ
+        "van_stock_cancel_transfer_text": "Tovar {{name}} mashinasiga qaytadi. Ikkala haydovchiga xabar boradi.",  # NATIVE-READ
+        "van_stock_transfer_cancelled": "O'tkazma bekor qilindi",  # NATIVE-READ
+        "van_stock_office_cancelled_by": "Ofis bekor qildi: {{name}}. {{reason}}",  # NATIVE-READ
+        "van_stock_close_answer": "Javobsiz yopish",  # NATIVE-READ
+        "van_stock_close_answer_text": "{{name}} bu sanoqqa endi javob bera olmaydi. Holatlar bo'yicha hozir qaror qilish mumkin. Undirish uchun dalil baribir kerak.",  # NATIVE-READ
+        "van_stock_answer_closed": "Sanoq javobsiz yopildi",  # NATIVE-READ
+        "van_stock_answer_closed_by": "Javobsiz yopilgan: {{name}}. {{reason}}",  # NATIVE-READ
+        "van_stock_error_stock_answer_stale": "Bunga allaqachon javob berilgan yoki u yopilgan. Ro'yxat yangilandi.",  # NATIVE-READ
+        "van_stock_error_stock_transfer_not_found": "Bu o'tkazma endi mavjud emas",  # NATIVE-READ
+        "van_stock_error_stock_count_not_found": "Bu sanoq endi mavjud emas",  # NATIVE-READ
     },
     "ru": {
         "van_stock_error_vehicle_not_found": "Эта машина больше не существует",  # NATIVE-READ
@@ -656,7 +679,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_error_stock_override_forbidden": "Отметить заказ доставленным без учтённых единиц на машине может только администратор",  # NATIVE-READ
         "van_stock_case_block_not_open": "По этому случаю уже принято решение",  # NATIVE-READ
         "van_stock_case_block_decision_not_allowed": "Такое решение невозможно для этого вида случая",  # NATIVE-READ
-        "van_stock_case_block_waiting_for_answer": "Водитель ещё не ответил на подсчёт. Дождитесь его ответа или истечения суток после подсчёта",  # NATIVE-READ
+        "van_stock_case_block_waiting_for_answer": "Водитель ещё не ответил на подсчёт. Дождитесь его ответа или истечения суток после подсчёта, или закройте подсчёт без ответа",  # NATIVE-READ
         "van_stock_case_block_warehouse_short": "На складе нет столько единиц",  # NATIVE-READ
         "van_stock_case_block_sending_van_short": "В машине, с которой снимается товар, нет столько свободных единиц",  # NATIVE-READ
         "van_stock_case_block_no_driver": "Нет водителя, с которого можно удержать, или водителя, который отвечает за машину и подтвердит исправление",  # NATIVE-READ
@@ -909,6 +932,17 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_not_on_board_trip_no_vehicle": "Рейс водителя открыт без машины, поэтому у него нет машины, с которой доставить этот товар",  # NATIVE-READ
         "van_stock_not_on_board_trip_reopened": "Водитель в старом рейсе, который открыли заново, поэтому у него нет машины, с которой доставить этот товар",  # NATIVE-READ
         "van_stock_on_board_line": "{{product}}: нужно {{needed}} шт., в машине {{on_board}} шт.",  # NATIVE-READ
+        "van_stock_cancel_transfer": "Отменить передачу",  # NATIVE-READ
+        "van_stock_cancel_transfer_text": "Товар вернётся в машину водителя {{name}}. Оба водителя получат сообщение.",  # NATIVE-READ
+        "van_stock_transfer_cancelled": "Передача отменена",  # NATIVE-READ
+        "van_stock_office_cancelled_by": "Отменил офис: {{name}}. {{reason}}",  # NATIVE-READ
+        "van_stock_close_answer": "Закрыть без ответа",  # NATIVE-READ
+        "van_stock_close_answer_text": "{{name}} больше не сможет ответить на этот пересчёт. Решения по случаям можно принять сейчас. Для удержания по-прежнему нужны доказательства.",  # NATIVE-READ
+        "van_stock_answer_closed": "Пересчёт закрыт без ответа",  # NATIVE-READ
+        "van_stock_answer_closed_by": "Закрыто без ответа: {{name}}. {{reason}}",  # NATIVE-READ
+        "van_stock_error_stock_answer_stale": "На это уже ответили, или оно закрыто. Список обновлён.",  # NATIVE-READ
+        "van_stock_error_stock_transfer_not_found": "Этой передачи больше нет",  # NATIVE-READ
+        "van_stock_error_stock_count_not_found": "Этого пересчёта больше нет",  # NATIVE-READ
     },
 }
 

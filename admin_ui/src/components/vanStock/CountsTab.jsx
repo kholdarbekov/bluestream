@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import {
-  Alert, Card, Table, Tag, Typography,
+  Alert, Button, Card, Table, Tag, Typography,
 } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import vanStockService from '../../services/vanStockService';
 import { formatDateTime } from '../../utils/dateUtils';
+import OfficeReasonModal from '../staff/OfficeReasonModal';
 import { CountCases, CountLines } from './CountDialog';
 import { useCountWords } from './countWords';
+import { handledRefusalText } from './refusalText';
 import { usePageSize } from '../../hooks/useAdminUiSettings';
 
 const { Text } = Typography;
@@ -26,8 +28,33 @@ const OwnRecountTag = ({ count }) => {
   ) : null;
 };
 
+// The driver's answer to a van count, or who in the office closed it without one, and why.
+const CountAnswer = ({ count }) => {
+  const { t } = useTranslation();
+  const words = useCountWords();
+  return (
+    <Text>
+      {count.answer_closed
+        ? t('staff:van_stock_answer_closed_by', 'Closed without an answer: {{name}}. {{reason}}', {
+          name: count.answer_closed.by_name, reason: count.answer_closed.reason,
+        })
+        : words.answerText(count.answer)}
+    </Text>
+  );
+};
+
+// Published per count (`can_close_answer`): it still waits for its driver.
+const CloseAnswerButton = ({ count, onCloseAnswer }) => {
+  const { t } = useTranslation();
+  return count.can_close_answer ? (
+    <Button size="small" danger onClick={() => onCloseAnswer(count)}>
+      {t('staff:van_stock_close_answer', 'Close without an answer')}
+    </Button>
+  ) : null;
+};
+
 // The count a Slack alert links to (`?count=<id>`), read through the Counts list by id: one item, or none.
-const LinkedCount = ({ id }) => {
+const LinkedCount = ({ id, onCloseAnswer }) => {
   const { t } = useTranslation();
   const words = useCountWords();
   const linked = useQuery({
@@ -57,9 +84,10 @@ const LinkedCount = ({ id }) => {
             </Text>
           </div>
           <OwnRecountTag count={count} />
-          {count.vehicle && <div><Text>{words.answerText(count.answer)}</Text></div>}
+          {count.vehicle && <div><CountAnswer count={count} /></div>}
           <div style={{ margin: '8px 0' }}><CountCases count={count} /></div>
           <CountLines count={count} />
+          <div style={{ marginTop: 8 }}><CloseAnswerButton count={count} onCloseAnswer={onCloseAnswer} /></div>
         </div>
       )}
     </Card>
@@ -68,13 +96,15 @@ const LinkedCount = ({ id }) => {
 
 /**
  * The Counts tab (spec 2026-11-18 §6.23): every count, newest first as the backend pages them, each opening to
- * expected vs counted. `linkedId` is a Slack alert's `?count=<id>`: that count is shown first, opened.
+ * expected vs counted. `linkedId` is a Slack alert's `?count=<id>`: that count is shown first, opened. The office can
+ * close one its driver has not answered (spec 2026-12-16 §5.4); `onChanged` reads the page's lists again.
  */
-const CountsTab = ({ linkedId }) => {
+const CountsTab = ({ linkedId, onChanged }) => {
   const perPage = usePageSize();
   const { t } = useTranslation();
   const words = useCountWords();
   const [page, setPage] = useState(1);
+  const [closing, setClosing] = useState(null);
   const history = useQuery({
     queryKey: [...COUNTS_KEY, 'page', page],
     queryFn: () => vanStockService.counts.list({ page, per_page: perPage }),
@@ -92,7 +122,7 @@ const CountsTab = ({ linkedId }) => {
     {
       title: t('staff:van_stock_counts_col_answer', "Driver's answer"),
       key: 'answer',
-      render: (_, count) => (count.vehicle ? words.answerText(count.answer) : '—'),
+      render: (_, count) => (count.vehicle ? <CountAnswer count={count} /> : '—'),
     },
     {
       title: t('staff:van_stock_counts_col_result', 'Result'),
@@ -107,11 +137,16 @@ const CountsTab = ({ linkedId }) => {
       ),
     },
     { title: t('staff:van_stock_counts_col_cases', 'Cases'), key: 'cases', align: 'right', render: (_, count) => count.cases.length },
+    {
+      title: t('staff:van_stock_col_actions', 'Actions'),
+      key: 'actions',
+      render: (_, count) => <CloseAnswerButton count={count} onCloseAnswer={setClosing} />,
+    },
   ];
 
   return (
     <div>
-      {linkedId && <LinkedCount id={linkedId} />}
+      {linkedId && <LinkedCount id={linkedId} onCloseAnswer={setClosing} />}
       {history.isError && (
         <Alert type="error" showIcon message={t('staff:van_stock_load_failed', 'Could not load van stock')} style={{ marginBottom: 16 }} />
       )}
@@ -132,6 +167,19 @@ const CountsTab = ({ linkedId }) => {
         }}
         scroll={{ x: 'max-content' }}
         locale={{ emptyText: t('staff:van_stock_counts_empty', 'No counts yet') }}
+      />
+      <OfficeReasonModal
+        open={Boolean(closing)}
+        title={t('staff:van_stock_close_answer', 'Close without an answer')}
+        text={t('staff:van_stock_close_answer_text', '{{name}} can no longer answer this count. You can decide its cases now. A charge still needs evidence.', {
+          name: closing?.answering_driver_name,
+        })}
+        okText={t('staff:van_stock_close_answer', 'Close without an answer')}
+        doneText={t('staff:van_stock_answer_closed', 'Count closed without an answer')}
+        onSubmit={(reason) => vanStockService.counts.closeAnswer(closing.id, reason)}
+        onSettled={onChanged}
+        errorText={(error) => handledRefusalText(t, error)}
+        onClose={() => setClosing(null)}
       />
     </div>
   );

@@ -36,6 +36,9 @@ move (40P01, the `no_new_deadlocks` fixture):
   landed; ahead of it the open is refused `transfer_pending`.
 * A trip open and an office load, either first: behind the load the open counts it; ahead of it the load is refused
   `handover_after_count`.
+* The office's Close without an answer and the driver's Disagree of one count, either first: the second is refused
+  `STOCK_ANSWER_STALE`, and the case's units go back to the van only behind a Disagree that won.
+* Two office cancels of one pending transfer: the units go back once, the second is refused `STOCK_ANSWER_STALE`.
 * A trip open on a van and a 10 L "counted on the bottle trip" setting change: serialized on the trips table.
 * An edit of order A adding a pump (and a bottle) and A's own Delivered, on the staff path and the Orders-page path,
   either first: no deadlock, and the booking covers exactly the lines that committed (behind the Delivered the edit is
@@ -82,7 +85,9 @@ from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.cash_collection_service import CashCollectionService
 from business_app.services.inventory_service import InventoryService
 from business_app.services.order_service import OrderService
+from business_app.services.van_stock import transfers as transfers_module
 from business_app.services.van_stock.booking import VanStockBooking
+from business_app.services.van_stock.counts import StockCounts
 from business_app.services.van_stock.ledger import StockBalances
 from business_app.tasks.payment_tasks import reconcile_pending_payments
 from business_app.utils.exceptions import ProviderUnavailableError
@@ -103,6 +108,7 @@ from tests.integration._van_stock_helpers import (
     OPEN_TRIP,
     RECEIPTS,
     VAN,
+    VAN_STOCK,
     make_accessory,
     make_van,
     put_on_van,
@@ -1235,6 +1241,119 @@ def test_a_transfer_answer_and_a_count_of_the_receiving_van_serialize(
     pg_db.session.expire_all()
     assert (_on_van(van_1_id, pump_id), _on_van(van_2_id, pump_id)) == (0, 3)
     assert StockCase.query.count() == 0
+
+
+# --------------------------------------------------------------------------- #
+# The office settles what a driver has not answered (spec 2026-12-16 §5.4)
+# --------------------------------------------------------------------------- #
+
+
+def _stale(answer):
+    status, body = answer
+    assert (status, body.get("error_code")) == (409, "STOCK_ANSWER_STALE"), body
+
+
+@pytest.mark.parametrize("first", ["close", "disagree"])
+def test_a_close_and_a_drivers_disagree_of_one_count_one_wins(
+    pg_app, pg_db, monkeypatch, enqueued, first  # noqa: F811
+):
+    """A count found 2 of the 3 pumps on Aziz's van and he has not answered. The manager closes it without an answer
+    while Aziz taps Disagree. Both decide under the count's row: the second reads the first's outcome and is stale.
+    Behind a Disagree the case is superseded and its unit is back on the van; behind a close nothing moved."""
+    aziz = trip_driver(pg_db, "Aziz", telegram_id="900004461")
+    _manager, manager_headers = _office(pg_db, "+998901440711", UserRole.MANAGER)
+    pump = make_accessory(pg_db)
+    pump_id = pump.id
+    van = make_van(pg_db)
+    van_id = van.id
+    trip_on_van(pg_db, aziz, van, status="closed")
+    put_on_van(pg_db, van, pump, 3)
+    status, body = _now(_counts(manager_headers, van_id, [(pump_id, 2)]))
+    assert status == 201, body
+    count_id = body["data"]["id"]
+    aziz_headers = bearer(aziz)
+    taps = {
+        "close": lambda client: client.post(
+            f"{COUNTS}/{count_id}/close-answer", json={"reason": "Aziz left the company"}, headers=manager_headers
+        ),
+        "disagree": lambda client: client.post(
+            f"/api/v1/staff/stock/counts/{count_id}/answer", json={"answer": "disagree"}, headers=aziz_headers
+        ),
+    }
+    second = "disagree" if first == "close" else "close"
+
+    won, lost = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=StockCounts,
+        held_method="_lock_count",
+        first_tap=taps[first],
+        second_tap=taps[second],
+    )
+
+    assert won[0] == 200, won[1]
+    _stale(lost)
+    pg_db.session.expire_all()
+    count, case = pg_db.session.get(StockCount, count_id), StockCase.query.one()
+    moved_back = StockMovement.query.filter_by(case_id=case.id, movement_type="from_case").count()
+    if first == "close":
+        assert (count.answer, count.recount_pending, count.answer_closed_reason) == (
+            None,
+            False,
+            "Aziz left the company",
+        )
+        assert (case.status, moved_back, _on_van(van_id, pump_id)) == ("open", 0, 2)
+    else:
+        assert (count.answer, count.recount_pending, count.answer_closed_at) == ("disagreed", True, None)
+        assert (case.status, moved_back, _on_van(van_id, pump_id)) == ("superseded", 1, 3)
+
+
+def test_two_office_cancels_of_one_transfer_move_the_units_once(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
+    """Aziz sent Bobur 2 of his 3 pumps. Two managers press Cancel transfer at the same moment: the units go back to
+    Aziz's van once, under the first one's name, and the second is told it is already closed."""
+    aziz = trip_driver(pg_db, "Aziz", telegram_id="900004471")
+    bobur = trip_driver(pg_db, "Bobur", telegram_id="900004472")
+    first_manager, first_headers = _office(pg_db, "+998901440721", UserRole.MANAGER)
+    _second_manager, second_headers = _office(pg_db, "+998901440722", UserRole.MANAGER)
+    first_manager_id = first_manager.id
+    pump = make_accessory(pg_db)
+    pump_id = pump.id
+    van_1, van_2 = make_van(pg_db), make_van(pg_db, "Labo", "01B456CD")
+    van_1_id = van_1.id
+    trip_on_van(pg_db, aziz, van_1, status="closed")
+    put_on_van(pg_db, van_1, pump, 3)
+    trip_on_van(pg_db, bobur, van_2, status="closed")
+    status, body = _now(_sends(aziz, bobur.id, [(pump_id, 2)]))
+    assert status == 201, body
+    transfer_id = body["data"]["id"]
+
+    def cancels(headers, reason):
+        return lambda client: client.post(
+            f"{VAN_STOCK}/transfers/{transfer_id}/cancel", json={"reason": reason}, headers=headers
+        )
+
+    won, lost = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=transfers_module,
+        held_method="_lock_transfer",
+        first_tap=cancels(first_headers, "The first reason"),
+        second_tap=cancels(second_headers, "The second reason"),
+    )
+
+    assert won[0] == 200, won[1]
+    _stale(lost)
+    pg_db.session.expire_all()
+    transfer = pg_db.session.get(StockTransfer, transfer_id)
+    assert (transfer.status, transfer.cancelled_by_user_id, transfer.cancel_reason) == (
+        "cancelled",
+        first_manager_id,
+        "The first reason",
+    )
+    [back] = StockMovement.query.filter_by(transfer_id=transfer_id, movement_type="transfer_return").all()
+    assert (back.quantity, back.actor_user_id, _on_van(van_1_id, pump_id)) == (2, first_manager_id, 3)
 
 
 # --------------------------------------------------------------------------- #

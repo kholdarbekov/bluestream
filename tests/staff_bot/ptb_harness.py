@@ -242,7 +242,7 @@ class FakeStaffDatabase:
             "preferred_language": "uz",
             "role": "delivery",
             "status": "active",
-            "staff_roles": '["delivery"]',
+            "staff_roles": '["delivery_driver"]',
             "staff_bot_state": "{}",
         }
     )

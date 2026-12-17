@@ -119,7 +119,7 @@ class AgentOrderApprovalService:
         db.session.flush()
         return row
 
-    # One private filter underlies the four predicates below, so "a hold is <status>" has one
+    # One private filter underlies the predicates below, so "a hold is <status>" has one
     # spelling whether it is asked of one order, a batch or a correlated subquery.
     @staticmethod
     def _with_status(status: str, order_filter):
@@ -162,6 +162,18 @@ class AgentOrderApprovalService:
     def awaiting_ids(order_ids: Iterable[int]) -> Set[int]:
         """Batched `is_awaiting`: the admin order list, the user detail, the S1 pipeline."""
         return AgentOrderApprovalService._order_ids_with_status("pending", order_ids)
+
+    @staticmethod
+    def pending_order_ids(agent_user_id: int) -> List[int]:
+        """The agent's own orders still waiting for a manager's approval, ascending."""
+        rows = (
+            db.session.query(AgentOrderApproval.order_id)
+            .filter(
+                AgentOrderApprovalService._with_status("pending", AgentOrderApproval.agent_user_id == agent_user_id)
+            )
+            .order_by(AgentOrderApproval.order_id)
+        )
+        return [order_id for (order_id,) in rows]
 
     @staticmethod
     def approved_ids(order_ids: Iterable[int]) -> Set[int]:

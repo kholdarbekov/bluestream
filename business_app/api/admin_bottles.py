@@ -19,6 +19,7 @@ from business_app.serializers.bottle_serializers import (
     serialize_bottle_transfer,
     unit_counts,
 )
+from business_app.serializers.office_action_serializers import OfficeReasonBody
 from business_app.services.bottle_tracking_service import (
     TRANSFER_DISPUTE_RESOLVE_PERMISSIONS,
     BottleTrackingService,
@@ -394,9 +395,12 @@ def get_bottle_session(session_id):
         from business_app.utils.exceptions import NotFoundError
 
         raise NotFoundError("Bottle session not found")
-    return success_response(
-        data=serialize_bottle_session(session, include_orders=True, include_transfers=True, include_members=True)
-    )
+    return success_response(data=_session_detail(session))
+
+
+def _session_detail(session) -> dict:
+    """A trip's detail payload, as its page reads it."""
+    return serialize_bottle_session(session, include_orders=True, include_transfers=True, include_members=True)
 
 
 @admin_bottles_bp.route("/bottles/sessions/<int:session_id>/force-close", methods=["POST"])
@@ -447,6 +451,23 @@ def force_close_bottle_session(session_id):
         data=serialize_bottle_session(session),
         message="Session force-closed successfully",
     )
+
+
+@admin_bottles_bp.route("/bottles/sessions/<int:session_id>/members/<int:driver_user_id>/remove", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@validate_admin_action(["manage_orders"])
+def remove_bottle_session_member(session_id, driver_user_id):
+    """The office takes a co-driver off a trip, `{reason}`: his membership is revoked, its `notes` say who did it and
+    why, and the trip and its other co-drivers do not change. 200: the session detail, as `GET` of the session answers.
+    404 BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND: he is not an active co-driver of this trip. 409
+    BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS (`details.count`): he has stops On the way or Arrived."""
+    body = _validated_body(OfficeReasonBody)
+    if not isinstance(body, OfficeReasonBody):
+        return body
+    service = BottleTrackingService()
+    service.office_remove_member(session_id, driver_user_id, int(get_jwt_identity()), body.reason)
+    return success_response(data=_session_detail(service.get_session_detail(session_id)))
 
 
 # ------------------------------------------------------------------
@@ -521,4 +542,26 @@ def resolve_bottle_transfer_dispute(transfer_id):
     return success_response(
         data=serialize_bottle_transfer(transfer),
         message="Transfer dispute resolved successfully",
+    )
+
+
+@admin_bottles_bp.route("/bottles/transfers/<int:transfer_id>/cancel", methods=["POST"])
+@handle_api_exception
+@jwt_required()
+@validate_admin_action(["manage_orders"])
+def cancel_bottle_transfer(transfer_id):
+    """The office cancels a pending transfer, `{reason}`: every line goes back to the sender's trip, even a closed one
+    (its discrepancies are recomputed), and the sender is told. 200: the transfer (`cancelled_by_office` true,
+    `resolved_by_name`, the reason in `resolution_notes`) plus `sender_trip_was_closed`, as the receiver's own reject
+    answers. 404 BOTTLE_TRANSFER_NOT_FOUND. 409 BOTTLE_TRANSFER_NOT_PENDING: already confirmed, rejected, cancelled or
+    resolved, or disputed (Resolve settles it)."""
+    body = _validated_body(OfficeReasonBody)
+    if not isinstance(body, OfficeReasonBody):
+        return body
+    cancelled = BottleTrackingService().office_cancel_transfer(transfer_id, int(get_jwt_identity()), body.reason)
+    return success_response(
+        data={
+            **serialize_bottle_transfer(cancelled.transfer, head=cancelled.line_head),
+            "sender_trip_was_closed": cancelled.sender_trip_was_closed,
+        }
     )

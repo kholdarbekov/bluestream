@@ -530,7 +530,11 @@ class TestQueryBudget:
         # bound below. Query count must stay O(1) in driver count: a
         # per-driver query re-appearing here (6 drivers) would blow well past
         # the tightened budget.
-        from business_app.models.delivery import DeliveryPerson
+        #
+        # Each of them is on today's board with a route of one stop, so what
+        # `_routes()` reads per route (the stops, the drivers' names) is inside
+        # the count too.
+        from business_app.models.delivery import DeliveryPerson, DeliveryRoute
         from business_app.models.user import User
         from business_app.utils.password_security import hash_password
         from shared.enums import UserRole, UserType
@@ -560,15 +564,36 @@ class TestQueryBudget:
                     last_location_update=datetime.now(timezone.utc),
                 )
             )
+            order = make_order(db, sample_user, sample_order, status=OrderStatus.OUT_FOR_DELIVERY,
+                               delivery_date=DispatchService.today(), lat=41.35 + i / 1000)
+            delivery = Delivery(
+                order_id=order.id,
+                delivery_person_id=driver_user.id,
+                status=DeliveryStatus.ASSIGNED,
+                scheduled_date=datetime.now(timezone.utc),
+                scheduled_time_slot="09:00-12:00",
+            )
+            db.session.add(delivery)
+            db.session.flush()
+            db.session.add(
+                DeliveryRoute(
+                    name=f"route {i}",
+                    delivery_person_id=driver_user.id,
+                    start_location_lat=41.30,
+                    start_location_lng=69.24,
+                    route_date=datetime.now(timezone.utc),
+                    optimized_order=[delivery.id],
+                )
+            )
         db.session.commit()
+        db.session.expunge_all()
 
         with count_queries() as counter:
-            DispatchService.get_snapshot(DispatchService.today())
+            board = DispatchService.get_snapshot(DispatchService.today())
 
-        # Fixed cost regardless of order/driver count: one query for active
-        # orders, one for active drivers (single joinedload, no per-driver
-        # follow-up), one for today's routes (no DeliveryRoute rows exist
-        # here, so no follow-up delivery lookup either) = 3. A per-driver
-        # query in `_drivers()` would push this to 3 + 6 = 9 with the drivers
-        # created above — well past this tightened bound.
-        assert counter.count <= 6
+        assert [(r["driver_name"], len(r["stops"])) for r in board["routes"]] == [(f"Driver {i}", 1) for i in range(6)]
+        # Fixed cost regardless of order/driver/route count: the pool orders and
+        # their items (2), the earliest start hour (1), the active drivers (1), today's
+        # routes (1), the routes' stops and their items (2), the routes' driver
+        # names (1). One query per driver or per route anywhere would add 5 more.
+        assert counter.count <= 8

@@ -95,6 +95,18 @@ async def _save(telegram_id: int, state: dict) -> None:
         report_redis_failure("staff_bot.location_nudge.save", str(exc), tier="cache")
 
 
+async def clear(telegram_id: int) -> Optional[int]:
+    """Forget the driver's nudge state. Returns the outstanding nudge's message id, for the caller to delete, or None."""
+    if _redis is None:
+        return None
+    state = await _load(telegram_id) or {}
+    try:
+        await _redis.delete(RedisKeyspace.staff_bot_location_nudge(int(telegram_id)))
+    except Exception as exc:
+        report_redis_failure("staff_bot.location_nudge.clear", str(exc), tier="cache")
+    return state.get("message_id")
+
+
 async def _delete_message(bot, chat_id: int, message_id: int) -> None:
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)

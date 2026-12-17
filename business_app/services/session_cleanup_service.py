@@ -6,7 +6,7 @@ Handles cleanup of expired sessions, orphaned data, and user maintenance tasks.
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict
+from typing import TYPE_CHECKING, Dict
 from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import load_only
 
@@ -14,6 +14,9 @@ from business_app import db
 from business_app.models.user import User, UserSession
 from business_app.services.token_service import TokenService
 from shared.settings import get_setting
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from sqlalchemy.sql.elements import ColumnElement
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,21 @@ class SessionCleanupService:
     def verification_token_threshold(self) -> timedelta:
         """An unused email-verification token is cleared this long after sign-up."""
         return timedelta(days=get_setting("EMAIL_VERIFICATION_TOKEN_RETENTION_DAYS"))
+
+    def _long_inactive_clause(self, now: datetime) -> "ColumnElement[bool]":
+        """The accounts the weekly cleanup sets inactive: active, not staff, created and last signed in before the
+        threshold (or never signed in). The cleanup and the "users needing cleanup" count both read it.
+
+        Staff are left out: switching off an employee goes through Deactivate and its checks."""
+        from business_app.services.staff_service import StaffService
+
+        cutoff = now - self.inactive_user_threshold
+        return and_(
+            or_(User.last_login < cutoff, User.last_login.is_(None)),
+            User.status == "active",
+            User.created_at < cutoff,  # Don't mark recently created users
+            StaffService.non_staff_clause(),
+        )
 
     def cleanup_expired_sessions(self, batch_size: int = 1000) -> Dict[str, int]:
         """
@@ -131,17 +149,10 @@ class SessionCleanupService:
             logger.info("Starting inactive user cleanup")
 
             now = datetime.now(timezone.utc)
-            inactive_cutoff = now - self.inactive_user_threshold
 
             # Find users who haven't logged in for a long time
             inactive_users = (
-                User.query.filter(
-                    and_(
-                        or_(User.last_login < inactive_cutoff, User.last_login.is_(None)),
-                        User.status == "active",
-                        User.created_at < inactive_cutoff,  # Don't mark recently created users
-                    )
-                )
+                User.query.filter(self._long_inactive_clause(now))
                 .options(load_only(User.id, User.status))
                 .limit(batch_size)
                 .all()
@@ -282,13 +293,7 @@ class SessionCleanupService:
                         UserSession.is_active == False,  # noqa: E712
                     )  # noqa: E501,E712
                 ).count(),
-                "users_needing_cleanup": User.query.filter(
-                    and_(
-                        or_(User.last_login < now - self.inactive_user_threshold, User.last_login.is_(None)),
-                        User.status == "active",
-                        User.created_at < now - self.inactive_user_threshold,
-                    )
-                ).count(),
+                "users_needing_cleanup": User.query.filter(self._long_inactive_clause(now)).count(),
                 "expired_reset_tokens": User.query.filter(
                     and_(User.password_reset_expires < now, User.password_reset_token.isnot(None))
                 ).count(),

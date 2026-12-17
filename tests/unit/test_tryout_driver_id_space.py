@@ -25,7 +25,7 @@ from business_app.models.delivery import DeliveryPerson
 from business_app.models.user import User
 from business_app.services.tryout_service import TryoutService
 from business_app.utils.exceptions import ValidationError
-from shared.enums import TryoutTaskStatus, UserRole, UserType
+from shared.enums import TryoutTaskStatus, UserRole, UserStatus, UserType
 from business_app.utils.password_security import hash_password
 
 
@@ -102,6 +102,45 @@ def test_delivery_personnel_endpoint_publishes_user_id(client, app, admin_user, 
 
     row = next(item for item in items if item['id'] == diverged_driver['person'].id)
     assert row['user_id'] == diverged_driver['person'].user_id
+
+
+def test_delivery_personnel_says_who_can_be_assigned(client, app, admin_user, db):
+    """`can_be_assigned` is the active-driver rule: the role, the account and the profile together. The profile's own
+    `is_active` says nothing about the other two. Everyone stays in the list, so past try-outs can be filtered."""
+    people = {
+        'active': (UserRole.DELIVERY_DRIVER, [], UserStatus.ACTIVE, True),
+        'driver by staff_roles only': (UserRole.OPERATOR, ['delivery_driver'], UserStatus.ACTIVE, True),
+        'profile inactive': (UserRole.DELIVERY_DRIVER, [], UserStatus.ACTIVE, False),
+        'account inactive': (UserRole.DELIVERY_DRIVER, [], UserStatus.INACTIVE, True),
+        'role lost': (UserRole.CUSTOMER, [], UserStatus.ACTIVE, True),
+    }
+    for number, (name, (role, staff_roles, status, profile_active)) in enumerate(people.items()):
+        phone = f'+99890000012{number}'
+        user = User(
+            phone=phone,
+            password_hash=hash_password('DriverPassword123!'),
+            first_name=name,
+            role=role,
+            staff_roles=staff_roles,
+            status=status,
+            is_verified=True,
+        )
+        db.session.add(user)
+        db.session.flush()
+        db.session.add(DeliveryPerson(user_id=user.id, full_name=name, phone=phone, is_active=profile_active))
+    db.session.commit()
+
+    response = client.get('/api/v1/admin/delivery-personnel', headers=_admin_headers(app, admin_user.id))
+
+    assert response.status_code == 200
+    items = response.get_json()['data']['items']
+    assert {item['full_name']: (item['is_active'], item['can_be_assigned']) for item in items} == {
+        'active': (True, True),
+        'driver by staff_roles only': (True, True),
+        'profile inactive': (False, False),
+        'account inactive': (True, False),
+        'role lost': (True, False),
+    }
 
 
 def test_assign_task_rejects_a_non_driver_user_id(client, app, admin_user, db, diverged_driver, sample_product):
@@ -273,3 +312,170 @@ def test_create_tryout_rejects_a_non_driver_assigned_driver(app, admin_user, db,
             },
             admin_user.id,
         )
+
+
+# ---------------------------------------------------------------------------
+# A deactivated driver: kept where he is, never newly named
+# ---------------------------------------------------------------------------
+
+
+def _form(product_id, phone, *, quantity=1, **fields):
+    """The Try-outs page's form, as `normalizeTryoutFormValues` posts it on a create and on every save of an edit."""
+    return {
+        'trial_contact': {'first_name': 'Trial', 'phone': phone, 'preferred_language': 'uz'},
+        'address': {'label': 'Try-out', 'full_address': 'Some address', 'city': 'Tashkent', 'is_default': True},
+        'items': [{'product_id': product_id, 'quantity': quantity}],
+        'complete_handoff': False,
+        **fields,
+    }
+
+
+def _deactivate(db, diverged_driver):
+    diverged_driver['person'].is_active = False
+    db.session.commit()
+
+
+def test_resaving_a_tryout_keeps_its_deactivated_driver(client, app, admin_user, db, diverged_driver, sample_product):
+    """The edit form re-sends the driver on every save, so a try-out of a deactivated driver must stay editable."""
+    driver_user_id = diverged_driver['person'].user_id
+    form = _form(sample_product.id, '+998900000110', assigned_driver_user_id=driver_user_id)
+    tryout_id = TryoutService.create_tryout(form, admin_user.id).id
+    _deactivate(db, diverged_driver)
+
+    response = client.put(
+        f'/api/v1/admin/tryouts/{tryout_id}',
+        headers=_admin_headers(app, admin_user.id),
+        json={**form, 'notes': 'Call before coming'},
+    )
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    tryout = TryoutService._load_tryout(tryout_id)
+    assert tryout.notes == 'Call before coming'
+    assert [(task.status, task.assigned_driver_user_id) for task in tryout.tasks] == [
+        (TryoutTaskStatus.ASSIGNED, driver_user_id)
+    ]
+
+
+@pytest.mark.parametrize('door', ['assign', 'edit'])
+def test_a_deactivated_driver_cannot_be_newly_assigned(
+    client, app, admin_user, db, diverged_driver, sample_product, door
+):
+    """Naming him on a task that is not his is a new assignment: refused, as a delivery's is."""
+    driver_user_id = diverged_driver['person'].user_id
+    form = _form(sample_product.id, '+998900000111')
+    tryout = TryoutService.create_tryout(form, admin_user.id)
+    tryout_id, task_id = tryout.id, tryout.tasks[0].id
+    _deactivate(db, diverged_driver)
+    headers = _admin_headers(app, admin_user.id)
+
+    if door == 'assign':
+        response = client.put(
+            f'/api/v1/admin/tryout-tasks/{task_id}/assign',
+            headers=headers,
+            json={'assigned_driver_user_id': driver_user_id},
+        )
+    else:
+        response = client.put(
+            f'/api/v1/admin/tryouts/{tryout_id}',
+            headers=headers,
+            json={**form, 'assigned_driver_user_id': driver_user_id},
+        )
+
+    assert (response.status_code, response.get_json().get('error_code')) == (404, 'STAFF_DRIVER_NOT_FOUND')
+    db.session.expire_all()
+    task = TryoutService._load_task(task_id)
+    assert (task.status, task.assigned_driver_user_id) == (TryoutTaskStatus.OPEN, None)
+
+
+def test_a_part_pickup_the_office_records_keeps_the_task_in_the_pool(client, app, admin_user, db, sample_product):
+    """The office books 1 of 2 bottles on a pickup nobody took. An admin does not drive, so the task still has no
+    driver: it stays `open`, never `assigned` to nobody."""
+    sample_product.tracks_returnable_bottles = True
+    sample_product.returnable_bottles_per_unit = 1
+    db.session.commit()
+    form = _form(sample_product.id, '+998900000112', quantity=2, complete_handoff=True)
+    tryout = TryoutService.create_tryout(form, admin_user.id)
+    (pickup,) = [task for task in tryout.tasks if task.task_type.value == 'pickup']
+    pickup_id = pickup.id
+
+    response = client.post(
+        f'/api/v1/admin/tryout-tasks/{pickup_id}/complete',
+        headers=_admin_headers(app, admin_user.id),
+        json={'pickups': [{'product_id': sample_product.id, 'units': 1}]},
+    )
+
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()['data']['tryout']['outstanding_bottles_total'] == 1.0
+    db.session.expire_all()
+    task = TryoutService._load_task(pickup_id)
+    assert (task.status, task.assigned_driver_user_id) == (TryoutTaskStatus.OPEN, None)
+
+
+@pytest.mark.parametrize('pickup_is', ['in_the_pool', 'with_someone_else'])
+def test_a_note_is_saved_after_the_driver_of_the_finished_handoff_left(
+    client, app, admin_user, db, diverged_driver, delivery_driver, sample_product, pickup_is
+):
+    """He handed the bottles over and was deactivated; the pickup is not his any more. The page fills its driver field
+    from `open_task_driver`, the driver a save is compared with, so saving only a note names nobody new: it is saved
+    and the pickup stays where it is. The items are fixed by now and the page does not send them."""
+    sample_product.tracks_returnable_bottles = True
+    sample_product.returnable_bottles_per_unit = 1
+    db.session.commit()
+    left_user_id = diverged_driver['person'].user_id
+    form = _form(
+        sample_product.id, '+998900000113', quantity=2, complete_handoff=True, assigned_driver_user_id=left_user_id
+    )
+    tryout = TryoutService.create_tryout(form, admin_user.id)
+    tryout_id = tryout.id
+    (pickup,) = [task for task in tryout.tasks if task.task_type.value == 'pickup']
+    pickup_id = pickup.id
+    assert pickup.assigned_driver_user_id == left_user_id
+    holder = delivery_driver if pickup_is == 'with_someone_else' else None
+    if holder:
+        db.session.add(DeliveryPerson(user_id=holder.id, full_name='Bob', phone='+998900000115', is_active=True))
+    pickup.assigned_driver_user_id = holder.id if holder else None
+    pickup.status = TryoutTaskStatus.ASSIGNED if holder else TryoutTaskStatus.OPEN
+    db.session.commit()
+    expected = (pickup.status, pickup.assigned_driver_user_id)
+    _deactivate(db, diverged_driver)
+    headers = _admin_headers(app, admin_user.id)
+
+    read = client.get(f'/api/v1/admin/tryouts/{tryout_id}', headers=headers).get_json()['data']['tryout']
+    assert read['assigned_handoff_driver']['user_id'] == left_user_id
+    assert read['open_task_driver'] == {
+        'user_id': holder.id if holder else None,
+        'name': holder.full_name if holder else None,
+    }
+
+    body = {key: value for key, value in form.items() if key not in ('items', 'assigned_driver_user_id')}
+    if read['open_task_driver']['user_id']:
+        body['assigned_driver_user_id'] = read['open_task_driver']['user_id']
+    body.update(notes='Call before coming', status=read['status'], outcome=read['outcome'])
+    url = f'/api/v1/admin/tryouts/{tryout_id}'
+    assert client.put(url, headers=headers, json={**body, 'items': form['items']}).status_code == 400
+
+    response = client.put(url, headers=headers, json=body)
+
+    assert response.status_code == 200, response.get_json()
+    db.session.expire_all()
+    assert TryoutService._load_tryout(tryout_id).notes == 'Call before coming'
+    task = TryoutService._load_task(pickup_id)
+    assert (task.status, task.assigned_driver_user_id) == expected
+
+
+def test_a_finished_tryout_publishes_no_open_task_driver(client, app, admin_user, db, diverged_driver, sample_product):
+    """Nothing is left to drive (no bottle comes back), so there is no driver for the edit form to send."""
+    form = _form(
+        sample_product.id,
+        '+998900000114',
+        complete_handoff=True,
+        assigned_driver_user_id=diverged_driver['person'].user_id,
+    )
+    sample_product.tracks_returnable_bottles = False
+    db.session.commit()
+    tryout_id = TryoutService.create_tryout(form, admin_user.id).id
+
+    read = client.get(f'/api/v1/admin/tryouts/{tryout_id}', headers=_admin_headers(app, admin_user.id))
+
+    assert read.get_json()['data']['tryout']['open_task_driver'] is None

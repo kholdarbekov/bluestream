@@ -108,6 +108,15 @@ def has_legacy_staff_type(user: Any) -> bool:
     return _normalize_enum_or_string(getattr(user, "user_type", None)) == UserType.STAFF.value
 
 
+def customer_type_without_staff(user: Any) -> str:
+    """The customer type a person has once the retired stored value ``'staff'`` is off the row (spec 2026-12-16 R9).
+
+    `entity` when the row has a business subtype, else `individual`. Any other stored type is returned as it is."""
+    if not has_legacy_staff_type(user):
+        return normalize_user_type(user.user_type)
+    return UserType.ENTITY.value if normalize_entity_subtype(user.entity_subtype) else UserType.INDIVIDUAL.value
+
+
 VALID_ENTITY_SUBTYPE_VALUES = (
     EntitySubtype.WORKPLACE.value,
     EntitySubtype.GROCERY_STORE.value,

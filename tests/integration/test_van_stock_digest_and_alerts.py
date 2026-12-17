@@ -677,6 +677,28 @@ def test_the_digest_lists_what_waits_for_an_answer_and_flags_a_pushed_correction
     ]
 
 
+def test_a_closed_count_is_not_listed_as_unanswered(
+    client, app, db, van_stock_clock, slack, aziz, van, pump, manager_headers
+):
+    """25 hours old and never answered: listed, until the office closes it without an answer."""
+    _trip_at(db, van_stock_clock, aziz, van)
+    put_on_van(db, van, pump, 3)
+    count = _created(office_count(client, manager_headers, van, [(pump, 3)]))
+    van_stock_clock.advance(hours=25)
+    daily_digest.run()
+    [((before,), _kwargs)] = slack
+    assert f"Unanswered 24 h: count #{count['id']} " in before
+    slack.clear()
+
+    closed = client.post(
+        f"{COUNTS}/{count['id']}/close-answer", json={"reason": "Aziz left the company"}, headers=manager_headers
+    )
+    assert closed.status_code == 200, closed.get_json()
+    daily_digest.run()
+
+    assert "Unanswered" not in "".join(posted for (posted,), _kwargs in slack)
+
+
 def test_an_empty_day_posts_nothing(client, db, van_stock_clock, slack, manager_headers, pump):
     van_stock_clock.set_local(2026, 11, 10, 10, 0)
     _created(receipt(client, manager_headers, pump.id, 5))

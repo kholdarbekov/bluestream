@@ -85,6 +85,40 @@ UI_STAFF_TRANSLATIONS = {
         "total": "Total",
         "total_orders": "Total orders",
         "type": "Type",
+        # OfficeReasonModal.js: the reason box of the office's actions, on the Van stock and Bottle tracking pages.
+        "office_reason_short": "Write at least 3 characters",
+        "office_reason_back": "Back",
+        # The Deactivate warning on the driver, operator, sales agent and Users pages (HoldingsWarning.js,
+        # confirmDeactivate.js), one `holding_<code>` per BLOCK_CODES of staff_departure/holdings.py, and the
+        # LAST_ADMIN refusal (staffRefusals.js).
+        "deactivate_title": "Deactivate {{name}}?",
+        "deactivate": "Deactivate",
+        "deactivate_body": "They lose staff access now. Anything listed below stays in their name until the office settles it.",
+        "holdings_title": "Still in their name",
+        "holdings_unavailable": "Could not check what they still hold",
+        "holding_stops_in_progress": "Stops under way: {{n}}",
+        "holding_claims_pending": "Expense claims to decide: {{n}}",
+        "holding_cash_in_hand": "Cash not settled: {{amount}}",
+        "holding_cash_unchecked": "Cash hand-ins to check: {{n}}",
+        "holding_bottle_transfer_open": "Unfinished bottle transfers: {{n}}",
+        "holding_trip_open": "Open bottle trips: {{n}}",
+        "holding_stock_transfer_pending": "Unfinished van-stock transfers: {{n}}",
+        "holding_van_stock_held": "Goods are still on a van they answer for",
+        "holding_recount_pending": "Van recounts to do: {{n}}",
+        "holding_stock_case_open": "Open stock cases: {{n}}",
+        "holding_customer_type_linked": "The account is linked to other customer accounts",
+        "cash_nothing_to_hand_in": "Cash session still open, nothing left to hand in",
+        "cash_handed_in_over": "Handed in {{amount}} more than owed",
+        "error_last_admin": "This is the only active admin. Make someone else an admin first.",
+        # What a role save answered (the Roles tab of StaffManagement.js, the operator form) and the role names it
+        # lists. The names are read as `t('staff:' + role)` with no fallback, like `sales_agent`.
+        "roles_updated": "Roles updated",
+        "roles_partly_updated": "Saved, but these roles stay: {{roles}}. They cannot be taken away here.",
+        "roles_not_changed_kept": "Nothing changed. These roles cannot be taken away here: {{roles}}",
+        "roles_not_changed": "Nothing changed",
+        "select_role": "Choose at least one role",
+        "delivery_driver": "Driver",
+        "operator": "Operator",
     },
     "uz": {
         "customer_phone": "Telefon",
@@ -135,6 +169,34 @@ UI_STAFF_TRANSLATIONS = {
         "total": "Jami",
         "total_orders": "Jami buyurtmalar",  # NATIVE-READ
         "type": "Turi",
+        "office_reason_short": "Kamida 3 ta belgi yozing",  # NATIVE-READ
+        "office_reason_back": "Orqaga",  # NATIVE-READ
+        "deactivate_title": "{{name}} faolsizlantirilsinmi?",  # NATIVE-READ
+        "deactivate": "Faolsizlantirish",  # NATIVE-READ
+        "deactivate_body": "Xodim sifatidagi kirish hozir yopiladi. Quyidagilar ofis hal qilmaguncha uning nomida qoladi.",  # NATIVE-READ
+        "holdings_title": "Hali uning nomida",  # NATIVE-READ
+        "holdings_unavailable": "Uning nomida nima borligini tekshirib bo'lmadi",  # NATIVE-READ
+        "holding_stops_in_progress": "Yo'ldagi yetkazishlar: {{n}}",  # NATIVE-READ
+        "holding_claims_pending": "Qaror kutayotgan xarajatlar: {{n}}",  # NATIVE-READ
+        "holding_cash_in_hand": "Hisob-kitob qilinmagan naqd pul: {{amount}}",  # NATIVE-READ
+        "holding_cash_unchecked": "Tekshirilmagan naqd topshiruvlar: {{n}}",  # NATIVE-READ
+        "holding_bottle_transfer_open": "Yakunlanmagan idish o'tkazmalari: {{n}}",  # NATIVE-READ
+        "holding_trip_open": "Ochiq idish reyslari: {{n}}",  # NATIVE-READ
+        "holding_stock_transfer_pending": "Yakunlanmagan mashina tovari o'tkazmalari: {{n}}",  # NATIVE-READ
+        "holding_van_stock_held": "U javobgar mashinada hali tovar bor",  # NATIVE-READ
+        "holding_recount_pending": "Qayta sanash kutilmoqda: {{n}}",  # NATIVE-READ
+        "holding_stock_case_open": "Ochiq tovar ishlari: {{n}}",  # NATIVE-READ
+        "holding_customer_type_linked": "Akkaunt boshqa mijoz akkauntlariga bog'langan",  # NATIVE-READ
+        "cash_nothing_to_hand_in": "Naqd sessiya hali ochiq, topshiriladigan pul qolmagan",  # NATIVE-READ
+        "cash_handed_in_over": "Keragidan {{amount}} ko'p topshirilgan",  # NATIVE-READ
+        "error_last_admin": "Bu yagona faol admin. Avval boshqa odamni admin qiling.",  # NATIVE-READ
+        "roles_updated": "Rollar yangilandi",  # NATIVE-READ
+        "roles_partly_updated": "Saqlandi, lekin bu rollar qoladi: {{roles}}. Ularni bu yerda olib bo'lmaydi.",  # NATIVE-READ
+        "roles_not_changed_kept": "Hech narsa o'zgarmadi. Bu rollarni bu yerda olib bo'lmaydi: {{roles}}",  # NATIVE-READ
+        "roles_not_changed": "Hech narsa o'zgarmadi",  # NATIVE-READ
+        "select_role": "Kamida bitta rol tanlang",  # NATIVE-READ
+        "delivery_driver": "Haydovchi",  # NATIVE-READ
+        "operator": "Operator",  # NATIVE-READ
     },
     "ru": {
         "customer_phone": "Телефон",
@@ -185,6 +247,34 @@ UI_STAFF_TRANSLATIONS = {
         "total": "Итого",
         "total_orders": "Всего заказов",  # NATIVE-READ
         "type": "Тип",
+        "office_reason_short": "Напишите не меньше 3 символов",  # NATIVE-READ
+        "office_reason_back": "Назад",  # NATIVE-READ
+        "deactivate_title": "Отключить {{name}}?",  # NATIVE-READ
+        "deactivate": "Отключить",  # NATIVE-READ
+        "deactivate_body": "Доступ сотрудника закроется сейчас. Всё, что ниже, остаётся на нём, пока офис это не закроет.",  # NATIVE-READ
+        "holdings_title": "Ещё числится за ним",  # NATIVE-READ
+        "holdings_unavailable": "Не удалось проверить, что за ним числится",  # NATIVE-READ
+        "holding_stops_in_progress": "Доставки в пути: {{n}}",  # NATIVE-READ
+        "holding_claims_pending": "Расходы, ждущие решения: {{n}}",  # NATIVE-READ
+        "holding_cash_in_hand": "Нерассчитанные наличные: {{amount}}",  # NATIVE-READ
+        "holding_cash_unchecked": "Непроверенные сдачи наличных: {{n}}",  # NATIVE-READ
+        "holding_bottle_transfer_open": "Незавершённые передачи бутылей: {{n}}",  # NATIVE-READ
+        "holding_trip_open": "Открытые рейсы с бутылями: {{n}}",  # NATIVE-READ
+        "holding_stock_transfer_pending": "Незавершённые передачи товара в машинах: {{n}}",  # NATIVE-READ
+        "holding_van_stock_held": "В машине, за которую он отвечает, ещё есть товар",  # NATIVE-READ
+        "holding_recount_pending": "Ожидают пересчёта: {{n}}",  # NATIVE-READ
+        "holding_stock_case_open": "Открытые дела по товару: {{n}}",  # NATIVE-READ
+        "holding_customer_type_linked": "Аккаунт связан с другими аккаунтами клиентов",  # NATIVE-READ
+        "cash_nothing_to_hand_in": "Сессия наличных ещё открыта, сдавать больше нечего",  # NATIVE-READ
+        "cash_handed_in_over": "Сдано на {{amount}} больше, чем нужно",  # NATIVE-READ
+        "error_last_admin": "Это единственный активный админ. Сначала назначьте другого.",  # NATIVE-READ
+        "roles_updated": "Роли обновлены",  # NATIVE-READ
+        "roles_partly_updated": "Сохранено, но эти роли остаются: {{roles}}. Здесь их убрать нельзя.",  # NATIVE-READ
+        "roles_not_changed_kept": "Ничего не изменилось. Эти роли здесь убрать нельзя: {{roles}}",  # NATIVE-READ
+        "roles_not_changed": "Ничего не изменилось",  # NATIVE-READ
+        "select_role": "Выберите хотя бы одну роль",  # NATIVE-READ
+        "delivery_driver": "Водитель",  # NATIVE-READ
+        "operator": "Оператор",  # NATIVE-READ
     },
 }
 

@@ -159,6 +159,7 @@ def test_the_named_receiver_rejects_and_every_line_goes_back(
                 "receiver_name": "Bobur",
                 "lines": _lines(small, full=10, empty=4, units=6),
                 "sender_trip_was_closed": False,
+                "cancelled_by_office": False,
             },
         )
     ]
@@ -286,6 +287,7 @@ def test_a_reject_onto_a_closed_trip_recomputes_both_discrepancies(
                 "receiver_name": "Bobur",
                 "lines": _lines(small, full=10, empty=4, units=6),
                 "sender_trip_was_closed": True,
+                "cancelled_by_office": False,
             },
         )
     ]
@@ -346,6 +348,7 @@ def test_a_reject_of_empties_only_reoffers_nothing(client, db, enqueued, slack, 
                     },
                 ],
                 "sender_trip_was_closed": False,
+                "cancelled_by_office": False,
             },
         )
     ]
@@ -414,6 +417,7 @@ def test_a_reject_whose_read_after_the_commit_fails_still_posts_slack_and_tells_
                 "receiver_name": "Bobur",
                 "lines": _lines(small, full=10, empty=4, units=6),
                 "sender_trip_was_closed": False,
+                "cancelled_by_office": False,
             },
         )
     ]

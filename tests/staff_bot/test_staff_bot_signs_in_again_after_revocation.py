@@ -20,6 +20,8 @@ from types import SimpleNamespace
 import pytest
 
 from business_app.models.delivery import DeliveryPerson
+from business_app.models.user import UserRole
+from business_app.services.session_revocation_service import SessionRevocationService
 from staff_bot import api_client as staff_api_module
 from staff_bot.api_client import StaffAPIClient
 from staff_bot.token_manager import TokenManager
@@ -90,10 +92,10 @@ def linked_driver(db, delivery_driver):
     return delivery_driver, profile
 
 
-async def _driver_bot_on_the_real_backend(app, monkeypatch):
+async def _driver_bot_on_the_real_backend(app, monkeypatch, *, extra_keys=()):
     """The driver's staff bot with the production TokenManager, attached the way bot.py attaches it,
     and the bot's own request funnel answered by the real Flask app."""
-    bot = await build_driver(monkeypatch)
+    bot = await build_driver(monkeypatch, extra_keys=extra_keys)
     tokens = _token_manager()
     bot.application.bot_data["token_manager"] = tokens
     client = staff_api_module.api_client
@@ -181,6 +183,30 @@ async def test_a_driver_switched_off_since_the_reset_is_told_why_and_the_call_is
         ("POST", LOGIN, 403),  # STAFF_ACCOUNT_DEACTIVATED: nothing to repeat the call with
     ]
     assert texts(bot)[-1] == copy_for("staff.error.api.account_deactivated")
+
+
+async def test_a_driver_whose_role_was_taken_away_is_told_so_on_the_next_tap(
+    app, db, linked_driver, monkeypatch
+):
+    """ "Session expired. Please login again" can never work for them: the account holds no staff role any more."""
+    driver_user, _profile = linked_driver
+    bot, _tokens, backend = await _driver_bot_on_the_real_backend(
+        app, monkeypatch, extra_keys=("staff.no_longer_staff",)
+    )
+    driver, labels = await sign_in(bot)
+    next_second()
+    driver_user.role, driver_user.staff_roles = UserRole.CUSTOMER, []
+    SessionRevocationService.revoke_all(driver_user.id, reason="test")
+    db.session.commit()
+    backend.seen.clear()
+
+    await bot.send(driver.text(menu_label(labels, "staff.menu.new_orders")))
+
+    assert [step[:3] for step in backend.seen] == [
+        ("GET", POOL, 401),
+        ("POST", LOGIN, 403),  # STAFF_NO_ROLE: nothing to repeat the call with
+    ]
+    assert texts(bot)[-1] == copy_for("staff.no_longer_staff")
 
 
 class _ScriptedBackend:

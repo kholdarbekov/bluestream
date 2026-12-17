@@ -287,11 +287,25 @@
     "rule": "/api/v1/admin/bottles/sessions/<int:session_id>/force-close"
   },
   {
+    "endpoint": "admin_bottles.remove_bottle_session_member",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/bottles/sessions/<int:session_id>/members/<int:driver_user_id>/remove"
+  },
+  {
     "endpoint": "admin_bottles.list_bottle_transfers",
     "methods": [
       "GET"
     ],
     "rule": "/api/v1/admin/bottles/transfers"
+  },
+  {
+    "endpoint": "admin_bottles.cancel_bottle_transfer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/bottles/transfers/<int:transfer_id>/cancel"
   },
   {
     "endpoint": "admin_bottles.resolve_bottle_transfer_dispute",
@@ -2226,6 +2240,13 @@
     "rule": "/api/v1/admin/staff/sales-agents/<int:user_id>/active"
   },
   {
+    "endpoint": "admin.get_staff_holdings",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/staff/users/<int:user_id>/holdings"
+  },
+  {
     "endpoint": "admin.update_staff_user_roles",
     "methods": [
       "PUT"
@@ -2709,6 +2730,13 @@
     "rule": "/api/v1/admin/van-stock/counts"
   },
   {
+    "endpoint": "admin_van_stock.close_stock_count_answer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/counts/<int:count_id>/close-answer"
+  },
+  {
     "endpoint": "admin_van_stock.new_stock_count",
     "methods": [
       "GET"
@@ -2742,6 +2770,13 @@
       "GET"
     ],
     "rule": "/api/v1/admin/van-stock/transfers"
+  },
+  {
+    "endpoint": "admin_van_stock.cancel_stock_transfer",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/van-stock/transfers/<int:transfer_id>/cancel"
   },
   {
     "endpoint": "admin_van_stock.stock_load_form",

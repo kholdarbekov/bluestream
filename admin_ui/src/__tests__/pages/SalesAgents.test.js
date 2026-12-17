@@ -54,6 +54,7 @@ beforeEach(() => {
     terms: [], term_in_force: null, plans: [], editable_from_month: '2026-10',
   });
   staffService.getSalesAgents.mockResolvedValue(LIST);
+  staffService.getStaffHoldings.mockResolvedValue({ data: { data: { blocks: [], notes: [] } } });
   staffService.createSalesAgent.mockResolvedValue({ data: { data: { sales_agent: AGENT } } });
   staffService.setSalesAgentActive.mockResolvedValue({ data: { data: { sales_agent: { ...AGENT, is_active: false } } } });
   api.get.mockResolvedValue({ data: { success: true, data: { districts: [{ key: 'chilanzar', name: 'Chilanzar' }, { key: 'yunusabad', name: 'Yunusabad' }] } } });
@@ -87,10 +88,14 @@ it('creates an agent with the payload the backend expects', async () => {
   });
 });
 
-it('toggles activation from the table', async () => {
+it('switches an agent off from the table after the question', async () => {
   render(<SalesAgents />, { wrapper: createWrapper() });
   const row = await screen.findByRole('row', { name: /Sardor Alimov/ });
   fireEvent.click(within(row).getByRole('switch'));
+  await waitFor(() => expect(document.querySelector('.ant-modal-confirm')).toBeTruthy());
+  expect(staffService.getStaffHoldings).toHaveBeenCalledWith(41);
+  expect(staffService.setSalesAgentActive).not.toHaveBeenCalled();
+  fireEvent.click(within(document.querySelector('.ant-modal-confirm')).getByRole('button', { name: 'Deactivate' }));
   await waitFor(() => expect(staffService.setSalesAgentActive).toHaveBeenCalledWith(41, false));
 });
 

@@ -10,6 +10,7 @@ The clock is the one clock (`timezone_utils.get_utc_now`), pinned by `van_stock_
 
 import pytest
 
+from business_app.models.delivery import DeliveryPerson
 from business_app.models.user import User
 from business_app.models.van_stock import StockCase, StockMovement, StockTransfer, StockTransferLine
 from business_app.serializers.sales_serializers import _iso
@@ -166,10 +167,11 @@ def _pump_line(client, app, driver, pump):
     return rows[0] if rows else None
 
 
-def _outcome(transfer_id, status, lines, *, to_vehicle_name="Labo"):
+def _outcome(transfer_id, status, lines, *, to_vehicle_name="Labo", cancelled_by_office=False):
     return {
         "transfer_id": transfer_id,
         "status": status,
+        "cancelled_by_office": cancelled_by_office,
         "sender_name": "Aziz",
         "receiver_name": "Bobur",
         "from_vehicle_name": "Damas",
@@ -239,6 +241,26 @@ def test_with_two_vans_and_nobody_on_the_other_there_is_no_give_and_no_join_hint
     assert _get(client, app, aziz, RECIPIENTS) == {"recipients": [], "hint": None}
     assert mine(client, app, aziz)["can_give"] is False
     assert _get(client, app, aziz, HUB)["stock"]["give"] is False
+
+
+def test_a_deactivated_co_driver_is_neither_offered_nor_accepted(client, app, db, aziz, bobur, kamol, van, other, pump):
+    """Kamol co-drives Bobur's open trip on Labo when the office deactivates him: he stays on the trip, but nobody can
+    give him anything, and the list and the Send say so alike."""
+    trip_on_van(db, aziz, van, status="closed")
+    put_on_van(db, van, pump, 3)
+    ride_along(db, trip_on_van(db, bobur, other), kamol)
+    both = [
+        {"driver_id": bobur.id, "name": "Bobur", "vehicle_name": "Labo"},
+        {"driver_id": kamol.id, "name": "Kamol", "vehicle_name": "Labo"},
+    ]
+    assert _get(client, app, aziz, RECIPIENTS) == {"recipients": both, "hint": None}
+
+    db.session.query(DeliveryPerson).filter_by(user_id=kamol.id).one().is_active = False
+    db.session.commit()
+
+    assert _get(client, app, aziz, RECIPIENTS) == {"recipients": both[:1], "hint": None}
+    transfer_blocked(send(client, app, aziz, kamol, [(pump, 1)]), "receiver_no_vehicle")
+    assert StockTransfer.query.count() == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -1019,6 +1041,8 @@ def test_the_admin_lists_transfers_by_status(
                 "sent_at": _iso(sent_at),
                 "answered_at": None,
                 "alert_sent_at": None,
+                "cancelled_by_name": None,
+                "cancel_reason": None,
                 "age_hours": 3,
                 "lines": [{"product_id": pump.id, "name": "Qo'l nasosi", "sent": 1, "counted": None}],
             }

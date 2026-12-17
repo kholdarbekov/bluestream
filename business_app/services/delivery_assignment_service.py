@@ -191,13 +191,15 @@ class DeliveryAssignmentService:
         #    delivery: step 11 writes both rows (their workload counters). One statement, in user-id order, the
         #    order the progress guard's crew lock takes them in. Locking the new driver's row here and writing the
         #    old one's at step 11 deadlocked with a co-driver's On the way tap, which holds the lower id and waits
-        #    for the higher.
+        #    for the higher. Re-read (`populate_existing`): auto-assign has loaded every driver on shift before this
+        #    lock, and one deactivated while it waited must read inactive here.
         locked = {
             row.user_id: row
             for row in DeliveryPerson.query.filter(
                 DeliveryPerson.user_id.in_([uid for uid in {driver_user_id, old_person_id} if uid is not None])
             )
             .order_by(DeliveryPerson.user_id)
+            .populate_existing()
             .with_for_update()
             .all()
         }

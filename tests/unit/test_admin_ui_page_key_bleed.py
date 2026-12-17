@@ -10,7 +10,7 @@ its own seed writes it. This static scan of `admin_ui/src` keeps both halves tru
 (a) a bare key a page reads under namespace N that another namespace's seed writes is also written by N's seed
     (`common` has no bare seed, so a bare `common:` read of a page word fails: use `ui.common.*`);
 (b) a bare key read under a scoped namespace with NO inline fallback is written by that namespace's seed, except
-    the frozen `UNSEEDED_NO_FALLBACK_ALLOWLIST` (79 English-only `staff:` keys);
+    the frozen `UNSEEDED_NO_FALLBACK_ALLOWLIST` (75 English-only `staff:` keys);
 (c) that allowlist is not stale.
 
 How a call is read: each file's `const { t } = useTranslation(...)` gives the namespace list (first = default; a
@@ -34,21 +34,22 @@ LANGUAGES = ("en", "uz", "ru")
 # keys of the staff pages (Operators, DeliveryPersons, StaffManagement, AssignDeliveryModal, DeliveryMap, ...). They
 # render as their key until seeded. Seeding them is a separate item (owner question Q-B21, out of scope of B21; 192
 # `staff:` keys are seeded nowhere, these 80 of them also have no fallback). Frozen at what the scan found after the
-# B21 fix: 80 entries; 79 since the driver form lost its delivery limit (owner decision 16, `max_concurrent`). Shrink
-# it as keys get seeded or pages stop reading them; never grow it.
+# B21 fix: 80 entries; 79 since the driver form lost its delivery limit (owner decision 16, `max_concurrent`); 75
+# since the Roles tab's four were seeded (2026-12-16). Shrink it as keys get seeded or pages stop reading them; never
+# grow it.
 UNSEEDED_NO_FALLBACK_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     ("staff", key)
     for key in (
         "active_deliveries", "active_drivers", "active_now", "active_operators", "add_delivery_person", "add_operator",
         "assign_delivery", "availability", "available", "available_now", "avg_delivery_time", "banned", "bicycle",
         "busy", "car", "cash_collected", "cash_reconciliation", "deliveries", "deliveries_today", "delivery_assigned",
-        "delivery_count", "delivery_driver", "delivery_map", "delivery_person_created", "delivery_person_updated",
+        "delivery_count", "delivery_map", "delivery_person_created", "delivery_person_updated",
         "delivery_persons", "delivery_reassigned", "driver_name", "edit_delivery_person", "edit_operator",
         "emergency_contact", "employee_id", "generate_invite", "grand_total", "hide_map", "hire_date", "last_login",
         "last_update", "minutes", "motorcycle", "mute", "no_locations_available", "notifications",
-        "notifications_updated", "operator", "operator_created", "operator_details", "operator_updated", "operators",
+        "notifications_updated", "operator_created", "operator_details", "operator_updated", "operators",
         "orders_today", "overview", "pending_orders", "performance_stats", "rating", "reassign", "reassign_delivery",
-        "reassign_info", "roles", "roles_updated", "select_delivery_person", "select_person_placeholder", "select_role",
+        "reassign_info", "roles", "select_delivery_person", "select_person_placeholder",
         "select_staff_member", "show_map", "staff_management", "success_rate", "total_deliveries", "total_drivers",
         "total_operators", "total_staff", "truck", "unassigned_deliveries", "unmute", "vehicle", "vehicle_number",
         "view_on_map", "working_hours", "working_hours_end", "working_hours_start",

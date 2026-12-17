@@ -47,13 +47,13 @@ def _patch(app, headers, changes):
 @pytest.fixture
 def driver(db, sample_user):
     """A staff member to invite: the invite endpoint refuses a user with no staff role."""
-    sample_user.staff_roles = ["driver"]
+    sample_user.staff_roles = ["delivery_driver"]
     db.session.commit()
     return sample_user
 
 
 def _invite(app, headers, user):
-    response = _client(app).post(INVITE, json={"user_id": user.id, "role": "driver"}, headers=headers)
+    response = _client(app).post(INVITE, json={"user_id": user.id, "role": "delivery_driver"}, headers=headers)
     assert response.status_code == 200, response.get_data(as_text=True)
     return response.get_json()["data"]
 

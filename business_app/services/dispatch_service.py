@@ -49,7 +49,7 @@ from business_app.services.route_optimization_service import (
     RouteOptimizationService,
     _driver_day_start_utc,
 )
-from business_app.services.van_stock_service import VanState, VanStockService
+from business_app.services.van_stock_service import VanState, VanStockService, labels_by_id
 from business_app.utils.delivery_window import format_delivery_window
 from business_app.utils.helpers import get_warehouse_coordinates
 from business_app.utils.state_validators import DELIVERY_POOL_UNASSIGNED_STATES
@@ -644,7 +644,11 @@ class DispatchService:
         from business_app.services.eta_plan import published
 
         plan = published.load() if is_today else None
-        for driver_id in sorted(newest.keys() | by_driver.keys()):
+        # `drivers[]` holds active drivers only, so each route names its own driver: a past route may belong to
+        # somebody who no longer drives. One query for the whole board.
+        route_driver_ids = sorted(newest.keys() | by_driver.keys())
+        driver_names = labels_by_id(User, route_driver_ids, lambda u: u.person_label)
+        for driver_id in route_driver_ids:
             row = newest.get(driver_id)
             pinned = {str(k): int(v) for k, v in ((row.pinned_stops if row else None) or {}).items()}
             # The stop the driver is driving to, on today's board only: a past day's route has none. Asked
@@ -698,6 +702,7 @@ class DispatchService:
                 routes.append(
                     {
                         "driver_id": driver_id,
+                        "driver_name": driver_names.get(driver_id),
                         **cls._unplanned_route_fields(),
                         **planned_fields,
                         "head_locked": head_locked,
@@ -709,6 +714,7 @@ class DispatchService:
                 {
                     "route_id": row.id,
                     "driver_id": driver_id,
+                    "driver_name": driver_names.get(driver_id),
                     "manual_override": bool(row.manual_override),
                     "overridden_by_name": (row.overridden_by_user.full_name if row.overridden_by_user else None),
                     "overridden_at": row.overridden_at.isoformat() if row.overridden_at else None,

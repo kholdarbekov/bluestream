@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from datetime import datetime, UTC, timedelta
 from decimal import Decimal
 from shared.constants import STAFF_INVITE_START_PREFIX
+from shared.contract_legal import LEGAL_FORMS
 from shared.redis_keyspace import RedisKeyspace
 from shared.secret_scrub import hide_named
 from shared.settings import get_setting
@@ -178,6 +179,10 @@ def _is_operator_staff_member():
 
 def _serialize_corporate_contract(contract):
     payload = contract.to_dict()
+    # Admin only: to_dict() stays without them, so no customer payload gains a tax ID.
+    payload["legal_name"] = contract.legal_name
+    payload["legal_form"] = contract.legal_form
+    payload["tax_id"] = contract.tax_id
     user = getattr(contract, "user", None)
     if user:
         payload["user"] = {
@@ -345,6 +350,45 @@ def get_corporate_contract_addresses(contract_id):
         return internal_error_response("Failed to get contract addresses")
 
 
+@admin_bp.route("/corporate/contracts/<int:contract_id>/end-preview", methods=["GET"])
+@jwt_required()
+@manager_or_higher_required
+def get_corporate_contract_end_preview(contract_id):
+    """What is still open on a contract a save would end (plan 2026-12-21 Phase 3, O1c). Reads only.
+    ---
+    tags:
+      - Admin
+    security:
+      - Bearer: []
+    parameters:
+      - {name: contract_id, in: path, type: integer, required: true}
+      - {name: status, in: query, type: string, required: false}
+      - {name: is_active, in: query, type: boolean, required: false}
+    responses:
+      200:
+        description: "{contract_id, ends, open_orders, open_reserves, bound_address_ids, bank_transfer_subscriptions,
+          prepaid_units, debt_units, amount_owed, amount_credit}"
+      400:
+        description: Invalid status or is_active
+      404:
+        description: Contract not found
+    """
+    try:
+        service = get_corporate_contract_service()
+        raw = request.args.get("is_active")
+        is_active = None if raw is None else service._normalize_bool(raw)
+        return success_response(
+            data=service.contract_end_preview(contract_id, status=request.args.get("status"), is_active=is_active)
+        )
+    except ValidationError as e:
+        return validation_error_response(str(e))
+    except NotFoundError as e:
+        return not_found_response(message=str(e))
+    except Exception as e:
+        current_app.logger.error(f"Preview corporate contract end error: {e}", exc_info=True)
+        return internal_error_response("Failed to preview the contract end")
+
+
 @admin_bp.route("/corporate/contracts/<int:contract_id>/addresses", methods=["PUT"])
 @jwt_required()
 @manager_or_higher_required
@@ -410,7 +454,9 @@ def get_corporate_contract(contract_id):
     try:
         service = get_corporate_contract_service()
         contract = service.get_contract_by_id(contract_id)
-        return success_response(data={"contract": _serialize_corporate_contract(contract)})
+        return success_response(
+            data={"contract": _serialize_corporate_contract(contract), "legal_form_choices": list(LEGAL_FORMS)}
+        )
     except NotFoundError as e:
         return not_found_response(message=str(e))
     except Exception as e:
@@ -422,9 +468,23 @@ def get_corporate_contract(contract_id):
 @jwt_required()
 @manager_or_higher_required
 def update_corporate_contract(contract_id):
-    """Update corporate contract."""
+    """Update a corporate contract. The customer and the number never change (O4, O7).
+    ---
+    tags:
+      - Admin
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: "{contract}"
+      400:
+        description: data.error_code CONTRACT_CONTACT_LOCKED, CONTRACT_NUMBER_LOCKED, or CONTRACT_LEGAL_INVALID with
+          data.details {field, reason}; or a refused status, date or price overlap
+      404:
+        description: Contract not found
+    """
     try:
-        current_user_id = get_jwt_identity()
+        current_user_id = int(get_jwt_identity())
         payload = request.get_json() or {}
         service = get_corporate_contract_service()
 
@@ -441,7 +501,7 @@ def update_corporate_contract(contract_id):
         )
     except ValidationError as e:
         _rollback_db_session()
-        return validation_error_response(str(e))
+        return validation_error_response(str(e), error_code=e.error_code, details=e.details or None)
     except NotFoundError as e:
         _rollback_db_session()
         return not_found_response(message=str(e))
@@ -1704,7 +1764,7 @@ def update_user(user_id):
     except ConflictError as e:
         return error_response(str(e), status_code=409)
     except ValidationError as e:
-        return validation_error_response(e.errors)
+        return validation_error_response(e.errors, error_code=e.error_code, details=e.details if e.error_code else None)
     except NotFoundError as e:
         return not_found_response(message=str(e))
     except Exception as e:

@@ -527,14 +527,6 @@ BACKEND_TRANSLATIONS = {
         'uz': 'Shartnoma qamrab oladigan manzillarni tanlang.',
         'ru': 'Выберите адреса, которые покрывает договор.',
     },
-    'api.auth.error.merge_contract_address': {
-        'en': "This Telegram account holds an address on a company contract, so it can't be joined to another "
-              "account. Write to us in Support and we'll help.",
-        'uz': "Bu Telegram hisobida kompaniya shartnomasidagi manzil bor, shuning uchun uni boshqa hisobga "
-              "qo'shib bo'lmaydi. Yordam bo'limida bizga yozing, yordam beramiz.",
-        'ru': 'В этом Telegram-аккаунте есть адрес из договора компании, поэтому его нельзя объединить с другим '
-              'аккаунтом. Напишите нам в Поддержку, и мы поможем.',
-    },
     # Never says that the OTHER account is a staff account: its reader may be a customer.
     'api.auth.error.merge_staff_account': {
         'en': "These two accounts can't be joined. Write to us in Support and we'll help.",
@@ -15284,6 +15276,166 @@ ZONE_REFUSAL_TRANSLATIONS = {
     },
 }
 BACKEND_TRANSLATIONS.update(ZONE_REFUSAL_TRANSLATIONS)
+
+
+# ============================================================================
+# Customer type Phase 3 (plan docs/superpowers/plans/2026-12-21-customer-type-phase3-admin-cleanup.md): the contract
+# edit's refusals, the admin user type refusal, the merge refusal (customer copy), and the Contracts page's legal
+# details and end dialog. The api.* English values are CorporateContractService.REFUSAL_COPY byte for byte.
+# ============================================================================
+CUSTOMER_TYPE_PHASE3_TRANSLATIONS = {
+    'api.corporate.error.contract_contact_locked': {
+        'en': "A contract's customer can't be changed. End this contract and create a new one for the other customer.",
+        'uz': "Shartnoma mijozini o'zgartirib bo'lmaydi. Bu shartnomani yakunlang va boshqa mijoz uchun yangisini "
+              "yarating.",
+        'ru': 'Клиента договора изменить нельзя. Завершите этот договор и создайте новый для другого клиента.',
+    },
+    'api.corporate.error.contract_number_locked': {
+        'en': "A contract's number can't be changed.",
+        'uz': "Shartnoma raqamini o'zgartirib bo'lmaydi.",
+        'ru': 'Номер договора изменить нельзя.',
+    },
+    'api.corporate.error.legal_name_required': {
+        'en': 'Enter the legal name.', 'uz': 'Yuridik nomni kiriting.', 'ru': 'Введите юридическое название.',
+    },
+    'api.corporate.error.legal_name_too_long': {
+        'en': 'The legal name is too long: at most {max} characters.',
+        'uz': "Yuridik nom juda uzun: ko'pi bilan {max} ta belgi.",
+        'ru': 'Юридическое название слишком длинное: не более {max} символов.',
+    },
+    'api.corporate.error.legal_form_unknown': {
+        'en': 'Choose a legal form from the list.',
+        'uz': "Tashkiliy-huquqiy shaklni ro'yxatdan tanlang.",
+        'ru': 'Выберите организационно-правовую форму из списка.',
+    },
+    'api.corporate.error.tax_id_nonconforming': {
+        'en': 'This tax ID does not fit the legal form: 9 digits for an LLC, private enterprise or JSC; 9 or 14 for '
+              'a sole trader; 9 to 14 otherwise.',
+        'uz': "Bu STIR tashkiliy-huquqiy shaklga mos emas: MChJ, xususiy korxona yoki AJ uchun 9 ta raqam; YaTT uchun "
+              "9 yoki 14 ta; boshqalar uchun 9 dan 14 tagacha.",
+        'ru': 'Этот ИНН не подходит к форме: 9 цифр для ООО, частного предприятия или АО; 9 или 14 для ИП; иначе от 9 '
+              'до 14.',
+    },
+    'api.admin.error.user_type_live_contracts': {
+        'en': 'This customer still has live contracts: {contract_numbers}. End them first (untick "Contract is '
+              'active" or terminate them), then change the type.',
+        'uz': "Bu mijozda hali amaldagi shartnomalar bor: {contract_numbers}. Avval ularni yakunlang (\"Shartnoma "
+              "faol\" belgisini olib tashlang yoki bekor qiling), keyin turini o'zgartiring.",
+        'ru': 'У этого клиента ещё есть действующие договоры: {contract_numbers}. Сначала завершите их (снимите '
+              '«Договор активен» или расторгните), затем меняйте тип.',
+    },
+    'api.admin.error.user_type_contracts': {
+        'en': 'This customer has contracts that are not terminated: {contract_numbers}. Terminate them first, then '
+              'change the business type.',
+        'uz': "Bu mijozning bekor qilinmagan shartnomalari bor: {contract_numbers}. Avval ularni bekor qiling, keyin "
+              "biznes turini o'zgartiring.",
+        'ru': 'У этого клиента есть нерасторгнутые договоры: {contract_numbers}. Сначала расторгните их, затем '
+              'меняйте тип бизнеса.',
+    },
+    'api.admin.error.user_subtype_contract_mode': {
+        'en': "Contracts {contract_numbers} don't fit this business type. Units contracts belong to a workplace, money "
+              "contracts to a grocery store.",
+        'uz': "{contract_numbers} shartnomalari bu biznes turiga mos emas. Dona hisobidagi shartnomalar ish joyiga, "
+              "pul hisobidagilari oziq-ovqat do'koniga tegishli.",
+        'ru': 'Договоры {contract_numbers} не подходят к этому типу бизнеса. Договоры в штуках относятся к рабочему '
+              'месту, денежные — к продуктовому магазину.',
+    },
+    # Customer copy (the bot shows it): never says which account, never says "call".
+    'api.auth.error.merge_contract': {
+        'en': "This account is tied to a company contract, so it can't be joined to another account. Write to us in "
+              "Support and we'll help.",
+        'uz': "Bu hisob kompaniya shartnomasiga bog'langan, shuning uchun uni boshqa hisobga qo'shib bo'lmaydi. "
+              "Yordam bo'limida bizga yozing, yordam beramiz.",
+        'ru': 'Этот аккаунт связан с договором компании, поэтому его нельзя объединить с другим аккаунтом. Напишите '
+              'нам в Поддержку, и мы поможем.',
+    },
+    'ui.corporate.locked_hint': {
+        'en': "The customer and the number of a contract can't be changed.",
+        'uz': "Shartnomaning mijozi va raqamini o'zgartirib bo'lmaydi.",
+        'ru': 'Клиента и номер договора изменить нельзя.',
+    },
+    'ui.corporate.legal.section': {'en': 'Legal details', 'uz': "Yuridik ma'lumotlar", 'ru': 'Юридические данные'},
+    'ui.corporate.legal.edit_only_hint': {
+        'en': "Filled in from the customer's data when the contract was created. Check it here.",
+        'uz': "Shartnoma yaratilganda mijoz ma'lumotlaridan to'ldirilgan. Shu yerda tekshiring.",
+        'ru': 'Заполнено из данных клиента при создании договора. Проверьте здесь.',
+    },
+    'ui.corporate.legal.name': {'en': 'Legal name', 'uz': 'Yuridik nomi', 'ru': 'Юридическое название'},
+    'ui.corporate.legal.form': {
+        'en': 'Legal form', 'uz': 'Tashkiliy-huquqiy shakl', 'ru': 'Организационно-правовая форма',
+    },
+    'ui.corporate.legal.form_none': {'en': 'Not set', 'uz': 'Belgilanmagan', 'ru': 'Не указана'},
+    'ui.corporate.legal.form_llc': {'en': 'LLC (MChJ)', 'uz': 'MChJ', 'ru': 'ООО'},
+    'ui.corporate.legal.form_yatt': {'en': 'Sole trader (YaTT)', 'uz': 'YaTT', 'ru': 'ИП'},
+    'ui.corporate.legal.form_private_enterprise': {
+        'en': 'Private enterprise (XK)', 'uz': 'Xususiy korxona (XK)', 'ru': 'Частное предприятие (ЧП)',
+    },
+    'ui.corporate.legal.form_jsc': {'en': 'JSC (AJ)', 'uz': 'AJ', 'ru': 'АО'},
+    'ui.corporate.legal.form_other': {'en': 'Other', 'uz': 'Boshqa', 'ru': 'Другая'},
+    'ui.corporate.legal.tax_id': {'en': 'Tax ID (STIR)', 'uz': 'STIR', 'ru': 'ИНН'},
+    'ui.corporate.ending.title': {
+        'en': 'End this contract?', 'uz': 'Shartnoma yakunlansinmi?', 'ru': 'Завершить договор?',
+    },
+    'ui.corporate.ending.intro': {
+        'en': 'After saving, this contract applies to no new order. Check what is still open:',
+        'uz': "Saqlangandan keyin bu shartnoma yangi buyurtmalarga qo'llanmaydi. Nima ochiq qolganini tekshiring:",
+        'ru': 'После сохранения договор не применяется к новым заказам. Проверьте, что ещё открыто:',
+    },
+    'ui.corporate.ending.open_orders': {
+        'en': 'Open orders: {{count}} ({{ids}})',
+        'uz': 'Ochiq buyurtmalar: {{count}} ({{ids}})',
+        'ru': 'Открытые заказы: {{count}} ({{ids}})',
+    },
+    'ui.corporate.ending.open_reserves': {
+        'en': 'Units reserved for open orders: {{units}}',
+        'uz': 'Ochiq buyurtmalar uchun band qilingan dona: {{units}}',
+        'ru': 'Зарезервировано под открытые заказы, шт.: {{units}}',
+    },
+    'ui.corporate.ending.bound_addresses': {
+        'en': "Addresses it covers: {{count}}. They stay on it; unbind them in Choose addresses when the place is no "
+              "longer the company's.",
+        'uz': "U qamrab olgan manzillar: {{count}}. Ular shartnomada qoladi; joy endi kompaniyaniki bo'lmasa, ularni "
+              "\"Manzillarni tanlash\"da olib tashlang.",
+        'ru': 'Адреса договора: {{count}}. Они остаются за ним; если место больше не принадлежит компании, снимите '
+              'их в «Выбрать адреса».',
+    },
+    'ui.corporate.ending.bt_subscriptions': {
+        'en': 'Bank Transfer subscriptions at its addresses: {{count}}. Their next delivery will be skipped: move them '
+              'to cash first.',
+        'uz': "Uning manzillaridagi bank o'tkazmasi obunalari: {{count}}. Keyingi yetkazib berish o'tkazib "
+              "yuboriladi: avval ularni naqd to'lovga o'tkazing.",
+        'ru': 'Подписки с оплатой банковским переводом по его адресам: {{count}}. Их следующая доставка будет '
+              'пропущена: сначала переведите их на наличные.',
+    },
+    'ui.corporate.ending.prepaid_units': {
+        'en': 'Prepaid units left: {{units}}', 'uz': "Oldindan to'langan dona qoldig'i: {{units}}",
+        'ru': 'Остаток предоплаченных штук: {{units}}',
+    },
+    'ui.corporate.ending.debt_units': {
+        'en': 'Units taken on debt: {{units}}', 'uz': 'Qarzga olingan dona: {{units}}',
+        'ru': 'Взято в долг, шт.: {{units}}',
+    },
+    'ui.corporate.ending.amount_owed': {
+        'en': 'Money owed on the contract: {{amount}}', 'uz': "Shartnoma bo'yicha qarz: {{amount}}",
+        'ru': 'Долг по договору: {{amount}}',
+    },
+    'ui.corporate.ending.amount_credit': {
+        'en': 'Customer credit on the contract: {{amount}}',
+        'uz': "Shartnoma bo'yicha mijozning ortiqcha to'lovi: {{amount}}",
+        'ru': 'Переплата клиента по договору: {{amount}}',
+    },
+    'ui.corporate.ending.nothing_open': {
+        'en': 'Nothing is open on this contract.', 'uz': "Bu shartnomada ochiq hech narsa yo'q.",
+        'ru': 'По этому договору ничего не открыто.',
+    },
+    'ui.corporate.ending.confirm': {'en': 'End contract', 'uz': 'Shartnomani yakunlash', 'ru': 'Завершить договор'},
+    'ui.corporate.ending.preview_failed': {
+        'en': "Couldn't check what is open on this contract. Nothing was saved; try again.",
+        'uz': "Shartnomada nima ochiqligini tekshirib bo'lmadi. Hech narsa saqlanmadi; qayta urinib ko'ring.",
+        'ru': 'Не удалось проверить, что открыто по договору. Ничего не сохранено; попробуйте ещё раз.',
+    },
+}
+BACKEND_TRANSLATIONS.update(CUSTOMER_TYPE_PHASE3_TRANSLATIONS)
 
 
 def main():

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -31,9 +31,11 @@ import { useTranslation } from 'react-i18next';
 
 import adminService from '../services/adminService';
 import ContractAddressesModal from '../components/corporate/ContractAddressesModal';
+import ContractEndPreview from '../components/corporate/ContractEndPreview';
 import { formatDateTimeShort } from '../utils/dateUtils';
 import { fetchAllPages } from '../utils/pagination';
-import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
+import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../utils/apiError';
+import { CONTRACT_UPDATE_ERROR_CODES } from '../utils/contractRefusals';
 import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 
@@ -55,7 +57,19 @@ const formatUnits = (value) => Number(value || 0).toLocaleString();
 const formatProductVolume = (volume) => (volume ? `${volume} L` : '');
 const formatAmount = (value) => Number(value || 0).toLocaleString();
 
-const buildContractPayload = (values) => ({
+// The legal forms a contract may name come from the backend (`legal_form_choices`); this only labels them, and an
+// unknown value shows as sent. A Map because the value comes off the wire (security/detect-object-injection).
+const legalFormLabel = (t, value) => new Map([
+  ['llc', t('ui.corporate.legal.form_llc', 'LLC (MChJ)')],
+  ['yatt', t('ui.corporate.legal.form_yatt', 'Sole trader (YaTT)')],
+  ['private_enterprise', t('ui.corporate.legal.form_private_enterprise', 'Private enterprise (XK)')],
+  ['jsc', t('ui.corporate.legal.form_jsc', 'JSC (AJ)')],
+  ['other', t('ui.corporate.legal.form_other', 'Other')],
+]).get(value) || value;
+
+// `legalFields`: the legal details an edit sends, only those the admin touched (a key present means set, absent means
+// keep), so a save that never touched them does not re-check stored legal data. Create sends none.
+const buildContractPayload = (values, { legalFields = [] } = {}) => ({
   user_id: values.user_id,
   contract_number: values.contract_number,
   name: values.name,
@@ -74,7 +88,9 @@ const buildContractPayload = (values) => ({
     bank_name: values.bank_name || '',
     mfo: values.mfo || '',
     inn: values.inn || ''
-  }
+  },
+  // eslint-disable-next-line security/detect-object-injection -- `field` is one of the page's three literal names.
+  ...Object.fromEntries(legalFields.map((field) => [field, values[field] ?? null])),
 });
 
 const CorporateContracts = () => {
@@ -96,6 +112,15 @@ const CorporateContracts = () => {
   const [bankPriceRefusedFor, setBankPriceRefusedFor] = useState(null);
   // The contract whose addresses window is open (null: closed).
   const [addressesContractId, setAddressesContractId] = useState(null);
+  // An edit that would end its contract waits here for the admin to confirm the end dialog:
+  // {contractId, payload, preview}.
+  const [pendingEnd, setPendingEnd] = useState(null);
+  // An edit save asks for the end preview first: while it is in flight the edit modal's OK spins and its Cancel is off.
+  const [previewing, setPreviewing] = useState(false);
+  // The same, read synchronously: a second OK before the re-render must not start a second preview.
+  const previewingRef = useRef(false);
+  // Bumped whenever the contract modal opens or closes: a preview answer for an earlier edit saves nothing.
+  const editSessionRef = useRef(0);
 
   const [contractForm] = Form.useForm();
   const [topupForm] = Form.useForm();
@@ -198,6 +223,7 @@ const contractBalanceQuery = useQuery({
   const contractsTotal = Number(contractsMeta.total || 0);
   const contractsSummary = contractsMeta.summary || {};
   const selectedContract = contractDetailQuery.data?.data?.contract || null;
+  const legalFormChoices = contractDetailQuery.data?.data?.legal_form_choices || [];
   const selectedBalance = contractBalanceQuery.data?.data?.balance || null;
   const balanceProducts = selectedBalance?.products || [];
   const balanceSummary = selectedBalance?.summary || {};
@@ -241,6 +267,10 @@ const contractBalanceQuery = useQuery({
     queryClient.invalidateQueries({
       queryKey: ['corporate-contracts'],
     });
+    // Not covered by the key above (the prefix match compares whole array items): an ended contract leaves the banner.
+    queryClient.invalidateQueries({
+      queryKey: ['corporate-contracts-unbound'],
+    });
     queryClient.invalidateQueries({
       queryKey: ['corporate-contract-detail'],
     });
@@ -283,6 +313,12 @@ const contractBalanceQuery = useQuery({
     },
 
     onError: (error) => {
+      // A locked customer or number and refused legal details are said in the backend's own sentence; adminService
+      // keeps api.js from toasting them too.
+      if (CONTRACT_UPDATE_ERROR_CODES.includes(apiErrorCode(error))) {
+        message.error(extractApiErrorMessage(error));
+        return;
+      }
       message.error(error.response?.data?.message || t('ui.corporate.contract_update_failed', 'Failed to update contract'));
     },
   });
@@ -356,6 +392,7 @@ const contractBalanceQuery = useQuery({
   });
 
   const handleOpenCreateModal = () => {
+    editSessionRef.current += 1;
     setEditingContract(null);
     setContractOverlapPreview(null);
     contractForm.resetFields();
@@ -374,6 +411,7 @@ const contractBalanceQuery = useQuery({
       return;
     }
 
+    editSessionRef.current += 1;
     setEditingContract(selectedContract);
     setContractOverlapPreview(null);
     contractForm.setFieldsValue({
@@ -391,18 +429,63 @@ const contractBalanceQuery = useQuery({
       account_number: selectedContract.bank_details?.account_number || '',
       bank_name: selectedContract.bank_details?.bank_name || '',
       mfo: selectedContract.bank_details?.mfo || '',
-      inn: selectedContract.bank_details?.inn || ''
+      inn: selectedContract.bank_details?.inn || '',
+      legal_name: selectedContract.legal_name,
+      legal_form: selectedContract.legal_form,
+      tax_id: selectedContract.tax_id,
     });
     setIsContractModalOpen(true);
   };
 
-  const handleContractSubmit = (values) => {
-    const payload = buildContractPayload(values);
-    if (editingContract?.id) {
-      updateContractMutation.mutate({ contractId: editingContract.id, payload });
+  const saveEdit = (contractId, payload) => updateContractMutation.mutate({ contractId, payload });
+
+  const closeContractModal = () => {
+    editSessionRef.current += 1;
+    setIsContractModalOpen(false);
+    setEditingContract(null);
+    setContractOverlapPreview(null);
+    contractForm.resetFields();
+  };
+
+  // An edit asks the backend first whether the save ends the contract (R2); if it does, the end dialog shows what is
+  // still open and the save waits for the admin's confirmation. The contract id travels with the edit: the modal may
+  // close, or another contract open, while the preview is in flight, and then nothing is saved.
+  const handleContractSubmit = async (values) => {
+    if (!editingContract?.id) {
+      createContractMutation.mutate(buildContractPayload(values));
       return;
     }
-    createContractMutation.mutate(payload);
+    if (previewingRef.current) {
+      return;
+    }
+    const contractId = editingContract.id;
+    const session = editSessionRef.current;
+    const legalFields = ['legal_name', 'legal_form', 'tax_id'].filter((field) => contractForm.isFieldTouched(field));
+    const payload = buildContractPayload(values, { legalFields });
+    let preview;
+    previewingRef.current = true;
+    setPreviewing(true);
+    try {
+      preview = (await adminService.getCorporateContractEndPreview(contractId, {
+        status: payload.status, is_active: payload.is_active,
+      })).data;
+    } catch {
+      if (session === editSessionRef.current) {
+        message.error(t('ui.corporate.ending.preview_failed', "Couldn't check what is open on this contract. Nothing was saved; try again."));
+      }
+      return;
+    } finally {
+      previewingRef.current = false;
+      setPreviewing(false);
+    }
+    if (session !== editSessionRef.current) {
+      return;
+    }
+    if (preview?.ends) {
+      setPendingEnd({ contractId, payload, preview });
+      return;
+    }
+    saveEdit(contractId, payload);
   };
 
   const handleOpenPricesDrawer = () => {
@@ -860,6 +943,15 @@ const contractBalanceQuery = useQuery({
                   <Descriptions.Item label={t('ui.corporate.account', 'Account')}>
                     {selectedContract.bank_details?.account_number || '-'}
                   </Descriptions.Item>
+                  <Descriptions.Item label={t('ui.corporate.legal.name', 'Legal name')}>
+                    {selectedContract.legal_name || '-'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t('ui.corporate.legal.form', 'Legal form')}>
+                    {selectedContract.legal_form ? legalFormLabel(t, selectedContract.legal_form) : '-'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t('ui.corporate.legal.tax_id', 'Tax ID (STIR)')}>
+                    {selectedContract.tax_id || '-'}
+                  </Descriptions.Item>
                   <Descriptions.Item label={t('ui.corporate.loyalty_points', 'Loyalty Points')}>
                     <Tag color={selectedContract.is_loyalty_points_eligible ? 'green' : 'default'}>
                       {selectedContract.is_loyalty_points_eligible
@@ -1099,14 +1191,10 @@ const contractBalanceQuery = useQuery({
       <Modal
         title={editingContract ? t('ui.corporate.edit_contract', 'Edit Contract') : t('ui.corporate.new_contract', 'New Contract')}
         open={isContractModalOpen}
-        onCancel={() => {
-          setIsContractModalOpen(false);
-          setEditingContract(null);
-          setContractOverlapPreview(null);
-          contractForm.resetFields();
-        }}
+        onCancel={closeContractModal}
         onOk={() => contractForm.submit()}
-        confirmLoading={createContractMutation.isPending || updateContractMutation.isPending}
+        confirmLoading={previewing || createContractMutation.isPending || updateContractMutation.isPending}
+        cancelButtonProps={{ disabled: previewing }}
         width={760}
       >
         <Form form={contractForm} layout="vertical" onFinish={handleContractSubmit}>
@@ -1116,14 +1204,19 @@ const contractBalanceQuery = useQuery({
                 name="user_id"
                 label={t('ui.corporate.customer', 'Customer')}
                 rules={[{ required: true, message: t('ui.corporate.customer_required', 'Customer is required') }]}
+                extra={editingContract
+                  ? t('ui.corporate.locked_hint', "The customer and the number of a contract can't be changed.")
+                  : undefined}
               >
                 <Select
                   showSearch
                   placeholder={t('ui.corporate.select_customer', 'Select customer')}
                   optionFilterProp="children"
                   onChange={() => contractForm.setFieldsValue({ address_ids: [] })}
+                  disabled={Boolean(editingContract)}
                 >
-                  {corporateUsers.map((user) => (
+                  {/* Locked on edit (O4): the contract's own contact, even one that is no longer an entity (R11). */}
+                  {(editingContract ? [editingContract.user].filter(Boolean) : corporateUsers).map((user) => (
                     <Option key={user.id} value={user.id}>
                       {user.company_name || `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.email || user.id}
                       {` - ${user.phone || user.email || user.id}`}
@@ -1138,7 +1231,7 @@ const contractBalanceQuery = useQuery({
                 label={t('ui.corporate.contract_number', 'Contract Number')}
                 rules={[{ required: true, message: t('ui.corporate.contract_number_required', 'Contract number is required') }]}
               >
-                <Input />
+                <Input disabled={Boolean(editingContract)} />
               </Form.Item>
             </Col>
           </Row>
@@ -1230,6 +1323,37 @@ const contractBalanceQuery = useQuery({
             </Col>
           </Row>
 
+          {editingContract ? (
+            <>
+              <Divider>{t('ui.corporate.legal.section', 'Legal details')}</Divider>
+              <div style={{ color: '#666', marginBottom: 12 }}>
+                {t('ui.corporate.legal.edit_only_hint', "Filled in from the customer's data when the contract was created. Check it here.")}
+              </div>
+              {/* No client-side rules: `shared/contract_legal.py` decides, and its refusal is shown as sent. */}
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item name="legal_name" label={t('ui.corporate.legal.name', 'Legal name')}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="legal_form" label={t('ui.corporate.legal.form', 'Legal form')}>
+                    <Select
+                      allowClear
+                      placeholder={t('ui.corporate.legal.form_none', 'Not set')}
+                      options={legalFormChoices.map((value) => ({ value, label: legalFormLabel(t, value) }))}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="tax_id" label={t('ui.corporate.legal.tax_id', 'Tax ID (STIR)')}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </>
+          ) : null}
+
           <Form.Item name="notes" label={t('ui.corporate.notes', 'Notes')}>
             <TextArea rows={3} />
           </Form.Item>
@@ -1255,6 +1379,17 @@ const contractBalanceQuery = useQuery({
           {renderOverlapPreview(contractOverlapPreview)}
         </Form>
       </Modal>
+
+      <ContractEndPreview
+        preview={pendingEnd?.preview}
+        open={Boolean(pendingEnd)}
+        confirmLoading={updateContractMutation.isPending}
+        onCancel={() => setPendingEnd(null)}
+        onConfirm={() => {
+          saveEdit(pendingEnd.contractId, pendingEnd.payload);
+          setPendingEnd(null);
+        }}
+      />
 
       <ContractAddressesModal
         contractId={addressesContractId}

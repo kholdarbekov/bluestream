@@ -34,6 +34,7 @@ from handlers.profile import (
     WEB_LINK_PENDING_KEY,
 )
 from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
+from shared.constants import ACCOUNT_MERGE_REFUSED_FOR_GOOD
 from shared.i18n_rendering import render_translation
 
 from tests.telegram_bot.menu_keyboard_helpers import expected_labels, menu_sends
@@ -503,15 +504,16 @@ async def test_a_wrong_code_asks_for_it_again(link_bot, language):   # T6-M8
     assert bot.application.user_data[user.user_id][WEB_LINK_GREETING_KEY]  # the step goes on; so does the greeting
 
 
-@pytest.mark.parametrize("language", LANGS)
+@pytest.mark.parametrize("code", ACCOUNT_MERGE_REFUSED_FOR_GOOD)  # the backend's list, read from shared/
 @pytest.mark.parametrize("step", [LINK_SEND_OTP, LINK_VERIFY])
-async def test_a_staff_account_ends_the_step_with_its_sentence_once(link_bot, step, language):
-    """Spec 2026-12-16 remove-from-staff: accounts that can never be joined. No "try again", and nothing is left that
-    would ask the link question again."""
-    sentence = BACKEND_TRANSLATIONS["api.auth.error.merge_staff_account"][language]
+async def test_a_refused_for_good_link_ends_the_step_with_its_sentence_once(link_bot, step, code):
+    """Spec 2026-12-16 remove-from-staff and plan 2026-12-21 R5 (a contract's contact): accounts that can never be
+    joined. No "try again", and nothing is left that would ask the link question again. The bot echoes the backend's
+    sentence; it does not read the seed."""
+    sentence = "These accounts can't be joined here."
     bot, user = await offered_a_merge(link_bot)
     bot.backend.route("POST", step, lambda _call: backend_failure(
-        sentence, 409, data={"error_code": "ACCOUNT_MERGE_STAFF", "message": sentence}))
+        sentence, 409, data={"error_code": code, "message": sentence}))
     before = len(texts(bot))
     await bot.send(user.tap("link_yes"))
     if step == LINK_VERIFY:

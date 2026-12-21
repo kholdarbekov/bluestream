@@ -476,6 +476,13 @@
     "rule": "/api/v1/admin/corporate/contracts/<int:contract_id>/balance"
   },
   {
+    "endpoint": "admin.get_corporate_contract_end_preview",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/corporate/contracts/<int:contract_id>/end-preview"
+  },
+  {
     "endpoint": "admin.get_corporate_contract_ledger",
     "methods": [
       "GET"

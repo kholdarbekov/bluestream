@@ -1,6 +1,7 @@
 import api, { getCookie } from './api';
 import { PRODUCT_SAVE_REFUSAL_CODES } from '../utils/productRefusals';
 import { STAFF_ACCOUNT_CODES } from '../utils/staffRefusals';
+import { CONTRACT_UPDATE_ERROR_CODES, USER_TYPE_CONTRACT_CODES } from '../utils/contractRefusals';
 import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 
 // A customer's video (up to Telegram's 20 MB) comes through the Pi and Telegram; the instance-wide
@@ -26,9 +27,14 @@ const CONTRACT_PRICES_CONFIG = { handledErrorCodes: ['CONTRACT_BANK_PRICE_CASH_O
 export const CONTRACT_ADDRESSES_CONFIG = {
   handledErrorCodes: ['CONTRACT_ADDRESS_OVERLAP', 'CONTRACT_ADDRESS_FOREIGN'],
 };
+// A contract save's locked customer and number and its refused legal details: the Contracts page shows the backend's
+// sentence itself.
+const CONTRACT_UPDATE_CONFIG = { handledErrorCodes: CONTRACT_UPDATE_ERROR_CODES };
 // A status change that deactivates a driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) or the only
 // active admin (LAST_ADMIN) is refused; the Users page words every refusal named here itself (`staffRefusalText`).
 const USER_STATUS_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
+// A type change its contracts forbid (USER_TYPE_CONTRACT_CONFLICT): the Users page shows the backend's sentence itself.
+const USER_UPDATE_CONFIG = { handledErrorCodes: USER_TYPE_CONTRACT_CODES };
 
 // The `error_code`s the basket quote refuses with, read off `_admin_order_request` and `OrderService.price_order`: the
 // order's lines and minimums. The quote panel prints their sentence itself, so api.js does not toast them too.
@@ -429,7 +435,7 @@ class AdminService {
   }
 
   async updateUser(userId, userData) {
-    const response = await api.put(`/admin/users/${userId}`, userData);
+    const response = await api.put(`/admin/users/${userId}`, userData, USER_UPDATE_CONFIG);
     return response.data;
   }
 
@@ -774,7 +780,17 @@ class AdminService {
   }
 
   async updateCorporateContract(contractId, contractData) {
-    const response = await api.put(`/admin/corporate/contracts/${contractId}`, contractData);
+    const response = await api.put(`/admin/corporate/contracts/${contractId}`, contractData, CONTRACT_UPDATE_CONFIG);
+    return response.data;
+  }
+
+  // What is still open on a contract the save would end, and whether it ends (`ends`): the backend decides both.
+  // The Contracts page says a failed preview in its own words ("Nothing was saved"), so api.js toasts nothing.
+  async getCorporateContractEndPreview(contractId, { status, is_active }) {
+    const response = await api.get(`/admin/corporate/contracts/${contractId}/end-preview`, {
+      params: { status, is_active },
+      callerShowsFailure: true,
+    });
     return response.data;
   }
 

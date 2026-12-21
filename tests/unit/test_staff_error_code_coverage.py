@@ -437,8 +437,18 @@ NOT_STAFF_FACING: dict[str, str] = {
     # customer bot's phone-link merge; contract creation needs its addresses (admin Contracts page).
     "ADDRESS_ON_CONTRACT": f"{_NOT_ON_ROUTE} (corporate_contract_service.py assert_address_not_on_contract: "
     "customer /addresses, /auth/addresses and admin /admin/users/<id>/addresses)",
-    "ACCOUNT_MERGE_CONTRACT_ADDRESS": f"{_NOT_ON_ROUTE} (auth_service.py send_phone_link_otp / "
-    "verify_phone_link_and_merge_accounts: the customer bot's /auth/link-phone-account)",
+    # Phase 3 (plan 2026-12-21 Task 2): the admin's contract edit locks the customer and the number, checks legal data.
+    "CONTRACT_CONTACT_LOCKED": f"{_NOT_ON_ROUTE} (corporate_contract_service.py update_contract: admin PUT "
+    "/admin/corporate/contracts/<id>)",
+    "CONTRACT_NUMBER_LOCKED": f"{_NOT_ON_ROUTE} (corporate_contract_service.py update_contract: admin PUT "
+    "/admin/corporate/contracts/<id>)",
+    "CONTRACT_LEGAL_INVALID": f"{_NOT_ON_ROUTE} (corporate_contract_service.py update_contract: admin PUT "
+    "/admin/corporate/contracts/<id>)",
+    # Phase 3 (plan 2026-12-21 Task 4): the admin user edit refuses a type change its contracts forbid.
+    "USER_TYPE_CONTRACT_CONFLICT": f"{_NOT_ON_ROUTE} (corporate_contract_service.py refuse_type_change: admin PUT "
+    "/admin/users/<id>)",
+    "ACCOUNT_MERGE_CONTRACT": f"{_NOT_ON_ROUTE} (cross_platform_sync_service.py refuse_contract_merge: the customer "
+    "bot's /auth/link-phone-account)",
     # Owner decision 2026-12-17: a phone link never merges a staff account.
     "ACCOUNT_MERGE_STAFF": f"{_NOT_ON_ROUTE} (cross_platform_sync_service.py refuse_staff_merge: the customer bot's "
     "/auth/link-phone-account)",

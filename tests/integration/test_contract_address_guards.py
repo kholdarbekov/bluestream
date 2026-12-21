@@ -132,8 +132,9 @@ def test_merge_refused_while_absorbed_account_holds_contract_address(db, world, 
     merged = CrossPlatformSyncService().auto_link_accounts(web_user, User.query.get(bot_user.id), link_type="merge")
 
     assert resp.status_code == 409, resp.get_data(as_text=True)
-    assert "ACCOUNT_MERGE_CONTRACT_ADDRESS" in resp.get_data(as_text=True)
+    assert resp.get_json()["error_code"] == "ACCOUNT_MERGE_CONTRACT"
     assert merged["success"] is False
+    assert merged["error_code"] == "ACCOUNT_MERGE_CONTRACT"
     _db.session.expire_all()
     assert UserAddress.query.get(office.id).user_id == bot_user.id
     assert User.query.get(bot_user.id) is not None

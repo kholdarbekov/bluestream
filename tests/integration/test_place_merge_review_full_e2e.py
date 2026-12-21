@@ -3398,7 +3398,8 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 721 -> 722: ... and its POST, the removal. Unrelated to place-merge.
     # 722 -> 723: ... and POST /api/v1/admin/staff/users/<int:user_id>/return, the way back. Unrelated to place-merge.
     # 723 -> 724: ... and GET /api/v1/admin/staff/former, the list of those who left. Unrelated to place-merge.
-    assert len(routes) == 724
+    # 724 -> 725: customer-type Phase 3 added GET /api/v1/admin/corporate/contracts/<int:contract_id>/end-preview (admin.get_corporate_contract_end_preview). Unrelated to place-merge.
+    assert len(routes) == 725
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

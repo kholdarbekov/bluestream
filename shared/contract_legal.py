@@ -1,14 +1,16 @@
 """Contract legal data: the one rule (spec 2026-12-15 §5.2, §5.7, §7 Phase 2; plan 2026-12-21 O1-O3).
 
 Read by the model CHECKs (business_app/models/corporate.py), the migration's frozen copy
-(20261222_1000_add_contract_legal_fields.py), the dual-write in CorporateContractService.create_contract and
-scripts/backfill_contract_legal.py. tests/integration/test_contract_legal_pg_constraints.py proves that the Python
-check and the database CHECK agree. Pure: never imports business_app, because the backfill may not (spec §7 rules).
+(20261222_1000_add_contract_legal_fields.py), the dual-write in CorporateContractService.create_contract,
+scripts/backfill_contract_legal.py, the admin's legal edit in CorporateContractService.update_contract
+(`check_legal_edit`, Phase 3) and the Phase 3 worklist's legal section, scripts/customer_type_phase3_worklist.py
+(`stored_legal_findings`). tests/integration/test_contract_legal_pg_constraints.py proves that the Python check and the
+database CHECK agree. Pure: never imports business_app, because the backfill may not (spec §7 rules).
 """
 
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional, Union
 
 LEGAL_FORMS: tuple[str, ...] = ("llc", "yatt", "private_enterprise", "jsc", "other")
 
@@ -132,11 +134,97 @@ def resolve_contract_legal(
         found.add("tax_id_sources_differ")
     tax_id = outlet_tax if outlet_ok else (owner_tax if owner_ok else None)
 
-    inn = normalize_tax_id(bank_details_inn)
-    if inn is not None and inn != tax_id:
+    if _inn_differs(bank_details_inn, tax_id):
         found.add("inn_differs")
 
     if outlet_count > 1:
         found.add("several_outlets")
 
     return ContractLegal(legal_name, legal_form, tax_id, tuple(r for r in REVIEW_REASONS if r in found))
+
+
+# Phase 3 (plan 2026-12-21, Task 1): what an admin may store, and what the review lists about stored values.
+LEGAL_EDIT_PROBLEMS: tuple[str, ...] = (
+    "legal_name_required",
+    "legal_name_too_long",
+    "legal_form_unknown",
+    "tax_id_nonconforming",
+)
+STORED_FINDINGS: tuple[str, ...] = (
+    "legal_name_missing",
+    "legal_name_is_contract_name",
+    "legal_form_missing",
+    "tax_id_missing",
+    "inn_differs",
+)
+# Decides a worklist row's `done` flag only, never the Phase 4 gate (plan R7).
+BLOCKING_STORED_FINDINGS: frozenset[str] = frozenset({"legal_name_missing", "tax_id_missing", "inn_differs"})
+
+
+@dataclass(frozen=True)
+class LegalEdit:
+    legal_name: str
+    legal_form: Optional[str]
+    tax_id: Optional[str]
+
+
+@dataclass(frozen=True)
+class LegalEditProblem:
+    field: str  # "legal_name" | "legal_form" | "tax_id"
+    reason: str  # in LEGAL_EDIT_PROBLEMS
+
+
+def check_legal_edit(
+    *, legal_name: Optional[str], legal_form: Optional[str], tax_id: Optional[str]
+) -> Union[LegalEdit, LegalEditProblem]:
+    """Normalise an admin's legal edit, or name the first field it refuses (name, then form, then tax ID).
+
+    str(): the values come from raw JSON, so a tax ID may arrive as a number. The name is refused, never truncated.
+    The form must be a canonical LEGAL_FORMS value (the page's select sends those; spellings are the outlet map's job).
+    The tax ID is held to the same rule as the database CHECK.
+    """
+    name = ("" if legal_name is None else str(legal_name)).strip()
+    if not name:
+        return LegalEditProblem("legal_name", "legal_name_required")
+    if len(name) > LEGAL_NAME_MAX_LENGTH:
+        return LegalEditProblem("legal_name", "legal_name_too_long")
+
+    form = ("" if legal_form is None else str(legal_form)).strip() or None
+    if form is not None and form not in LEGAL_FORMS:
+        return LegalEditProblem("legal_form", "legal_form_unknown")
+
+    tax = normalize_tax_id(None if tax_id is None else str(tax_id))
+    if not tax_id_conforms(form, tax):
+        return LegalEditProblem("tax_id", "tax_id_nonconforming")
+
+    return LegalEdit(name, form, tax)
+
+
+def _inn_differs(bank_details_inn: Any, tax_id: Optional[str]) -> bool:
+    """The one INN comparison: a bank-details INN that is set and is not the tax ID."""
+    inn = normalize_tax_id(None if bank_details_inn is None else str(bank_details_inn))
+    return inn is not None and inn != tax_id
+
+
+def stored_legal_findings(
+    *,
+    contract_name: Optional[str],
+    legal_name: Optional[str],
+    legal_form: Optional[str],
+    tax_id: Optional[str],
+    bank_details_inn: Optional[str],
+) -> tuple[str, ...]:
+    """What the review lists about a contract's stored legal values, in STORED_FINDINGS order."""
+    found: set[str] = set()
+    name = (legal_name or "").strip()
+    if not name:
+        found.add("legal_name_missing")
+    elif name.casefold() == (contract_name or "").strip().casefold():
+        found.add("legal_name_is_contract_name")
+    if legal_form is None:
+        found.add("legal_form_missing")
+    if tax_id is None:
+        found.add("tax_id_missing")
+    if _inn_differs(bank_details_inn, tax_id):
+        found.add("inn_differs")
+    return tuple(f for f in STORED_FINDINGS if f in found)

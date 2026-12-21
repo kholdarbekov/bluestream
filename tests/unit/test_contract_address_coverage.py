@@ -157,3 +157,19 @@ def test_unbound_contracts_lists_active_contracts_without_addresses(db, svc, sam
     ids = [contract.id for contract in svc.unbound_contracts()]
 
     assert unbound.id in ids and bound.id not in ids
+
+
+def test_the_shadow_classifier_reads_the_one_staff_contact_rule(db, svc, sample_product, monkeypatch):
+    from business_app.services.corporate_contract_service import CorporateContractService
+    from business_app.services.customer_kind_shadow import classify_expected_diff
+
+    owner, office = make_workplace(db)
+    contract, _ = make_contract(db, owner, sample_product)
+    asked = []
+    monkeypatch.setattr(CorporateContractService, "contact_is_staff",
+                        staticmethod(lambda contact: asked.append(contact.id) or True))
+
+    tag = classify_expected_diff("bank_transfer_offered", user=owner, address_id=office.id, old=True, new=False,
+                                 old_contract_id=contract.id, new_contract_id=None)
+
+    assert (tag, asked) == ("staff_owned_contract", [owner.id])

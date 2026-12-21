@@ -10,6 +10,7 @@ from sqlalchemy import or_
 from business_app import db
 from business_app.models.staff_departure import StaffDeparture
 from business_app.models.user import User
+from shared.constants import ACCOUNT_MERGE_REFUSED_FOR_GOOD
 from shared.enums import UserStatus
 from shared.user_names import GENERATED_TELEGRAM_NAME
 from shared.validators import is_deliverable_email, merge_tombstone_email
@@ -23,6 +24,10 @@ from business_app.utils.exceptions import ConflictError
 from business_app.utils.translations import get_translation
 
 logger = logging.getLogger(__name__)
+
+# The merge refusals no other step changes: the phone link ends with the backend's own sentence. The list lives in
+# shared/ because the customer bot reads it too (`_LINK_REFUSED_FOR_GOOD`).
+MERGE_REFUSED_FOR_GOOD: Tuple[str, ...] = ACCOUNT_MERGE_REFUSED_FOR_GOOD
 
 
 class CrossPlatformSyncService:
@@ -42,13 +47,24 @@ class CrossPlatformSyncService:
         return any(user is not None and user.canonical_customer_id is not None for user in users)
 
     @staticmethod
-    def merge_blocked_by_contract_address(absorbed: Optional[User]) -> bool:
-        """Whether the merge must refuse because the account it absorbs holds an address a company contract covers
-        (spec 2026-12-07 §9 Q2): the address would move to another user while its contract stays with this one. An
-        admin unbinds it first. The phone-link offer, its SMS and the merge itself all ask this."""
+    def merge_blocked_by_contract(absorbed: Optional[User]) -> bool:
+        """Whether the merge must refuse because of a company contract: the account it absorbs holds an address a
+        contract covers (spec 2026-12-07 §9 Q2: the address would move to another user while its contract stays with
+        this one; an admin unbinds it first), or it is the contact of any contract, of any status (spec 2026-12-15 §9
+        Q2: the merge would delete the contract's contact). The phone-link offer, its SMS, its code check and the merge
+        itself all ask this."""
         from business_app.services.corporate_contract_service import CorporateContractService
 
-        return absorbed is not None and CorporateContractService.user_holds_contract_address(absorbed.id)
+        return absorbed is not None and (
+            CorporateContractService.user_holds_contract_address(absorbed.id)
+            or CorporateContractService.user_is_contract_contact(absorbed.id)
+        )
+
+    @staticmethod
+    def refuse_contract_merge(absorbed: Optional[User]) -> None:
+        """Refuse (409 `ACCOUNT_MERGE_CONTRACT`) a merge that `merge_blocked_by_contract` blocks."""
+        if CrossPlatformSyncService.merge_blocked_by_contract(absorbed):
+            raise ConflictError(get_translation("api.auth.error.merge_contract"), error_code="ACCOUNT_MERGE_CONTRACT")
 
     @staticmethod
     def merge_blocked_by_staff(*, kept: Optional[User], deleted: Optional[User]) -> bool:
@@ -188,7 +204,7 @@ class CrossPlatformSyncService:
 
         Returns:
             Dictionary with result information. A refusal or a failure is `success` False with its
-            `error`, and its `error_code` when it has one (`ACCOUNT_MERGE_STAFF`).
+            `error`, and its `error_code` when it has one (`MERGE_REFUSED_FOR_GOOD`).
         """
         try:
             # Validate that accounts can be linked
@@ -214,8 +230,7 @@ class CrossPlatformSyncService:
             self.refuse_staff_merge(kept=primary_user, deleted=secondary_user)
             if self.merge_blocked_by_canonical_link(primary_user, secondary_user):
                 raise ValueError("Cannot merge: an account is already linked to a canonical customer")
-            if self.merge_blocked_by_contract_address(secondary_user):
-                raise ValueError("Cannot merge: the absorbed account holds an address on a company contract")
+            self.refuse_contract_merge(secondary_user)
 
             # Check status - handle both enum and string values
             primary_status = primary_user.status.value if hasattr(primary_user.status, "value") else primary_user.status

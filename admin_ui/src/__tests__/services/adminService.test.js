@@ -473,7 +473,7 @@ describe('AdminService', () => {
 
       const result = await adminService.updateUser(1, payload);
 
-      expect(api.put).toHaveBeenCalledWith('/admin/users/1', payload);
+      expect(api.put).toHaveBeenCalledWith('/admin/users/1', payload, { handledErrorCodes: ['USER_TYPE_CONTRACT_CONFLICT'] });
       expect(result).toEqual(mockResponse);
     });
   });
@@ -553,6 +553,24 @@ describe('AdminService', () => {
 
       expect(api.post).toHaveBeenCalledWith('/admin/corporate/contracts/4/prepayments/topup', payload);
       expect(result).toEqual(mockResponse);
+    });
+
+    it('a contract update names the refusals the Contracts page words itself', async () => {
+      api.put.mockResolvedValue({ data: { data: { contract: { id: 7 } } } });
+      await adminService.updateCorporateContract(7, { name: 'Office' });
+      expect(api.put).toHaveBeenCalledWith('/admin/corporate/contracts/7', { name: 'Office' }, {
+        handledErrorCodes: ['CONTRACT_CONTACT_LOCKED', 'CONTRACT_NUMBER_LOCKED', 'CONTRACT_LEGAL_INVALID'],
+      });
+    });
+
+    it('the end preview sends the status and activity the save would store', async () => {
+      api.get.mockResolvedValue({ data: { data: { ends: true } } });
+      const result = await adminService.getCorporateContractEndPreview(7, { status: 'terminated', is_active: true });
+      expect(api.get).toHaveBeenCalledWith('/admin/corporate/contracts/7/end-preview', {
+        params: { status: 'terminated', is_active: true },
+        callerShowsFailure: true, // the page's own message is the only one
+      });
+      expect(result).toEqual({ data: { ends: true } });
     });
   });
 

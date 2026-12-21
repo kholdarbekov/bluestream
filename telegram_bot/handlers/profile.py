@@ -24,6 +24,7 @@ from shared.constants import (
     ORDER_START_PREFIX,
     SUBSCRIPTION_START_PREFIX,
     WEB_LINK_START_PREFIX,
+    ACCOUNT_MERGE_REFUSED_FOR_GOOD,
 )
 from shared.enums import UserType
 from shared.secret_scrub import hide_named
@@ -133,9 +134,10 @@ _WEB_LINK_HAS_ACCOUNT = 'TELEGRAM_ALREADY_HAS_ACCOUNT'
 # the code or its link request is gone, or an account it named is. Read from `error_code`, never from
 # the message, which arrives in the customer's language. Any other refusal asks for the code again.
 _LINK_CODE_DEAD_CODES = frozenset({'OTP_EXPIRED', 'USER_NOT_FOUND'})
-# The phone-link refusal no other code changes (cross_platform_sync_service.refuse_staff_merge): the
-# step ends with the backend's own sentence.
-_LINK_REFUSED_FOR_GOOD = 'ACCOUNT_MERGE_STAFF'
+# The phone-link refusals no other code changes (cross_platform_sync_service.refuse_staff_merge,
+# refuse_contract_merge): the step ends with the backend's own sentence. The one list is shared with the
+# backend (shared.constants.ACCOUNT_MERGE_REFUSED_FOR_GOOD).
+_LINK_REFUSED_FOR_GOOD = frozenset(ACCOUNT_MERGE_REFUSED_FOR_GOOD)
 
 
 def _code_still_valid(response) -> bool:
@@ -2107,7 +2109,7 @@ class ProfileHandlers(BaseHandler):
                                 'telegram.phone.verification_code_send_failed_default',
                                 language
                             )
-                            if self._response_error_code(response) == _LINK_REFUSED_FOR_GOOD:
+                            if self._response_error_code(response) in _LINK_REFUSED_FOR_GOOD:
                                 await self._edit_or_replace_callback_message(query, error_msg)
                                 return self._end_refused_link(context)
                             await self._edit_or_replace_callback_message(
@@ -2258,7 +2260,7 @@ class ProfileHandlers(BaseHandler):
                     else:
                         error_msg = response.error or i18n.get('telegram.phone.invalid_verification_code_default', language)
 
-                        if self._response_error_code(response) == _LINK_REFUSED_FOR_GOOD:
+                        if self._response_error_code(response) in _LINK_REFUSED_FOR_GOOD:
                             await update.message.reply_text(error_msg)
                             return self._end_refused_link(context)
                         if self._response_error_code(response) in _LINK_CODE_DEAD_CODES:

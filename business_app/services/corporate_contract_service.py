@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import and_, exists, func, or_
@@ -26,6 +27,7 @@ from business_app.models.order import Order, OrderItem
 from business_app.models.payment import CashCollectionEvent
 from business_app.models.product import Product
 from business_app.models.sales import Outlet
+from business_app.models.subscription import Subscription
 from business_app.models.user import User, UserAddress
 from business_app.services import customer_kind_shadow
 from business_app.services.cash_collection_service import ORDER_CANCEL_CREDIT_FLOW
@@ -33,7 +35,9 @@ from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditS
 from shared.enums import PaymentMethod, SubscriptionStatus, UserType
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.translations import get_translation
-from shared.contract_legal import resolve_contract_legal
+from business_app.utils.user_types import has_legacy_staff_type
+from shared.contract_legal import LEGAL_NAME_MAX_LENGTH, LegalEditProblem, check_legal_edit, resolve_contract_legal
+from shared.customer_kind import kind_for_tracking_mode
 from shared.enums import CorporateContractTrackingMode
 from shared.payment_methods import canonical_rail
 
@@ -41,6 +45,10 @@ from shared.payment_methods import canonical_rail
 logger = logging.getLogger(__name__)
 
 PRICING_SOURCE_FALLBACK = "fallback"
+
+# The subscription statuses that count as a customer's "Bank Transfer subscriptions" (O10): the addresses window and
+# the end preview both read them through `CorporateContractService.bank_transfer_subscriptions`.
+BANK_TRANSFER_SUBSCRIPTION_STATUSES = (SubscriptionStatus.ACTIVE, SubscriptionStatus.PAUSED, SubscriptionStatus.TRIAL)
 
 # Which price column a payment method reads, and the pricing_source it reports. A method that is
 # not listed (click, card, payme) and "no method chosen yet" (None) pay the catalogue: owner rulings
@@ -122,6 +130,48 @@ class CorporateContractService:
     LEGAL_ENTITY_TYPE = UserType.ENTITY.value
     TRUE_VALUES = {"1", "true", "yes", "on"}
     FALSE_VALUES = {"0", "false", "no", "off"}
+
+    # Legal data an admin edits on the Contracts page (R4): a key present means set, absent means keep.
+    LEGAL_FIELDS = ("legal_name", "legal_form", "tax_id")
+    # What a contract save's audit row carries (R9): values for these fields; the name-only ones are listed in
+    # `changed_fields` without values (names, notes, bank details and tax IDs never reach the audit log).
+    AUDIT_VALUE_FIELDS = (
+        "status",
+        "is_active",
+        "is_loyalty_points_eligible",
+        "allows_debt",
+        "currency",
+        "start_date",
+        "end_date",
+        "legal_form",
+    )
+    AUDIT_NAME_ONLY_FIELDS = ("name", "notes", "bank_details", "legal_name", "tax_id")
+    # English defaults of the translated refusals (byte-identical to the seed's `en`).
+    REFUSAL_COPY: Dict[str, str] = {
+        "api.corporate.error.contract_contact_locked": (
+            "A contract's customer can't be changed. End this contract and create a new one for the other customer."
+        ),
+        "api.corporate.error.contract_number_locked": "A contract's number can't be changed.",
+        "api.corporate.error.legal_name_required": "Enter the legal name.",
+        "api.corporate.error.legal_name_too_long": "The legal name is too long: at most {max} characters.",
+        "api.corporate.error.legal_form_unknown": "Choose a legal form from the list.",
+        "api.corporate.error.tax_id_nonconforming": (
+            "This tax ID does not fit the legal form: 9 digits for an LLC, private enterprise or JSC; 9 or 14 for a "
+            "sole trader; 9 to 14 otherwise."
+        ),
+        "api.admin.error.user_type_live_contracts": (
+            'This customer still has live contracts: {contract_numbers}. End them first (untick "Contract is active" '
+            "or terminate them), then change the type."
+        ),
+        "api.admin.error.user_type_contracts": (
+            "This customer has contracts that are not terminated: {contract_numbers}. Terminate them first, then "
+            "change the business type."
+        ),
+        "api.admin.error.user_subtype_contract_mode": (
+            "Contracts {contract_numbers} don't fit this business type. Units contracts belong to a workplace, money "
+            "contracts to a grocery store."
+        ),
+    }
 
     def _is_legal_entity_user(self, user: Optional[User]) -> bool:
         return bool(user and user.is_entity_user)
@@ -803,10 +853,30 @@ class CorporateContractService:
         )
 
     @staticmethod
+    def user_is_contract_contact(user_id: int) -> bool:
+        """Is this user the contact of any contract, of any status? An account merge would delete the contact."""
+        return bool(db.session.query(exists().where(CorporateContract.user_id == user_id)).scalar())
+
+    @staticmethod
+    def contact_is_staff(contact: Optional[User]) -> bool:
+        """THE staff-owned contract rule (R12): the contact is staff by role, or still carries the retired stored
+        type 'staff'. The unbound banner and the shadow classifier both ask this."""
+        from business_app.services.staff_service import StaffService
+
+        return contact is not None and (StaffService.is_staff(contact) or has_legacy_staff_type(contact))
+
+    @staticmethod
+    def is_live_state(is_active: Any, status: Any) -> bool:
+        """THE liveness rule (R2): active and not terminated. A save ends a contract when it moves it from live to not
+        live; the address-overlap guard, the end preview and the end audit all ask this."""
+        status = CorporateContractStatus(getattr(status, "value", status))
+        return bool(is_active) and status != CorporateContractStatus.TERMINATED
+
+    @staticmethod
     def _is_live_contract(contract: CorporateContract) -> bool:
         """A contract that is, or may again be, in force: the ones that may not share an address in overlapping
         periods. A terminated or deactivated contract never comes back into force."""
-        return bool(contract.is_active) and contract.status != CorporateContractStatus.TERMINATED
+        return CorporateContractService.is_live_state(contract.is_active, contract.status)
 
     def _refuse_address_overlap(self, contract: CorporateContract, address_id: int) -> None:
         if not self._is_live_contract(contract):
@@ -885,7 +955,6 @@ class CorporateContractService:
         when the contract covers it, with its open orders (they keep the contract they were placed under), and the
         customer's Bank Transfer subscriptions whose address the contract does not cover (their next billing will be
         refused until the admin binds it or the customer changes the method)."""
-        from business_app.models.subscription import Subscription
         from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
 
         contract = CorporateContract.query.get(contract_id)
@@ -899,14 +968,7 @@ class CorporateContractService:
             .group_by(Order.delivery_address_id)
             .all()
         )
-        off_contract = Subscription.query.filter(
-            Subscription.user_id == contract.user_id,
-            Subscription.payment_method == PaymentMethod.BUSINESS_ACCOUNT,
-            Subscription.status.in_([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAUSED]),
-        )
-        if bound:
-            off_contract = off_contract.filter(~Subscription.delivery_address_id.in_(bound))
-        off_contract = off_contract.order_by(Subscription.id).all()
+        off_contract = self.bank_transfer_subscriptions(contract.user_id, off_address_ids=bound)
         return {
             "contract_id": contract.id,
             "addresses": [
@@ -932,6 +994,126 @@ class CorporateContractService:
                 for subscription in off_contract
             ],
         }
+
+    @staticmethod
+    def bank_transfer_subscriptions(
+        user_id: int,
+        *,
+        at_address_ids: Optional[Iterable[int]] = None,
+        off_address_ids: Optional[Iterable[int]] = None,
+    ) -> List[Subscription]:
+        """THE reader of a customer's Bank Transfer subscriptions (O10): `BANK_TRANSFER_SUBSCRIPTION_STATUSES` on
+        `business_account`, by id. `at_address_ids` keeps those at these addresses (an empty list keeps none);
+        `off_address_ids` drops those at these addresses."""
+        query = Subscription.query.filter(
+            Subscription.user_id == user_id,
+            Subscription.payment_method == PaymentMethod.BUSINESS_ACCOUNT,
+            Subscription.status.in_(BANK_TRANSFER_SUBSCRIPTION_STATUSES),
+        )
+        if at_address_ids is not None:
+            at_address_ids = list(at_address_ids)
+            if not at_address_ids:
+                return []
+            query = query.filter(Subscription.delivery_address_id.in_(at_address_ids))
+        if off_address_ids:
+            query = query.filter(~Subscription.delivery_address_id.in_(list(off_address_ids)))
+        return query.order_by(Subscription.id).all()
+
+    def _end_exposure(self, contract: CorporateContract) -> Dict[str, Any]:
+        """What is still open on `contract` (O1c, O5): the end preview shows it and the end audit counts it. Reads
+        only: the account rows are read as stored, never through `get_balance` (it creates an account)."""
+        from business_app.utils.state_validators import ACTIVE_ORDER_STATUSES
+
+        open_orders = (
+            Order.query.filter(Order.contract_id == contract.id, Order.status.in_(ACTIVE_ORDER_STATUSES))
+            .order_by(Order.id)
+            .all()
+        )
+        open_order_ids = [order.id for order in open_orders]
+        # Only open orders' reserves: a legacy `reserve:order:<id>` row closed by `consume:order:<id>` is not
+        # recognised by `reserve_fate` (Phase 3b inputs), and its order has left the open statuses.
+        reserves = (
+            CorporatePrepaymentLedger.query.filter(
+                CorporatePrepaymentLedger.contract_id == contract.id,
+                CorporatePrepaymentLedger.event_type == CorporatePrepaymentEventType.RESERVE,
+                CorporatePrepaymentLedger.order_id.in_(open_order_ids),
+            )
+            .order_by(CorporatePrepaymentLedger.id)
+            .all()
+            if open_order_ids
+            else []
+        )
+        bound_address_ids = self.contract_address_ids(contract.id)
+        subscriptions = self.bank_transfer_subscriptions(contract.user_id, at_address_ids=bound_address_ids)
+        account = contract.prepayment_account
+        balances = sorted(account.product_balances, key=lambda row: row.product_id) if account is not None else []
+        # The sign means something (models/corporate.py: outstanding > 0 = the customer owes us, < 0 = their credit;
+        # available units < 0 = units taken on debt), so the preview publishes the meaning, never the signed figure.
+        outstanding = (
+            Decimal(str(account.outstanding_amount or 0))
+            if account is not None and contract.is_amount_tracked
+            else Decimal("0")
+        )
+        return {
+            "open_orders": [
+                {
+                    "id": order.id,
+                    "status": getattr(order.status, "value", order.status),
+                    "payment_method": getattr(order.payment_method, "value", order.payment_method),
+                    "delivery_address_id": order.delivery_address_id,
+                }
+                for order in open_orders
+            ],
+            "open_reserves": [
+                {
+                    "ledger_id": row.id,
+                    "order_id": row.order_id,
+                    "product_id": row.product_id,
+                    "units": float(row.units),
+                }
+                for row in reserves
+                if self.reserve_fate(row).is_open
+            ],
+            "bound_address_ids": bound_address_ids,
+            "bank_transfer_subscriptions": [
+                {
+                    "id": subscription.id,
+                    "status": getattr(subscription.status, "value", subscription.status),
+                    "delivery_address_id": subscription.delivery_address_id,
+                }
+                for subscription in subscriptions
+            ],
+            "prepaid_units": [
+                {"product_id": row.product_id, "units": float(row.available_units)}
+                for row in balances
+                if row.available_units > 0
+            ],
+            "debt_units": [
+                {"product_id": row.product_id, "units": float(row.debt_units)} for row in balances if row.debt_units > 0
+            ],
+            "amount_owed": float(outstanding) if outstanding > 0 else None,
+            "amount_credit": float(-outstanding) if outstanding < 0 else None,
+        }
+
+    def contract_end_preview(
+        self, contract_id: int, *, status: Optional[str] = None, is_active: Optional[bool] = None
+    ) -> Dict[str, Any]:
+        """Would a save with this `status` / `is_active` end the contract (live before, not live after: R2), and what
+        is still open on it (O1c)? A missing value means the stored one. Reads only."""
+        contract = CorporateContract.query.get(contract_id)
+        if contract is None:
+            raise NotFoundError("Corporate contract not found")
+        new_status = contract.status
+        if status is not None:
+            try:
+                new_status = CorporateContractStatus(status)
+            except ValueError as exc:
+                raise ValidationError("Invalid contract status") from exc
+        new_active = contract.is_active if is_active is None else is_active
+        ends = self.is_live_state(contract.is_active, contract.status) and not self.is_live_state(
+            new_active, new_status
+        )
+        return {"contract_id": contract.id, "ends": ends, **self._end_exposure(contract)}
 
     def unbound_contracts_view(self) -> List[Dict[str, Any]]:
         """The Contracts page's banner list: each contract in force that covers no address (`unbound_contracts`)."""
@@ -963,17 +1145,18 @@ class CorporateContractService:
         return rows
 
     def unbound_contracts(self) -> List[CorporateContract]:
-        """Active contracts covering no address: they apply nowhere (owner decision 2) until an admin binds them."""
-        return (
+        """Contracts in force covering no address, staff contacts left out (O8): the worklist's staff-owned section
+        handles those."""
+        rows = (
             CorporateContract.query.options(joinedload(CorporateContract.user))
             .filter(
-                CorporateContract.is_active.is_(True),
-                CorporateContract.status == CorporateContractStatus.ACTIVE,
+                *self._active_contract_criteria(self._normalize_effective_at(None)),
                 ~exists().where(CorporateContractAddress.contract_id == CorporateContract.id),
             )
             .order_by(CorporateContract.id)
             .all()
         )
+        return [c for c in rows if not self.contact_is_staff(c.user)]
 
     def list_active_contracts_for_user(
         self,
@@ -1023,6 +1206,55 @@ class CorporateContractService:
                     *self._active_contract_criteria(effective_at),
                 )
             ).scalar()
+        )
+
+    def refuse_type_change(
+        self,
+        user_id: int,
+        *,
+        from_type: str,
+        to_type: str,
+        from_subtype: Optional[str],
+        to_subtype: Optional[str],
+    ) -> None:
+        """THE type-change rule (R3): refuse an admin's customer-type edit its contracts forbid, else return.
+
+        The Individual switch counts live contracts (``is_live_state``); a subtype switch or clear, and a first
+        subtype whose kind no contract's tracking mode fits (O9), count every contract that is not terminated."""
+        open_contracts = (
+            CorporateContract.query.filter(
+                CorporateContract.user_id == user_id,
+                CorporateContract.status != CorporateContractStatus.TERMINATED,
+            )
+            .order_by(CorporateContract.id)
+            .all()
+        )
+        if not open_contracts:
+            return
+        entity = UserType.ENTITY.value
+        if from_type == entity and to_type != entity:
+            listed = [c for c in open_contracts if self.is_live_state(c.is_active, c.status)]
+            if not listed:
+                return
+            reason, key = "type_individual", "api.admin.error.user_type_live_contracts"
+        elif to_type == entity and from_subtype is not None and to_subtype != from_subtype:
+            listed = open_contracts
+            reason, key = "subtype_change", "api.admin.error.user_type_contracts"
+        elif to_type == entity and from_subtype is None and to_subtype is not None:
+            listed = [c for c in open_contracts if kind_for_tracking_mode(c.tracking_mode) != to_subtype]
+            if not listed:
+                return
+            reason, key = "subtype_mode", "api.admin.error.user_subtype_contract_mode"
+        else:
+            return
+        text = self._translate(
+            key, self.REFUSAL_COPY[key], contract_numbers=", ".join(c.contract_number for c in listed)
+        )
+        raise ValidationError(
+            text,
+            details={"reason": reason, "contract_ids": [c.id for c in listed]},
+            validation_errors=[text],
+            error_code="USER_TYPE_CONTRACT_CONFLICT",
         )
 
     def user_ids_with_active_contract(
@@ -1358,25 +1590,7 @@ class CorporateContractService:
         # picks the values and proves them against both CHECKs before the flush. A source that does not fit is
         # written as NULL and listed, never raised: outlet approval's contract step catches no IntegrityError, so a
         # CHECK violation there would be a 500.
-        outlets = (
-            db.session.query(Outlet.legal_form, Outlet.tax_id)
-            .join(CorporateContractAddress, CorporateContractAddress.address_id == Outlet.address_id)
-            .filter(CorporateContractAddress.contract_id == contract.id)
-            .order_by(CorporateContractAddress.id, Outlet.id)
-            .all()
-        )
-        source = outlets[0] if outlets else None
-        bank_details = contract.bank_details if isinstance(contract.bank_details, dict) else {}
-        inn = bank_details.get("inn")
-        legal = resolve_contract_legal(
-            contract_name=contract.name,
-            owner_company_name=user.company_name,
-            owner_tax_id=user.tax_id,
-            outlet_legal_form=source.legal_form if source is not None else None,
-            outlet_tax_id=source.tax_id if source is not None else None,
-            bank_details_inn=None if inn is None else str(inn),
-            outlet_count=len(outlets),
-        )
+        legal = resolve_contract_legal(**self.contract_legal_sources(contract))
         contract.legal_name = legal.legal_name
         contract.legal_form = legal.legal_form
         contract.tax_id = legal.tax_id
@@ -1390,10 +1604,91 @@ class CorporateContractService:
             )
         return contract
 
+    def contract_legal_sources(self, contract: CorporateContract) -> Dict[str, Any]:
+        """The `resolve_contract_legal` keyword arguments for `contract` (R8): its owner, and the outlets at its own
+        bound addresses, lowest binding id first, then outlet id (R11 of Phase 2)."""
+        user = db.session.get(User, contract.user_id)
+        outlets = (
+            db.session.query(Outlet.legal_form, Outlet.tax_id)
+            .join(CorporateContractAddress, CorporateContractAddress.address_id == Outlet.address_id)
+            .filter(CorporateContractAddress.contract_id == contract.id)
+            .order_by(CorporateContractAddress.id, Outlet.id)
+            .all()
+        )
+        source = outlets[0] if outlets else None
+        bank_details = contract.bank_details if isinstance(contract.bank_details, dict) else {}
+        inn = bank_details.get("inn")
+        return {
+            "contract_name": contract.name,
+            "owner_company_name": user.company_name,
+            "owner_tax_id": user.tax_id,
+            "outlet_legal_form": source.legal_form if source is not None else None,
+            "outlet_tax_id": source.tax_id if source is not None else None,
+            "bank_details_inn": None if inn is None else str(inn),
+            "outlet_count": len(outlets),
+        }
+
+    def _audit_snapshot(self, contract: CorporateContract) -> Dict[str, Any]:
+        """The audited fields as a save compares them (R9): a datetime as UTC ISO (a naive value read back from SQLite
+        is UTC, so a reload is never a change), an enum as its value, an empty string as None, and bank details
+        without their empty entries (the page sends `notes: ""` and empty bank fields on every save)."""
+        snapshot = {}
+        for field in self.AUDIT_VALUE_FIELDS + self.AUDIT_NAME_ONLY_FIELDS:
+            value = getattr(contract, field)
+            if field == "bank_details":
+                value = {k: v for k, v in (value if isinstance(value, dict) else {}).items() if v not in ("", None)}
+            elif isinstance(value, datetime):
+                aware = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+                value = aware.astimezone(timezone.utc).isoformat()
+            elif isinstance(value, Enum):
+                value = value.value
+            elif isinstance(value, str):
+                value = value or None
+            snapshot[field] = value
+        return snapshot
+
     def update_contract(
         self, contract_id: int, payload: Dict[str, Any], actor_user_id: Optional[int] = None
     ) -> CorporateContract:
+        """Every refusal comes before any write. The row is locked first (R4), so two admins' legal edits are checked
+        one after the other and the Postgres tax-ID CHECK never refuses a merged pair. The customer and the number
+        never change (O4, O7). A save that changes anything writes one audit row (R9); a save that ends the contract
+        (live before, not live after: R2) writes it as `corporate_contract_ended` with what is still open on it."""
+        # A plain query: Postgres refuses FOR UPDATE on the outer joins of get_contract_by_id.
+        CorporateContract.query.filter_by(id=contract_id).populate_existing().with_for_update().first()
         contract = self.get_contract_by_id(contract_id)
+        before = self._audit_snapshot(contract)
+        was_live = self._is_live_contract(contract)
+
+        if "user_id" in payload:
+            try:
+                wanted_user_id = int(payload["user_id"])
+            except (TypeError, ValueError):
+                wanted_user_id = None
+            if wanted_user_id != contract.user_id:
+                key = "api.corporate.error.contract_contact_locked"
+                raise ValidationError(
+                    self._translate(key, self.REFUSAL_COPY[key]), error_code="CONTRACT_CONTACT_LOCKED"
+                )
+        if "contract_number" in payload:
+            # Both sides stripped: create_contract stores the number as typed, and the page re-sends it on every save.
+            if str(payload["contract_number"] or "").strip() != (contract.contract_number or "").strip():
+                key = "api.corporate.error.contract_number_locked"
+                raise ValidationError(self._translate(key, self.REFUSAL_COPY[key]), error_code="CONTRACT_NUMBER_LOCKED")
+
+        legal = None
+        if any(field in payload for field in self.LEGAL_FIELDS):
+            merged = {
+                field: payload[field] if field in payload else getattr(contract, field) for field in self.LEGAL_FIELDS
+            }
+            legal = check_legal_edit(**merged)
+            if isinstance(legal, LegalEditProblem):
+                key = f"api.corporate.error.{legal.reason}"
+                raise ValidationError(
+                    self._translate(key, self.REFUSAL_COPY[key], max=LEGAL_NAME_MAX_LENGTH),
+                    details={"field": legal.field, "reason": legal.reason},
+                    error_code="CONTRACT_LEGAL_INVALID",
+                )
 
         if "name" in payload:
             contract.name = payload.get("name") or contract.name
@@ -1403,7 +1698,8 @@ class CorporateContractService:
             except ValueError as exc:
                 raise ValidationError("Invalid contract status") from exc
         if "is_active" in payload:
-            contract.is_active = bool(payload["is_active"])
+            # Read like the end preview reads it, so the preview and the save agree on a JSON "false".
+            contract.is_active = self._normalize_bool(payload["is_active"])
         if "is_loyalty_points_eligible" in payload:
             contract.is_loyalty_points_eligible = self._normalize_bool(payload.get("is_loyalty_points_eligible"))
         if "allows_debt" in payload:
@@ -1428,6 +1724,10 @@ class CorporateContractService:
             if end_date and end_date.tzinfo is None:
                 end_date = end_date.replace(tzinfo=timezone.utc)
             contract.end_date = end_date
+        if legal is not None:
+            contract.legal_name = legal.legal_name
+            contract.legal_form = legal.legal_form
+            contract.tax_id = legal.tax_id
 
         contract.updated_by_user_id = actor_user_id
         self._validate_contract_price_overlaps(contract)
@@ -1435,6 +1735,31 @@ class CorporateContractService:
         for address_id in self.contract_address_ids(contract.id):
             self._refuse_address_overlap(contract, address_id)
         db.session.flush()
+
+        after = self._audit_snapshot(contract)
+        changed = sorted(field for field in after if after[field] != before[field])
+        if changed:
+            # An end always changes `status` or `is_active`, so it is never an unchanged save.
+            ended = was_live and not self._is_live_contract(contract)
+            additional_data = {"changed_fields": changed, "actor_user_id": actor_user_id}
+            if ended:
+                exposure = self._end_exposure(contract)
+                additional_data.update(
+                    open_orders=len(exposure["open_orders"]),
+                    open_reserves=len(exposure["open_reserves"]),
+                    bound_addresses=len(exposure["bound_address_ids"]),
+                    bank_transfer_subscriptions=len(exposure["bank_transfer_subscriptions"]),
+                )
+            audit_logger.log_event(
+                event_type=AuditEventType.SETTINGS_CHANGED,
+                action="corporate_contract_ended" if ended else "corporate_contract_updated",
+                severity=AuditSeverity.MEDIUM,
+                resource_type="corporate_contract",
+                resource_id=str(contract.id),
+                old_values={field: before[field] for field in changed if field in self.AUDIT_VALUE_FIELDS},
+                new_values={field: after[field] for field in changed if field in self.AUDIT_VALUE_FIELDS},
+                additional_data=additional_data,
+            )
         return contract
 
     def get_loyalty_eligible_amount_for_order(self, order: Order) -> Decimal:

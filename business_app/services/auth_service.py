@@ -1550,31 +1550,18 @@ class AuthService:
         if clears_entity_fields:
             new_subtype_value = None
 
-        # Block actual subtype switches (workplace <-> grocery_store) when the
-        # user still has non-terminated contracts: the contract's tracking_mode
-        # is locked at create-time and won't survive the switch. The first-time
-        # assignment from NULL is always allowed -- legacy entity users default
-        # to NULL after the migration and admins must be able to assign one.
-        if (
-            current_subtype_value is not None
-            and new_subtype_value is not None
-            and new_subtype_value != current_subtype_value
-        ):
-            from business_app.models.corporate import CorporateContract, CorporateContractStatus
+        # THE type-change rule (R3): live contracts block the Individual switch; contracts that are not terminated
+        # block a subtype switch or clear, and a first subtype no contract's tracking mode fits (O9).
+        if not legacy_staff_type:
+            from business_app.services.corporate_contract_service import CorporateContractService
 
-            non_terminated_contracts = CorporateContract.query.filter(
-                CorporateContract.user_id == user_id,
-                CorporateContract.status != CorporateContractStatus.TERMINATED,
-            ).count()
-            if non_terminated_contracts > 0:
-                raise ValidationError(
-                    get_translation("error.validation.failed"),
-                    {
-                        "entity_subtype": [
-                            "Terminate active or non-terminated contracts before switching entity subtype",
-                        ]
-                    },
-                )
+            CorporateContractService().refuse_type_change(
+                user_id,
+                from_type=current_user_type,
+                to_type=normalized_user_type,
+                from_subtype=current_subtype_value,
+                to_subtype=new_subtype_value,
+            )
 
         # Grocery flag-flip fence (Phase 2 spec §5.8 layer 2): converting a user
         # to ENTITY (any subtype) or to the grocery_store subtype while they are
@@ -1663,6 +1650,26 @@ class AuthService:
                 ),
                 old_values={"cod_debt_check_exempt": cod_exempt_old_value},
                 new_values={"cod_debt_check_exempt": new_cod_exempt_value},
+                additional_data={"updated_by_admin_id": updated_by_admin_id},
+            )
+
+        # Every customer-type change is audited (R9): the type and the subtype, nothing else.
+        if not legacy_staff_type and (current_user_type, current_subtype_value) != (
+            normalized_user_type,
+            new_subtype_value,
+        ):
+            from business_app.utils.audit_logger import audit_logger
+            from business_app.models.audit import AuditEventType, AuditSeverity
+
+            audit_logger.log_event(
+                event_type=AuditEventType.USER_UPDATED,
+                action="customer_type_changed",
+                severity=AuditSeverity.HIGH,
+                resource_type="user",
+                resource_id=str(user.id),
+                description=f"Customer type of user {user.id} changed by admin {updated_by_admin_id}.",
+                old_values={"user_type": current_user_type, "entity_subtype": current_subtype_value},
+                new_values={"user_type": normalized_user_type, "entity_subtype": new_subtype_value},
                 additional_data={"updated_by_admin_id": updated_by_admin_id},
             )
 
@@ -2079,7 +2086,7 @@ class AuthService:
             and may_sign_in(caller)
             # Never offer a merge that auto_link_accounts would refuse
             and not CrossPlatformSyncService.merge_blocked_by_canonical_link(existing_user, caller)
-            and not CrossPlatformSyncService.merge_blocked_by_contract_address(caller)
+            and not CrossPlatformSyncService.merge_blocked_by_contract(caller)
             and not CrossPlatformSyncService.merge_blocked_by_staff(kept=existing_user, deleted=caller)
         )
 
@@ -2130,11 +2137,8 @@ class AuthService:
             web_user, telegram_user
         ):
             raise ConflictError(get_translation("api.auth.accounts_linking_failed"))
-        # The bot account the merge would absorb holds an address on a company contract (spec 2026-12-07 §9 Q2).
-        if CrossPlatformSyncService.merge_blocked_by_contract_address(telegram_user):
-            raise ConflictError(
-                get_translation("api.auth.error.merge_contract_address"), error_code="ACCOUNT_MERGE_CONTRACT_ADDRESS"
-            )
+        # The bot account the merge would absorb holds an address on a company contract or is a contract's contact
+        CrossPlatformSyncService.refuse_contract_merge(telegram_user)
 
         link_key = f"phone_link:{telegram_id}"
         link_data = {
@@ -2162,6 +2166,7 @@ class AuthService:
         """
         import json
         from business_app.services.cross_platform_sync_service import (
+            MERGE_REFUSED_FOR_GOOD,
             CrossPlatformSyncService,
             cross_platform_sync_service,
         )
@@ -2226,13 +2231,11 @@ class AuthService:
                 raise ConflictError(
                     get_translation("api.auth.phone_already_linked_to_telegram"), error_code="PHONE_LINK_NOT_AVAILABLE"
                 )
-            # An address of the caller was put on a company contract since the code was sent (spec 2026-12-07 §9 Q2)
-            if CrossPlatformSyncService.merge_blocked_by_contract_address(telegram_user):
+            # An address of the caller was put on a company contract, or the caller became a contract's contact,
+            # since the code was sent
+            if CrossPlatformSyncService.merge_blocked_by_contract(telegram_user):
                 self.redis_client.delete(link_key)
-                raise ConflictError(
-                    get_translation("api.auth.error.merge_contract_address"),
-                    error_code="ACCOUNT_MERGE_CONTRACT_ADDRESS",
-                )
+                CrossPlatformSyncService.refuse_contract_merge(telegram_user)
             # The caller was banned or deactivated since the code was sent (R8d)
             if not may_sign_in(telegram_user):
                 self.redis_client.delete(link_key)
@@ -2261,10 +2264,11 @@ class AuthService:
                     web_user_id,
                     result.get("error"),
                 )
-                # The role was given while the merge was starting: this reason is the customer's own sentence
-                if result.get("error_code") == "ACCOUNT_MERGE_STAFF":
+                # A role or a contract was given while the merge was starting: this reason is the customer's own
+                # sentence
+                if result.get("error_code") in MERGE_REFUSED_FOR_GOOD:
                     self.redis_client.delete(link_key)
-                    raise ConflictError(result["error"], error_code="ACCOUNT_MERGE_STAFF")
+                    raise ConflictError(result["error"], error_code=result["error_code"])
                 raise ValidationError(
                     get_translation("api.auth.accounts_linking_failed"), error_code="ACCOUNTS_LINKING_FAILED"
                 )

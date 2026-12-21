@@ -21,7 +21,6 @@ from business_app.models.corporate import CorporateContract
 from business_app.models.order import Order
 from business_app.models.user import User
 from business_app.utils.exceptions import ValidationError
-from business_app.utils.user_types import has_legacy_staff_type
 from shared.enums import CorporateContractTrackingMode
 
 logger = logging.getLogger(__name__)
@@ -334,7 +333,7 @@ def classify_expected_diff(
     refusal: Optional[str] = None,
 ) -> str:
     """The owner-approved tag (O4) of a difference, or NO_EXPECTED_DIFF. First match wins: this order is the rule."""
-    from business_app.services.staff_service import StaffService
+    from business_app.services.corporate_contract_service import CorporateContractService
 
     if refusal is None and old == new:
         return NO_EXPECTED_DIFF
@@ -346,7 +345,7 @@ def classify_expected_diff(
     contract = db.session.get(CorporateContract, contract_id) if contract_id is not None else None
     owner = db.session.get(User, contract.user_id) if contract is not None else None
     if owner is not None:
-        if StaffService.is_staff(owner) or has_legacy_staff_type(owner):
+        if CorporateContractService.contact_is_staff(owner):
             return "staff_owned_contract"
         if not owner.is_entity_user:
             return "dormant_binding"

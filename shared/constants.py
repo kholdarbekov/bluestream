@@ -45,6 +45,13 @@ STAFF_INVITE_START_PREFIX = "staff_invite_"
 ORDER_START_PREFIX = "order_"
 SUBSCRIPTION_START_PREFIX = "sub_"
 
+# ─── Account merge ──────────────────────────────────────────────────────
+
+# The phone-link merge refusals no other step changes (staff on either side; the absorbed account is a company
+# contract's contact or holds a bound address). The backend (cross_platform_sync_service.MERGE_REFUSED_FOR_GOOD) ends
+# the link with its own sentence, and the customer bot ends the step there. One list, read by both.
+ACCOUNT_MERGE_REFUSED_FOR_GOOD = ("ACCOUNT_MERGE_STAFF", "ACCOUNT_MERGE_CONTRACT")
+
 ORDER_STATUS_ICONS = {
     "created": "📝",
     "pending": "🕐",

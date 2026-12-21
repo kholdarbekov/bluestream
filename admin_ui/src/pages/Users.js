@@ -59,7 +59,8 @@ import api from '../services/api';
 import useResponsive from '../hooks/useResponsive';
 import AddressMapPicker from '../components/AddressMapPicker';
 import { formatLocalDate, formatLocaleDateTime } from '../utils/dateUtils';
-import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
+import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../utils/apiError';
+import { USER_TYPE_CONTRACT_CODES } from '../utils/contractRefusals';
 import { linkedId, withoutParam } from '../utils/linkParams';
 import confirmPossibleDuplicate from '../components/addressDuplicateConfirm';
 import HoldingsWarning from '../components/staff/HoldingsWarning';
@@ -254,6 +255,11 @@ const Users = () => {
     },
 
     onError: (error) => {
+      // The backend's sentence, once: api.js is silent for this code (USER_UPDATE_CONFIG).
+      if (USER_TYPE_CONTRACT_CODES.includes(apiErrorCode(error))) {
+        message.error(extractApiErrorMessage(error));
+        return;
+      }
       const errorMessage = error.response?.data?.message || t('ui.users.user_update_failed', 'Failed to update user');
       message.error(errorMessage);
     },

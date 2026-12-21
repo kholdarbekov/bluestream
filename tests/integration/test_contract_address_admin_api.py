@@ -6,6 +6,7 @@ create route POST /api/v1/admin/corporate/contracts, which must name the address
 
 from datetime import UTC, datetime
 from decimal import Decimal
+import uuid
 
 import pytest
 
@@ -13,7 +14,7 @@ from business_app import db as _db
 from business_app.models.subscription import Subscription, SubscriptionItem
 from business_app.models.user import UserAddress
 from business_app.services.corporate_contract_service import CorporateContractService
-from shared.enums import PaymentMethod, SubscriptionFrequency, SubscriptionStatus
+from shared.enums import PaymentMethod, SubscriptionFrequency, SubscriptionStatus, UserType
 from tests.integration.contract_pricing_factory import admin_headers, make_contract, make_workplace
 
 pytestmark = pytest.mark.integration
@@ -32,6 +33,7 @@ def _address(user, title, latitude):
 def _bank_transfer_subscription(user, product, address):
     subscription = Subscription(
         user_id=user.id, name="Weekly Water", status=SubscriptionStatus.ACTIVE,
+        subscription_number=f"SUB-T-{uuid.uuid4().hex[:12]}",  # two made in one second must not collide
         frequency=SubscriptionFrequency.WEEKLY, delivery_address_id=address.id,
         payment_method=PaymentMethod.BUSINESS_ACCOUNT, auto_renew=True, billing_amount=Decimal("0.00"),
         start_date=datetime.now(UTC),
@@ -139,3 +141,26 @@ def test_unbound_list_names_contracts_that_cover_no_address(app, world, admin_us
     rows = {row["id"]: row for row in resp.get_json()["data"]["contracts"]}
     assert unbound.id in rows and bound.id not in rows
     assert (rows[unbound.id]["user_id"], rows[unbound.id]["address_count"]) == (user.id, 2)
+
+
+def test_the_unbound_banner_leaves_out_ended_and_staff_contracts(app, db, admin_user, sample_product):   # O8
+    from datetime import timedelta
+
+    lapsed_owner, _ = make_workplace(db)
+    lapsed, _ = make_contract(db, lapsed_owner, sample_product, bind=False)
+    lapsed.end_date = datetime.now(UTC) - timedelta(days=1)
+    staff_owner, _ = make_workplace(db)
+    staff_owner.staff_roles = ["delivery_driver"]
+    staffs, _ = make_contract(db, staff_owner, sample_product, bind=False)
+    legacy_owner, _ = make_workplace(db)
+    legacy, _ = make_contract(db, legacy_owner, sample_product, bind=False)
+    legacy_owner.user_type = UserType.STAFF  # the retired stored type, no role (R12's second arm)
+    kept_owner, _ = make_workplace(db)
+    kept, _ = make_contract(db, kept_owner, sample_product, bind=False)
+    _db.session.commit()
+
+    resp = app.test_client().get(f"{BASE}/unbound", headers=admin_headers(app, admin_user))
+
+    assert resp.status_code == 200, resp.get_json()
+    ids = [row["id"] for row in resp.get_json()["data"]["contracts"]]
+    assert kept.id in ids and lapsed.id not in ids and staffs.id not in ids and legacy.id not in ids

@@ -25,6 +25,9 @@ class _ContractStub:
         self.currency = "UZS"
         self.is_loyalty_points_eligible = is_loyalty_points_eligible
         self.allows_debt = allows_debt
+        self.legal_name = None
+        self.legal_form = None
+        self.tax_id = None
         self.prepayment_account = None
         self.product_prices = []
 
@@ -77,6 +80,7 @@ def test_admin_corporate_contract_list_route_delegates_to_service(
     monkeypatch,
 ):
     stub_contract = _ContractStub(allows_debt=True)
+    stub_contract.legal_name, stub_contract.legal_form, stub_contract.tax_id = "Corporate 11 LLC", "llc", "123456789"
     service = Mock()
     service.contract_address_ids.return_value = []  # the serializer's `address_ids` (spec 2026-12-07)
     service.list_contracts.return_value = {
@@ -99,6 +103,9 @@ def test_admin_corporate_contract_list_route_delegates_to_service(
     assert payload["data"]["items"][0]["contract_number"] == "CTR-0011"
     assert payload["data"]["items"][0]["is_loyalty_points_eligible"] is False
     assert payload["data"]["items"][0]["allows_debt"] is True
+    # The admin serializer adds the legal details to_dict() leaves out (plan 2026-12-21 Phase 3, O1a).
+    item = payload["data"]["items"][0]
+    assert (item["legal_name"], item["legal_form"], item["tax_id"]) == ("Corporate 11 LLC", "llc", "123456789")
     # Pagination meta now exposes navigability + KPI summary across the whole filter.
     assert payload["meta"]["total"] == 1
     assert payload["meta"]["has_next"] is False

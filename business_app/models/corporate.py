@@ -108,7 +108,8 @@ class CorporateContract(db.Model, TimestampMixin):
         index=True,
     )
     # Legal data (spec §5.2; Phase 2). Written only through shared.contract_legal: create_contract and
-    # scripts/backfill_contract_legal.py. Nothing reads them before Phase 4, so to_dict() does not publish them.
+    # scripts/backfill_contract_legal.py resolve them; to_dict() does not publish them (no customer payload carries a
+    # tax ID). The admin serializer publishes them; `update_contract` edits them through `check_legal_edit` (Phase 3).
     legal_name = Column(String(LEGAL_NAME_MAX_LENGTH), nullable=True)
     legal_form = Column(String(LEGAL_FORM_MAX_LENGTH), nullable=True)
     tax_id = Column(String(TAX_ID_MAX_LENGTH), nullable=True)

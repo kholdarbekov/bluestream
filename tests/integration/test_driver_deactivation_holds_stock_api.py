@@ -1,6 +1,7 @@
 """The one driver-deactivation guard (spec 2026-11-18 §6.22, Task 23), through every admin route that reaches it, with
 the bodies the admin UI sends (`staffService.js`, `adminService.performBulkAction`): a driver who still holds van stock
-is refused `STAFF_DRIVER_HOLDS_STOCK` and nothing of his is written; one who holds none is deactivated."""
+is refused `STAFF_DRIVER_HOLDS_STOCK` and nothing of his is written; one who holds none is deactivated. Taking his
+driver role away in a form is refused before the van is looked at: only Remove from staff does that."""
 
 import pytest
 
@@ -25,6 +26,7 @@ pytestmark = pytest.mark.integration
 
 ADMIN = "/api/v1/admin"
 HOLDS = "STAFF_DRIVER_HOLDS_STOCK"
+NEEDS_REMOVAL = "STAFF_ROLE_NEEDS_REMOVAL"
 
 
 def bulk(client, headers, action, user_ids, **parameters):
@@ -71,9 +73,9 @@ def snapshot(db, user):
     )
 
 
-def refused(response):
+def refused(response, code=HOLDS):
     body = response.get_json()
-    assert (response.status_code, body["data"]["error_code"]) == (409, HOLDS), body
+    assert (response.status_code, body["data"]["error_code"]) == (409, code), body
 
 
 def bulk_refused(response, user):
@@ -120,12 +122,12 @@ def test_a_driver_who_answers_for_a_loaded_van_cannot_be_deactivated(
         response = client.put(
             f"{ADMIN}/staff/users/{driver.id}/roles", json={"staff_roles": ["operator"]}, headers=admin_claim_headers
         )
-        refused(response)
+        refused(response, NEEDS_REMOVAL)
     elif path == "operator_role_removed":
         response = client.put(
             f"{ADMIN}/staff/operators/{driver.id}", json={"staff_roles": ["operator"]}, headers=admin_claim_headers
         )
-        refused(response)
+        refused(response, NEEDS_REMOVAL)
     elif path == "bulk_assign_role":
         bulk_refused(bulk(client, admin_claim_headers, "assign_role", [driver.id], role="operator"), driver)
     else:

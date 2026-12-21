@@ -9,6 +9,7 @@ from business_app.models.sales import SalesAgentProfile
 from business_app.models.user import User
 from business_app.services.admin_account_guard import check_may_change_account
 from business_app.services.sales.agent_metrics_service import AgentMetricsService
+from business_app.services.staff_departure.former import left_role_clause, refuse_former_staff, user_ids_matching
 from business_app.services.staff_service import StaffService
 from business_app.utils.exceptions import NotFoundError
 from business_app.utils.user_search import build_user_search_filter
@@ -21,6 +22,11 @@ class SalesAgentAccountService:
     def member_filter():
         """SQL predicate: users who hold the sales_agent role (column or staff_roles JSON)."""
         return StaffService.staff_role_member_filter(UserRole.SALES_AGENT.value)
+
+    @staticmethod
+    def former_agent_clause():
+        """SQL predicate on `User`: a former sales agent, as the agent list means it (`left_role_clause`)."""
+        return left_role_clause(SalesAgentProfile, UserRole.SALES_AGENT.value)
 
     @staticmethod
     def active_agent_clauses():
@@ -72,7 +78,11 @@ class SalesAgentAccountService:
 
     @staticmethod
     def serialize(
-        user: User, profile: Optional[SalesAgentProfile], counts: Optional[Dict[str, int]] = None
+        user: User,
+        profile: Optional[SalesAgentProfile],
+        counts: Optional[Dict[str, int]] = None,
+        *,
+        is_former: bool,
     ) -> Dict[str, Any]:
         counts = counts or {}
         return {
@@ -86,6 +96,7 @@ class SalesAgentAccountService:
             "staff_roles": StaffService._extract_staff_roles(user),
             "telegram_linked": bool(user.telegram_id),
             "is_active": bool(profile.is_active) if profile else False,
+            "is_former": is_former,
             "districts": list(profile.districts or []) if profile else [],
             "weekly_new_outlet_target": profile.weekly_new_outlet_target if profile else None,
             "employment_type": profile.employment_type if profile else None,
@@ -104,9 +115,20 @@ class SalesAgentAccountService:
 
     @staticmethod
     def list_agents(
-        page: int, per_page: int, search: Optional[str] = None, status: Optional[str] = None
+        page: int,
+        per_page: int,
+        search: Optional[str] = None,
+        status: Optional[str] = None,
+        include_former: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int, Dict[str, int]]:
-        query = User.query.filter(SalesAgentAccountService.member_filter())
+        """One page of agents, its total and the cards. Former agents are listed alone (`status="former"`) or, with no
+        `status`, next to the others (`include_former`); the cards never count them."""
+        listed = SalesAgentAccountService.member_filter()
+        if status == "former":
+            listed = SalesAgentAccountService.former_agent_clause()
+        elif include_former and not status:
+            listed = or_(listed, SalesAgentAccountService.former_agent_clause())
+        query = User.query.filter(listed)
         if search:
             clause = build_user_search_filter(search, include_company=False)
             if clause is not None:
@@ -133,7 +155,11 @@ class SalesAgentAccountService:
             else {}
         )
         counts = AgentMetricsService.today_counters(user_ids)
-        items = [SalesAgentAccountService.serialize(u, profiles.get(u.id), counts.get(u.id)) for u in pagination.items]
+        former_ids = user_ids_matching(SalesAgentAccountService.former_agent_clause(), user_ids)
+        items = [
+            SalesAgentAccountService.serialize(u, profiles.get(u.id), counts.get(u.id), is_former=u.id in former_ids)
+            for u in pagination.items
+        ]
 
         total_agents = User.query.filter(SalesAgentAccountService.member_filter()).count()
         # `active_agent_users`, NOT `active_agents`: a local of that name inside this method would
@@ -162,14 +188,18 @@ class SalesAgentAccountService:
         if user is None or profile is None:
             raise NotFoundError("Sales agent not found", error_code="STAFF_USER_NOT_FOUND")
         counts = AgentMetricsService.today_counters([user_id]).get(user_id)
-        return SalesAgentAccountService.serialize(user, profile, counts)
+        is_former = bool(user_ids_matching(SalesAgentAccountService.former_agent_clause(), [user_id]))
+        return SalesAgentAccountService.serialize(user, profile, counts, is_former=is_former)
 
     @staticmethod
     def set_active(user_id: int, is_active: bool, actor_id: int) -> Dict[str, Any]:
+        # Under the lock, read again: a removal that commits in between is seen, never overwritten (E37).
+        user = StaffService.lock_account(user_id)
         profile = SalesAgentAccountService.profile_for(user_id)
-        if profile is None:
+        if user is None or profile is None:
             raise NotFoundError("Sales agent not found", error_code="STAFF_USER_NOT_FOUND")
-        check_may_change_account(profile.user, actor_id)  # before the write
+        check_may_change_account(user, actor_id)  # before the write
+        refuse_former_staff(user)
         profile.is_active = bool(is_active)
         db.session.commit()
         StaffService._log_activity(

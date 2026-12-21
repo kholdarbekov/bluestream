@@ -867,7 +867,7 @@ describe('the office buttons', () => {
     await user.click(tableBody().getByRole('button', { name: 'Cancel transfer' }));
 
     const modal = await officeModal('Cancel transfer');
-    expect(modal.getByText("The bottles go back to Sender Sam's trip. Sender Sam gets a message.")).toBeInTheDocument();
+    expect(modal.getByText("The bottles go back to Sender Sam's trip. Both drivers get a message.")).toBeInTheDocument();
     await user.type(modal.getByLabelText('Reason'), 'Aziz left');
     await user.click(modal.getByRole('button', { name: 'Cancel transfer' }));
 

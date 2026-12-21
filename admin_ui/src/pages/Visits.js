@@ -8,14 +8,13 @@ import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import dayjs from 'dayjs';
 import salesService from '../services/salesService';
-import staffService from '../services/staffService';
 import OperationsMap from '../components/OperationsMap';
 import VisitPhotoThumb from '../components/sales/VisitPhotoThumb';
-import { fetchAllPages } from '../utils/pagination';
+import useAgentOptions from '../components/sales/useAgentOptions';
 import { useClientSetting } from '../hooks/useClientSettings';
-import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 import { extractApiErrorMessage } from '../utils/apiError';
+import { linkedId } from '../utils/linkParams';
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -64,7 +63,8 @@ const Visits = () => {
     () => pickedRange || [dayjs().subtract(defaultDays - 1, 'day'), dayjs()],
     [pickedRange, defaultDays],
   );
-  const [agentId, setAgentId] = useState();
+  // `?agent_id=` opens the page on one agent (the Former staff tab links here). Read once, like `?tab=`.
+  const [agentId, setAgentId] = useState(() => linkedId(new URLSearchParams(location.search), 'agent_id') ?? undefined);
   const [outcome, setOutcome] = useState();
   const [inRadius, setInRadius] = useState();
   const [photoFilter, setPhotoFilter] = useState();
@@ -126,17 +126,7 @@ const Visits = () => {
     enabled: tab === 'exceptions',
   });
 
-  // Same query key as Outlets.js:87 so react-query serves both pages from one fetch.
-  const { data: agentsData } = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (page) => staffService.getSalesAgents({ page, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-  });
-  const agents = agentsData || [];
+  const agentOptions = useAgentOptions({ scope: 'history' });
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['visits'] });
@@ -398,7 +388,7 @@ const Visits = () => {
               onChange={narrow(setAgentId)}
               allowClear
               style={{ width: '100%' }}
-              options={agents.map((a) => ({ value: a.user_id, label: a.full_name }))}
+              options={agentOptions}
               data-testid="filter-agent"
             />
           </Col>

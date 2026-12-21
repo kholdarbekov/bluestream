@@ -90,6 +90,7 @@ def register_blueprints(app: Flask):
     from business_app.api.admin_driver_expenses import admin_driver_expenses_bp
     from business_app.api.admin_van_stock import admin_van_stock_bp
     from business_app.api.admin_settings import admin_settings_bp
+    from business_app.api.admin_staff_departure import admin_staff_departure_bp
     from business_app.frontend import frontend_bp
 
     # API blueprints
@@ -129,6 +130,7 @@ def register_blueprints(app: Flask):
     app.register_blueprint(admin_driver_expenses_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_van_stock_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(admin_settings_bp, url_prefix=f"{api_prefix}/admin")
+    app.register_blueprint(admin_staff_departure_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(frontend_bp)
 
 

@@ -792,6 +792,36 @@ class VisitService:
         dm_present: Optional[bool],
         now: Optional[datetime] = None,
     ) -> Visit:
+        """The agent's own close tap: `apply_close`, the commit, the activity line."""
+        VisitService.apply_close(
+            visit,
+            outcome=outcome,
+            no_order_reason=no_order_reason,
+            notes=notes,
+            next_visit_at=next_visit_at,
+            dm_present=dm_present,
+            now=now or datetime.now(UTC),
+        )
+        db.session.commit()
+        VisitService.log_visit_end(visit, visit.agent_user_id)
+        return visit
+
+    @staticmethod
+    def apply_close(
+        visit: Visit,
+        *,
+        outcome: Optional[str],
+        no_order_reason: Optional[str],
+        notes: Optional[str],
+        next_visit_at: Optional[date],
+        dm_present: Optional[bool],
+        now: datetime,
+    ) -> Visit:
+        """The non-committing core of `close`: the outcome rules, the visit's end, and the outlet's stage and due date.
+
+        Flushes. The caller must hold the visit's row and its outlet's row, and owns the commit and, after it, the
+        activity line (`log_visit_end`).
+        """
         outlet = visit.outlet
         order = visit.order
         if order is not None:
@@ -823,11 +853,9 @@ class VisitService:
             else:
                 no_order_reason = None
 
-        # The sweep's moment when there is one, exactly as `abandon` takes it: `abandon_stale`
-        # SELECTS on the instant it was handed and routes an ordered visit through HERE, and
-        # this one read stamps `ended_at`, `outlet.last_visit_at` AND the D7 recompute below.
-        # An agent's own close tap passes nothing and gets "now".
-        now = now or datetime.now(UTC)
+        # The caller's moment, the sweep's when there is one: `abandon_stale` SELECTS on the instant
+        # it was handed and routes an ordered visit through HERE, and this one value stamps
+        # `ended_at`, `outlet.last_visit_at` AND the D7 recompute below.
         visit.status = "completed"
         visit.ended_at = now
         visit.outcome = outcome
@@ -843,36 +871,39 @@ class VisitService:
         # Recomputed AFTER last_visit_at is set, so the cadence leg of the D7 min() uses this
         # visit — a due date computed from the previous visit would fire immediately.
         ReplenishmentService.recompute_outlet(outlet, now=now)
-        db.session.commit()
-        StaffService._log_activity(
-            user_id=visit.agent_user_id,
-            action=STAFF_ACTIONS["VISIT_CLOSED"],
-            entity_type="visit",
-            entity_id=visit.id,
-            metadata_={
-                "outlet_id": outlet.id,
-                "outcome": outcome,
-                "no_order_reason": no_order_reason,
-                "order_id": order.id if order is not None else None,
-                "planned": bool(visit.planned),
-            },
-        )
+        db.session.flush()
         return visit
 
     @staticmethod
     def abandon(visit: Visit, actor_id: Optional[int], *, at: Optional[datetime] = None) -> Visit:
+        """`end_open_visit`, the commit, the activity line. `actor_id` is None for the hourly sweep."""
+        # `at` is the sweep's moment. `abandon_stale` SELECTS on the instant it was handed,
+        # so it must STAMP with the same one — reading the clock again here ended a visit at
+        # a time the selection never used. An agent's own tap passes nothing and gets "now".
+        VisitService.end_open_visit(visit, at=at or datetime.now(UTC))
+        db.session.commit()
+        VisitService.log_visit_end(visit, actor_id)
+        return visit
+
+    @staticmethod
+    def end_open_visit(visit: Visit, *, at: datetime) -> Visit:
+        """The non-committing core of `abandon`: the visit becomes `abandoned`, or `completed` when it carries an order.
+
+        Flushes. The caller must hold the visit's row and its outlet's row, and owns the commit and, after it, the
+        activity line (`log_visit_end`).
+        """
         # ONE expression of "an ordered visit is never abandoned" (ruling 74). The store has
         # already bought water on this visit, so there is nothing to abandon: abandoning it
         # would leave the visit with no outcome (every KPI downstream reads that column, and an
         # order with no `order_placed` is invisible to them) and would skip `close` -- the only
         # thing on the visit path that republishes the outlet's next-visit date after a
-        # productive call. Both the agent's own tap and the hourly sweep land here, so neither
-        # can answer differently. `close` forces `order_placed` itself, so no outcome is passed
-        # in; the standing next-visit date is carried forward because nobody here has a new one
-        # to offer, and passing None would erase the date the agent and the shopkeeper agreed
-        # at the PREVIOUS close -- a candidate in the D7 `min()` (ruling 54).
+        # productive call. The agent's own tap, the hourly sweep and a removal from staff all land
+        # here, so none can answer differently. `apply_close` forces `order_placed` itself, so no
+        # outcome is passed in; the standing next-visit date is carried forward because nobody here
+        # has a new one to offer, and passing None would erase the date the agent and the shopkeeper
+        # agreed at the PREVIOUS close -- a candidate in the D7 `min()` (ruling 54).
         if visit.order is not None:
-            return VisitService.close(
+            return VisitService.apply_close(
                 visit,
                 outcome=None,
                 no_order_reason=None,
@@ -881,12 +912,29 @@ class VisitService:
                 dm_present=None,
                 now=at,
             )
-        # `at` is the sweep's moment. `abandon_stale` SELECTS on the instant it was handed,
-        # so it must STAMP with the same one — reading the clock again here ended a visit at
-        # a time the selection never used. An agent's own tap passes nothing and gets "now".
         visit.status = "abandoned"
-        visit.ended_at = at or datetime.now(UTC)
-        db.session.commit()
+        visit.ended_at = at
+        db.session.flush()
+        return visit
+
+    @staticmethod
+    def log_visit_end(visit: Visit, actor_id: Optional[int]) -> None:
+        """The activity line of a visit that has just ended. It commits, so call it after the commit that ended it."""
+        if visit.status == "completed":
+            StaffService._log_activity(
+                user_id=visit.agent_user_id,
+                action=STAFF_ACTIONS["VISIT_CLOSED"],
+                entity_type="visit",
+                entity_id=visit.id,
+                metadata_={
+                    "outlet_id": visit.outlet_id,
+                    "outcome": visit.outcome,
+                    "no_order_reason": visit.no_order_reason,
+                    "order_id": visit.order.id if visit.order is not None else None,
+                    "planned": bool(visit.planned),
+                },
+            )
+            return
         # `staff_activity_log.user_id` is NOT NULL, and the hourly sweep has no actor, so the
         # visit's own agent owns the line — the log answers "whose visit ended", not "who tapped".
         StaffService._log_activity(
@@ -896,7 +944,6 @@ class VisitService:
             entity_id=visit.id,
             metadata_={"outlet_id": visit.outlet_id, "by_sweep": actor_id is None},
         )
-        return visit
 
     @staticmethod
     def abandon_stale(*, now: Optional[datetime] = None) -> int:

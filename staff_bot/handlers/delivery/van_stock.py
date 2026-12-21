@@ -44,6 +44,7 @@ from shared.staff_constants import (
     STOCK_CASE_KIND_KEYS,
     STOCK_COPY_FAMILIES,
     STOCK_COUNT_KIND_KEYS,
+    STOCK_EVENT_KEYS,
     STOCK_LOAD_KIND_KEYS,
     STOCK_SCREEN_CASE_KEYS,
     STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
@@ -391,6 +392,13 @@ def _render_transfer_reminder(payload: dict, language: str):
     )
 
 
+def _render_count_closed(payload: dict, language: str):
+    """To the driver of a count the office closed without his answer: nothing is left for him to do, so no buttons
+    (the count's own ✅ / ❌ now answer it is stale). The office's reason is not sent."""
+    text = i18n.get(STOCK_EVENT_KEYS["count_closed"], language, van=format_van(payload.get("vehicle_name")))
+    return text, None
+
+
 _RENDERERS = {
     "load_recorded": _render_load,
     "count_recorded": _render_count,
@@ -401,6 +409,7 @@ _RENDERERS = {
     "transfer_incoming": _render_transfer_incoming,
     "transfer_outcome": _render_transfer_outcome,
     "transfer_reminder": _render_transfer_reminder,
+    "count_closed": _render_count_closed,
 }
 
 

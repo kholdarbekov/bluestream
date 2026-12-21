@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy import or_
 
 from business_app import db
+from business_app.models.staff_departure import StaffDeparture
 from business_app.models.user import User
 from shared.enums import UserStatus
 from shared.user_names import GENERATED_TELEGRAM_NAME
@@ -17,6 +18,9 @@ from business_app.services.session_revocation_service import REVOKED_BY_ACCOUNT_
 from business_app.services.telegram_reachability_service import TelegramReachabilityService
 from business_app.services.token_service import TokenService
 from business_app.services.loyalty_service import LoyaltyService, _invalidate_qualifying_points_memo
+from business_app.services.staff_service import StaffService
+from business_app.utils.exceptions import ConflictError
+from business_app.utils.translations import get_translation
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +49,33 @@ class CrossPlatformSyncService:
         from business_app.services.corporate_contract_service import CorporateContractService
 
         return absorbed is not None and CorporateContractService.user_holds_contract_address(absorbed.id)
+
+    @staticmethod
+    def merge_blocked_by_staff(*, kept: Optional[User], deleted: Optional[User]) -> bool:
+        """Whether the merge must refuse: either account is staff now (admin and manager included), or a
+        `StaffDeparture` names the account the merge deletes (`deleted`), open or closed, as the person who left or
+        who removed or brought back somebody (owner decision 2026-12-17). The merge would delete a staff account with
+        its role, or give a customer's Telegram to one; and the departure's foreign keys forbid the delete. The account
+        the merge keeps may be former staff: that is how a person who left claims their own account from the customer
+        bot by phone (spec 2026-12-16 §5.5, §7.9). The phone-link offer, its SMS, its code check and the merge itself
+        all ask this, each saying which account the merge would delete."""
+        if any(user is not None and StaffService.is_staff(user) for user in (kept, deleted)):
+            return True
+        if deleted is None:
+            return False
+        named = or_(
+            StaffDeparture.user_id == deleted.id,
+            StaffDeparture.left_by_user_id == deleted.id,
+            StaffDeparture.returned_by_user_id == deleted.id,
+        )
+        return db.session.query(StaffDeparture.query.filter(named).exists()).scalar()
+
+    @staticmethod
+    def refuse_staff_merge(*, kept: Optional[User], deleted: Optional[User]) -> None:
+        """Refuse (409 `ACCOUNT_MERGE_STAFF`) a merge that `merge_blocked_by_staff`. The text does not say which
+        account is staff: its reader may be a customer."""
+        if CrossPlatformSyncService.merge_blocked_by_staff(kept=kept, deleted=deleted):
+            raise ConflictError(get_translation("api.auth.error.merge_staff_account"), error_code="ACCOUNT_MERGE_STAFF")
 
     def find_potential_matches(
         self, email: str = None, phone: str = None, telegram_id: str = None, exclude_user_id: int = None
@@ -156,13 +187,31 @@ class CrossPlatformSyncService:
             link_type: 'merge' or 'link' (merge removes secondary, link keeps both)
 
         Returns:
-            Dictionary with result information
+            Dictionary with result information. A refusal or a failure is `success` False with its
+            `error`, and its `error_code` when it has one (`ACCOUNT_MERGE_STAFF`).
         """
         try:
             # Validate that accounts can be linked
             if primary_user.id == secondary_user.id:
                 raise ValueError("Cannot link user to themselves")
 
+            # Both rows read again under their locks, held until the merge commits: a role saved meanwhile is either
+            # seen here, or its save waits and finds the account gone. The fresh read also drops a loaded
+            # `addresses` collection, which the delete would cascade onto after the addresses have moved.
+            # In id order, each at its own strength. The kept account FOR NO KEY UPDATE, the strength a role save takes
+            # (`lock_account`): a row written for it meanwhile (an order, a payment, a notification) checks its
+            # foreign key FOR KEY SHARE and goes straight through (E63). The deleted account FOR UPDATE: a row written
+            # for it meanwhile waits for the merge, then finds it gone, instead of slipping in after its rows moved
+            # and failing the final DELETE. A moved telegram_id or email upgrades the kept row's lock at the end. Then
+            # the rows move in THE lock order (the block above `CashCollectionService.lock_order_rows`):
+            # subscriptions, orders, payments.
+            for user_id in sorted((primary_user.id, secondary_user.id)):
+                User.query.filter(User.id == user_id).populate_existing().with_for_update(
+                    key_share=user_id == primary_user.id
+                ).one_or_none()
+
+            # Every direction below keeps the primary and deletes the secondary.
+            self.refuse_staff_merge(kept=primary_user, deleted=secondary_user)
             if self.merge_blocked_by_canonical_link(primary_user, secondary_user):
                 raise ValueError("Cannot merge: an account is already linked to a canonical customer")
             if self.merge_blocked_by_contract_address(secondary_user):
@@ -188,7 +237,7 @@ class CrossPlatformSyncService:
         except Exception as e:
             logger.exception("Failed to link accounts %s and %s", primary_user.id, secondary_user.id)
             db.session.rollback()
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": str(e), "error_code": getattr(e, "error_code", None)}
 
     def _link_web_primary_telegram_secondary(
         self, web_user: User, telegram_user: User, link_type: str
@@ -392,6 +441,11 @@ class CrossPlatformSyncService:
             PlaceSuggestionDismissal,
         )
 
+        # In THE lock order (the block above `CashCollectionService.lock_order_rows`): subscriptions (rung 1), then
+        # orders (rung 4), then payments (rung 6). A subscription's cancel cascade takes its row, then its orders.
+        Subscription.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})
+        SubscriptionLog.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})
+
         # Orders
         Order.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})
         OrderStatusHistory.query.filter_by(changed_by=secondary_id).update({"changed_by": primary_id})
@@ -408,10 +462,6 @@ class CrossPlatformSyncService:
             CustomerCreditPayout.query.filter(getattr(CustomerCreditPayout, payout_column) == secondary_id).update(
                 {payout_column: primary_id}, synchronize_session=False
             )
-
-        # Subscriptions
-        Subscription.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})
-        SubscriptionLog.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})
 
         # Notifications
         Notification.query.filter_by(user_id=secondary_id).update({"user_id": primary_id})

@@ -69,6 +69,7 @@ COUNT_ANSWER = "/api/v1/staff/stock/counts/{}/answer"
 LOAD_ANSWER = "/api/v1/staff/stock/loads/{}/answer"
 TRANSFERS = "/api/v1/staff/stock/transfers"
 ADMIN_TRANSFERS = "/api/v1/admin/van-stock/transfers"
+ADMIN_COUNTS = "/api/v1/admin/van-stock/counts"
 
 # Every van-stock string the bot can draw, as the seed curates it, plus the shared words a render borrows.
 COPY_KEYS = tuple(sorted(key for key in _SEED.STAFF_TRANSLATIONS if key.startswith("staff.stock."))) + (
@@ -278,6 +279,17 @@ def an_office_cancel(w) -> dict:
     return outcome
 
 
+def a_closed_count(w) -> dict:
+    """The office counts Damas (2 pumps of 3 on record) and Aziz never answers; the office closes the count on the Van
+    stock page's Counts tab: `count_closed` to Aziz."""
+    trip_on_van(w.db, w.aziz, w.van)
+    put_on_van(w.db, w.van, w.pump, 3)
+    count_id = _counted(w, [(w.pump, 2)])
+    body = {"reason": "Aziz is on leave"}
+    _ok(w.client.post(f"{ADMIN_COUNTS}/{count_id}/close-answer", json=body, headers=w.manager), 200)
+    return pushed(w, "count_closed")
+
+
 def a_reminder(w, telegram_id=B_TG) -> dict:
     """Nobody answered for 4 h 01: the timeout run reminds both drivers."""
     _two_vans_and_a_transfer(w)
@@ -297,6 +309,7 @@ SCENARIOS = {
     "transfer_incoming": a_transfer,
     "transfer_outcome": an_outcome,
     "transfer_reminder": a_reminder,
+    "count_closed": a_closed_count,
 }
 
 EXPECTED = {
@@ -374,6 +387,9 @@ EXPECTED = {
     ("transfer_reminder", "uz"): (
         "⏰ Aziz 19.11 12:00 da bergan 🚚 tovarga hali javob bermadingiz: Qo'l nasosi. Nechta oldingiz?"
     ),
+    ("count_closed", "en"): "The office closed the count of Damas. You no longer need to answer it.",
+    ("count_closed", "uz"): "Ofis Damas sanog'ini yopdi. Endi unga javob berishingiz shart emas.",
+    ("count_closed", "ru"): "Офис закрыл пересчёт Damas. Отвечать на него больше не нужно.",
     ("transfer_reminder", "ru"): (
         "⏰ Aziz передал вам 🚚 товар в 19.11 12:00, а вы ещё не ответили: Qo'l nasosi. Сколько вы получили?"
     ),
@@ -680,14 +696,30 @@ async def test_an_unknown_event_is_400(monkeypatch, world):
     assert door.redis.store == {}
 
 
-async def test_a_repeated_event_id_is_sent_once(monkeypatch, world):
-    payload = a_matching_count(world)
+@pytest.mark.parametrize("event, scenario", [("count_recorded", a_matching_count), ("count_closed", a_closed_count)])
+async def test_a_repeated_event_id_is_sent_once(monkeypatch, world, event, scenario):
+    payload = scenario(world)
 
     async with stock_door(monkeypatch) as door:
-        assert await post(door, body_for("count_recorded", payload, event_id="stock-event:1")) == 200
-        assert await post(door, body_for("count_recorded", payload, event_id="stock-event:1")) == 200
+        assert await post(door, body_for(event, payload, event_id="stock-event:1")) == 200
+        assert await post(door, body_for(event, payload, event_id="stock-event:1")) == 200
 
     assert len(_sent(door)) == 1
+
+
+async def test_a_closed_count_has_no_buttons(monkeypatch, world):
+    """Nothing is left to answer: the count's own ✅ / ❌ are stale now."""
+    payload = a_closed_count(world)
+
+    async with stock_door(monkeypatch, language="uz") as door:
+        assert await post(door, body_for("count_closed", payload)) == 200
+
+    assert [_buttons(call) for call in _sent(door)] == [[]]
+
+
+def test_the_count_closed_text_is_required_by_health():
+    """`/health` is red until the row is seeded, as for the other van-stock pushes."""
+    assert "staff.stock.count_closed" in Translation().get_required_staff_keys()
 
 
 async def test_a_bad_signature_is_401(monkeypatch, world):

@@ -133,6 +133,9 @@ _WEB_LINK_HAS_ACCOUNT = 'TELEGRAM_ALREADY_HAS_ACCOUNT'
 # the code or its link request is gone, or an account it named is. Read from `error_code`, never from
 # the message, which arrives in the customer's language. Any other refusal asks for the code again.
 _LINK_CODE_DEAD_CODES = frozenset({'OTP_EXPIRED', 'USER_NOT_FOUND'})
+# The phone-link refusal no other code changes (cross_platform_sync_service.refuse_staff_merge): the
+# step ends with the backend's own sentence.
+_LINK_REFUSED_FOR_GOOD = 'ACCOUNT_MERGE_STAFF'
 
 
 def _code_still_valid(response) -> bool:
@@ -1664,7 +1667,8 @@ class ProfileHandlers(BaseHandler):
 
         The backend refuses (`can_link` false) when that account has its own
         Telegram, is not active, may not be claimed by phone, or is one person
-        across phones, which the merge itself would refuse. Mid-signup that is
+        across phones, which the merge itself would refuse, and when either
+        account is staff or was. Mid-signup that is
         today's prompt for another number. After a web link (D12) this Telegram
         already holds the customer's own account, which has no phone yet, so the
         customer is asked for a phone again exactly as /start does for a
@@ -2103,6 +2107,9 @@ class ProfileHandlers(BaseHandler):
                                 'telegram.phone.verification_code_send_failed_default',
                                 language
                             )
+                            if self._response_error_code(response) == _LINK_REFUSED_FOR_GOOD:
+                                await self._edit_or_replace_callback_message(query, error_msg)
+                                return self._end_refused_link(context)
                             await self._edit_or_replace_callback_message(
                                 query,
                                 i18n.get(
@@ -2171,6 +2178,13 @@ class ProfileHandlers(BaseHandler):
         """
         context.user_data.pop(WEB_LINK_GREETING_KEY, None)
         return ConversationHandler.END
+
+    @classmethod
+    def _end_refused_link(cls, context) -> int:
+        """The link can never be made: end its step and forget the number, so nothing asks to link it again."""
+        context.user_data.pop('pending_link_phone', None)
+        context.user_data.pop(PENDING_LINK_NAME_KEY, None)
+        return cls._end_link_step(context)
 
     async def link_account_otp(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle OTP verification for account linking"""
@@ -2244,6 +2258,9 @@ class ProfileHandlers(BaseHandler):
                     else:
                         error_msg = response.error or i18n.get('telegram.phone.invalid_verification_code_default', language)
 
+                        if self._response_error_code(response) == _LINK_REFUSED_FOR_GOOD:
+                            await update.message.reply_text(error_msg)
+                            return self._end_refused_link(context)
                         if self._response_error_code(response) in _LINK_CODE_DEAD_CODES:
                             await update.message.reply_text(
                                 i18n.get('telegram.phone.verification_code_expired_start_again', language)

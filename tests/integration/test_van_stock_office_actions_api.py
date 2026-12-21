@@ -12,6 +12,7 @@ import pytest
 from business_app.models.van_stock import StockCount, StockMovement
 from business_app.serializers.sales_serializers import _iso
 from business_app.utils.timezone_utils import ensure_utc
+from shared.enums import UserRole
 from tests.integration._prepayment_payout_helpers import driver_headers
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `slack`, `van_stock_clock`, ...)
     A_TG,
@@ -27,6 +28,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `sl
     van,
     van_stock_clock,
 )
+from tests.integration.staff_departure_builders import make_departure
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
 from tests.integration.test_van_stock_cases_api import (
     COUNT_ANSWER,
@@ -242,8 +244,15 @@ def test_closing_a_count_makes_its_cases_decidable_now(
     assert r.get_json()["data"] == closed == listed(client, manager_claim_headers, COUNTS, count_id)
     count = count_row(db, count_id)
     assert (count.answer, count.answered_at, count.answer_closed_by_user_id) == (None, None, manager_user.id)
-    # No message exists for this outcome, and nobody is told one.
-    assert (enqueued, slack) == ([], [])
+    # Aziz is told he no longer needs to answer it; the reason is the office's own note, so it is not sent. No Slack.
+    assert enqueued == [
+        (
+            PUSH,
+            (A_TG, "count_closed", {"id": count_id, "vehicle_name": "Damas", "counted_at": waiting["counted_at"]}),
+            {},
+        )
+    ]
+    assert slack == []
     # The clock has not moved: the same case is decidable now.
     assert case_json(client, manager_claim_headers, case_id)["case_rules"] == rules(DECISIONS["van_short"])
     assert decide(client, manager_claim_headers, case_id, "found").status_code == 200
@@ -307,18 +316,60 @@ def _already_closed(client, _app, count_id, _driver, headers):
 
 @pytest.mark.parametrize("settle", [_agreed, _disagreed, _already_closed], ids=["agreed", "disagreed", "closed"])
 def test_only_a_count_waiting_for_its_driver_can_be_closed(
-    client, app, db, van_stock_clock, aziz, pump, van, manager_claim_headers, admin_claim_headers, settle
+    client, app, db, van_stock_clock, enqueued, aziz, pump, van, manager_claim_headers, admin_claim_headers, settle
 ):
     count_id, _case_id = _waiting_count(client, app, db, admin_claim_headers, aziz, van, pump)
     settle(client, app, count_id, aziz, manager_claim_headers)
     before = listed(client, manager_claim_headers, COUNTS, count_id)
     assert before["can_close_answer"] is False
+    enqueued.clear()
 
     stale(close_answer(client, manager_claim_headers, count_id))
 
-    # Nothing is rewritten, the first close's reason included.
+    # Nothing is rewritten, the first close's reason included, and nobody is told anything.
     assert listed(client, manager_claim_headers, COUNTS, count_id) == before
     not_found(close_answer(client, manager_claim_headers, 987654), "STOCK_COUNT_NOT_FOUND")
+    assert enqueued == []
+
+
+def test_the_close_stands_when_the_message_cannot_be_queued(
+    client, app, db, van_stock_clock, enqueued, aziz, pump, van, manager_claim_headers, admin_claim_headers, monkeypatch
+):
+    """The broker is down: the close is committed before the message is queued, so it stands, and the page gets its
+    row."""
+    from business_app.tasks.staff_tasks import push_stock_event
+
+    count_id, case_id = _waiting_count(client, app, db, admin_claim_headers, aziz, van, pump)
+
+    def broker_down(*_args, **_kwargs):
+        raise ConnectionError("broker unreachable")
+
+    monkeypatch.setattr(push_stock_event, "delay", broker_down)
+
+    r = close_answer(client, manager_claim_headers, count_id)
+
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["data"]["answer_closed"]["reason"] == REASON
+    assert count_row(db, count_id).answer_closed_at is not None
+    assert case_json(client, manager_claim_headers, case_id)["case_rules"] == rules(DECISIONS["van_short"])
+
+
+def test_a_removed_driver_is_not_told_his_count_was_closed(
+    client, app, db, van_stock_clock, enqueued, aziz, pump, van, admin_user, manager_claim_headers, admin_claim_headers
+):
+    """Aziz left staff with a count still waiting for him (the departure, and the role the removal takes away, are
+    written by hand: the removal refuses to leave one behind); the office closes it, and nothing reaches the chat of
+    somebody who is no longer staff."""
+    count_id, _case_id = _waiting_count(client, app, db, admin_claim_headers, aziz, van, pump)
+    make_departure(db, aziz, actor=admin_user, left_at=van_stock_clock.value)
+    aziz.role, aziz.staff_roles = UserRole.CUSTOMER, []
+    db.session.commit()
+    enqueued.clear()
+
+    assert close_answer(client, manager_claim_headers, count_id).status_code == 200
+
+    assert count_row(db, count_id).answer_closed_at is not None
+    assert enqueued == []
 
 
 def test_a_warehouse_count_waits_for_nobody(client, db, pump, manager_claim_headers):

@@ -11,7 +11,8 @@ Its ages (24 h unanswered, 7 days, 30 days, the days left to a charge deadline) 
 4. Yesterday's "Not company stock" decisions, ⚠️.
 5. Active accessories at or below "Alert at" (the one rule, `stock_ownership.stock_status_clause`).
 6. Open cases, with the days left to a van shortage's charge deadline.
-7. Counts, loads (returns, corrections) and transfers unanswered after `STOCK_UNANSWERED_DIGEST_HOURS`.
+7. Counts, loads (returns, corrections) and transfers unanswered after `STOCK_UNANSWERED_DIGEST_HOURS`. A count or a
+   load that waits for former staff is left out: they can never answer.
 8. Recounts pending, and yesterday's recounts an admin made of his own count (🚩).
 9. Vans holding units with no count for `VAN_COUNT_STALE_DAYS`.
 10. The warehouse, holding units, not counted for `WAREHOUSE_COUNT_STALE_DAYS`.
@@ -44,6 +45,7 @@ from business_app.models.van_stock import (
 )
 from business_app.models.vehicle import Vehicle
 from business_app.services.bottle_notifications import _slack_text
+from business_app.services.staff_departure.former import former_staff_clause
 from business_app.services.stock_ownership import stock_status_clause
 from business_app.services.van_stock.alerts import ADMIN_STOCK_PATH, CASE_KIND_LABELS, admin_site, local_time, van_text
 from business_app.services.van_stock.counts import StockCounts, count_lines
@@ -461,16 +463,14 @@ class VanStockDigest:
         hours = get_setting("STOCK_UNANSWERED_DIGEST_HOURS")
         cutoff = w.now - timedelta(hours=hours)
         counts = (
-            StockCount.query.filter(StockCount.awaiting_answer_clause(), StockCount.counted_at <= cutoff)
+            StockCount.query.join(User, User.id == StockCount.answering_driver_id)
+            .filter(StockCount.awaiting_answer_clause(), StockCount.counted_at <= cutoff, ~former_staff_clause())
             .order_by(StockCount.counted_at, StockCount.id)
             .all()
         )
         loads = (
-            StockLoad.query.filter(
-                StockLoad.answer.is_(None),
-                StockLoad.accountable_driver_id.isnot(None),
-                StockLoad.created_at <= cutoff,
-            )
+            StockLoad.query.join(User, User.id == StockLoad.accountable_driver_id)
+            .filter(StockLoad.answer.is_(None), StockLoad.created_at <= cutoff, ~former_staff_clause())
             .order_by(StockLoad.created_at, StockLoad.id)
             .all()
         )

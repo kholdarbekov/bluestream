@@ -15,6 +15,7 @@ import api from '../services/api';
 import { useAuthStore } from '../stores/authStore';
 import AgentPayTab from '../components/sales/pay/AgentPayTab';
 import confirmDeactivate from '../components/staff/confirmDeactivate';
+import RemoveFromStaffButton from '../components/staff/RemoveFromStaffButton';
 import { staffRefusalText } from '../utils/staffRefusals';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 
@@ -70,7 +71,9 @@ const SalesAgents = () => {
             form.resetFields();
             queryClient.invalidateQueries({ queryKey: ['salesAgents'] });
         },
-        onError: (err) => message.error(err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred')),
+        onError: (err) => message.error(
+            staffRefusalText(t, err) || err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred'),
+        ),
     });
 
     const activeMutation = useMutation({
@@ -93,7 +96,9 @@ const SalesAgents = () => {
                 setInviteModalOpen(true);
             }
         },
-        onError: (err) => message.error(err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred')),
+        onError: (err) => message.error(
+            staffRefusalText(t, err) || err?.response?.data?.message || t('ui.common.error_occurred', 'An error occurred'),
+        ),
     });
 
     const items = data?.data?.data?.items || [];
@@ -150,6 +155,12 @@ const SalesAgents = () => {
         });
     };
 
+    const closeDrawer = () => {
+        setDrawerOpen(false);
+        setSelectedAgent(null);
+        setDrawerTab('details');
+    };
+
     const handleCopyInvite = () => {
         navigator.clipboard.writeText(inviteLink);
         message.success(t('sales_agents:link_copied', 'Link copied'));
@@ -165,6 +176,8 @@ const SalesAgents = () => {
         confirmDeactivate({ t, userId: record.user_id, name: record.full_name || record.phone, onConfirm: send });
     };
 
+    const openDrawer = (record) => { setSelectedAgent(record); setDrawerOpen(true); };
+
     const columns = [
         {
             title: t('sales_agents:contact_name', 'Name'),
@@ -173,7 +186,7 @@ const SalesAgents = () => {
             render: (text, record) => (
                 <Space>
                     <UserOutlined />
-                    <a onClick={() => { setSelectedAgent(record); setDrawerOpen(true); }}>{text}</a>
+                    <a onClick={() => openDrawer(record)}>{text}</a>
                 </Space>
             ),
         },
@@ -207,18 +220,20 @@ const SalesAgents = () => {
         {
             title: t('sales_agents:agent_active', 'Active'),
             key: 'is_active',
-            render: (_, record) => (
+            render: (_, record) => (record.is_former ? <Tag>{t('sales_agents:agent_former', 'Former')}</Tag> : (
                 <Switch
                     checked={Boolean(record.is_active)}
                     loading={activeMutation.isPending && activeMutation.variables?.userId === record.user_id}
                     onChange={(checked) => handleActiveChange(record, checked)}
                 />
-            ),
+            )),
         },
         {
             title: t('ui.common.actions', 'Actions'),
             key: 'actions',
-            render: (_, record) => (
+            render: (_, record) => (record.is_former ? (
+                <Button size="small" onClick={() => openDrawer(record)}>{t('ui.common.view', 'View')}</Button>
+            ) : (
                 <Space>
                     <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>{t('ui.common.edit', 'Edit')}</Button>
                     <Button
@@ -230,7 +245,7 @@ const SalesAgents = () => {
                         {t('sales_agents:invite', 'Invite')}
                     </Button>
                 </Space>
-            ),
+            )),
         },
     ];
 
@@ -283,6 +298,7 @@ const SalesAgents = () => {
                         >
                             <Option value="active">{t('sales_agents:agent_active', 'Active')}</Option>
                             <Option value="inactive">{t('sales_agents:agent_inactive', 'Inactive')}</Option>
+                            <Option value="former">{t('sales_agents:agent_former', 'Former')}</Option>
                         </Select>
                     </Col>
                     <Col>
@@ -305,8 +321,9 @@ const SalesAgents = () => {
             <Drawer
                 title={drawerAgent?.full_name || t('sales_agents:agent_details', 'Details')}
                 open={drawerOpen}
-                onClose={() => { setDrawerOpen(false); setSelectedAgent(null); setDrawerTab('details'); }}
+                onClose={closeDrawer}
                 width={640}
+                extra={drawerAgent?.is_former ? <Tag>{t('sales_agents:agent_former', 'Former')}</Tag> : null}
             >
                 {drawerAgent ? (
                     <Tabs
@@ -317,15 +334,26 @@ const SalesAgents = () => {
                                 key: 'details',
                                 label: t('sales_agents:agent_details', 'Details'),
                                 children: (
-                                    <Descriptions column={1} bordered size="small">
-                                        <Descriptions.Item label={t('sales_agents:contact_name', 'Name')}>{drawerAgent.full_name}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:phone', 'Phone')}>{drawerAgent.phone}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:districts', 'Districts')}>{(drawerAgent.districts || []).join(', ') || '—'}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:weekly_target', 'Weekly new-outlet target')}>{drawerAgent.weekly_new_outlet_target ?? '—'}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:employment_type', 'Employment')}>{drawerAgent.employment_type || '—'}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:telegram_linked', 'Telegram linked')}>{drawerAgent.telegram_linked ? t('ui.common.yes', 'Yes') : t('ui.common.no', 'No')}</Descriptions.Item>
-                                        <Descriptions.Item label={t('sales_agents:notes', 'Notes')}>{drawerAgent.notes || '—'}</Descriptions.Item>
-                                    </Descriptions>
+                                    <Space direction="vertical" size="large" style={{ width: '100%' }}>
+                                        <Descriptions column={1} bordered size="small">
+                                            <Descriptions.Item label={t('sales_agents:contact_name', 'Name')}>{drawerAgent.full_name}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:phone', 'Phone')}>{drawerAgent.phone}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:districts', 'Districts')}>{(drawerAgent.districts || []).join(', ') || '—'}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:weekly_target', 'Weekly new-outlet target')}>{drawerAgent.weekly_new_outlet_target ?? '—'}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:employment_type', 'Employment')}>{drawerAgent.employment_type || '—'}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:telegram_linked', 'Telegram linked')}>{drawerAgent.telegram_linked ? t('ui.common.yes', 'Yes') : t('ui.common.no', 'No')}</Descriptions.Item>
+                                            <Descriptions.Item label={t('sales_agents:notes', 'Notes')}>{drawerAgent.notes || '—'}</Descriptions.Item>
+                                        </Descriptions>
+                                        {/* A former agent comes back on the Former staff tab, or on the Roles tab if they hold another role. */}
+                                        {!drawerAgent.is_former && (
+                                            <RemoveFromStaffButton
+                                                userId={drawerAgent.user_id}
+                                                refusal={drawerAgent.removal_refusal}
+                                                label={t('sales_agents:remove_from_staff', 'Remove from staff')}
+                                                onRemoved={closeDrawer}
+                                            />
+                                        )}
+                                    </Space>
                                 ),
                             },
                             // Pay is admin-only (C13); a manager's drawer is exactly today's.

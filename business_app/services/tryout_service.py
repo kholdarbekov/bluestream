@@ -1198,6 +1198,29 @@ class TryoutService:
         return TryoutService._load_task(task.id)
 
     @staticmethod
+    def open_driver_tasks(driver_user_id: int) -> List[int]:
+        """Put every task this driver still has to do, hand-off or pickup, back in the pool for everyone: no driver,
+        status `open`. A completed or cancelled task keeps him. Returns the task ids, by try-out, then task.
+
+        The try-out's own status stays: `_sync_tryout_status` reads an open and an assigned task alike. Flushes, never
+        commits. The caller must hold the rows of these tasks' try-outs (`_lock_tryout`), which every task write
+        takes."""
+        tasks = (
+            TryoutTask.query.filter(
+                TryoutTask.assigned_driver_user_id == driver_user_id,
+                TryoutTask.status.in_(TryoutService.OPEN_TASK_STATUSES),
+            )
+            .order_by(TryoutTask.tryout_id, TryoutTask.id)
+            .populate_existing()
+            .all()
+        )
+        for task in tasks:
+            task.assigned_driver_user_id = None
+            task.status = TryoutTaskStatus.OPEN
+        db.session.flush()
+        return [task.id for task in tasks]
+
+    @staticmethod
     def accept_task(task_id: int, driver_user_id: int) -> TryoutTask:
         task = TryoutService._load_task_locked(task_id)
         if TryoutService._status_value(task.status) == TryoutTaskStatus.COMPLETED.value:

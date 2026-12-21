@@ -78,16 +78,12 @@ def local_time(value) -> Any:
 
 
 def chat_id(user_id: Optional[int]) -> Optional[int]:
-    """The chat the staff bot reaches this user at, or None (no user, no Telegram id, or one that is not a number:
-    logged and skipped, so one bad row costs only its own message)."""
+    """The chat the staff bot reaches this driver at, or None: `StaffService.staff_push_chat_id`, the one rule of every
+    driver push (no user, no usable Telegram id, or former staff)."""
+    from business_app.services.staff_service import StaffService  # it imports the van-stock services
+
     user = db.session.get(User, user_id) if user_id is not None else None
-    if user is None or not user.telegram_id:
-        return None
-    try:
-        return int(user.telegram_id)
-    except (TypeError, ValueError):
-        logger.warning("van-stock push: user %s has an unusable telegram_id %r", user.id, user.telegram_id)
-        return None
+    return StaffService.staff_push_chat_id(user)
 
 
 def van_text(vehicle: Optional[Vehicle]) -> str:

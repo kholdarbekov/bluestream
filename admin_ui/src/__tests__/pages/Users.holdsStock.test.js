@@ -141,7 +141,9 @@ it.each([['Deactivate', 'inactive'], ['ui.users.ban', 'banned']])(
     const [url, body, config] = api.put.mock.calls[0];
     expect(url).toBe('/admin/users/41/status');
     expect(body.status).toBe(status);
-    expect(config).toStrictEqual({ handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] });
+    expect(config).toStrictEqual({ handledErrorCodes: [
+        'STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN', 'STAFF_FORMER', 'STAFF_ROLE_NEEDS_REMOVAL', 'STAFF_RETURN_REFUSED',
+      ] });
     await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1));
     expect(message.error).toHaveBeenCalledWith(COPY);
   },

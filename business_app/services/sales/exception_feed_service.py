@@ -364,7 +364,7 @@ class ExceptionFeedService:
         and a third copy is how a manager and the agent outside the shop get different answers
         an hour apart. The row is filed under the outlet's DUE OWNER, as the digest files its
         nudge: the agent filter is `agent_due_filter` and the row publishes its Python twin,
-        `due_owner_id` (assignee, else the onboarder while nobody owns it). `agent_outlet_filter`
+        `due_owner_ids` (assignee, else the onboarder while the shop falls back to them). `agent_outlet_filter`
         (assigned OR onboarded) is a VISIBILITY question and would return rows filed under
         somebody else's name.
         """
@@ -372,8 +372,10 @@ class ExceptionFeedService:
         query = Outlet.query.filter(OutletService.unvisited_filter(days, now=now))
         if agent_user_id is not None:
             query = query.filter(OutletService.agent_due_filter(agent_user_id))
+        outlets = query.all()
+        owners = OutletService.due_owner_ids(outlets)
         rows = []
-        for outlet in query.all():
+        for outlet in outlets:
             last_visit_at = ensure_utc(outlet.last_visit_at) if outlet.last_visit_at else None
             rows.append(
                 ExceptionFeedService._row(
@@ -381,7 +383,7 @@ class ExceptionFeedService:
                     # "Never visited" has no instant; `created_at` keeps the row sortable and
                     # `days_unvisited: null` keeps the claim honest.
                     occurred_at=last_visit_at or outlet.created_at,
-                    agent_user_id=OutletService.due_owner_id(outlet),
+                    agent_user_id=owners[outlet.id],
                     outlet_id=outlet.id,
                     visit_id=None,
                     detail={

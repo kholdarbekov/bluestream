@@ -114,3 +114,54 @@ def test_two_admins_switching_each_other_off_leave_one(pg_app, pg_db, monkeypatc
         assert_bulk_refused(refused, first_id)
     assert active_admin_ids(pg_db) == [first_id]
     assert waited_on == [["users"]]
+
+
+# --------------------------------------------------------------------------- the account locked before the admins
+
+
+def switch_off_on_the_operator_form(headers, user_id):
+    """The Operators page's Save, with the status set to inactive, as `call(client)`."""
+    return lambda client: client.put(f"{ADMIN}/staff/operators/{user_id}", json={"status": "inactive"}, headers=headers)
+
+
+@pytest.fixture
+def two_operator_admins(pg_db, two_admins):
+    """The two admins also hold the operator role, so each has an Operators form."""
+    for admin_id, _headers in two_admins:
+        pg_db.session.get(User, admin_id).staff_roles = ["operator"]
+    pg_db.session.commit()
+    return two_admins
+
+
+@pytest.mark.parametrize("first_door", ["operator_form", "bulk_demote"])
+def test_a_form_that_locks_the_account_first_never_deadlocks(
+    pg_app, pg_db, monkeypatch, two_operator_admins, first_door
+):
+    """E33, E35: the first request has locked the other admin's account (`lock_account`) and not yet asked whether one
+    admin stays; the second does the same the other way round. Each took the admins' rows in id order in that one
+    statement, so the second waits for the first, then is refused LAST_ADMIN: never a deadlock and a 500."""
+    (first_id, first_headers), (second_id, second_headers) = two_operator_admins
+    if first_door == "operator_form":
+        first_tap = switch_off_on_the_operator_form(first_headers, second_id)
+    else:
+        first_tap = bulk(first_headers, "assign_role", second_id, role="manager")
+    waited_on = []
+
+    done, refused = double_tap(
+        pg_app,
+        pg_db,
+        monkeypatch,
+        owner=StaffService,
+        held_method="lock_account",
+        first_tap=first_tap,
+        second_tap=switch_off_on_the_operator_form(second_headers, first_id),
+        on_waiter_seen=lambda db: waited_on.append(tables_waited_on(db)),
+    )
+
+    if first_door == "operator_form":
+        assert done[0] == 200, done
+    else:
+        assert_bulk_done(done)
+    assert (refused[0], refused[1]["data"]["error_code"]) == (409, LAST_ADMIN), refused
+    assert active_admin_ids(pg_db) == [first_id]
+    assert waited_on == [["users"]]

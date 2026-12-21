@@ -13,6 +13,7 @@ import staffService from '../services/staffService';
 import { staffRefusalText } from '../utils/staffRefusals';
 import { rolesPartlyUpdatedText } from '../utils/staffRoles';
 import confirmDeactivate from '../components/staff/confirmDeactivate';
+import RemoveFromStaffButton from '../components/staff/RemoveFromStaffButton';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 
 const { Title, Text } = Typography;
@@ -76,8 +77,7 @@ const Operators = () => {
         },
 
         onError: (err) => {
-            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) and the only active admin
-            // (LAST_ADMIN) are worded here; staffService named the codes, so api.js stayed silent: one message.
+            // The coded refusals are worded here; staffService named the codes, so api.js stayed silent: one message.
             const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
@@ -95,7 +95,7 @@ const Operators = () => {
         },
 
         onError: (err) => {
-            const backendMessage = err?.response?.data?.message;
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -158,6 +158,11 @@ const Operators = () => {
 
     const handleGenerateInvite = (record) => {
         inviteMutation.mutate({ userId: record.id });
+    };
+
+    const closeDrawer = () => {
+        setDrawerOpen(false);
+        setSelectedOperator(null);
     };
 
     const handleCopyInvite = () => {
@@ -356,7 +361,7 @@ const Operators = () => {
             <Drawer
                 title={selectedOperator?.full_name || t('staff:operator_details')}
                 open={drawerOpen}
-                onClose={() => { setDrawerOpen(false); setSelectedOperator(null); }}
+                onClose={closeDrawer}
                 width={480}
             >
                 {selectedOperator && (
@@ -396,6 +401,11 @@ const Operators = () => {
                             <Button icon={<LinkOutlined />} onClick={() => handleGenerateInvite(selectedOperator)}>
                                 {t('staff:invite')}
                             </Button>
+                            <RemoveFromStaffButton
+                                userId={selectedOperator.id}
+                                refusal={selectedOperator.removal_refusal}
+                                onRemoved={closeDrawer}
+                            />
                         </Space>
                     </Space>
                 )}

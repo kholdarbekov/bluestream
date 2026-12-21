@@ -2080,6 +2080,7 @@ class AuthService:
             # Never offer a merge that auto_link_accounts would refuse
             and not CrossPlatformSyncService.merge_blocked_by_canonical_link(existing_user, caller)
             and not CrossPlatformSyncService.merge_blocked_by_contract_address(caller)
+            and not CrossPlatformSyncService.merge_blocked_by_staff(kept=existing_user, deleted=caller)
         )
 
         existing_user_masked = None
@@ -2120,6 +2121,8 @@ class AuthService:
         web_user_status = web_user.status.value if isinstance(web_user.status, UserStatus) else web_user.status
         if web_user_status != UserStatus.ACTIVE.value:
             raise ConflictError(get_translation("api.auth.phone_account_inactive"))
+
+        CrossPlatformSyncService.refuse_staff_merge(kept=web_user, deleted=telegram_user)
 
         # The merge would refuse it after the code, and a banned or deactivated caller never merges
         # (R8d): send no SMS for either
@@ -2176,6 +2179,13 @@ class AuthService:
         telegram_user = User.query.get(telegram_user_id)
         if not telegram_user:
             raise NotFoundError(get_translation("api.auth.telegram_user_not_found"), error_code="USER_NOT_FOUND")
+
+        # One of the two became staff since the code was sent: refused before anything is written or the code is used
+        try:
+            CrossPlatformSyncService.refuse_staff_merge(kept=User.query.get(web_user_id), deleted=telegram_user)
+        except ConflictError:
+            self.redis_client.delete(link_key)
+            raise
 
         # Capture the OTP + its remaining TTL before verifying. verify_phone
         # consumes the code on success; if the destructive merge below then
@@ -2251,6 +2261,10 @@ class AuthService:
                     web_user_id,
                     result.get("error"),
                 )
+                # The role was given while the merge was starting: this reason is the customer's own sentence
+                if result.get("error_code") == "ACCOUNT_MERGE_STAFF":
+                    self.redis_client.delete(link_key)
+                    raise ConflictError(result["error"], error_code="ACCOUNT_MERGE_STAFF")
                 raise ValidationError(
                     get_translation("api.auth.accounts_linking_failed"), error_code="ACCOUNTS_LINKING_FAILED"
                 )

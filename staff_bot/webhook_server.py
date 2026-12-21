@@ -12,10 +12,11 @@ from datetime import datetime, timezone
 from typing import Optional, Tuple
 from aiohttp import web
 import redis.asyncio as redis
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from staff_bot.config import config
-from staff_bot.database import db_manager
+from staff_bot.database import StaffUserRepository, db_manager
+from staff_bot.handlers.base import BaseHandler
 from staff_bot.handlers.delivery.van_stock import render_stock_event
 from staff_bot.handlers.operator.redispatch import redispatch_block_line
 from staff_bot.i18n import i18n
@@ -41,6 +42,7 @@ from staff_bot.utils.formatters import (
     signed_deduction,
     telegram_length,
 )
+from staff_bot.utils.staff_session import SESSION_ENDED_COPY, end_staff_session
 from shared.redis_failure import report_redis_failure
 from shared.staff_constants import (
     DRIVER_EXPENSE_EVENT_APPROVED,
@@ -48,10 +50,12 @@ from shared.staff_constants import (
     DRIVER_EXPENSE_EVENTS,
     BOTTLE_EVENT_JOIN_APPROVED,
     BOTTLE_EVENT_JOIN_REQUESTED,
+    BOTTLE_EVENT_MEMBER_REMOVED,
     BOTTLE_EVENT_TRANSFER_CONFIRMED,
     BOTTLE_EVENT_TRANSFER_DISPUTED,
     BOTTLE_EVENT_TRANSFER_RECEIVED,
     BOTTLE_EVENT_TRANSFER_REJECTED,
+    BOTTLE_EVENT_TRANSFER_WITHDRAWN,
     BOTTLE_EVENTS,
     SALES_EVENT_PAY_PENALTY_CONFIRMED,
     SALES_EVENT_PAY_STATEMENT_APPROVED,
@@ -486,9 +490,18 @@ def _render_expense_event(event: str, payload: dict, language: str) -> str:
 
 def _render_bottle_event(event: str, payload: dict, language: str) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
     """One bottle event as `(text, keyboard)`. Every one sounds: each asks the
-    driver to act, or answers a question they asked a moment ago."""
+    driver to act, answers a question they asked a moment ago, or tells them
+    what the office did without them."""
     unknown = i18n.get('staff.common.unknown_driver', language)
     lines = payload.get('lines')
+    if event == BOTTLE_EVENT_TRANSFER_WITHDRAWN:
+        # The receiver of a transfer the office cancelled: nothing is left to count, so no buttons.
+        text = i18n.get(
+            'staff.bottles.notify.transfer_withdrawn', language,
+            ref=escape_html((payload.get('transfer_ref') or '')[:8]),
+            sender=escape_html(payload.get('sender_name') or unknown),
+        )
+        return text, None
     if event == BOTTLE_EVENT_TRANSFER_RECEIVED:
         # The inbox row itself, its [#ref] included. A push queued before the backend published `transfer_ref`
         # reads the same without the ref; one queued before `lines` reads as its full bottles and empties.
@@ -578,6 +591,8 @@ def _render_bottle_event(event: str, payload: dict, language: str) -> Tuple[str,
         )
         return text, keyboard
     owner = escape_html(payload.get('owner_name') or unknown)
+    if event == BOTTLE_EVENT_MEMBER_REMOVED:
+        return i18n.get('staff.bottles.notify.member_removed', language, owner=owner), None
     if event == BOTTLE_EVENT_JOIN_APPROVED:
         text = (
             f"✅ <b>{i18n.get('staff.bottles.joined_session', language, name=owner)}</b>\n\n"
@@ -907,6 +922,7 @@ class StaffWebhookServer:
             '/internal/bottle-event': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/expense-event': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/stock-event': _TokenBucket(rate_per_sec=20, burst=60),
+            '/internal/staff-access-ended': _TokenBucket(rate_per_sec=20, burst=60),
             '/internal/route-updated': _TokenBucket(rate_per_sec=50, burst=120),
             '/internal/pool-insertion-suggestion': _TokenBucket(rate_per_sec=50, burst=120),
             '/internal/reload-translations': _TokenBucket(rate_per_sec=1, burst=5),
@@ -947,6 +963,7 @@ class StaffWebhookServer:
         self.app.router.add_post('/internal/bottle-event', self.bottle_event_handler)
         self.app.router.add_post('/internal/expense-event', self.expense_event_handler)
         self.app.router.add_post('/internal/stock-event', self.stock_event_handler)
+        self.app.router.add_post('/internal/staff-access-ended', self.staff_access_ended_handler)
         self.app.router.add_post('/internal/reload-translations', reload_translations_handler)
         self.app.router.add_post('/internal/route-updated', self.route_updated_handler)
         self.app.router.add_post('/internal/pool-insertion-suggestion', self.pool_insertion_suggestion_handler)
@@ -1350,6 +1367,74 @@ class StaffWebhookServer:
             return web.json_response({'success': True, 'message': 'Notification sent'})
         except Exception as e:
             logger.error(f"Error handling expense event: {e}", exc_info=True)
+            return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
+
+    async def staff_access_ended_handler(self, request):
+        """The office removed a person from staff, or made a staff member an admin and so disconnected their Telegram:
+        end their session here, then tell them why (`SESSION_ENDED_COPY`).
+
+        POST /internal/staff-access-ended
+          {telegram_id, user_id, event_id, reason: "left" | "promoted"}  (no reason: "left")
+        """
+        try:
+            if not await verify_webhook_signature(request):
+                return web.json_response({'success': False, 'message': 'Invalid signature'}, status=401)
+            limited = await self._check_rate_limit(request)
+            if limited:
+                return limited
+            if not self.bot_app:
+                return web.json_response({'success': False, 'message': 'Bot not initialized'}, status=503)
+
+            data, parse_error = await _parse_json_body(request)
+            if parse_error:
+                return parse_error
+            if not data.get('telegram_id'):
+                return web.json_response({'success': False, 'message': 'Missing telegram_id'}, status=400)
+            copy_key = SESSION_ENDED_COPY.get(data.get('reason') or 'left')
+            if copy_key is None:
+                return web.json_response({'success': False, 'message': 'Unknown reason'}, status=400)
+            telegram_id = int(data['telegram_id'])
+            user_id = data.get('user_id')
+            event_id = data.get('event_id')
+            fallback_key = event_id or f"staff-access-ended:{telegram_id}"
+            if await self._is_duplicate_event(event_id, fallback_key):
+                return web.json_response({'success': True, 'message': 'Already processed'})
+
+            try:
+                # A late retry must not end the session of somebody who is staff again. After a promotion no account
+                # has this Telegram, unless it was linked to a staff account again since.
+                user = await StaffUserRepository(db_manager).get_user_by_telegram_id(telegram_id)
+                if BaseHandler.stored_bot_roles(user):
+                    return web.json_response({'success': True, 'message': 'Access restored'})
+                # The account's own language: after a promotion the chat's Telegram is no longer on it.
+                if user_id:
+                    language = await i18n.get_account_language(int(user_id))
+                else:
+                    language = await i18n.get_user_language(telegram_id)
+                # Before the message, so it happens for a person who blocked the bot too. `.get`: `[...]` on PTB's
+                # user_data makes an entry.
+                await end_staff_session(
+                    telegram_id,
+                    self.bot_app.user_data.get(telegram_id),
+                    token_manager=self.bot_app.bot_data.get('token_manager'),
+                    bot=self.bot_app.bot,
+                )
+                await self.bot_app.bot.send_message(
+                    chat_id=telegram_id,
+                    text=i18n.get(copy_key, language),
+                    reply_markup=ReplyKeyboardRemove(),
+                )
+            except Exception as e:
+                # Same contract as `bottle_event_handler`. It covers the reads too: a slot kept after one failed would
+                # turn the retry away with the session still open. A second run is harmless.
+                _log_notify_failure(f"Failed to end the staff access of {telegram_id}", e)
+                if _is_recipient_unreachable(e):
+                    return web.json_response({'success': False, 'message': 'Recipient unreachable'})
+                await self._release_event(event_id, fallback_key)
+                return web.json_response({'success': False, 'message': 'Send failed'}, status=502)
+            return web.json_response({'success': True, 'message': 'Session ended'})
+        except Exception as e:
+            logger.error(f"Error handling staff access ended: {e}", exc_info=True)
             return web.json_response({'success': False, 'message': 'Internal server error'}, status=500)
 
     async def stock_event_handler(self, request):

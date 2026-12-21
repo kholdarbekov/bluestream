@@ -287,7 +287,12 @@ def validation_error_response(*args, **kwargs):
     )
 
 
-def conflict_response(message: str = "Resource already exists", *, error_code: Optional[str] = None):
+def conflict_response(
+    message: str = "Resource already exists",
+    *,
+    error_code: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+):
     """
     Create a 409 Conflict response
 
@@ -295,15 +300,15 @@ def conflict_response(message: str = "Resource already exists", *, error_code: O
         message: Error message
         error_code: Optional machine-readable code, surfaced as ``data.error_code`` (the envelope
             ``validation_error_response`` uses). Omitted when None.
+        details: Optional facts behind the code, surfaced as ``data.details``. Omitted when empty.
 
     Returns:
         Flask response tuple (json, 409)
     """
-    return error_response(
-        message=message,
-        status_code=409,
-        data={"error_code": error_code} if error_code else None,
-    )
+    data: Dict[str, Any] = {"error_code": error_code} if error_code else {}
+    if details:
+        data["details"] = details
+    return error_response(message=message, status_code=409, data=data or None)
 
 
 def state_changed_response(details: Optional[Dict[str, Any]] = None):

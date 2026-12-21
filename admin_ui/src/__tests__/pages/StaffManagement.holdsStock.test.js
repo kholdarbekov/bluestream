@@ -1,10 +1,9 @@
 /**
- * A driver who still has van stock business cannot be deactivated or lose the driver role (spec 2026-11-18 §6.22):
- * the admin staff routes answer 409 `STAFF_DRIVER_HOLDS_STOCK` (`data.error_code`, `_staff_conflict_response`). The
+ * A driver who still has van stock business cannot be deactivated (spec 2026-11-18 §6.22): the admin staff routes answer 409 `STAFF_DRIVER_HOLDS_STOCK` (`data.error_code`, `_staff_conflict_response`). The
  * staff pages word it from the van-stock seed's copy through `vanStockRefusalText`, never the backend's English
  * sentence, and name the code in the request's `handledErrorCodes`, so api.js does not toast it as well: one refusal,
- * one message. Covered on each route a staff page writes: the driver profile (DeliveryPersons), the operator
- * (Operators) and the roles (StaffManagement).
+ * one message. Covered on the driver profile (DeliveryPersons) and the operator (Operators). The Roles tab cannot get this
+ * refusal: dropping the driver role there is refused before the van is looked at (staffRefusals.test.js).
  *
  * Only the axios instance (services/api) is mocked: the real staffService builds every request.
  */
@@ -16,7 +15,6 @@ import { Modal, message } from 'antd';
 
 import DeliveryPersons from '../../pages/DeliveryPersons';
 import Operators from '../../pages/Operators';
-import StaffManagement from '../../pages/StaffManagement';
 import api from '../../services/api';
 
 vi.mock('../../services/api', () => ({
@@ -40,7 +38,11 @@ vi.setConfig({ testTimeout: 20000 });
 
 const COPY = 'This driver still has van stock business: units on his van, a pending transfer or an open case. Settle it first';
 const SENTENCE = 'This driver still answers for van stock';
-const HANDLED = { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] };
+const HANDLED = {
+  handledErrorCodes: [
+    'STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN', 'STAFF_FORMER', 'STAFF_ROLE_NEEDS_REMOVAL', 'STAFF_RETURN_REFUSED',
+  ],
+};
 // `_staff_conflict_response` -> conflict_response(e.message, error_code=...): 409, `data.error_code`.
 const holdsStock = () => Object.assign(new Error('Request failed with status code 409'), {
   response: { status: 409, data: { success: false, message: SENTENCE, data: { error_code: 'STAFF_DRIVER_HOLDS_STOCK' } } },
@@ -132,22 +134,6 @@ it('Operators: an edit that sets the account inactive answers with the copy', as
   const [url, body, config] = api.put.mock.calls[0];
   expect(url).toBe('/admin/staff/operators/41');
   expect(body.status).toBe('inactive');
-  expect(config).toStrictEqual(HANDLED);
-  await expectCopyOnce();
-});
-
-it('StaffManagement roles: taking the driver role away answers with the copy', async () => {
-  renderWith(StaffManagement, '/staff/management');
-  fireEvent.click(await screen.findByRole('tab', { name: 'staff:roles' }));
-  const row = await screen.findByRole('row', { name: /Aziz Driver/ });
-  const driverTag = within(row).getByText('staff:delivery_driver').closest('.ant-select-selection-item');
-  fireEvent.click(driverTag.querySelector('.ant-select-selection-item-remove'));
-  fireEvent.click(within(row).getByRole('button', { name: /Save/ }));
-
-  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
-  const [url, body, config] = api.put.mock.calls[0];
-  expect(url).toBe('/admin/staff/users/41/roles');
-  expect(body).toStrictEqual({ staff_roles: ['operator'] });
   expect(config).toStrictEqual(HANDLED);
   await expectCopyOnce();
 });

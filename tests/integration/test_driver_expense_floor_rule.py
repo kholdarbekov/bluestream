@@ -103,6 +103,8 @@ def test_a_correction_that_reopens_a_verified_trip_with_an_approved_expense_is_a
     app, client, db, admin_claim_headers, second_delivery_driver, approved_trip, staff_messages
 ):
     order, sid = approved_trip
+    second_delivery_driver.telegram_id = "930000303"  # the notice goes to his Telegram (staff_push_chat_id)
+    db.session.commit()
     verified = client.post(
         SESSION.format(sid) + "/verify",
         json={"verified_cash": 70000, "reason_code": "cash_count_matched"},

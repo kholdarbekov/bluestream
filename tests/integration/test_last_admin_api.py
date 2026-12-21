@@ -41,19 +41,30 @@ def results_of(response):
     return response.get_json()["data"]["results"]
 
 
-def assert_refused(response, user_id):
+def assert_refused(response, user_id, *, error="This is the only active admin", error_code=LAST_ADMIN, details=None):
     results = results_of(response)
     assert (results["success_count"], results["failed_count"]) == (0, 1), results
-    assert results["errors"] == [
-        {"user_id": user_id, "error": "This is the only active admin", "error_code": LAST_ADMIN}
-    ]
+    published = {"details": details} if details is not None else {}
+    assert results["errors"] == [{"user_id": user_id, "error": error, "error_code": error_code, **published}]
 
 
-@pytest.mark.parametrize("role", ["manager", "operator", "customer"])
-def test_the_only_admin_cannot_demote_himself(client, db, admin_user, admin_claim_headers, role):
+NEEDS_REMOVAL = {
+    "error": "Admin User is staff. Use Remove from staff",
+    "error_code": "STAFF_ROLE_NEEDS_REMOVAL",
+    "details": {"roles": ["admin"]},  # C19: every staff role held, admin and manager included
+}
+
+
+@pytest.mark.parametrize(
+    "role, refusal",
+    [("manager", {}), ("operator", {}), ("customer", NEEDS_REMOVAL)],
+    ids=["manager", "operator", "customer"],
+)
+def test_the_only_admin_cannot_demote_himself(client, db, admin_user, admin_claim_headers, role, refusal):
+    """No staff member becomes a customer here, the last admin or not."""
     response = assign_role(client, admin_claim_headers, admin_user.id, role)
 
-    assert_refused(response, admin_user.id)
+    assert_refused(response, admin_user.id, **refusal)
     assert stored_account(db, admin_user.id)[:2] == ("admin", "active")
 
 
@@ -96,10 +107,10 @@ def test_with_a_second_active_admin_the_demotion_works(client, db, admin_user, a
 def test_an_inactive_admin_can_be_demoted_by_the_only_active_one(client, db, admin_user, admin_claim_headers):
     switched_off = second_admin(db, UserStatus.INACTIVE).id
 
-    results = results_of(assign_role(client, admin_claim_headers, switched_off, "customer"))
+    results = results_of(assign_role(client, admin_claim_headers, switched_off, "manager"))
 
     assert (results["success_count"], results["failed_count"]) == (1, 0), results
-    assert stored_account(db, switched_off)[0] == "customer"
+    assert stored_account(db, switched_off)[0] == "manager"
 
 
 def test_giving_the_only_admin_the_admin_role_again_is_not_refused(client, db, admin_user, admin_claim_headers):

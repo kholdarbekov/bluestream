@@ -6,12 +6,13 @@ commit inside themselves.
 """
 
 import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from flask import current_app
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, false, func, not_, or_, select
 
 from business_app import db
 from business_app.models.sales import (
@@ -27,6 +28,7 @@ from business_app.models.sales import (
     OutletStageHistory,
     SalesAgentProfile,
 )
+from business_app.models.staff_departure import StaffDeparture
 from business_app.models.tryout import ProductTryout
 from business_app.models.user import User, UserAddress
 from business_app.services.sales import notifications, pay_rules
@@ -187,6 +189,16 @@ def _import_outlet_name(
     return (f"{account_name}, {branch}" if branch else account_name)[:200]
 
 
+@dataclass(frozen=True)
+class OutletHandOver:
+    """Where a leaving agent's shops went, ids ascending. With a successor all of them are `moved_ids`. Without one,
+    `fallback_ids` are on the plan of the active agent who signed them up, and `no_agent_ids` are on nobody's."""
+
+    moved_ids: List[int]
+    no_agent_ids: List[int]
+    fallback_ids: List[int]
+
+
 class OutletService:
     # ------------------------------------------------------------------ stages
     @staticmethod
@@ -283,7 +295,7 @@ class OutletService:
 
         A fixed number of queries for any number of accounts. A dormant outlet carries the moment it
         went dormant (its latest `dormant` stage-history row, None when it has none) and the agent
-        whose plan it is on (`due_owner_id`), which the D21 worklist row shows. The stage is this
+        whose plan it is on (`due_owner_ids`), which the D21 worklist row shows. The stage is this
         service's answer: the reminder side never re-derives at_risk or dormant. An outlet still
         stored `dormant` that water has reached since it went dormant is NOT listed: that is the
         stage job's own reactivation rule (`reactivated_outlet_ids`), asked now rather than at
@@ -315,6 +327,7 @@ class OutletService:
             )
             since = {outlet_id: ensure_utc(created_at) for outlet_id, created_at in rows}
         holders = {row.user_id for row in outlets}
+        owners = OutletService.due_owner_ids(dormant)
         dormant_by_user: Dict[int, List[DormantOutletFacts]] = {user_id: [] for user_id in ids}
         for row in dormant:
             dormant_by_user[row.user_id].append(
@@ -323,7 +336,7 @@ class OutletService:
                     name=row.name,
                     user_id=row.user_id,
                     dormant_since=since.get(row.id),
-                    agent_user_id=OutletService.due_owner_id(row),
+                    agent_user_id=owners[row.id],
                 )
             )
         return {user_id: (user_id in holders, dormant_by_user[user_id]) for user_id in ids}
@@ -1021,32 +1034,123 @@ class OutletService:
         return or_(Outlet.assigned_agent_user_id == agent_user_id, Outlet.onboarded_by_user_id == agent_user_id)
 
     @staticmethod
+    def _not_released_clause():
+        """SQL predicate: whoever signed the shop up has not left staff since (spec 2026-12-16 §5.7).
+
+        A departure counts whether or not a return closed it, so a shop released at a removal stays released. A shop
+        carries no sign-up time of its own: `created_at` is it. Two-valued, so it may be negated.
+        """
+        left_since = (
+            select(StaffDeparture.id)
+            .where(
+                StaffDeparture.user_id == Outlet.onboarded_by_user_id,
+                StaffDeparture.left_at > Outlet.created_at,
+            )
+            .correlate(Outlet)
+            .exists()
+        )
+        return func.coalesce(not_(left_since), false())
+
+    @staticmethod
+    def _onboarder_active_clause():
+        """SQL predicate: whoever signed the shop up is an active sales agent now (`active_agent_clauses`).
+
+        Two-valued: a shop nobody signed up reads false, never NULL, so it may be negated. `correlate(None)` keeps the
+        roster a query of its own inside an outer query that also selects `users`.
+        """
+        from business_app.services.sales.agent_account_service import SalesAgentAccountService
+
+        active_agents = (
+            select(SalesAgentProfile.user_id)
+            .join(User, User.id == SalesAgentProfile.user_id)
+            .where(*SalesAgentAccountService.active_agent_clauses())
+            .correlate(None)
+        )
+        return func.coalesce(Outlet.onboarded_by_user_id.in_(active_agents), false())
+
+    @staticmethod
+    def _falls_back_clause():
+        """SQL predicate: while nobody is assigned, the shop is on the plan of whoever signed it up (spec §5.7).
+
+        THE fallback rule: `agent_due_filter`, `due_owner_ids` and `no_agent_clause` all ask it.
+        """
+        return and_(OutletService._not_released_clause(), OutletService._onboarder_active_clause())
+
+    @staticmethod
     def agent_due_filter(agent_user_id: int):
         """SQL predicate: the outlets on THIS agent's plan. Ownership, not reach (Q10).
 
-        Assigned to the agent, or onboarded by them while nobody owns it. Once a manager hands a
-        shop to another agent it leaves the onboarder's due list, digest and 01:20 snapshot and
-        joins the new owner's, so a district hand-over no longer loads B's overdue shops onto A's
-        compliance (review gaming F2). The onboarder can still open it (`agent_outlet_filter`).
+        Assigned to the agent, or onboarded by them while nobody owns it, as long as they are an active agent who has
+        not left staff since (`_falls_back_clause`). Once a manager hands a shop to another agent it leaves the
+        onboarder's due list, digest and 01:20 snapshot and joins the new owner's, so a district hand-over no longer
+        loads B's overdue shops onto A's compliance (review gaming F2). The onboarder can still open it
+        (`agent_outlet_filter`).
         Every due reader goes through `due_scope` (the list, the counts, the snapshot and
         `VisitService.start`'s `planned` stamp); the digest's unvisited section pairs this
         predicate with `unvisited_filter`, so its nudges follow the same owner.
         """
         return or_(
             Outlet.assigned_agent_user_id == agent_user_id,
-            and_(Outlet.assigned_agent_user_id.is_(None), Outlet.onboarded_by_user_id == agent_user_id),
+            and_(
+                Outlet.assigned_agent_user_id.is_(None),
+                Outlet.onboarded_by_user_id == agent_user_id,
+                OutletService._falls_back_clause(),
+            ),
+        )
+
+    @staticmethod
+    def leaving_agent_filter(agent_user_id: int):
+        """SQL predicate: the shops an agent leaving staff has to hand over.
+
+        Assigned to them, or signed up by them while nobody owns it, in every stage: a lost shop can be revived. A shop
+        already released by an earlier departure of theirs is not (`_not_released_clause`). Unlike `agent_due_filter`
+        it never asks whether they are still an active agent: somebody switched off first and removed later still has
+        their shops. What `StaffHoldings` counts and `hand_over_outlets` writes.
+        """
+        return or_(
+            Outlet.assigned_agent_user_id == agent_user_id,
+            and_(
+                Outlet.assigned_agent_user_id.is_(None),
+                Outlet.onboarded_by_user_id == agent_user_id,
+                OutletService._not_released_clause(),
+            ),
+        )
+
+    @staticmethod
+    def no_agent_clause():
+        """SQL predicate: the outlets on nobody's plan, in every stage (the Outlets page's No agent filter)."""
+        return and_(Outlet.assigned_agent_user_id.is_(None), not_(OutletService._falls_back_clause()))
+
+    @staticmethod
+    def due_owner_ids(outlets: Sequence[Outlet]) -> Dict[int, Optional[int]]:
+        """`{outlet id: whose plan it is on}`: the Python twin of `agent_due_filter` (Q10).
+
+        The assignee, else the onboarder while the shop falls back to them, else None. An outlet matches
+        `agent_due_filter(X)` exactly when this names X, and `no_agent_clause()` exactly when it names nobody (pinned in
+        tests/integration/test_sales_outlet_plan_self_decision.py). At most one query, for any number of outlets.
+        """
+        owners = {outlet.id: outlet.assigned_agent_user_id for outlet in outlets}
+        unassigned = [outlet_id for outlet_id, owner in owners.items() if owner is None]
+        owners.update(OutletService._fallback_owner_ids(unassigned))
+        return owners
+
+    @staticmethod
+    def _fallback_owner_ids(outlet_ids: Sequence[int]) -> Dict[int, int]:
+        """`{outlet id: onboarder}` for those of `outlet_ids` that fall back to whoever signed them up while nobody is
+        assigned (`_falls_back_clause`), whether or not somebody is assigned now. One query; none for no ids."""
+        if not outlet_ids:
+            return {}
+        return dict(
+            db.session.query(Outlet.id, Outlet.onboarded_by_user_id).filter(
+                Outlet.id.in_(list(outlet_ids)), OutletService._falls_back_clause()
+            )
         )
 
     @staticmethod
     def due_owner_id(outlet: Outlet) -> Optional[int]:
-        """Whose plan `outlet` is on: the Python twin of `agent_due_filter` (Q10).
-
-        The assignee, else the onboarder while nobody owns it, else nobody. An outlet matches
-        `agent_due_filter(X)` exactly when this returns X (pinned in
-        tests/integration/test_sales_outlet_plan_self_decision.py). The plan-change guard, the
-        exception feed's `unvisited` row and the agent pushes all name the owner through it.
-        """
-        return outlet.assigned_agent_user_id or outlet.onboarded_by_user_id
+        """`due_owner_ids` of one outlet; a loop asks that one instead. The plan-change guard and the agent pushes name
+        the owner through it."""
+        return OutletService.due_owner_ids([outlet])[outlet.id]
 
     @staticmethod
     def _guard_plan_change(owner_ids, actor_id: int) -> None:
@@ -1775,8 +1879,25 @@ class OutletService:
     # ------------------------------------------------------------------ assignment
     @staticmethod
     def _assert_agent(agent_user_id: int) -> None:
-        if SalesAgentProfile.query.filter_by(user_id=agent_user_id).first() is None:
-            raise ValidationError("User is not a sales agent", error_code="SALES_AGENT_PROFILE_REQUIRED")
+        """Refuse (400 `SALES_AGENT_PROFILE_REQUIRED`) to give shops to anyone but an active sales agent.
+
+        Their profile row is locked FOR KEY SHARE until the caller's transaction ends, and the question is asked only
+        then: a removal from staff holds that row FOR UPDATE, so an assign waits for it and is refused. Two assigns
+        never wait for each other.
+        """
+        from business_app.services.sales.agent_account_service import SalesAgentAccountService
+
+        db.session.query(SalesAgentProfile.id).filter_by(user_id=agent_user_id).with_for_update(
+            read=True, key_share=True
+        ).one_or_none()
+        is_active_agent = (
+            db.session.query(User.id)
+            .join(SalesAgentProfile, SalesAgentProfile.user_id == User.id)
+            .filter(User.id == agent_user_id, *SalesAgentAccountService.active_agent_clauses())
+            .one_or_none()
+        )
+        if is_active_agent is None:
+            raise ValidationError("User is not an active sales agent", error_code="SALES_AGENT_PROFILE_REQUIRED")
 
     @staticmethod
     def assign(outlet_id: int, agent_user_id: Optional[int], actor_id: int) -> Outlet:
@@ -1789,13 +1910,54 @@ class OutletService:
         return outlet
 
     @staticmethod
+    def hand_over_outlets(agent_user_id: int, *, to_agent_id: Optional[int], actor_id: int) -> OutletHandOver:
+        """Give every shop of a leaving agent (`leaving_agent_filter`) to `to_agent_id`, or to nobody. Who signed a
+        shop up never changes.
+
+        With no successor, a shop another agent signed up may fall back to that agent (`due_owner_ids`, spec §5.7). The
+        leaver is never that agent here: they may still count as active until the removal is done.
+
+        Flushes, never commits. The caller must hold the outlet rows and, with a successor, the successor's
+        SalesAgentProfile row. One UPDATE, and the same number of queries whatever the number of shops.
+
+        Raises:
+            ForbiddenError: SALES_PAY_SELF_DECISION, a manager giving the shops to himself, or leaving them with No
+                agent when some fall back onto his own plan.
+            ValidationError: SALES_AGENT_PROFILE_REQUIRED, the successor is not an active agent, or is the leaver.
+        """
+        shops = Outlet.query.filter(OutletService.leaving_agent_filter(agent_user_id)).order_by(Outlet.id).all()
+        ids = [outlet.id for outlet in shops]
+        # With no successor each shop goes to whoever `due_owner_ids` names once nobody is assigned: read before the
+        # write, so every plan the shops join is asked about (`_guard_plan_change`) before anything is written.
+        fallback = {} if to_agent_id is not None else OutletService._fallback_owner_ids(ids)
+        OutletService._guard_plan_change({agent_user_id, to_agent_id, *fallback.values()}, actor_id)
+        if to_agent_id is not None:
+            OutletService._assert_agent(to_agent_id)
+            if to_agent_id == agent_user_id:
+                raise ValidationError(
+                    "The shops must go to another sales agent", error_code="SALES_AGENT_PROFILE_REQUIRED"
+                )
+        Outlet.query.filter(Outlet.id.in_(ids)).update(
+            {Outlet.assigned_agent_user_id: to_agent_id}, synchronize_session="fetch"
+        )
+        db.session.flush()
+        if to_agent_id is not None:
+            return OutletHandOver(moved_ids=ids, no_agent_ids=[], fallback_ids=[])
+
+        return OutletHandOver(
+            moved_ids=[],
+            no_agent_ids=[outlet_id for outlet_id in ids if fallback.get(outlet_id) in (None, agent_user_id)],
+            fallback_ids=[outlet_id for outlet_id in ids if fallback.get(outlet_id) not in (None, agent_user_id)],
+        )
+
+    @staticmethod
     def bulk_assign_by_district(district: str, agent_user_id: int, actor_id: int) -> int:
         if district not in TASHKENT_DISTRICTS:
             raise ValidationError(f"Unknown district {district}", error_code="SALES_DISTRICT_INVALID")
         scope = Outlet.query.filter(Outlet.district == district, Outlet.stage != "lost")
         # Every outlet the bulk would move leaves its current owner's plan and joins the target's,
         # so all of them are asked before the one UPDATE: any refusal writes nothing (I1).
-        owners = {OutletService.due_owner_id(outlet) for outlet in scope.all()}
+        owners = set(OutletService.due_owner_ids(scope.all()).values())
         OutletService._guard_plan_change(owners | {agent_user_id}, actor_id)
         OutletService._assert_agent(agent_user_id)
         count = scope.update({Outlet.assigned_agent_user_id: agent_user_id}, synchronize_session=False)
@@ -2305,6 +2467,8 @@ class OutletService:
             query = query.filter(Outlet.outlet_class == filters["outlet_class"])
         if filters.get("unvisited_days"):
             query = query.filter(OutletService.unvisited_filter(filters["unvisited_days"], now=datetime.now(UTC)))
+        if filters.get("no_agent"):
+            query = query.filter(OutletService.no_agent_clause())
         return query
 
     @staticmethod

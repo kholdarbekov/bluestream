@@ -28,6 +28,7 @@ from sqlalchemy import event
 from business_app.models.bottle import DriverBottleSession
 from business_app.models.product import Product
 from business_app.models.tryout import ProductTryout, TryoutTask
+from business_app.services.bottle_tracking_service import BottleTrackingService
 from business_app.services.inventory_service import InventoryService
 from business_app.services.tryout_service import TryoutService
 from shared.enums import ProductCategoryKind, TryoutTaskStatus, TryoutTaskType, UserRole, UserType
@@ -122,30 +123,34 @@ def _assert_products_before_the_driver(asked):
 @pytest.mark.parametrize("profile", ["profile", "no_profile"])
 def test_an_accept_and_a_removal(pg_app, pg_db, monkeypatch, enqueued, profile, first):  # noqa: F811
     """Kamol taps Accept on a pool hand-off while the office removes him. Behind the removal his tap passed the staff
-    door before it waited, so it asks again and gets the door's answer. Ahead of it, the removal waits and will find
-    the task."""
+    door before it waited, so it asks again and gets the door's answer. Ahead of it, the removal gives way."""
+    admin = _admin(pg_db)
     kamol, his_table = make_kamol(pg_db, profile)
     kamol_id, headers = kamol.id, bearer(kamol)
-    tryout_id, task_id = _a_tryout(_admin(pg_db), nineteen(pg_db, trip_category(pg_db)).id)
+    tryout_id, task_id = _a_tryout(admin, nineteen(pg_db, trip_category(pg_db)).id)
 
     def accepts(client):
         """What the staff bot sends for Accept."""
         return client.post(ACCEPT.format(task_id), json={}, headers=headers)
 
     if first == "removal":
-        (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, kamol_id, accepts)
-    else:
-        (status, body), waited_on = ahead_of_a_removal(
-            pg_app, pg_db, monkeypatch, kamol_id, accepts, held_method="_lock_delivery_persons"
-        )
-
-    if first == "removal":
+        (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, admin, kamol_id, accepts)
         assert (status, body.get("error_code")) == (403, "STAFF_NO_ROLE"), body
         assert _tasks(tryout_id) == {THE_HANDOFF: (OPEN, None)}
+        assert waited_on == [his_table]
     else:
+        status, body = ahead_of_a_removal(
+            pg_app,
+            pg_db,
+            monkeypatch,
+            admin,
+            kamol_id,
+            accepts,
+            owner=BottleTrackingService,
+            held_method="_lock_delivery_persons",
+        )
         assert status == 200, body
         assert _tasks(tryout_id) == {THE_HANDOFF: (ASSIGNED, kamol_id)}
-    assert waited_on == [his_table]
 
 
 # --------------------------------------------------------------------------- #
@@ -177,7 +182,7 @@ def test_an_office_write_naming_a_driver_behind_his_removal(pg_app, pg_db, monke
             return client.post(ADMIN_TRYOUTS, json=form, headers=headers)
         return client.put(f"{ADMIN_TRYOUTS}/{tryout_id}", json={**form, "notes": "Call first"}, headers=headers)
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, kamol_id, writes)
+    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, admin, kamol_id, writes)
 
     assert (status, body.get("error_code")) == (404, "STAFF_DRIVER_NOT_FOUND"), body
     if write == "create_tryout":
@@ -201,14 +206,15 @@ def test_a_handoff_completed_behind_his_own_removal_leaves_the_pickup_in_the_poo
     kamol = trip_driver(pg_db, "Kamol", telegram_id="900005621")
     kamol_id, headers = kamol.id, bearer(kamol)
     water_id = nineteen(pg_db, trip_category(pg_db)).id
-    tryout_id, task_id = _a_tryout(_admin(pg_db), water_id)
+    admin = _admin(pg_db)
+    tryout_id, task_id = _a_tryout(admin, water_id)
     stock_before = pg_db.session.get(Product, water_id).stock_quantity
 
     def hands_over(client):
         """What the staff bot sends for Handed over (`StaffAPIClient.complete_tryout_handoff`)."""
         return client.post(HANDOFF.format(task_id), json={}, headers=headers)
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, kamol_id, hands_over)
+    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, admin, kamol_id, hands_over)
 
     assert status == 200, body
     assert _tasks(tryout_id) == {THE_HANDOFF: (COMPLETED, None), THE_PICKUP: (OPEN, None)}
@@ -224,7 +230,8 @@ def test_a_part_pickup_behind_his_own_removal_leaves_the_rest_in_the_pool(
     kamol = trip_driver(pg_db, "Kamol", telegram_id="900005631")
     kamol_id, headers = kamol.id, bearer(kamol)
     water_id = nineteen(pg_db, trip_category(pg_db)).id
-    tryout_id, task_id = _a_tryout(_admin(pg_db), water_id, quantity=2, complete_handoff=True)
+    admin = _admin(pg_db)
+    tryout_id, task_id = _a_tryout(admin, water_id, quantity=2, complete_handoff=True)
     assert _tasks(tryout_id)[THE_PICKUP] == (OPEN, None)
 
     def collects_one(client):
@@ -232,7 +239,7 @@ def test_a_part_pickup_behind_his_own_removal_leaves_the_rest_in_the_pool(
         body = {"pickups": [{"product_id": water_id, "units": 1}]}
         return client.post(PICKUP.format(task_id), json=body, headers=headers)
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, kamol_id, collects_one)
+    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, admin, kamol_id, collects_one)
 
     assert status == 200, body
     assert body["data"]["tryout"]["outstanding_bottles_total"] == 1.0

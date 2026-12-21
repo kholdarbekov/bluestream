@@ -33,6 +33,8 @@ STAFF_ACTIONS = {
     'AGENT_ORDER_CREATED': 'agent_order_created',
     'AGENT_TRYOUT_CREATED': 'agent_tryout_created',
     'VISIT_PHOTO_ADDED': 'visit_photo_added',
+    'STAFF_REMOVED': 'staff_removed',
+    'STAFF_RETURNED': 'staff_returned',
 }
 
 # Delivery status transitions a driver may make. The staff bot draws its status
@@ -185,6 +187,11 @@ BOTTLE_EVENT_TRANSFER_REJECTED = 'transfer_rejected'
 BOTTLE_EVENT_JOIN_REQUESTED = 'join_requested'
 BOTTLE_EVENT_JOIN_APPROVED = 'join_approved'
 BOTTLE_EVENT_JOIN_DECLINED = 'join_declined'
+# What the office did without the driver (spec 2026-12-16 §5.4, owner decision 2026-12-17), told to the driver it
+# concerns: the co-driver it took off a trip, and the receiver of the transfer it cancelled. Payloads documented on
+# bottle_notifications.notify_member_removed and notify_transfer_withdrawn_to_receiver.
+BOTTLE_EVENT_MEMBER_REMOVED = 'member_removed'
+BOTTLE_EVENT_TRANSFER_WITHDRAWN = 'transfer_withdrawn'
 BOTTLE_EVENTS = (
     BOTTLE_EVENT_TRANSFER_RECEIVED,
     BOTTLE_EVENT_TRANSFER_CONFIRMED,
@@ -193,6 +200,8 @@ BOTTLE_EVENTS = (
     BOTTLE_EVENT_JOIN_REQUESTED,
     BOTTLE_EVENT_JOIN_APPROVED,
     BOTTLE_EVENT_JOIN_DECLINED,
+    BOTTLE_EVENT_MEMBER_REMOVED,
+    BOTTLE_EVENT_TRANSFER_WITHDRAWN,
 )
 
 # Van-stock pushes (spec 2026-11-18 §6.24): what the staff bot's stock webhook accepts.
@@ -206,7 +215,16 @@ STOCK_EVENTS = (
     "transfer_incoming",
     "transfer_outcome",
     "transfer_reminder",
+    # The office closed a count its driver had not answered (`StockCounts.close_answer`, spec 2026-12-16 §5.4).
+    "count_closed",
 )
+# The message of each event (`staff_bot/handlers/delivery/van_stock.render_stock_event`): `staff.stock.notify.<event>`,
+# except `count_closed`, whose one sentence is its own line. THE one place the keys are named: the renderer, `/health`'s
+# required keys (`staff_bot/i18n.py`) and the seed (`scripts/seed_staff_translations.py`) read them here.
+STOCK_EVENT_KEYS = {
+    event: "staff.stock.count_closed" if event == "count_closed" else f"staff.stock.notify.{event}"
+    for event in STOCK_EVENTS
+}
 
 # The van-stock words a push, the 🚚 screen or a `STOCK_NOT_ON_BOARD` refusal prints through a key of its own,
 # `<prefix>.<value>`: one key family per enum of a value the backend publishes. THE one place the families are named:

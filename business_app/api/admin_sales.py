@@ -41,6 +41,7 @@ from business_app.services.sales.day_plan_service import AgentDayPlanService
 from business_app.services.sales.exception_feed_service import EXCEPTION_TYPES, ExceptionFeedService
 from business_app.services.sales.outlet_service import OutletService
 from business_app.services.sales.visit_service import VisitService
+from business_app.services.staff_departure.service import StaffDepartureService
 from business_app.services.staff_service import StaffService
 from business_app.utils.api_responses import (
     paginated_response,
@@ -75,8 +76,12 @@ def list_sales_agents():
         page=page,
         per_page=per_page,
         search=(request.args.get("search") or "").strip() or None,
-        status=request.args.get("status"),
+        status=request.args.get("status"),  # 'active', 'inactive', 'former'
+        include_former=parse_bool_arg("include_former", default=False),
     )
+    removal_refusals = StaffDepartureService.removal_refusals(_actor_id(), [item["user_id"] for item in items])
+    for item in items:
+        item["removal_refusal"] = removal_refusals.get(item["user_id"])
     return paginated_response(
         items=items, page=page, per_page=per_page, total=total, additional_meta={"summary": summary}
     )
@@ -200,6 +205,7 @@ def list_outlets():
         "agent_user_id": request.args.get("agent_user_id", type=int),
         "district": request.args.get("district"),
         "unvisited_days": request.args.get("unvisited_days", type=int),
+        "no_agent": request.args.get("no_agent") in ("true", "1"),
     }
     if request.args.get("format") == "pins":
         # Unpaginated on purpose: `list_pins` answers "every matching outlet that has a pin", so a

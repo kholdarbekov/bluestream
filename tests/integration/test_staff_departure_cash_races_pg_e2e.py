@@ -2,9 +2,10 @@
 §6.5).
 
 A collection decided "he may collect" before it waited, and locked nothing of his. A removal (here
-`staff_departure_races.StandInRemoval`) could commit in between, so new cash landed in the name, and in the cash
-session, of someone who had just left. A collection naming a collector now takes his DeliveryPerson row FOR KEY SHARE
-(his users row FOR SHARE when he has no delivery profile) at its entry, after the stop's Delivery and before the
+`staff_departure_races.StandInRemoval`: Dilshod is on an open trip, which the removal itself refuses; the race of the
+real one is in test_staff_removal_races_pg_e2e.py) could commit in between, so new cash landed in the name, and in the
+cash session, of someone who had just left. A collection naming a collector now takes his DeliveryPerson row FOR KEY
+SHARE (his users row FOR SHARE when he has no delivery profile) at its entry, after the stop's Delivery and before the
 Orders (`CashCollectionService.lock_settlement_entry`), and asks again under it.
 
 * Behind a removal, the staff bot's and the office's collection are refused and leave nothing; a removal behind a
@@ -53,7 +54,7 @@ from tests.integration.driver_counter_builders import (
     staff_taps,
 )
 from tests.integration.pg_race_harness import admin_bearer, bearer, double_tap, make_user, tables_waited_on
-from tests.integration.staff_departure_races import REMOVED, StandInRemoval, behind_a_removal
+from tests.integration.staff_departure_races import REMOVED, StandInRemoval, behind_the_stand_in
 from tests.integration.test_bottle_lock_order_pg_e2e import (
     _alone,
     _approves,
@@ -204,7 +205,7 @@ def test_a_collection_behind_a_removal_is_refused(pg_app, pg_db, monkeypatch, en
         else _office_collects(admin, customer_id, driver_id, 30000)
     )
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, driver_id, collects)
+    (status, body), waited_on = behind_the_stand_in(pg_app, pg_db, monkeypatch, driver_id, collects)
 
     _assert_refused(status, body)
     _nothing_was_collected(pg_db, payment_id)
@@ -372,9 +373,7 @@ def _what_a_delivered_writes(pg_db, *, driver_id, trip_id, product_id, stop_id, 
     }
 
 
-def test_a_delivered_behind_a_removal_is_refused_and_saves_nothing(
-    pg_app, pg_db, monkeypatch, enqueued  # noqa: F811
-):
+def test_a_delivered_behind_a_removal_is_refused_and_saves_nothing(pg_app, pg_db, monkeypatch, enqueued):  # noqa: F811
     """Dilshod taps Delivered at Aziza's door with 45 000 in hand while he is being removed. The bot's door still read
     him a driver. The tap waits on his row with the stop and its order in hand, writes the stop, the stock and the
     trip under it, and only its collection, the last of them, finds that he may not collect: none of it is kept."""
@@ -399,7 +398,7 @@ def test_a_delivered_behind_a_removal_is_refused_and_saves_nothing(
     )
     pg_db.session.rollback()
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, driver_id, delivered)
+    (status, body), waited_on = behind_the_stand_in(pg_app, pg_db, monkeypatch, driver_id, delivered)
 
     _assert_refused(status, body)
     assert waited_on == ["delivery_persons"]

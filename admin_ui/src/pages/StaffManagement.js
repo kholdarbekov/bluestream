@@ -9,10 +9,11 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import staffService from '../services/staffService';
-import { holdsStockRefusalText } from '../components/vanStock/refusalText';
-import { roleNames, rolesPartlyUpdatedText } from '../utils/staffRoles';
+import FormerStaffTab from '../components/staff/FormerStaffTab';
+import RemoveFromStaffButton from '../components/staff/RemoveFromStaffButton';
+import { staffRefusalText } from '../utils/staffRefusals';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
 import { fetchAllPages } from '../utils/pagination';
 import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
@@ -22,6 +23,8 @@ const { Title, Text } = Typography;
 const { TabPane } = Tabs;
 const { Option } = Select;
 
+const TABS = ['overview', 'cash', 'roles', 'former'];
+
 const sameRoles = (a, b) => a.length === b.length && a.every((role) => b.includes(role));
 
 const StaffManagement = () => {
@@ -30,7 +33,10 @@ const StaffManagement = () => {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
 
-    const [activeTab, setActiveTab] = useState('overview');
+    // The tab lives in the URL (`?tab=former`), so another page can link to it. An unknown one opens the overview.
+    const [searchParams, setSearchParams] = useSearchParams();
+    const activeTab = TABS.includes(searchParams.get('tab')) ? searchParams.get('tab') : 'overview';
+    const setActiveTab = (key) => setSearchParams({ tab: key });
     const [cashRange, setCashRange] = useState(null);
     const [cashPagination, setCashPagination] = useState({ page: 1, per_page: defaultPageSize });
     const [inviteUserId, setInviteUserId] = useState(undefined);
@@ -91,7 +97,7 @@ const StaffManagement = () => {
         },
 
         onError: (err) => {
-            const backendMessage = err?.response?.data?.message;
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -100,13 +106,8 @@ const StaffManagement = () => {
         mutationFn: ({ userId, roles }) => staffService.updateStaffRoles(userId, roles),
 
         onSuccess: async (res, { roles }) => {
-            const { changed, kept_roles: keptRoles } = res.data.data;
-            if (changed && keptRoles.length) {
-                message.warning(rolesPartlyUpdatedText(t, keptRoles));
-            } else if (changed) {
+            if (res.data.data.changed) {
                 message.success(t('staff:roles_updated', 'Roles updated'));
-            } else if (keptRoles.length) {
-                message.warning(t('staff:roles_not_changed_kept', 'Nothing changed. These roles cannot be taken away here: {{roles}}', { roles: roleNames(t, keptRoles) }));
             } else {
                 message.info(t('staff:roles_not_changed', 'Nothing changed'));
             }
@@ -122,9 +123,9 @@ const StaffManagement = () => {
         },
 
         onError: (err) => {
-            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) is worded from the van-stock copy;
-            // staffService named the code in the request, so api.js stayed silent and this is its one message.
-            const backendMessage = holdsStockRefusalText(t, err) || err?.response?.data?.message;
+            // The coded refusals are worded here; staffService named the codes, so api.js stayed silent: one message.
+            // The draft stays: after a refused drop the Remove button is in the same row.
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -151,6 +152,7 @@ const StaffManagement = () => {
                 full_name: row.full_name || row.phone || `#${userId}`,
                 phone: row.phone,
                 roles: row.staff_roles || [],
+                removal_refusal: row.removal_refusal,
             });
         };
         deliveryPersons.forEach((person) => addPerson(person.user_id, person));
@@ -349,14 +351,17 @@ const StaffManagement = () => {
             title: t('staff:actions'),
             key: 'actions',
             render: (_, row) => (
-                <Button
-                    type="primary"
-                    onClick={() => saveRoles(row)}
-                    disabled={sameRoles(getDraftRoles(row), row.roles)}
-                    loading={isSavingRoles(row)}
-                >
-                    {t('ui.common.save', 'Save')}
-                </Button>
+                <Space>
+                    <Button
+                        type="primary"
+                        onClick={() => saveRoles(row)}
+                        disabled={sameRoles(getDraftRoles(row), row.roles)}
+                        loading={isSavingRoles(row)}
+                    >
+                        {t('ui.common.save', 'Save')}
+                    </Button>
+                    <RemoveFromStaffButton userId={row.user_id} refusal={row.removal_refusal} />
+                </Space>
             ),
         },
     ];
@@ -594,6 +599,10 @@ const StaffManagement = () => {
                             scroll={{ x: 760 }}
                         />
                     </Card>
+                </TabPane>
+
+                <TabPane tab={t('staff:former_staff', 'Former staff')} key="former">
+                    <FormerStaffTab />
                 </TabPane>
             </Tabs>
 

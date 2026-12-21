@@ -5141,19 +5141,26 @@ class CashCollectionService:
     # unpaid order first locks its own Payment in `_recompute_totals`, after the trip, under its own Order row held
     # since the entry.
     #
+    # The one path outside this order: a removal from staff (`staff_departure/locks.py`) takes rows of every rung with
+    # NOWAIT, in no rung order, and gives way instead of waiting, so it cannot be part of a cycle.
+    #
     # Why the Order rows are taken at the entry: allocating a payment writes its order (``is_paid``, ``paid_at``:
     # ``sync_payment_projection``), so a settlement writes the Order row of every debt it pays. A Delivered that took
     # a debt's row only at its settlement, after its product rows, deadlocked with an office edit of that debt, and
     # one that took it after its Payment rows deadlocked with every payment-first collection.
 
     @staticmethod
-    def lock_order_rows(order_ids: Iterable[Optional[int]] = (), *, payment_ids: Iterable[int] = ()) -> None:
+    def lock_order_rows(
+        order_ids: Iterable[Optional[int]] = (), *, payment_ids: Iterable[int] = (), nowait: bool = False
+    ) -> None:
         """THE Order-row lock of a settlement: the rows of ``order_ids`` and of the
         orders of ``payment_ids``, in ONE statement, ``ORDER BY orders.id``, FOR NO
         KEY UPDATE (the strength the projection's UPDATE takes, so a foreign-key
         check naming an order never waits on it). Ids only: no ORM state is read or
         refreshed, so a caller's unflushed change to an order it holds is never
-        discarded. A no-op on SQLite."""
+        discarded. ``nowait`` fails at once (55P03) on a row somebody else holds,
+        for the one caller that never waits (a removal from staff). A no-op on
+        SQLite."""
         orders = sorted({int(order_id) for order_id in order_ids if order_id is not None})
         payments = sorted({int(payment_id) for payment_id in payment_ids if payment_id is not None})
         if not orders and not payments:
@@ -5168,7 +5175,7 @@ class CashCollectionService:
             .outerjoin(Payment, Payment.order_id == Order.id)
             .filter(or_(*wanted))
             .order_by(Order.id)
-            .with_for_update(of=Order, key_share=True)
+            .with_for_update(of=Order, key_share=True, nowait=nowait)
             .all()
         )
 

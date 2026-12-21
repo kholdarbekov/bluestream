@@ -19,6 +19,7 @@ from business_app.models.user import User
 from business_app.utils.bot_webhook import _get_webhook_signature
 from business_app.utils.password_security import hash_password
 from shared.enums import UserRole, UserStatus
+from tests.integration.staff_departure_builders import error_code
 
 pytestmark = pytest.mark.integration
 
@@ -28,11 +29,6 @@ PROTECTED = "ADMIN_ACCOUNT_PROTECTED"
 
 def value(stored):
     return stored.value if hasattr(stored, "value") else stored
-
-
-def error_code(response):
-    body = response.get_json()
-    return body.get("error_code") or (body.get("data") or {}).get("error_code")
 
 
 def account(user):
@@ -203,7 +199,11 @@ class TestAManagerCannotTouchAnAdminsAccount:
             "agent switch": ("put", f"/staff/sales-agents/{user.id}/active", {"is_active": False}),
             "driver email": ("put", f"/staff/delivery-persons/{person.id}", {"email": "taken@example.com"}),
             "driver switch": ("put", f"/staff/delivery-persons/{person.id}", {"is_active": False}),
-            "roles": ("put", f"/staff/users/{user.id}/roles", {"staff_roles": ["operator"]}),
+            "roles": (
+                "put",
+                f"/staff/users/{user.id}/roles",
+                {"staff_roles": ["delivery_driver", "operator", "sales_agent"]},
+            ),
         }
 
     EDITS = (

@@ -30,12 +30,13 @@ from business_app.models.van_stock import (
     StockTransfer,
 )
 from business_app.services.bottle_tracking_service import BottleTrackingService
-from business_app.tasks.van_stock_tasks import alert_sellable_zero, daily_digest, integrity_check
+from business_app.tasks.van_stock_tasks import alert_case_opened, alert_sellable_zero, daily_digest, integrity_check
 from shared.enums import OrderStatus, StockPlace
 from shared.redis_keyspace import RedisKeyspace
 from tests.integration._prepayment_payout_helpers import driver_headers
 from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `slack`, `van_stock_clock`, ...)
     COUNTS,
+    PUSH,
     VAN_STOCK,
     ZERO,
     answer_load,
@@ -60,6 +61,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `sl
     water,
 )
 from tests.integration.price_courtesy_builders import person
+from tests.integration.staff_departure_builders import remove_from_staff, return_to_staff
 from tests.integration.test_accessory_delivered_paths_api import _claim_headers, _stop, orders_page
 from tests.integration.test_redispatch_reschedules_to_today import enqueued  # noqa: F401  (fixture)
 from tests.integration.trip_unit_builders import (  # noqa: F401  (`big` is a fixture)
@@ -697,6 +699,79 @@ def test_a_closed_count_is_not_listed_as_unanswered(
     daily_digest.run()
 
     assert "Unanswered" not in "".join(posted for (posted,), _kwargs in slack)
+
+
+def test_the_digest_skips_a_former_drivers_unanswered_count_and_load(
+    client, app, db, van_stock_clock, slack, aziz, bobur, van, other, pump, admin_headers, manager_headers
+):
+    """Former staff can never answer, so their count and their return would be listed for ever. Return to staff lists
+    them again: the rows still wait."""
+    for driver, vehicle in ((aziz, van), (bobur, other)):
+        _trip_at(db, van_stock_clock, driver, vehicle)
+        put_on_van(db, vehicle, pump, 1)
+    gone_count = _created(office_count(client, manager_headers, van, [(pump, 1)]))
+    gone_load = _created(take_back(client, manager_headers, van.id, [(pump, 1)]))  # the van is empty: he may leave
+    count = _created(office_count(client, manager_headers, other, [(pump, 1)]))
+    van_stock_clock.advance(hours=25)
+
+    def unanswered():
+        slack.clear()
+        daily_digest.run()
+        [((posted,), _kwargs)] = slack
+        return [line for line in posted.split("\n") if "Unanswered" in line]
+
+    of_the_gone = [
+        f"⏳ Unanswered 24 h: count #{gone_count['id']} of Damas 01A123BC — Aziz, counted 2026-11-19 12:00",
+        f"⏳ Unanswered 24 h: return #{gone_load['id']} of Damas 01A123BC — Aziz, recorded 2026-11-19 12:00",
+    ]
+    of_the_current = f"⏳ Unanswered 24 h: count #{count['id']} of Labo 01B456CD — Bobur, counted 2026-11-19 12:00"
+
+    remove_from_staff(client, admin_headers, aziz.id)
+    assert unanswered() == [of_the_current]
+
+    return_to_staff(client, admin_headers, aziz.id, ["delivery_driver"])
+    assert unanswered() == [of_the_gone[0], of_the_current, of_the_gone[1]]
+
+
+@pytest.mark.parametrize("back_as", [None, ["operator"]], ids=["former staff", "back as an operator only"])
+def test_a_case_about_a_former_driver_is_not_pushed_to_them(
+    client, db, van_stock_clock, slack, enqueued, aziz, bobur, pump, admin_headers, back_as
+):
+    """The one push to a driver (`VanStockAlerts.push`, asking `StaffService.staff_push_chat_id`), through the office
+    routes that can still name a removed one. The customer gave the order back, so it held nobody here; then the
+    office puts it back to pending, confirms it and marks it delivered anyway, which opens a case, and decides the
+    case. A current driver is told both times; Aziz, removed, never. Back in another role only, he is not former
+    staff any more, and is told like before the removal (C17 narrowed: only former staff are skipped)."""
+    _created(receipt(client, admin_headers, pump.id, 5))
+    given_back = {
+        driver.id: _stop(db, driver, [(pump, 1)], order_status=OrderStatus.RETURNED).order_id
+        for driver in (aziz, bobur)
+    }
+    remove_from_staff(client, admin_headers, aziz.id)
+    if back_as is not None:
+        return_to_staff(client, admin_headers, aziz.id, back_as)
+    enqueued.clear()
+
+    cases = {}
+    for driver_id, order_id in given_back.items():
+        for status, extra in (("pending", {}), ("confirmed", {}), ("delivered", {"override_missing_units": True})):
+            moved = orders_page(client, order_id, admin_headers, status=status, **extra)
+            assert moved.status_code == 200, moved.get_json()
+        [case] = StockCase.query.filter_by(order_id=order_id).all()
+        assert case.driver_id == driver_id
+        cases[driver_id] = case.id
+        assert alert_case_opened.run(case.id) is True
+        decided = decide(client, admin_headers, case.id, "not_company_stock")
+        assert decided.status_code == 200, decided.get_json()
+
+    pushed = [args for name, args, _kwargs in enqueued if name == PUSH]
+    told = [aziz] if back_as is not None else []
+    assert [(chat, event, payload["case_id"]) for chat, event, payload in pushed] == [
+        (int(driver.telegram_id), event, cases[driver.id])
+        for driver in told + [bobur]
+        for event in ("case_opened", "case_decided")
+    ]
+    assert len(slack) == 2  # the office still hears of both cases
 
 
 def test_an_empty_day_posts_nothing(client, db, van_stock_clock, slack, manager_headers, pump):

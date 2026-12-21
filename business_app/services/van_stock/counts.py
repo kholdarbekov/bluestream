@@ -5,7 +5,8 @@ The driver answers a count (`answer`): Agree leaves its cases for a manager (dec
 go back to the van), marks the count `recount_pending` and tells Slack. A second office person recounts it (`submit`
 with `recount_of_id`, refused through `VanStockService.recount_block`), or an admin his own count, flagged: the recount
 is blind and final, its cases name the disputed count's driver, and he is told. The office may close a count its driver
-has not answered (`close_answer`, spec 2026-12-16 §5.4): its cases are decidable now and a later answer is stale.
+has not answered (`close_answer`, spec 2026-12-16 §5.4): its cases are decidable now, a later answer is stale, and after
+the commit the driver is told he no longer needs to answer it (`count_closed`).
 
 The Count screen gets empty boxes, one per `VanStockService.count_products()` (every active accessory, and every
 retired one still holding units), and never an expected figure (`dialog`). `submit` takes every accessory's product
@@ -512,12 +513,28 @@ class StockCounts:
         return count
 
     @staticmethod
-    @transactional
     def close_answer(count_id: int, actor_user_id: int, reason: str) -> StockCount:
         """`POST /admin/van-stock/counts/<id>/close-answer`: the office stops waiting for the driver (spec 2026-12-16
         §5.4), before or after 24 hours. Its cases are decidable now; `answer` stays NULL, so nothing reads "agreed",
         and a charge still needs its evidence. No units move, so only the count's row is locked. 404
-        `STOCK_COUNT_NOT_FOUND`; 409 `STOCK_ANSWER_STALE` unless the count waits for its driver (`awaits_answer`)."""
+        `STOCK_COUNT_NOT_FOUND`; 409 `STOCK_ANSWER_STALE` unless the count waits for its driver (`awaits_answer`).
+
+        After the commit the driver who was to answer it is told he no longer needs to (`count_closed`:
+        `{id, vehicle_name, counted_at}`; the reason is the office's own note and is not sent), through
+        `VanStockAlerts.push`, which never raises for the publish."""
+        count = StockCounts._close_answer(count_id, actor_user_id, reason)
+        vehicle = db.session.get(Vehicle, count.vehicle_id) if count.vehicle_id is not None else None
+        payload = {
+            "id": count.id,
+            "vehicle_name": vehicle.name if vehicle is not None else None,
+            "counted_at": _iso(count.counted_at),
+        }
+        VanStockAlerts.push(count.answering_driver_id, "count_closed", payload)
+        return count
+
+    @staticmethod
+    @transactional
+    def _close_answer(count_id: int, actor_user_id: int, reason: str) -> StockCount:
         count = StockCounts._lock_count(count_id)
         if count is None:
             raise _not_found()

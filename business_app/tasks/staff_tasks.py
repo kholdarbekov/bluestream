@@ -272,6 +272,71 @@ def push_stock_event(self, telegram_id: int, event: str, payload: dict):
     return _push_driver_event(self, "stock-event", telegram_id, event, payload)
 
 
+# A push that clears a staff-bot chat (a removal, a promotion to admin) keeps trying for about an hour: the chat still
+# shows customers' addresses, and a staff bot that is restarting is down for minutes. Doubling from one minute, at most
+# 15 minutes apart: 60 + 120 + 240 + 480 + 3 x 900 = 3600 seconds over its 7 retries. Both pushes are idempotent.
+CHAT_CLEARING_MAX_RETRIES = 7
+_CHAT_CLEARING_FIRST_DELAY = 60
+_CHAT_CLEARING_LONGEST_DELAY = 15 * 60
+
+
+def _retry_chat_clearing(task, message: str):
+    """The retry of a chat-clearing push, with its backoff. The caller raises what this returns."""
+    countdown = min(_CHAT_CLEARING_FIRST_DELAY * 2**task.request.retries, _CHAT_CLEARING_LONGEST_DELAY)
+    return task.retry(exc=RuntimeError(message), countdown=countdown)
+
+
+@shared_task(name="staff.push_staff_access_ended", bind=True, max_retries=CHAT_CLEARING_MAX_RETRIES)
+def push_staff_access_ended(self, departure_id: int) -> dict:
+    """Tell the staff bot that a person was removed from staff, so it ends their session there.
+
+    The departure is read on every run: somebody who came back while the push waited keeps their session. Keyed on the
+    departure, not on `request.id` as `_push_driver_event` is: one removal is one message, and a second removal of the
+    same person is another row.
+    """
+    from business_app import db
+    from business_app.models.staff_departure import StaffDeparture
+    from business_app.services.staff_departure.service import StaffDepartureService
+
+    departure = db.session.get(StaffDeparture, departure_id)
+    if departure is None:
+        return {"success": True, "skipped": "departure not found"}
+    if departure.returned_at is not None:
+        return {"success": True, "skipped": "returned to staff"}
+    if not departure.user.telegram_id:
+        return {"success": True, "skipped": "no telegram"}
+    if not StaffDepartureService.had_staff_bot_access(departure):
+        return {"success": True, "skipped": "never used the staff bot"}
+
+    telegram_id = int(departure.user.telegram_id)
+    data = {
+        "telegram_id": telegram_id,
+        "user_id": departure.user_id,
+        "event_id": f"staff-access-ended:{departure.id}",
+    }
+    if not _send_staff_webhook("/internal/staff-access-ended", data):
+        raise _retry_chat_clearing(self, f"staff-access-ended webhook failed for departure {departure.id}")
+    return {"success": True, "telegram_id": telegram_id}
+
+
+@shared_task(name="staff.push_staff_telegram_disconnected", bind=True, max_retries=CHAT_CLEARING_MAX_RETRIES)
+def push_staff_telegram_disconnected(self, telegram_id: int, user_id: int) -> dict:
+    """Tell the staff bot that a promotion to admin disconnected this Telegram from the account
+    (`StaffService.set_account_role`), so it clears the chat as for a removal: the last route card shows customers'
+    addresses. The bot leaves alone a chat that is linked to a staff account again by then.
+
+    Queued by the caller after its commit. Keyed like `_push_driver_event`, on the Celery request a retry keeps: a
+    second promotion of the same person is another message. The Telegram id stays readable in what Celery prints, as
+    every Telegram id does (owner answer Q9-a, shared/personal_data.py).
+    """
+    data = {"telegram_id": telegram_id, "user_id": user_id, "reason": "promoted"}
+    if self.request.id:
+        data["event_id"] = f"staff-access-ended:{self.request.id}"
+    if not _send_staff_webhook("/internal/staff-access-ended", data):
+        raise _retry_chat_clearing(self, f"staff-access-ended webhook failed for the promotion of user {user_id}")
+    return {"success": True, "telegram_id": telegram_id}
+
+
 @shared_task(name="staff.notify_order_cancelled", bind=True, **secret_arguments(order_info=personal))
 def notify_staff_order_cancelled(self, telegram_id: str, order_info: dict):
     """Notify delivery person that an assigned order was cancelled."""

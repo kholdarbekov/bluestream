@@ -22,6 +22,7 @@ from business_app.models.payment import (
     Payment,
 )
 from business_app.models.user import User
+from business_app.services.staff_departure.former import is_former_staff
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.constants import (
     NotificationChannel,
@@ -1179,7 +1180,28 @@ class DriverReconciliationService:
         if not session:
             raise NotFoundError("Driver cash session not found")
 
-        status = self._status_value(session.status)
+        previous_status = self.apply_force_close(
+            session, actor_user_id=actor_user_id, reason=reason, verified_cash=verified_cash
+        )
+        self.audit_force_close(session, actor_user_id=actor_user_id, previous_status=previous_status)
+
+        db.session.commit()
+        return session
+
+    def apply_force_close(
+        self,
+        session: DriverCashSession,
+        *,
+        actor_user_id: int,
+        reason: str,
+        verified_cash: Optional[Any] = None,
+    ) -> str:
+        """The non-committing core of ``force_close_session``: its refusals, the fresh figures and the close itself.
+
+        The caller must hold the session row lock (``lock_session``), and owns the commit and the audit event
+        (``audit_force_close``). Returns the status the session had.
+        """
+        previous_status = self._status_value(session.status)
         self._refuse_office_action(session, "force_close", waiting=self._sum_waiting_expenses(session))
         if not reason or not reason.strip():
             raise ValidationError("A reason is required for force-closing a session")
@@ -1203,7 +1225,33 @@ class DriverReconciliationService:
         session.blocked_from_cod = False
         session.block_reason = None
         session.risk_flags = self._build_risk_flags(session)
+        db.session.flush()
+        return previous_status
 
+    def close_empty_session(self, driver_user_id: int, *, actor_user_id: int, reason: str) -> Optional[Tuple[int, str]]:
+        """Force-close the driver's active session when there is no money in it, and open no next one. Never commits.
+
+        Returns the session's id and the status it had, which ``audit_force_close`` needs after the commit, or None
+        when he has no active session. Refuses with 409 ``CASH_SESSION_NOT_EMPTY`` unless every one of its figures,
+        summed live, is zero (``CashFigures.is_empty``).
+
+        Flushes. It reads the session under its row lock (``find_active_session``), which waits: a caller that must
+        not wait holds that lock already.
+        """
+        session = self.find_active_session(driver_user_id, for_update=True)
+        if session is None:
+            return None
+        if not self.cash_figures(session).is_empty:
+            raise ConflictError(
+                "There is cash in the driver's session, so it cannot be closed as empty",
+                error_code="CASH_SESSION_NOT_EMPTY",
+            )
+        return session.id, self.apply_force_close(session, actor_user_id=actor_user_id, reason=reason)
+
+    @staticmethod
+    def audit_force_close(session: DriverCashSession, *, actor_user_id: int, previous_status: str) -> None:
+        """THE audit event of a force-closed cash session. ``audit_logger`` writes through its own session, so the row
+        stays when the caller rolls back: a caller that still may, writes it after its commit."""
         audit_logger.log_event(
             event_type=AuditEventType.PAYMENT_PROCESSED,
             action="driver_cash_session_force_closed",
@@ -1213,7 +1261,7 @@ class DriverReconciliationService:
             additional_data={
                 "driver_user_id": session.driver_user_id,
                 "actor_user_id": actor_user_id,
-                "previous_status": status,
+                "previous_status": previous_status,
                 "reason": session.force_close_reason,
                 "expected_cash_on_hand": float(session.expected_cash_on_hand or 0),
                 "declared_cash": float(session.declared_cash or 0),
@@ -1222,9 +1270,6 @@ class DriverReconciliationService:
                 "verified_variance": float(session.verified_variance or 0),
             },
         )
-
-        db.session.commit()
-        return session
 
     def reopen_session(
         self,
@@ -1386,8 +1431,12 @@ class DriverReconciliationService:
                         self._mark_overdue(session)
                     # Everything he holds waits for the office: managers still see the session overdue, but there
                     # is nothing for him to hand in, so he is not reminded (the bot's ``await_expense_decision``).
+                    # Nor is former staff, whose old session a correction can reopen (ruling 18, as
+                    # `StaffService.staff_push_chat_id`; the reminder also has an in-app copy, so a missing Telegram
+                    # id does not count here).
                     waiting = self._sum_waiting_expenses(session)
-                    if not self.awaits_office_only(self.cash_held_now(session, waiting=waiting), waiting):
+                    office_only = self.awaits_office_only(self.cash_held_now(session, waiting=waiting), waiting)
+                    if not (office_only or is_former_staff(session.driver_user_id)):
                         due_sessions.append((session, "overdue"))
             db.session.commit()
 

@@ -101,14 +101,13 @@ def test_admin_bulk_assign_role_refuses_sales_agent(client, db, admin_user, samp
     assert User.query.get(sample_user.id).role == original_role
 
 
-def test_update_operator_keeps_profile_backed_roles_the_payload_omits(client, db, admin_user, admin_claim_headers):
+def test_update_operator_refuses_a_payload_that_omits_the_driver_and_agent_roles(
+    client, db, admin_user, admin_claim_headers
+):
     """`PUT /admin/staff/operators/<id>` is the SECOND write path onto `staff_roles`.
 
-    The operator editor posts only the roles it can show, so a dual operator+agent edited for a
-    phone number came back a plain operator: the `SalesAgentProfile` stayed live while the person
-    lost the staff-bot role that reaches it (and the same held for a driver's `DeliveryPerson`).
-    `update_staff_roles` already keeps a held role whose profile row exists; this path must apply
-    the very same rule, which is why both now go through one helper.
+    Dropping the driver or the agent role here would strand the profile, the stock and the shops behind it. It is
+    refused as on the Roles tab (spec 2026-12-16 §6.5), and all three roles stay. It used to say "saved" and keep them.
     """
     from business_app.models.delivery import DeliveryPerson
 
@@ -128,8 +127,13 @@ def test_update_operator_keeps_profile_backed_roles_the_payload_omits(client, db
         headers=admin_claim_headers,
     )
 
-    assert response.status_code == 200, response.get_json()
-    assert sorted(User.query.get(user.id).staff_roles) == ["delivery_driver", "operator", "sales_agent"]
+    assert response.status_code == 409, response.get_json()
+    assert response.get_json()["data"] == {
+        "error_code": "STAFF_ROLE_NEEDS_REMOVAL",
+        "details": {"roles": ["sales_agent", "delivery_driver"]},
+    }
+    db.session.expire_all()
+    assert User.query.get(user.id).staff_roles == ["operator", "sales_agent", "delivery_driver"]
 
 
 def test_security_validator_accepts_the_sales_agent_role():

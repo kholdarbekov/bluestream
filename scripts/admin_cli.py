@@ -27,6 +27,7 @@ from flask import Flask
 from business_app import create_app
 from business_app.services.admin_account_guard import check_leaves_an_active_admin
 from business_app.services.auth_service import AuthService
+from business_app.services.staff_departure.former import refuse_role_change
 from business_app.services.staff_service import StaffService
 from business_app.models.user import User
 from business_app.utils.exceptions import ConflictError, ValidationError
@@ -125,9 +126,11 @@ def change_user_role(app: Flask, email: str, new_role: str):
                 print(f"❌ User not found: {email}")
                 return False
 
+            refuse_role_change(user, new_role)
             old_role = user.role
-            StaffService.set_account_role(user, new_role)
+            disconnected = StaffService.set_account_role(user, new_role)
             db.session.commit()
+            StaffService.tell_staff_bot_disconnected(user.id, disconnected)
 
             print(f"✓ Successfully changed role for {email}")
             print(f"  Old role: {old_role}")

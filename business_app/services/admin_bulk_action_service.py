@@ -22,6 +22,7 @@ from business_app.services.self_decision import (
     OWN_ACCOUNT_STATUS_REFUSAL,
     takes_own_account_out_of_service,
 )
+from business_app.services.staff_departure.former import refuse_role_change
 from business_app.services.staff_service import StaffService
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_owner
 from business_app.services.product_fiscal_service import ProductFiscalService
@@ -131,7 +132,11 @@ class AdminBulkActionService:
                     )
                     continue
 
+                if action == "assign_role":
+                    user = StaffService.lock_account(user.id)  # a removal may be taking their roles away right now
                 check_may_change_account(user, admin_id)
+                if action == "assign_role":
+                    refuse_role_change(user, parameters.get("role"))
 
                 # The guards for every action that takes an account out of service, ahead of any write. Assign role
                 # asks for the last admin inside `set_account_role`.
@@ -141,6 +146,7 @@ class AdminBulkActionService:
                 elif action == "assign_role" and parameters.get("role") in ASSIGNABLE_ROLES:
                     StaffService.assert_driver_may_leave(user, new_role=parameters["role"])
 
+                disconnected = None
                 if action == "activate":
                     user.status = UserStatus.ACTIVE
                 elif action == "deactivate":
@@ -151,22 +157,31 @@ class AdminBulkActionService:
                         old_role = user.role
                         # The new role applies at once: the person's logins end (owner decision R9c).
                         # With Redis down this raises, and the user's change rolls back below.
-                        StaffService.set_account_role(user, new_role)
+                        disconnected = StaffService.set_account_role(user, new_role)
                         current_app.logger.info("Assigned role %s to user %s (was %s)", new_role, user_id, old_role)
                     else:
                         failed_count += 1
                         errors.append({"user_id": user_id, "error": "Invalid role"})
+                        db.session.rollback()  # nothing was written: let go of the account's lock
                         continue
 
                 db.session.commit()
                 success_count += 1
+                StaffService.tell_staff_bot_disconnected(user.id, disconnected)
 
             except (ConflictError, ForbiddenError) as e:
-                # An expected refusal (a driver who holds van stock, an admin's account, the last admin): this user
-                # is untouched, the rest go on, and the code reaches the page.
+                # An expected refusal (a driver who holds van stock, an admin's account, the last admin, former staff):
+                # this user is untouched, the rest go on, and the code reaches the page with its details, if any.
                 db.session.rollback()
                 failed_count += 1
-                errors.append({"user_id": user_id, "error": e.message, "error_code": e.error_code})
+                errors.append(
+                    {
+                        "user_id": user_id,
+                        "error": e.message,
+                        "error_code": e.error_code,
+                        **({"details": e.details} if e.details else {}),
+                    }
+                )
                 current_app.logger.warning("Bulk user action '%s' refused for user_id=%s: %s", action, user_id, e)
             except Exception as e:
                 db.session.rollback()

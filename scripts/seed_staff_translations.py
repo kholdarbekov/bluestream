@@ -33,7 +33,7 @@ from shared.staff_constants import (  # noqa: E402
     SALES_PAY_REVERSAL_CAUSES,
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
-    STOCK_EVENTS,
+    STOCK_EVENT_KEYS,
     STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
     STOCK_UNKNOWN_LINE_FAMILIES,
 )
@@ -450,6 +450,13 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "You no longer have staff access.",
         "uz": "Sizda endi xodimlar botiga kirish huquqi yo'q.",  # NATIVE-READ
         "ru": "У вас больше нет доступа к боту сотрудников.",  # NATIVE-READ
+    },
+    # A promotion to admin disconnected this Telegram from the account (`StaffService.set_account_role`); the bot clears
+    # the chat as for a removal (`staff_bot/webhook_server.py::staff_access_ended_handler`, reason `promoted`).
+    "staff.telegram_disconnected": {
+        "en": "Your account is now an admin account, so this chat is disconnected from it. Ask an admin for a new invite link if you still need the staff bot.",
+        "uz": "Hisobingiz endi administrator hisobi, shuning uchun bu chat undan uzildi. Xodimlar boti hali ham kerak bo'lsa, administratordan yangi taklif havolasini so'rang.",  # NATIVE-READ
+        "ru": "Ваша учётная запись теперь учётная запись администратора, поэтому этот чат от неё отключён. Если бот сотрудников вам всё ещё нужен, попросите у администратора новую ссылку-приглашение.",  # NATIVE-READ
     },
     "staff.unauthorized": {
         "en": "You are not allowed to perform this action.",
@@ -2036,6 +2043,13 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "⏰ {receiver} has not answered the 🚚 van stock you gave at {time}: {products}. The units stay in transit until then.",
         "uz": "⏰ {receiver} siz {time} da bergan 🚚 tovarga hali javob bermadi: {products}. Javob bergunicha tovar yo'lda turadi.",  # NATIVE-READ
         "ru": "⏰ {receiver} ещё не ответил на 🚚 товар, который вы передали в {time}: {products}. До ответа товар считается в пути.",  # NATIVE-READ
+    },
+    # `count_closed`: the office closed a count its driver had not answered (spec 2026-12-16 §5.4). The office's
+    # reason is its own note and is not sent.
+    "staff.stock.count_closed": {
+        "en": "The office closed the count of {van}. You no longer need to answer it.",
+        "uz": "Ofis {van} sanog'ini yopdi. Endi unga javob berishingiz shart emas.",  # NATIVE-READ
+        "ru": "Офис закрыл пересчёт {van}. Отвечать на него больше не нужно.",  # NATIVE-READ
     },
     # 🔄 Hand over's van-stock branch and the receiver's blind count (spec 2026-11-18 §6.17, Task 38). uz is the
     # spec's own wording where it gives one ("Suv", "Olmadim", "Nechta oldingiz?"). Button labels carry no icon (the
@@ -3875,6 +3889,18 @@ STAFF_TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "uz": "Reys yopilgan edi, farq qayta hisoblandi.",  # NATIVE-READ
         "ru": "Рейс был закрыт, расхождение пересчитано.",  # NATIVE-READ
     },
+    # What the office did without the driver (spec 2026-12-16 §5.4): the receiver of a transfer it cancelled, and the
+    # co-driver it took off a trip. The office's reason is its own note and is not sent.
+    "staff.bottles.notify.transfer_withdrawn": {
+        "en": "The office cancelled transfer #{ref} from {sender}. You don't need to count it.",
+        "uz": "Ofis {sender} yuborgan #{ref} o'tkazmani bekor qildi. Uni sanashingiz shart emas.",  # NATIVE-READ
+        "ru": "Офис отменил передачу #{ref} от {sender}. Пересчитывать её не нужно.",  # NATIVE-READ
+    },
+    "staff.bottles.notify.member_removed": {
+        "en": "The office took you off {owner}'s trip. Your own stops did not change.",
+        "uz": "Ofis sizni {owner} reysidan chiqardi. O'zingizning buyurtmalaringiz o'zgarmadi.",  # NATIVE-READ
+        "ru": "Офис снял вас с рейса водителя {owner}. Ваши собственные заказы не изменились.",  # NATIVE-READ
+    },
     "staff.bottles.join_request_approve": {
         "en": "Approve",
         "uz": "Tasdiqlash",
@@ -5364,8 +5390,7 @@ def _add_dynamic_keys(keys: Set[str]) -> None:
 
     # Van-stock pushes — the families `staff_bot/handlers/delivery/van_stock.py` builds by f-string, from the shared
     # tuple and the one family mapping (twin of staff_bot/i18n.py::_add_dynamic_family_keys).
-    for event in STOCK_EVENTS:
-        keys.add(f"staff.stock.notify.{event}")
+    keys.update(STOCK_EVENT_KEYS.values())
     for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
         for member in enum_cls:
             keys.add(f"{prefix}.{member.value}")

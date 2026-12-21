@@ -58,10 +58,13 @@ def test_create_sales_agent_rejects_unknown_district(db):
     assert excinfo.value.error_code == "SALES_DISTRICT_INVALID"
 
 
-def test_update_staff_roles_force_keeps_sales_agent_while_profile_exists(db):
+def test_update_staff_roles_refuses_to_drop_sales_agent(db):
     user = StaffService.create_sales_agent(dict(PAYLOAD))
-    StaffService.update_staff_roles(user.id, ["operator"])
-    assert set(User.query.get(user.id).staff_roles) == {"operator", "sales_agent"}
+    with pytest.raises(ConflictError) as excinfo:
+        StaffService.update_staff_roles(user.id, ["operator"])
+    assert (excinfo.value.error_code, excinfo.value.details) == ("STAFF_ROLE_NEEDS_REMOVAL", {"roles": ["sales_agent"]})
+    db.session.expire_all()
+    assert User.query.get(user.id).staff_roles == ["sales_agent"]
 
 
 def test_update_sales_agent_edits_profile_and_user(db):
@@ -142,9 +145,9 @@ def test_a_profile_without_the_role_is_not_an_active_agent(db):
     """B1: `active_agents()` counts the ROLE as well as the profile.
 
     Nothing deletes a `SalesAgentProfile` when somebody stops being an agent (it outlives the
-    role, and never hands it back: `_keep_profile_backed_roles`), so without the role predicate
-    the *Active agents* card would go on counting a person who is no longer a sales agent at
-    all — a number beside a table that no longer lists them.
+    role, and never hands it back), so without the role predicate the *Active agents* card would
+    go on counting a person who is no longer a sales agent at all — a number beside a table that
+    no longer lists them.
     """
     user = StaffService.create_sales_agent(dict(PAYLOAD))
     user.role = UserRole.CUSTOMER

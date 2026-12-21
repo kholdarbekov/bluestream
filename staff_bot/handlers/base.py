@@ -26,6 +26,7 @@ from staff_bot.api_client import api_client
 from shared.settings import get_setting
 from shared.telegram_answered_callbacks import answer_can_carry, callback_already_answered
 from shared.staff_constants import (
+    STAFF_BOT_ROLES,
     STOCK_NO_VAN_REASON_KEYS,
     STOCK_NOT_ON_BOARD_SHORT,
     STOCK_TRANSFER_BLOCK_KEYS,
@@ -837,6 +838,12 @@ class BaseHandler:
                 if staff_roles:
                     return [staff_roles]
         return []
+
+    @classmethod
+    def stored_bot_roles(cls, user: Optional[dict]) -> list:
+        """The staff-bot roles on the account's row, parsed: asyncpg returns the column as text, so '[]' is truthy."""
+        stored = cls._normalize_staff_roles(user.get('staff_roles')) if user else []
+        return [role for role in stored if role in STAFF_BOT_ROLES]
 
     async def _authenticate_staff_session(
         self,

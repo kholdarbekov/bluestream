@@ -186,8 +186,9 @@ def list_stock_counts():
 @jwt_required()
 @validate_admin_action(list(STOCK_MANAGE_PERMISSIONS))
 def close_stock_count_answer(count_id: int):
-    """Close without an answer, `{reason}`: the count's cases are decidable now; 200 with the count's row. 404
-    `STOCK_COUNT_NOT_FOUND`, 409 `STOCK_ANSWER_STALE` unless it waits for its driver (the row's `can_close_answer`)."""
+    """Close without an answer, `{reason}`: the count's cases are decidable now and its driver is told; 200 with the
+    count's row. 404 `STOCK_COUNT_NOT_FOUND`, 409 `STOCK_ANSWER_STALE` unless it waits for its driver (the row's
+    `can_close_answer`)."""
     payload = validated_json_payload(OfficeReasonBody)
     if not isinstance(payload, dict):
         return payload

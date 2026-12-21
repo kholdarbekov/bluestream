@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Spin } from 'antd';
+import { Link } from 'react-router-dom';
 
 import staffService from '../../services/staffService';
 import { formatMoneyUZS } from '../../utils/formatMoney';
+import { departureLinkText } from './departureLinks';
 
 // The `blocks[]` codes of `StaffHoldings` (business_app/services/staff_departure/holdings.py) and their English, the
 // seeded `staff:holding_<code>` byte for byte (tests/unit/test_ui_staff_translations_seed.py).
@@ -20,6 +22,9 @@ const BLOCK_TEXT = new Map([
   ['customer_type_linked', 'The account is linked to other customer accounts'],
 ]);
 
+/** Whether this page has words for the block. */
+export const isKnownBlock = ({ code }) => BLOCK_TEXT.has(code);
+
 const blockText = (t, { code, count, amount }) => {
   // The session is still open, but nothing is owed on it: nothing left to hand in, or too much handed in.
   if (code === 'cash_in_hand' && amount === 0) {
@@ -31,10 +36,29 @@ const blockText = (t, { code, count, amount }) => {
   return t(`staff:holding_${code}`, BLOCK_TEXT.get(code) ?? code, { n: count, amount: formatMoneyUZS(amount) });
 };
 
-/** One line per published block, in the backend's order. */
-export const HoldingsRows = ({ blocks, t }) => (
+// A new tab: what the admin has typed here must survive the trip to the other page.
+const BlockLink = ({ link, t }) => (
+  <>
+    {' '}
+    <Link to={link.to} target="_blank" rel="noreferrer">{departureLinkText(t, link.labelKey)}</Link>
+  </>
+);
+
+/**
+ * One line per published block, in the backend's order. `linkFor(block)`, when given, is the page that settles the
+ * block: `{ to, labelKey }` (departureLinks.js), or null.
+ */
+export const HoldingsRows = ({ blocks, t, linkFor }) => (
   <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-    {blocks.map((block) => <li key={block.code}>{blockText(t, block)}</li>)}
+    {blocks.map((block) => {
+      const link = linkFor?.(block);
+      return (
+        <li key={block.code}>
+          {blockText(t, block)}
+          {link && <BlockLink link={link} t={t} />}
+        </li>
+      );
+    })}
   </ul>
 );
 

@@ -15,6 +15,8 @@ The role is read from the users row (`User.is_admin`), never from the request's 
 
 from typing import Iterable, Optional
 
+from sqlalchemy import or_
+
 from business_app import db
 from business_app.models.user import User
 from business_app.utils.exceptions import ConflictError, ForbiddenError
@@ -45,18 +47,45 @@ def _is_active_admin(user: User) -> bool:
     return user.is_admin and user.status in (UserStatus.ACTIVE, UserStatus.ACTIVE.value)
 
 
-def _is_the_only_active_one(subject: User, admins: Iterable[User]) -> bool:
-    return [admin.id for admin in admins if _is_active_admin(admin)] == [subject.id]
+def _only_active_one(admins: Iterable[User]) -> Optional[int]:
+    active = [admin.id for admin in admins if _is_active_admin(admin)]
+    return active[0] if len(active) == 1 else None
 
 
 def _admin_rows():
     return User.query.filter(User.role == UserRole.ADMIN).order_by(User.id)
 
 
+def last_active_admin_id() -> Optional[int]:
+    """The admin with an active account when exactly one has one, else None. Takes no lock: for a page's answer. A write
+    asks `check_leaves_an_active_admin`."""
+    return _only_active_one(_admin_rows())
+
+
 def is_last_active_admin(subject: User) -> bool:
-    """True when `subject` is an admin with an active account and no other admin has one. Takes no lock: for a page's
-    answer. A write asks `check_leaves_an_active_admin`."""
-    return _is_active_admin(subject) and _is_the_only_active_one(subject, _admin_rows())
+    """True when `subject` is an admin with an active account and no other admin has one (`last_active_admin_id`)."""
+    return subject.id == last_active_admin_id()
+
+
+def lock_account_rows(user_id: int, *, every_admin: bool, nowait: bool = False) -> Optional[User]:
+    """THE lock order of an account and the admins' rows: `user_id`'s users row FOR NO KEY UPDATE, read again, with
+    every admin's row in the same statement, in id order, when `every_admin`. Returns the fresh account, or None.
+
+    That is the order `check_leaves_an_active_admin` takes them in. A writer that locks an admin's account and may then
+    ask that guard takes every admin's row here, with the account's: locked alone first, two admins who switch each
+    other off at the same moment would each hold the row the other's guard waits for (E33). `nowait` for a removal,
+    which never waits."""
+    wanted = [User.id == user_id]
+    if every_admin:
+        wanted.append(User.role == UserRole.ADMIN)
+    rows = (
+        User.query.filter(or_(*wanted))
+        .order_by(User.id)
+        .with_for_update(key_share=True, nowait=nowait)
+        .populate_existing()
+        .all()
+    )
+    return next((row for row in rows if row.id == user_id), None)
 
 
 def check_leaves_an_active_admin(subject: User) -> None:
@@ -74,5 +103,5 @@ def check_leaves_an_active_admin(subject: User) -> None:
     if not _is_active_admin(subject):
         return
     admins = _admin_rows().populate_existing().with_for_update(key_share=True).all()
-    if _is_the_only_active_one(subject, admins):
+    if _only_active_one(admins) == subject.id:
         raise ConflictError("This is the only active admin", error_code="LAST_ADMIN")

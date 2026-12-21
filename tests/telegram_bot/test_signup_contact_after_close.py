@@ -103,7 +103,7 @@ async def test_a_taken_number_after_close_puts_sign_up_back_at_the_phone_step(bo
 
     await bot.send(user.contact(registration.MY_PHONE_AS_TELEGRAM_SENDS_IT))
 
-    assert registration.last_text(bot) == "That number is already tied to a different Telegram account"
+    assert registration.last_text(bot) == registration.TRANSLATIONS["telegram.phone.already_linked_other_account"]
     assert registration.has_contact_button(bot)
     assert registration.state(bot) == PHONE
     assert registration.posts(bot, LINK_SEND_OTP) == []

@@ -2170,6 +2170,13 @@
     "rule": "/api/v1/admin/staff/delivery/reassign/<int:delivery_id>"
   },
   {
+    "endpoint": "admin_staff_departure.list_former_staff",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/staff/former"
+  },
+  {
     "endpoint": "admin.generate_staff_invite_link",
     "methods": [
       "POST"
@@ -2240,11 +2247,32 @@
     "rule": "/api/v1/admin/staff/sales-agents/<int:user_id>/active"
   },
   {
+    "endpoint": "admin_staff_departure.get_staff_departure_preview",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/staff/users/<int:user_id>/departure"
+  },
+  {
+    "endpoint": "admin_staff_departure.remove_from_staff",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/staff/users/<int:user_id>/departure"
+  },
+  {
     "endpoint": "admin.get_staff_holdings",
     "methods": [
       "GET"
     ],
     "rule": "/api/v1/admin/staff/users/<int:user_id>/holdings"
+  },
+  {
+    "endpoint": "admin_staff_departure.return_to_staff",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/staff/users/<int:user_id>/return"
   },
   {
     "endpoint": "admin.update_staff_user_roles",

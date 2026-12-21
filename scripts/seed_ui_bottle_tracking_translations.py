@@ -212,7 +212,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_tryout_transfer": "Try-out transfer",
         # The office's two actions (spec 2026-12-16 §5.4): Cancel transfer, Take off this trip.
         "cancel_transfer": "Cancel transfer",
-        "cancel_transfer_text": "The bottles go back to {{name}}'s trip. {{name}} gets a message.",
+        "cancel_transfer_text": "The bottles go back to {{name}}'s trip. Both drivers get a message.",
         "transfer_cancelled": "Transfer cancelled",
         "office_cancelled": "Cancelled by the office",
         "office_cancelled_by": "Cancelled by the office: {{name}}. {{reason}}",
@@ -388,7 +388,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_initial_balance": "Boshlang'ich balans",
         "event_tryout_transfer": "Sinov o'tkazmasi",
         "cancel_transfer": "O'tkazmani bekor qilish",  # NATIVE-READ
-        "cancel_transfer_text": "Idishlar {{name}} reysiga qaytadi. {{name}} xabar oladi.",  # NATIVE-READ
+        "cancel_transfer_text": "Idishlar {{name}} reysiga qaytadi. Ikkala haydovchiga xabar boradi.",  # NATIVE-READ
         "transfer_cancelled": "O'tkazma bekor qilindi",  # NATIVE-READ
         "office_cancelled": "Ofis bekor qilgan",  # NATIVE-READ
         "office_cancelled_by": "Ofis bekor qildi: {{name}}. {{reason}}",  # NATIVE-READ
@@ -564,7 +564,7 @@ UI_BOTTLE_TRACKING_TRANSLATIONS = {
         "event_initial_balance": "Начальный баланс",
         "event_tryout_transfer": "Перенос пробной выдачи",
         "cancel_transfer": "Отменить передачу",  # NATIVE-READ
-        "cancel_transfer_text": "Бутыли вернутся в рейс водителя {{name}}. {{name}} получит сообщение.",  # NATIVE-READ
+        "cancel_transfer_text": "Бутыли вернутся в рейс водителя {{name}}. Оба водителя получат сообщение.",  # NATIVE-READ
         "transfer_cancelled": "Передача отменена",  # NATIVE-READ
         "office_cancelled": "Отменено офисом",  # NATIVE-READ
         "office_cancelled_by": "Отменил офис: {{name}}. {{reason}}",  # NATIVE-READ

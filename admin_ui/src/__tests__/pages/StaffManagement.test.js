@@ -59,9 +59,9 @@ describe('Roles tab', () => {
   const driver = (staffRoles) => ({
     id: 14, user_id: 52, full_name: 'Aziz Karimov', phone: '+998901234590', staff_roles: staffRoles,
   });
-  // PUT /admin/staff/users/<id>/roles: the real roles after the save, and what could not be taken away.
-  const answer = (staffRoles, changed, keptRoles) => ({
-    data: { success: true, data: { user: { id: 52 }, staff_roles: staffRoles, changed, kept_roles: keptRoles } },
+  // PUT /admin/staff/users/<id>/roles: the real roles after the save, and whether they differ from the ones before.
+  const answer = (staffRoles, changed) => ({
+    data: { success: true, data: { user: { id: 52 }, staff_roles: staffRoles, changed } },
   });
 
   const row = () => screen.findByRole('row', { name: /Aziz Karimov/ });
@@ -124,35 +124,19 @@ describe('Roles tab', () => {
 
   it.each([
     {
-      name: 'changed, nothing kept',
+      name: 'changed',
       published: ['operator', 'delivery_driver'],
       edit: (tableRow) => removeRole(tableRow, 'operator'),
       sent: ['delivery_driver'],
-      answered: answer(['delivery_driver'], true, []),
+      answered: answer(['delivery_driver'], true),
       expected: ['success', 'Roles updated'],
     },
     {
-      name: 'changed, some kept',
-      published: ['operator', 'delivery_driver', 'sales_agent'],
-      edit: (tableRow) => { removeRole(tableRow, 'operator'); removeRole(tableRow, 'delivery_driver'); },
-      sent: ['sales_agent'],
-      answered: answer(['delivery_driver', 'sales_agent'], true, ['delivery_driver']),
-      expected: ['warning', 'Saved, but these roles stay: staff:delivery_driver. They cannot be taken away here.'],
-    },
-    {
-      name: 'not changed, some kept',
-      published: ['operator', 'delivery_driver', 'sales_agent'],
-      edit: (tableRow) => { removeRole(tableRow, 'delivery_driver'); removeRole(tableRow, 'sales_agent'); },
-      sent: ['operator'],
-      answered: answer(['operator', 'delivery_driver', 'sales_agent'], false, ['delivery_driver', 'sales_agent']),
-      expected: ['warning', 'Nothing changed. These roles cannot be taken away here: staff:delivery_driver, staff:sales_agent'],
-    },
-    {
-      name: 'not changed, nothing kept',
+      name: 'not changed (a colleague saved the same first)',
       published: ['operator'],
       edit: (tableRow) => addRole(tableRow, 'sales_agent'),
       sent: ['operator', 'sales_agent'],
-      answered: answer(['operator', 'sales_agent'], false, []),
+      answered: answer(['operator', 'sales_agent'], false),
       expected: ['info', 'Nothing changed'],
     },
   ])('says what the backend answered: $name', async ({ published, edit, sent, answered, expected }) => {
@@ -169,24 +153,25 @@ describe('Roles tab', () => {
   });
 
   it("after a save the row shows the backend's roles again", async () => {
-    staffService.updateStaffRoles.mockResolvedValue(answer(['operator', 'delivery_driver'], false, ['delivery_driver']));
+    staffService.updateStaffRoles.mockResolvedValue(answer(['delivery_driver'], true));
     const tableRow = await openRoles(['operator', 'delivery_driver']);
-    removeRole(tableRow, 'delivery_driver');
-    expect(tags(tableRow)).toEqual(['staff:operator']);
+    removeRole(tableRow, 'operator');
+    expect(tags(tableRow)).toEqual(['staff:delivery_driver']);
 
     // The draft stays until the refetched list is in: the row never flashes the old list.
     let finishRefetch;
     staffService.getDeliveryPersons.mockReturnValue(new Promise((resolve) => { finishRefetch = resolve; }));
     fireEvent.click(save(tableRow));
     await waitFor(() => expect(staffService.getDeliveryPersons).toHaveBeenCalledTimes(2));
-    expect(tags(tableRow)).toEqual(['staff:operator']);
+    expect(tags(tableRow)).toEqual(['staff:delivery_driver']);
 
-    finishRefetch(page([driver(['operator', 'delivery_driver'])]));
-    await waitFor(() => expect(tags(tableRow)).toEqual(['staff:operator', 'staff:delivery_driver']));
+    // A colleague added a role in between.
+    finishRefetch(page([driver(['delivery_driver', 'sales_agent'])]));
+    await waitFor(() => expect(tags(tableRow)).toEqual(['staff:delivery_driver', 'staff:sales_agent']));
   });
 
   it('roles picked while the lists are refetched are not thrown away', async () => {
-    staffService.updateStaffRoles.mockResolvedValue(answer(['operator'], true, []));
+    staffService.updateStaffRoles.mockResolvedValue(answer(['operator'], true));
     const tableRow = await openRoles(['operator', 'delivery_driver']);
     removeRole(tableRow, 'delivery_driver');
     let finishRefetch;
@@ -208,7 +193,7 @@ describe('Roles tab', () => {
     await addRole(tableRow, 'operator');
 
     // Another row is saved, and meanwhile somebody else took Aziz's driver role away.
-    staffService.updateStaffRoles.mockResolvedValue(answer(['sales_agent'], true, []));
+    staffService.updateStaffRoles.mockResolvedValue(answer(['sales_agent'], true));
     staffService.getDeliveryPersons.mockResolvedValue(page([driver(['operator'])]));
     const other = await screen.findByRole('row', { name: /Sardor Alimov/ });
     removeRole(other, 'operator');
@@ -222,7 +207,7 @@ describe('Roles tab', () => {
   });
 
   it('the old roles picked again while a save is still being read back stay an edit', async () => {
-    staffService.updateStaffRoles.mockResolvedValue(answer(['operator'], true, []));
+    staffService.updateStaffRoles.mockResolvedValue(answer(['operator'], true));
     const tableRow = await openRoles(['operator', 'delivery_driver']);
     removeRole(tableRow, 'delivery_driver');
     let finishRefetch;

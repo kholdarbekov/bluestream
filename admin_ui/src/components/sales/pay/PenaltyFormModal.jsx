@@ -4,10 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import MoneyInput from '../../common/MoneyInput';
 import salesPayService from '../../../services/salesPayService';
-import staffService from '../../../services/staffService';
 import { useAuthStore } from '../../../stores/authStore';
-import { fetchAllPages } from '../../../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE } from '../../../utils/constants';
+import useAgentOptions from '../useAgentOptions';
 import { PayErrorAlert, isHandledPayError } from './payErrors';
 import { monthLabel, signedMoney } from './payFormat';
 
@@ -40,22 +38,13 @@ const PenaltyFormModal = ({ open, mode, penalty, agentId, types, onSaved, onClos
     queryFn: () => salesPayService.getPenaltyTypes(),
     enabled: canManagePay && open && mode === 'create',
   });
-  const agentsQuery = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (page) => staffService.getSalesAgents({ page, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-    enabled: open && mode !== 'confirm',
-  });
+  // Former agents too: a penalty for a worked month can still be written after someone leaves, and the server decides.
+  const agentOptions = useAgentOptions({ scope: 'history', enabled: open && mode !== 'confirm' });
 
   const close = () => { setRefusal(null); onClose(); };
 
   const typeOptions = (mode === 'propose' ? (types || []) : (typesQuery.data?.items || []).filter((type) => type.is_active))
     .map((type) => ({ value: type.id, label: penaltyTypeName(type, i18n.language) }));
-  const agentOptions = (agentsQuery.data || []).map((agent) => ({ value: agent.user_id, label: agent.full_name }));
 
   const mutation = useMutation({
     mutationFn: (values) => {
@@ -119,7 +108,7 @@ const PenaltyFormModal = ({ open, mode, penalty, agentId, types, onSaved, onClos
           {mode !== 'confirm' ? (
             <>
               <Form.Item name="agent_user_id" label={t('sales_agents:pay.form.agent', 'Agent')} rules={[{ required: true, message: t('sales_agents:pay.form.required', 'Required') }]}>
-                <Select showSearch optionFilterProp="label" options={agentOptions} loading={agentsQuery.isLoading} />
+                <Select showSearch optionFilterProp="label" options={agentOptions} />
               </Form.Item>
               <Form.Item name="penalty_type_id" label={t('sales_agents:pay.form.type', 'Type')} rules={[{ required: true, message: t('sales_agents:pay.form.required', 'Required') }]}>
                 <Select options={typeOptions} loading={typesQuery.isLoading} />

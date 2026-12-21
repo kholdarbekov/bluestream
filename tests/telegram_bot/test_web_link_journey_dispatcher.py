@@ -26,6 +26,7 @@ from telegram.ext import ConversationHandler
 
 from handlers.conversation_states import LINK_ACCOUNT_CONFIRM, LINK_ACCOUNT_OTP, WEB_LINK_CONFIRM
 from handlers.profile import (
+    PENDING_LINK_NAME_KEY,
     PHONE,
     REGISTER_OTP,
     SELECT_LANGUAGE,
@@ -500,6 +501,27 @@ async def test_a_wrong_code_asks_for_it_again(link_bot, language):   # T6-M8
     assert state(bot) == LINK_ACCOUNT_OTP
     assert BACKEND_TRANSLATIONS["api.auth.link_otp_invalid"][language] in texts(bot)[-1]
     assert bot.application.user_data[user.user_id][WEB_LINK_GREETING_KEY]  # the step goes on; so does the greeting
+
+
+@pytest.mark.parametrize("language", LANGS)
+@pytest.mark.parametrize("step", [LINK_SEND_OTP, LINK_VERIFY])
+async def test_a_staff_account_ends_the_step_with_its_sentence_once(link_bot, step, language):
+    """Spec 2026-12-16 remove-from-staff: accounts that can never be joined. No "try again", and nothing is left that
+    would ask the link question again."""
+    sentence = BACKEND_TRANSLATIONS["api.auth.error.merge_staff_account"][language]
+    bot, user = await offered_a_merge(link_bot)
+    bot.backend.route("POST", step, lambda _call: backend_failure(
+        sentence, 409, data={"error_code": "ACCOUNT_MERGE_STAFF", "message": sentence}))
+    before = len(texts(bot))
+    await bot.send(user.tap("link_yes"))
+    if step == LINK_VERIFY:
+        assert state(bot) == LINK_ACCOUNT_OTP
+        before = len(texts(bot))
+        await bot.send(user.text("123456"))
+    assert texts(bot)[before:] == [sentence]
+    assert state(bot) is None
+    assert not {WEB_LINK_GREETING_KEY, "pending_link_phone", PENDING_LINK_NAME_KEY} & set(
+        bot.application.user_data[user.user_id])
 
 
 async def test_a_step_that_fails_unexpectedly_leaves_no_deferred_greeting(link_bot):   # T6-M6

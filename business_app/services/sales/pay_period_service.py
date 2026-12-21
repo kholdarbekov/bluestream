@@ -379,6 +379,16 @@ class SalesPayPeriodService:
         )
 
     @staticmethod
+    def last_final_month() -> Optional[date]:
+        """The latest approved or paid month, or None. Months are approved in order, so every earlier one is final
+        too, and the first day that can still change is the first of the month after it."""
+        return (
+            db.session.query(func.max(SalesPayPeriod.month_start))
+            .filter(SalesPayPeriod.status.not_in(UNAPPROVED_STATUSES))
+            .scalar()
+        )
+
+    @staticmethod
     def closable_from(month: date) -> datetime:
         """When `month` may first be closed: one hour after the last abandon sweep that could still
         close one of its visits.

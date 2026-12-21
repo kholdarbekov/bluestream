@@ -296,8 +296,9 @@ class PaymentService:
         restarts, so the deadline sweep does not cancel, at its old deadline, an order whose stop staff kept for the
         drivers (owner decision 4 of 2026-12-14).
 
-        Called by `OrderScheduleService.reschedule` (every staff re-date) and `StaffService.return_delivery_to_pool`,
-        under the locks they hold. True when it opened a window; the caller commits."""
+        Called by `OrderScheduleService.reschedule` (every staff re-date) and `StaffService.pool_held_delivery` (return
+        to pool, removal from staff), under the locks their callers hold. True when it opened a window; the caller
+        commits."""
         if pay_refusal(order, now=now) not in (None, PAY_REFUSAL_DEADLINE_PASSED, PAY_REFUSAL_OUTSIDE_ZONE):
             return False
         cls.open_click_payment_window(order, now=now)

@@ -459,8 +459,8 @@ def force_close_bottle_session(session_id):
 @validate_admin_action(["manage_orders"])
 def remove_bottle_session_member(session_id, driver_user_id):
     """The office takes a co-driver off a trip, `{reason}`: his membership is revoked, its `notes` say who did it and
-    why, and the trip and its other co-drivers do not change. 200: the session detail, as `GET` of the session answers.
-    404 BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND: he is not an active co-driver of this trip. 409
+    why, and the trip and its other co-drivers do not change; he is told. 200: the session detail, as `GET` of the
+    session answers. 404 BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND: he is not an active co-driver of this trip. 409
     BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS (`details.count`): he has stops On the way or Arrived."""
     body = _validated_body(OfficeReasonBody)
     if not isinstance(body, OfficeReasonBody):
@@ -551,7 +551,7 @@ def resolve_bottle_transfer_dispute(transfer_id):
 @validate_admin_action(["manage_orders"])
 def cancel_bottle_transfer(transfer_id):
     """The office cancels a pending transfer, `{reason}`: every line goes back to the sender's trip, even a closed one
-    (its discrepancies are recomputed), and the sender is told. 200: the transfer (`cancelled_by_office` true,
+    (its discrepancies are recomputed), and both drivers are told. 200: the transfer (`cancelled_by_office` true,
     `resolved_by_name`, the reason in `resolution_notes`) plus `sender_trip_was_closed`, as the receiver's own reject
     answers. 404 BOTTLE_TRANSFER_NOT_FOUND. 409 BOTTLE_TRANSFER_NOT_PENDING: already confirmed, rejected, cancelled or
     resolved, or disputed (Resolve settles it)."""

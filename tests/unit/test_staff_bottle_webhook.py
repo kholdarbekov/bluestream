@@ -40,6 +40,7 @@ KEYS = (
     "staff.bottles.notify.transfer_disputed_lines_no_admin",
     "staff.bottles.notify.transfer_rejected", "staff.bottles.notify.transfer_rejected_trip_closed",
     "staff.bottles.notify.transfer_cancelled_by_office",
+    "staff.bottles.notify.member_removed", "staff.bottles.notify.transfer_withdrawn",
     "staff.delivery.transfer_line_full", "staff.delivery.transfer_line_empty", "staff.delivery.transfer_line_product",
     "staff.trip.line_full", "staff.trip.empties_label",
     "staff.delivery.transfer_row_custom", "staff.delivery.transfer_row_custom_no_ref", "staff.delivery.transfer_row_reject",
@@ -74,6 +75,16 @@ PAYLOADS = {
         ],
         "sender_trip_was_closed": True, "cancelled_by_office": False,
     },
+    # bottle_notifications.notify_transfer_withdrawn_to_receiver's payload: the receiver of an office cancel.
+    "transfer_withdrawn": {
+        "id": 31, "transfer_ref": "a1b2c3d4-0000-4000-8000-000000000031", "sender_name": "Ali <&> Co",
+        "lines": [
+            {"kind": "full", "product_id": None, "product_name": None, "declared": 5, "confirmed": None},
+            {"kind": "empty", "product_id": None, "product_name": None, "declared": 2, "confirmed": None},
+        ],
+    },
+    # bottle_notifications.notify_member_removed's payload: the co-driver the office took off a trip.
+    "member_removed": {"session_id": 12, "owner_name": "Ali <&> Co"},
     "join_requested": {"session_id": 12, "requester_id": 77, "requester_name": "Ali <&> Co"},
     "join_approved": {"session_id": 12, "owner_name": "Ali <&> Co"},
     "join_declined": {"session_id": 12, "owner_name": "Ali <&> Co"},
@@ -247,6 +258,38 @@ def test_a_join_request_push_carries_approve_and_decline_for_that_session_and_dr
     assert _callbacks(_sent(server)["reply_markup"]) == ["bottles_jr_ok_12_77", "bottles_jr_no_12_77"]
 
 
+OFFICE_ACTIONS = {
+    ("transfer_withdrawn", "en"): "The office cancelled transfer #a1b2c3d4 from Ali &lt;&amp;&gt; Co. "
+    "You don't need to count it.",
+    ("transfer_withdrawn", "uz"): "Ofis Ali &lt;&amp;&gt; Co yuborgan #a1b2c3d4 o'tkazmani bekor qildi. "
+    "Uni sanashingiz shart emas.",
+    ("transfer_withdrawn", "ru"): "Офис отменил передачу #a1b2c3d4 от Ali &lt;&amp;&gt; Co. Пересчитывать её не нужно.",
+    ("member_removed", "en"): "The office took you off Ali &lt;&amp;&gt; Co's trip. Your own stops did not change.",
+    ("member_removed", "uz"): "Ofis sizni Ali &lt;&amp;&gt; Co reysidan chiqardi. "
+    "O'zingizning buyurtmalaringiz o'zgarmadi.",
+    ("member_removed", "ru"): "Офис снял вас с рейса водителя Ali &lt;&amp;&gt; Co. "
+    "Ваши собственные заказы не изменились.",
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("event", ("transfer_withdrawn", "member_removed"))
+def test_the_office_actions_tell_the_driver_they_concern(server, real_copy, event, language):
+    """The receiver of an office cancel and the co-driver taken off a trip, in their language; no buttons, since
+    there is nothing left for them to do."""
+    assert _post(server, event, language).status == 200
+
+    sent = _sent(server)
+    assert (sent["text"], sent["reply_markup"]) == (OFFICE_ACTIONS[(event, language)], None)
+
+
+def test_the_office_action_texts_are_required_by_health():
+    """`/health` is red until the rows are seeded, as for their neighbours."""
+    assert {
+        "staff.bottles.notify.member_removed", "staff.bottles.notify.transfer_withdrawn",
+    } <= Translation().get_required_staff_keys()
+
+
 @pytest.mark.parametrize(
     "event", ("join_approved", "join_declined", "transfer_confirmed", "transfer_disputed", "transfer_rejected")
 )
@@ -293,9 +336,10 @@ def test_without_redis_distinct_events_with_the_same_payload_both_send(server, r
     assert server.bot_app.bot.send_message.await_count == 2
 
 
-def test_without_redis_the_same_event_id_sends_once(server, real_copy):
-    _post_dedup(server, "evt-1")
-    _post_dedup(server, "evt-1")
+@pytest.mark.parametrize("event", ("join_requested", "transfer_withdrawn", "member_removed"))
+def test_without_redis_the_same_event_id_sends_once(server, real_copy, event):
+    _post_dedup(server, "evt-1", event)
+    _post_dedup(server, "evt-1", event)
     assert server.bot_app.bot.send_message.await_count == 1
 
 

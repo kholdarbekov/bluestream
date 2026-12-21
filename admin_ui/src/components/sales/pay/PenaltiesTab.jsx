@@ -6,12 +6,10 @@ import { PlusOutlined } from '@ant-design/icons';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import salesPayService from '../../../services/salesPayService';
-import staffService from '../../../services/staffService';
 import { useAuthStore } from '../../../stores/authStore';
 import { extractApiErrorMessage } from '../../../utils/apiError';
-import { fetchAllPages } from '../../../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE } from '../../../utils/constants';
 import { usePageSize } from '../../../hooks/useAdminUiSettings';
+import useAgentOptions from '../useAgentOptions';
 import PenaltyFormModal, { penaltyTypeName } from './PenaltyFormModal';
 import PenaltyNoteModal from './PenaltyNoteModal';
 import { deduction, instant, monthLabel } from './payFormat';
@@ -41,16 +39,7 @@ const PenaltiesTab = ({ active }) => {
     enabled: canManagePay && Boolean(active),
     placeholderData: keepPreviousData,
   });
-  const agentsQuery = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (p) => staffService.getSalesAgents({ page: p, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-    enabled: Boolean(active),
-  });
+  const agentOptions = useAgentOptions({ scope: 'history', enabled: Boolean(active) });
   const data = penaltiesQuery.data;
   const narrow = (setter) => (value) => { setter(value); setPage(1); };
 
@@ -127,7 +116,7 @@ const PenaltiesTab = ({ active }) => {
           placeholder={t('sales_agents:pay.col.agent', 'Agent')}
           value={agentId}
           onChange={narrow(setAgentId)}
-          options={(agentsQuery.data || []).map((agent) => ({ value: agent.user_id, label: agent.full_name }))}
+          options={agentOptions}
         />
         <DatePicker
           picker="month"

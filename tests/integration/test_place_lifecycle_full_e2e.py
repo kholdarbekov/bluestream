@@ -55,10 +55,7 @@ is stamped to; join and dissolve silently DESTROY a place's `last_delivery_at` /
 `last_return_at` and nothing rebuilds them; a customer's own two-tap "I moved"
 re-points a place member to another building, unfenced and unaudited; a place
 with exactly ONE owner is constructible three ways and §7.3 structurally cannot
-collapse it; the account-merge path is a FOURTH address-delete entry point that
-no CALL-SITE fence can reach, because it deletes through the `User.addresses`
-relationship cascade rather than through a `db.session.delete(address)`
-statement; and two concurrent removals from a two-member place collide on row
+collapse it; and two concurrent removals from a two-member place collide on row
 locks on real Postgres.
 
 Three classes here fail production code MID-WRITE rather than at a fence
@@ -69,14 +66,10 @@ first write. They were each verified to go red by deleting the route's
 removal, a dissolve destroys an unexplained drift permanently, and a join loses
 the balance row it already deleted.
 
-The merge bug is pinned on BOTH databases on purpose, because the two disagree
-and only one of them is production. On SQLite the member vanishes and its ledger
-rows dangle; on Postgres the same cascade is refused outright when the member
-has orders (`ck_orders_address_required_after_pending`, and the failure escapes
-`auto_link_accounts` as a 500 instead of `{'success': False}`) and succeeds —
-member silently gone, no audit event — only when it has none. The dangling
-`bottle_ledger.address_id` in the SQLite pin is an FK-off artifact and is
-labelled as one; the Postgres pair in section N is the production statement.
+The account merge (section M) used to delete a place member through the
+`User.addresses` relationship cascade, where no CALL-SITE fence can reach. The fix
+is tested on BOTH databases on purpose, because the bug showed differently on
+each; the Postgres pair in section N is the production statement.
 """
 
 import itertools
@@ -3533,7 +3526,7 @@ class TestAPlaceWithExactlyOneOwner:
         `secondary.addresses` never loaded, the terminal delete cascade
         lazy-loads it after the bulk UPDATE, finds nothing, and the address
         survives re-owned (see `TestTheAccountMergeDeletePath` for the hot
-        variant, which deletes it instead)."""
+        variant)."""
         from business_app.services.cross_platform_sync_service import CrossPlatformSyncService
 
         admin = _admin(db)
@@ -3782,13 +3775,9 @@ class TestTheAccountMergeDeletePath:
         `registration_method`) — verified against `pg_app`, where that branch
         dies on a NotNullViolation before it ever reaches the address cascade.
 
-        `preload_addresses` is the trigger, and it is stated as a PRECONDITION
-        rather than as something the merge does by itself: `secondary.addresses`
-        has to be a LOADED collection for `cascade="all, delete-orphan"` to bite
-        after a bulk UPDATE that does not refresh it. With the collection cold
-        the cascade lazy-loads it AFTER the bulk UPDATE, finds nothing, and the
-        address survives — see
-        `test_a_merge_that_never_TOUCHED_the_collection_leaves_the_member_alone`.
+        `preload_addresses` reads `secondary.addresses` before the merge. A LOADED
+        collection is what `cascade="all, delete-orphan"` used to bite on, because the
+        bulk UPDATE that re-points the addresses does not refresh it.
         """
         from business_app.services.cross_platform_sync_service import CrossPlatformSyncService
 
@@ -3831,56 +3820,10 @@ class TestTheAccountMergeDeletePath:
             "events_before": events_before,
         }
 
-    def test_the_account_merge_DELETES_a_place_group_member_behind_the_fence(self, db):
-        """PINS THE ACTUAL OUTCOME (reported, not fixed).
-
-        `assert_address_not_in_place_group` fences three delete entry points; this
-        is a fourth. `_transfer_user_references` re-points the addresses with a
-        bulk UPDATE that does not refresh the already-loaded
-        `secondary_user.addresses` collection, and the terminal
-        `db.session.delete(secondary_user)` then cascades onto it — removing a
-        place-group member with no dissolve, no audit event, and no fence."""
-        merged = self._merge_with_a_grouped_address(db)
-
-        assert merged["result"]["success"] is True
-        if UserAddress.query.get(merged["grouped_id"]) is not None:
-            pytest.fail(
-                "the cascade did NOT fire — re-examine the bug report before removing the xfail "
-                "on test_the_account_merge_must_not_delete_a_place_group_member"
-            )
-        # The member simply VANISHED from the place: no dissolve, no audit event.
-        assert UserAddress.query.filter_by(address_group_id=merged["group_id"]).all() != []
-        assert [a.id for a in UserAddress.query.filter_by(address_group_id=merged["group_id"])] == [
-            merged["coworker_address_id"]
-        ]
-        assert CustomerLinkEvent.query.count() == merged["events_before"]
-        assert CustomerLinkEvent.query.filter_by(
-            event_type="remove_from_place_group"
-        ).count() == 0
-        # The bottles stay at the place, now reachable only by the coworker...
-        assert _stored_total() == merged["total_before"] == Decimal("5.00")
-        assert _place(merged["coworker_address_id"]) == Decimal("5.00")
-        # ...and the departed member's ledger rows point at an address that is
-        # GONE. FK-OFF ARTIFACT: `bottle_ledger.address_id` is a NOT NULL FK, so
-        # real Postgres never reaches this state — it aborts the merge instead.
-        # See the section-N pair for what production does.
-        dangling = BottleLedger.query.filter_by(address_id=merged["grouped_id"]).all()
-        assert dangling, "no ledger row referenced the deleted address — re-check the fixture"
-        assert all(
-            UserAddress.query.get(entry.address_id) is None for entry in dangling
-        )
-        # NOTHING in the nightly sweep can see this shape: the group still has a
-        # member, so it is not orphaned, and there is no address-keyed row to strand.
-        assert _sweep() == _CLEAN_SWEEP
-
     def test_a_merge_that_never_TOUCHED_the_collection_leaves_the_member_alone(self, db):
-        """The other half of the pair, and the reason the bug above is a LATENT
-        trap rather than a standing outage: with `secondary.addresses` never
-        loaded, the delete cascade lazy-loads it AFTER `_transfer_user_references`
-        has already re-pointed the rows, sees an empty collection, and deletes
-        nothing. Identical inputs, identical merge, opposite outcome — so the
-        trigger is precisely "somebody read the collection first", and a fix that
-        expunges/refreshes it must keep THIS path working too."""
+        """The other half of the pair: with `secondary.addresses` never loaded, the
+        delete cascade lazy-loads it AFTER `_transfer_user_references` has already
+        re-pointed the rows, sees an empty collection, and deletes nothing."""
         merged = self._merge_with_a_grouped_address(db, preload_addresses=False)
 
         assert merged["result"]["success"] is True
@@ -3895,39 +3838,31 @@ class TestTheAccountMergeDeletePath:
         assert _place(merged["grouped_id"]) == Decimal("5.00")
         assert _sweep() == _CLEAN_SWEEP
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "BUG: the account-merge path is a FOURTH address-delete entry point, and it is "
-            "unfenceable BY A CALL-SITE FENCE. cross_platform_sync_service.py:340 re-points the "
-            "secondary's addresses with a bulk UPDATE (which does not refresh an already-loaded "
-            "User.addresses collection — the same SQLAlchemy trap recorded for tryout.items) and "
-            "line 216 then does db.session.delete(telegram_user); User.addresses is "
-            "cascade='all, delete-orphan' (models/user.py:129), so the address rows are removed "
-            "by the ORM RELATIONSHIP CASCADE during that flush — there is no db.session.delete("
-            "address) statement anywhere on this path, which is exactly why the reviewer's grep "
-            "found only the three fenced entry points and why calling "
-            "assert_address_not_in_place_group cannot be wired in here at all. A place-group "
-            "member is removed with no dissolve and no audit event. "
-            "SCOPE, verified against pg_app: the cascade only fires when the collection was "
-            "loaded earlier in the request (cold collection => the address survives, see the "
-            "companion test), and on real Postgres it only COMPLETES for a member with no orders "
-            "— with a delivered order the ORM nulls orders.delivery_address_id and "
-            "ck_orders_address_required_after_pending aborts the whole merge instead (the "
-            "dangling bottle_ledger.address_id asserted in the sibling pin is an FK-off SQLite "
-            "artifact). Fix shape: expunge/refresh User.addresses before the delete (or re-point "
-            "via the relationship), and add a before_delete guard on UserAddress — a mapper-level "
-            "hook, not another call-site fence — so any future cascade path is caught too."
-        ),
-    )
     def test_the_account_merge_must_not_delete_a_place_group_member(self, db):
+        """FIXED — the xfail is gone.
+
+        WAS: with `secondary.addresses` already loaded, the delete of the absorbed
+        account cascaded onto the stale collection and removed the place member, with no
+        dissolve and no audit event. `auto_link_accounts` now reads both accounts again
+        under their locks (`populate_existing`), which also drops the loaded collection,
+        so the cascade finds the addresses already moved."""
         merged = self._merge_with_a_grouped_address(db)
 
-        address = UserAddress.query.get(merged["grouped_id"])
-        assert address is not None, "the merge deleted a place-group member address"
-        assert address.user_id == merged["primary_id"]
-        assert address.address_group_id == merged["group_id"]
-        assert _sweep() == _CLEAN_SWEEP
+        _assert_the_member_moved_with_its_place(merged, Decimal("5.00"))
+
+
+def _assert_the_member_moved_with_its_place(merged, bottles):
+    """The merge succeeded, and the member belongs to the survivor, in the same place, with its bottles."""
+    assert merged["result"]["success"] is True, merged["result"]
+    address = UserAddress.query.get(merged["grouped_id"])
+    assert address is not None, "the merge deleted a place-group member address"
+    assert address.user_id == merged["primary_id"]
+    assert sorted(
+        a.id for a in UserAddress.query.filter_by(address_group_id=merged["group_id"])
+    ) == sorted([merged["grouped_id"], merged["coworker_address_id"]])
+    assert _stored_total() == merged["total_before"] == bottles
+    assert _place(merged["grouped_id"]) == bottles
+    assert _sweep() == _CLEAN_SWEEP
 
 
 # =========================================================================== #
@@ -4379,66 +4314,15 @@ class TestOnRealPostgres:
 
     # -- The account merge, on the database production actually runs ----------- #
 
-    def test_the_merge_cascade_is_REFUSED_by_postgres_when_the_member_has_orders(self, pg_db):
-        """PINS THE ACTUAL OUTCOME on the real schema (reported, not fixed).
-
-        The SQLite pin in section M ends with a deleted address and
-        `bottle_ledger` rows pointing at it — a state Postgres will not enter.
-        `UserAddress` has no delete cascade to `orders`, so the ORM de-associates
-        instead and NULLs `orders.delivery_address_id`, which
-        `ck_orders_address_required_after_pending` refuses. So the production
-        blast radius for a member WITH deliveries is not a silent vanishing: it
-        is a hard failure of the whole merge.
-
-        Worse than a clean rollback, and the second thing this pins:
-        `auto_link_accounts`' own `except` block is supposed to convert any
-        failure into `{'success': False, 'error': ...}`, and here it does not —
-        the exception escapes the service (the handler touches the failed
-        session before rolling it back), so the caller gets a 500 rather than
-        the friendly refusal the service is written to raise.
-        """
-        merged = TestTheAccountMergeDeletePath._merge_with_a_grouped_address(pg_db)
-
-        assert merged["result"]["success"] is False
-        raised = merged["result"].get("raised")
-        assert raised is not None, "auto_link_accounts swallowed it — re-read the bug report"
-        assert "ck_orders_address_required_after_pending" in str(raised), repr(raised)
-        # Nothing moved: the member is still a member and the place still holds 5.
-        address = UserAddress.query.get(merged["grouped_id"])
-        assert address is not None
-        assert address.address_group_id == merged["group_id"]
-        assert sorted(
-            a.id for a in UserAddress.query.filter_by(address_group_id=merged["group_id"])
-        ) == sorted([merged["grouped_id"], merged["coworker_address_id"]])
-        assert _stored_total() == merged["total_before"] == Decimal("5.00")
-        assert _place(merged["grouped_id"]) == Decimal("5.00")
-        # ...and no ledger row was left pointing at a deleted address.
-        assert all(
-            UserAddress.query.get(e.address_id) is not None for e in BottleLedger.query.all()
-        )
-        assert _sweep() == _CLEAN_SWEEP
-
-    def test_the_merge_cascade_DOES_delete_an_orderless_place_member_on_postgres(self, pg_db):
-        """PINS THE ACTUAL OUTCOME on the real schema (reported, not fixed).
-
-        Strip the deliveries and no constraint stands in the way any more: the
-        cascade deletes a live place-group member on PRODUCTION Postgres, the
-        merge reports success, and the place quietly loses a member with no
-        dissolve and no audit event. This is the shape the fix has to cover —
-        the SQLite pin above is the same defect, just with an extra FK-off
-        embellishment the real database would have blocked.
-        """
+    @pytest.mark.parametrize(
+        "with_delivery, bottles", [(True, Decimal("5.00")), (False, Decimal("0.00"))], ids=["orders", "no orders"]
+    )
+    def test_the_account_merge_keeps_a_place_member_on_postgres(self, pg_db, with_delivery, bottles):
+        """FIXED. WAS: for a member with orders the cascade hit
+        `ck_orders_address_required_after_pending` and the whole merge failed with an
+        exception; for one without, the member was silently deleted."""
         merged = TestTheAccountMergeDeletePath._merge_with_a_grouped_address(
-            pg_db, with_delivery=False
+            pg_db, with_delivery=with_delivery
         )
 
-        assert merged["result"]["success"] is True
-        assert UserAddress.query.get(merged["grouped_id"]) is None
-        assert [
-            a.id for a in UserAddress.query.filter_by(address_group_id=merged["group_id"])
-        ] == [merged["coworker_address_id"]]
-        assert CustomerLinkEvent.query.count() == merged["events_before"]
-        assert CustomerLinkEvent.query.filter_by(
-            event_type="remove_from_place_group"
-        ).count() == 0
-        assert _sweep() == _CLEAN_SWEEP
+        _assert_the_member_moved_with_its_place(merged, bottles)

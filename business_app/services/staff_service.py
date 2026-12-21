@@ -28,15 +28,23 @@ from business_app.services.admin_account_guard import (
     check_leaves_an_active_admin,
     check_may_change_account,
     is_not_an_admin,
+    lock_account_rows,
 )
 from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.session_revocation_service import SessionRevocationService
+from business_app.services.staff_departure.former import (
+    is_former_staff,
+    left_role_clause,
+    refuse_former_staff,
+    return_refused,
+)
 from business_app.utils.address_helpers import get_address_line
 from business_app.utils.constants import ORDER_SOURCE_SALES_AGENT
 from business_app.utils.delivery_window import window_slot_label
 from business_app.utils.exceptions import ValidationError, NotFoundError, ForbiddenError, ConflictError
 from business_app.utils.line_money import line_money
 from business_app.utils.timezone_utils import get_utc_now
+from business_app.utils.transactions import atomic_transaction, best_effort_step
 from business_app.utils.order_totals import compute_order_total
 from business_app.utils.geo_validation import (
     ORDER_ADDRESS_OUTSIDE_ZONE_CODE,
@@ -82,6 +90,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from business_app.services.bottle_tracking_service import DriverTripState
     from business_app.services.order_schedule_service import RescheduleResult
+    from business_app.services.sales.pay_terms_service import ReopenedEmployment
     from business_app.services.van_stock_service import VanState
 
 
@@ -94,13 +103,12 @@ class ProgressBlock(NamedTuple):
 
 
 class StaffRolesChange(NamedTuple):
-    """What a Roles-tab save did (`StaffService.update_staff_roles`): the real roles after it, whether they differ from
-    the ones before, and the roles that stayed although they were not asked for (`StaffService.kept_roles`)."""
+    """What a Roles-tab save did (`StaffService.update_staff_roles`): the real roles after it, and whether they differ
+    from the ones before. They are the ones asked for: a drop that would not last is refused."""
 
     user: User
     staff_roles: List[str]
     changed: bool
-    kept_roles: List[str]
 
 
 class StaffService:
@@ -233,13 +241,124 @@ class StaffService:
         user.last_name = " ".join(parts[1:]) if len(parts) > 1 else None
 
     @staticmethod
-    def set_account_role(user: User, new_role: str) -> None:
+    def lock_account(user_id: int) -> Optional[User]:
+        """Lock a person's account for a change of their staff roles, and read it again: their driver profile's row if
+        they have one, then the users row, both FOR NO KEY UPDATE, until the caller's transaction ends. Returns the
+        fresh user, or None when there is no such account.
+
+        It waits for whoever holds them (a removal, a staff-bot login, another role change). The fresh read discards
+        pending edits of both rows, so call it before the first write. A no-op lock on SQLite.
+
+        An admin's account is locked with every admin's row, in THE order of `lock_account_rows`: the caller may then
+        ask `check_leaves_an_active_admin`, which takes them all (E33, E35). Whether they are an admin is read just
+        before the lock; somebody made an admin in that instant is locked alone, and that guard takes the rest after.
+        """
+        profile = DeliveryPerson.query.filter_by(user_id=user_id)
+        profile.with_for_update(key_share=True).populate_existing().one_or_none()
+        subject = db.session.get(User, user_id, populate_existing=True)
+        if subject is None:
+            return None
+        return lock_account_rows(user_id, every_admin=subject.is_admin)
+
+    @staticmethod
+    def grant_role(user: User, role: str, *, actor_id: Optional[int]) -> "Optional[ReopenedEmployment]":
+        """Give `user` one staff-bot role (`STAFF_BOT_ROLES`) with a profile that works: the one they had is switched
+        back on, its old notification mute cleared, or a missing one is created. An operator has none. `users.role` is
+        left as it is. The pay of a sales agent whose employment had ended goes on from today (`reopen_employment`):
+        that is what comes back, for `SalesPayTermsService.audit_reopened` after the commit, else None.
+
+        The caller holds `lock_account`, commits, and ends the logins. Flushes.
+
+        Raises:
+            ValidationError: STAFF_PHONE_REQUIRED, a new driver without a phone.
+            ForbiddenError: STAFF_RETURN_REFUSED, `admin_only`: a sales agent with a pay set-up, and the actor is not
+                an admin.
+            ConflictError: STAFF_RETURN_REFUSED, `pay_month_approved` (`details.months`): a sales agent with pay terms,
+                and a month their pay would change in is approved or paid.
+        """
+        reopened = None
+        if role == UserRole.DELIVERY_DRIVER.value:
+            StaffService._switch_on_driver_profile(user)
+        elif role == UserRole.SALES_AGENT.value:
+            reopened = StaffService._switch_on_agent_profile(user, actor_id=actor_id)
+        held = StaffService._extract_staff_roles(user)
+        if role not in held:
+            user.staff_roles = [*held, role]  # a new list: the JSON column does not see an append
+        db.session.flush()
+        return reopened
+
+    @staticmethod
+    def _add_staff_roles(user: User, roles_after: List[str], *, actor_id: Optional[int]) -> "List[ReopenedEmployment]":
+        """Give current staff the roles of `roles_after` they do not hold now, each as `grant_role` does, with its
+        refusals. A role they hold is not touched: a profile the office switched off stays off. Returns the pay that
+        was reopened, for `_audit_reopened` after the commit.
+
+        The caller holds `lock_account`, ends the logins and commits, in one `atomic_transaction`: this flushes, so a
+        refusal or a failure after it must be rolled back.
+        """
+        held = StaffService._extract_staff_roles(user)
+        granted = [StaffService.grant_role(user, role, actor_id=actor_id) for role in roles_after if role not in held]
+        return [reopened for reopened in granted if reopened is not None]
+
+    @staticmethod
+    def _audit_reopened(user_id: int, reopened: "List[ReopenedEmployment]") -> None:
+        """The audit rows of the pay `_add_staff_roles` reopened. After the commit; a failure is logged and undoes
+        nothing."""
+        from business_app.services.sales.pay_terms_service import SalesPayTermsService
+
+        for employment in reopened:
+            best_effort_step(
+                "staff_role_added_post_commit_failed",
+                user_id,
+                "employment_audit",
+                SalesPayTermsService.audit_reopened,
+                employment,
+            )
+
+    @staticmethod
+    def _switch_on_driver_profile(user: User) -> None:
+        profile = DeliveryPerson.query.filter_by(user_id=user.id).one_or_none()
+        if profile is None:
+            if not user.phone:
+                raise ValidationError("A driver needs a phone number", error_code="STAFF_PHONE_REQUIRED")
+            profile = DeliveryPerson(
+                user_id=user.id, full_name=user.full_name or user.phone, phone=user.phone, email=user.email
+            )
+            db.session.add(profile)
+        profile.is_active = profile.is_available = True
+        profile.notifications_muted = False
+
+    @staticmethod
+    def _switch_on_agent_profile(user: User, *, actor_id: Optional[int]) -> "Optional[ReopenedEmployment]":
+        from business_app.models.sales import SalesAgentProfile
+        from business_app.services.sales.pay_terms_service import SalesPayTermsService
+
+        if is_not_an_admin(actor_id) and SalesPayTermsService.has_sales_pay_setup(user.id):
+            raise return_refused("admin_only")
+        profile = SalesAgentProfile.query.filter_by(user_id=user.id).one_or_none()
+        if profile is None:
+            profile = SalesAgentProfile(user_id=user.id, districts=[], created_by_user_id=actor_id)
+            db.session.add(profile)
+        profile.is_active = True
+        try:
+            return SalesPayTermsService.reopen_employment(user.id, actor_id=actor_id)
+        except ConflictError as exc:
+            if exc.error_code != "SALES_PAY_MONTH_LOCKED":
+                raise
+            raise return_refused("pay_month_approved", months=exc.details["months"]) from exc
+
+    @staticmethod
+    def set_account_role(user: User, new_role: str, *, had_staff_bot_access: bool = False) -> Optional[str]:
         """Set `users.role` and end the account's logins, for the caller to commit (with Redis down this raises).
 
         Becoming an admin also disconnects the Telegram of an account with a staff-bot role: whoever opened its invite
         earlier, maybe not its owner, would sign in to the staff bot as an admin. They link again with an invite, which
         only an admin can make now. Without a staff-bot role there was no invite, and none can be made to link again,
-        so the Telegram stays.
+        so the Telegram stays. `had_staff_bot_access` says the account had such a role that is no longer on it: a former
+        staff member returning as an admin.
+
+        Returns the Telegram id it disconnected, read under the lock, else None. After its commit the caller hands it to
+        `tell_staff_bot_disconnected`, which clears that chat; nothing is queued here, as nothing is committed here.
 
         The only active admin keeps the role (409 `LAST_ADMIN`). The account's users row is then locked FOR NO KEY
         UPDATE and read again: a staff-bot login may just have linked a Telegram or written `staff_roles`, and the
@@ -250,11 +369,33 @@ class StaffService:
             check_leaves_an_active_admin(user)
         db.session.get(User, user.id, with_for_update={"key_share": True}, populate_existing=True)
         roles_before = SessionRevocationService.roles_of(user)
-        if new_role == UserRole.ADMIN.value and not user.is_admin and StaffService._extract_staff_roles(user):
+        may_have_an_invite = had_staff_bot_access or bool(StaffService._extract_staff_roles(user))
+        disconnected = None
+        if new_role == UserRole.ADMIN.value and not user.is_admin and may_have_an_invite:
+            disconnected = user.telegram_id
             user.telegram_id = None
             user.telegram_username = None
         user.role = UserRole(new_role)
         SessionRevocationService.revoke_on_role_change(user, roles_before)
+        return disconnected
+
+    @staticmethod
+    def tell_staff_bot_disconnected(user_id: int, telegram_id: Optional[str]) -> None:
+        """After the commit of a `set_account_role` that disconnected `telegram_id`: have the staff bot clear that chat
+        (owner, 2026-12-17). Nothing when no Telegram was disconnected. A broker that is down undoes nothing; it is
+        logged."""
+        if not telegram_id:
+            return
+        from business_app.tasks.staff_tasks import push_staff_telegram_disconnected
+
+        best_effort_step(
+            "staff_promotion_post_commit_failed",
+            user_id,
+            "end_staff_bot_session",
+            push_staff_telegram_disconnected.delay,
+            int(telegram_id),
+            user_id,
+        )
 
     @staticmethod
     def _extract_staff_roles(user: User) -> List[str]:
@@ -268,9 +409,9 @@ class StaffService:
 
     @staticmethod
     def kept_roles(user: User, requested: Any) -> List[str]:
-        """The real roles a saved edit left although it did not ask for them: one a profile backs
-        (`_keep_profile_backed_roles`), one `users.role` holds, or the operator role on an operator's own form.
-        Empty when the edit sent no roles (`requested` is None). Ask after the save."""
+        """The real roles a saved edit left although it did not ask for them: the operator role on an operator's own
+        form, which always keeps it. Any other drop that would not last is refused (`_refuse_dropped_roles`). Empty
+        when the edit sent no roles (`requested` is None). Ask after the save."""
         if requested is None:
             return []
         asked_for = StaffService._normalize_staff_roles_input(requested)
@@ -319,6 +460,11 @@ class StaffService:
             or_(model.role == UserRole(role), cast(model.staff_roles, String).ilike(f'%"{role}"%')),
             false(),
         )
+
+    @staticmethod
+    def former_driver_clause() -> "ColumnElement[bool]":
+        """SQL predicate on `User`: a former driver, as the driver list means it (`left_role_clause`)."""
+        return left_role_clause(DeliveryPerson, UserRole.DELIVERY_DRIVER.value)
 
     @staticmethod
     def staff_member_clause(model=User) -> "ColumnElement[bool]":
@@ -459,6 +605,20 @@ class StaffService:
         except ForbiddenError:
             return False
         return True
+
+    @staticmethod
+    def staff_push_chat_id(user: Optional[User]) -> Optional[int]:
+        """The chat a driver's staff push goes to (bottle, van-stock and reopened-session messages), or None: no user,
+        no Telegram id, or former staff now (`is_former_staff`, ruling 18: they hear nothing). Nothing else counts: a
+        driver whose profile an admin switched off, or one back in another role, is still told. An id that is not a
+        number is logged and skipped, so one bad row costs only its own message."""
+        if user is None or not user.telegram_id or is_former_staff(user.id):
+            return None
+        try:
+            return int(user.telegram_id)
+        except (TypeError, ValueError):
+            current_app.logger.warning("staff push: user %s has an unusable telegram_id %r", user.id, user.telegram_id)
+            return None
 
     @staticmethod
     def assert_driver_still_active(user_id: int) -> None:
@@ -638,6 +798,7 @@ class StaffService:
         user_id = staff_data.get("user_id")
         full_name = (staff_data.get("full_name") or "").strip()
         phone = staff_data.get("phone")
+        employee_id = (staff_data.get("employee_id") or "").strip() or None
 
         if not user_id and (not full_name or not phone):
             raise ValidationError(
@@ -658,6 +819,7 @@ class StaffService:
                 raise ValidationError("Invalid phone number format", error_code="STAFF_PHONE_INVALID")
             user = User.query.filter_by(phone=formatted_phone).first()
             if not user:
+                StaffService._refuse_taken_employee_id(employee_id)
                 creating_new_user = True
                 user = User(
                     phone=formatted_phone,
@@ -673,7 +835,10 @@ class StaffService:
                 db.session.flush()
 
         if not creating_new_user:
+            user = StaffService.lock_account(user.id)
             check_may_change_account(user, created_by)  # before the first write to `user`
+            refuse_former_staff(user)
+            StaffService._refuse_taken_employee_id(employee_id)
 
         if DeliveryPerson.query.filter_by(user_id=user.id).first():
             raise ConflictError(
@@ -717,46 +882,45 @@ class StaffService:
         if UserRole.DELIVERY_DRIVER.value not in roles:
             roles.append(UserRole.DELIVERY_DRIVER.value)
 
-        provided_roles = StaffService._normalize_staff_roles_input(staff_data.get("staff_roles"))
-        for role in provided_roles:
-            if role not in roles:
-                roles.append(role)
+        with atomic_transaction():
+            # The driver role is given here, not by `_add_staff_roles`: its profile is built from the form below.
+            user.staff_roles = roles
+            provided_roles = StaffService._normalize_staff_roles_input(staff_data.get("staff_roles"))
+            reopened = StaffService._add_staff_roles(user, provided_roles, actor_id=created_by)
+            if creating_new_user:
+                user.role = UserRole.DELIVERY_DRIVER
+                user.status = UserStatus.ACTIVE
+            else:  # an account that already existed may be signed in with its old roles
+                SessionRevocationService.revoke_on_role_change(user, roles_before)
 
-        user.staff_roles = roles
-        if creating_new_user:
-            user.role = UserRole.DELIVERY_DRIVER
-            user.status = UserStatus.ACTIVE
-        else:  # an account that already existed may be signed in with its old roles
-            SessionRevocationService.revoke_on_role_change(user, roles_before)
+            profile_full_name = full_name or user.full_name or user.phone
 
-        profile_full_name = full_name or user.full_name or user.phone
+            delivery_person = DeliveryPerson(
+                user_id=user.id,
+                full_name=profile_full_name,
+                phone=user.phone,
+                email=user.email,
+                employee_id=employee_id,
+                vehicle_type=(staff_data.get("vehicle_type") or "").strip() or None,
+                vehicle_number=(staff_data.get("vehicle_number") or "").strip() or None,
+                vehicle_capacity_kg=(
+                    float(staff_data.get("vehicle_capacity_kg") or 0)
+                    if staff_data.get("vehicle_capacity_kg") is not None
+                    else 0.0
+                ),
+                working_hours_start=(staff_data.get("working_hours_start") or "09:00"),
+                working_hours_end=(staff_data.get("working_hours_end") or "18:00"),
+                working_days=staff_data.get("working_days")
+                or ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"],
+                is_active=bool(staff_data.get("is_active", True)),
+                is_available=bool(staff_data.get("is_available", True)),
+                notifications_muted=bool(staff_data.get("notifications_muted", False)),
+                emergency_contact_name=(staff_data.get("emergency_contact_name") or "").strip() or None,
+                emergency_contact_phone=(staff_data.get("emergency_contact_phone") or "").strip() or None,
+            )
 
-        delivery_person = DeliveryPerson(
-            user_id=user.id,
-            full_name=profile_full_name,
-            phone=user.phone,
-            email=user.email,
-            employee_id=(staff_data.get("employee_id") or "").strip() or None,
-            vehicle_type=(staff_data.get("vehicle_type") or "").strip() or None,
-            vehicle_number=(staff_data.get("vehicle_number") or "").strip() or None,
-            vehicle_capacity_kg=(
-                float(staff_data.get("vehicle_capacity_kg") or 0)
-                if staff_data.get("vehicle_capacity_kg") is not None
-                else 0.0
-            ),
-            working_hours_start=(staff_data.get("working_hours_start") or "09:00"),
-            working_hours_end=(staff_data.get("working_hours_end") or "18:00"),
-            working_days=staff_data.get("working_days")
-            or ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"],
-            is_active=bool(staff_data.get("is_active", True)),
-            is_available=bool(staff_data.get("is_available", True)),
-            notifications_muted=bool(staff_data.get("notifications_muted", False)),
-            emergency_contact_name=(staff_data.get("emergency_contact_name") or "").strip() or None,
-            emergency_contact_phone=(staff_data.get("emergency_contact_phone") or "").strip() or None,
-        )
-
-        db.session.add(delivery_person)
-        db.session.commit()
+            db.session.add(delivery_person)
+        StaffService._audit_reopened(user.id, reopened)
 
         actor_id = created_by or user.id
         StaffService._log_activity(
@@ -768,6 +932,21 @@ class StaffService:
         )
 
         return delivery_person
+
+    @staticmethod
+    def _refuse_taken_employee_id(employee_id: Optional[str], *, exclude_profile_id: Optional[int] = None) -> None:
+        """Refuse an employee number another driver profile has, and name who holds it: a former driver keeps his, and
+        he is not on the drivers list (spec 2026-12-16 §10)."""
+        if not employee_id:
+            return
+        taken = DeliveryPerson.query.filter(DeliveryPerson.employee_id == employee_id)
+        if exclude_profile_id is not None:
+            taken = taken.filter(DeliveryPerson.id != exclude_profile_id)
+        holder = taken.first()
+        if holder is not None:
+            raise ConflictError(
+                f"Employee ID already exists: {holder.user.person_label}", error_code="STAFF_EMPLOYEE_ID_EXISTS"
+            )
 
     @staticmethod
     def update_delivery_person(
@@ -785,13 +964,15 @@ class StaffService:
         if not delivery_person:
             raise NotFoundError("Delivery person not found", error_code="STAFF_DELIVERY_PERSON_NOT_FOUND")
 
-        user = delivery_person.user
-        if not user:
+        if not delivery_person.user:
             raise ValidationError(
                 "Delivery person is missing linked user", error_code="STAFF_DELIVERY_PERSON_LINK_MISSING"
             )
 
+        # Under the lock, read again: a removal that commits in between is seen, never overwritten (E37).
+        user = StaffService.lock_account(delivery_person.user_id)
         check_may_change_account(user, updated_by)  # before any write
+        refuse_former_staff(user)
         if "is_active" in updates and not bool(updates.get("is_active")):
             StaffService.assert_driver_can_be_deactivated(user.id)  # before any write
 
@@ -829,13 +1010,7 @@ class StaffService:
 
         if "employee_id" in updates:
             employee_id = (updates.get("employee_id") or "").strip() or None
-            if employee_id:
-                duplicate_emp = DeliveryPerson.query.filter(
-                    DeliveryPerson.employee_id == employee_id,
-                    DeliveryPerson.id != delivery_person.id,
-                ).first()
-                if duplicate_emp:
-                    raise ConflictError("Employee ID already exists", error_code="STAFF_EMPLOYEE_ID_EXISTS")
+            StaffService._refuse_taken_employee_id(employee_id, exclude_profile_id=delivery_person.id)
             delivery_person.employee_id = employee_id
 
         if "vehicle_type" in updates:
@@ -929,7 +1104,9 @@ class StaffService:
                 db.session.flush()
 
         if not creating_new_user:
+            user = StaffService.lock_account(user.id)
             check_may_change_account(user, actor_id)  # before the first write to `user`
+            refuse_former_staff(user)
 
         new_status = StaffService._requested_status(staff_data)
         if new_status is not None and not creating_new_user:
@@ -988,13 +1165,14 @@ class StaffService:
             if role not in roles:
                 roles.append(role)
 
-        user.staff_roles = roles
-        if creating_new_user:
-            user.role = UserRole.OPERATOR
-        else:  # an account that already existed may be signed in with its old roles
-            SessionRevocationService.revoke_on_role_change(user, roles_before)
-
-        db.session.commit()
+        with atomic_transaction():
+            reopened = StaffService._add_staff_roles(user, roles, actor_id=created_by)
+            user.staff_roles = roles
+            if creating_new_user:
+                user.role = UserRole.OPERATOR
+            else:  # an account that already existed may be signed in with its old roles
+                SessionRevocationService.revoke_on_role_change(user, roles_before)
+        StaffService._audit_reopened(user.id, reopened)
 
         StaffService._log_activity(
             user_id=created_by or user.id,
@@ -1045,40 +1223,37 @@ class StaffService:
             StaffService.assert_driver_can_be_deactivated(user.id)
 
     @staticmethod
-    def _keep_profile_backed_roles(user: User, roles: List[str]) -> List[str]:
-        """Append the driver and the sales-agent role when the person holds it now AND its profile row exists.
-
-        An omitted role normally means "remove it", but not for a role the person works in with a
-        `DeliveryPerson` or `SalesAgentProfile` row: dropping it there strands the profile and locks
-        the person out of the staff bot that reads it, silently, from an edit that was only ever
-        about a phone number. The profile row alone pins nothing: it outlives the role, and a role
-        somebody no longer holds is never added back. Both write paths that can omit a role
-        (``update_operator`` and ``update_staff_roles``) call this before they write, so the rule
-        cannot drift into two answers.
-        """
-        from business_app.models.sales import SalesAgentProfile
-
-        held = StaffService._extract_staff_roles(user)
-        kept = list(roles)
-        if UserRole.DELIVERY_DRIVER.value in held and UserRole.DELIVERY_DRIVER.value not in kept:
-            if DeliveryPerson.query.filter_by(user_id=user.id).first() is not None:
-                kept.append(UserRole.DELIVERY_DRIVER.value)
-        if UserRole.SALES_AGENT.value in held and UserRole.SALES_AGENT.value not in kept:
-            if SalesAgentProfile.query.filter_by(user_id=user.id).first() is not None:
-                kept.append(UserRole.SALES_AGENT.value)
-        return kept
+    def _refuse_dropped_roles(user: User, roles_after: List[str]) -> None:
+        """Refuse (409 `STAFF_ROLE_NEEDS_REMOVAL`, `details.roles`) an edit that drops a role only Remove from staff
+        takes away: driver and sales agent, which leave work, cash or shops behind, and the one `users.role` holds,
+        which would come straight back. An operator role that was only ticked can be unticked."""
+        needs_removal = (
+            UserRole.DELIVERY_DRIVER.value,
+            UserRole.SALES_AGENT.value,
+            StaffService._normalize_role_value(user.role),
+        )
+        refused = [
+            role
+            for role in StaffService._extract_staff_roles(user)
+            if role in needs_removal and role not in roles_after
+        ]
+        if refused:
+            raise ConflictError(
+                "This role cannot be taken away here. Use Remove from staff",
+                error_code="STAFF_ROLE_NEEDS_REMOVAL",
+                details={"roles": refused},
+            )
 
     @staticmethod
-    def _operator_roles_after(user: User, roles: List[str], updates: Dict[str, Any]) -> List[str]:
-        """The staff roles an operator edit leaves: the ones sent (or his current `roles`), plus operator, plus the
-        driver and sales-agent roles he holds now with a profile row (`_keep_profile_backed_roles`)."""
+    def _operator_roles_after(roles: List[str], updates: Dict[str, Any]) -> List[str]:
+        """The staff roles an operator edit asks for: the ones sent (or his current `roles`), plus operator."""
         provided_roles = updates.get("staff_roles")
         if provided_roles is not None:
             roles = StaffService._normalize_staff_roles_input(provided_roles)
         roles = list(roles)
         if UserRole.OPERATOR.value not in roles:
             roles.append(UserRole.OPERATOR.value)
-        return StaffService._keep_profile_backed_roles(user, roles)
+        return roles
 
     @staticmethod
     def update_operator(user_id: int, updates: Dict[str, Any], updated_by: Optional[int] = None) -> User:
@@ -1088,16 +1263,18 @@ class StaffService:
         from business_app.utils.helpers import format_phone_number
 
         updates = updates or {}
-        user = User.query.get(user_id)
+        user = StaffService.lock_account(user_id)
         if not user:
             raise NotFoundError("User not found", error_code="STAFF_USER_NOT_FOUND")
 
+        check_may_change_account(user, updated_by)  # before any write
+        refuse_former_staff(user)
         roles = StaffService._extract_staff_roles(user)
         if UserRole.OPERATOR.value not in roles:
             raise ValidationError("User does not have operator role", error_code="STAFF_OPERATOR_ROLE_REQUIRED")
 
-        check_may_change_account(user, updated_by)  # before any write
-        final_roles = StaffService._operator_roles_after(user, roles, updates)
+        final_roles = StaffService._operator_roles_after(roles, updates)
+        StaffService._refuse_dropped_roles(user, final_roles)
         new_status = StaffService._requested_status(updates)
         if new_status not in (None, UserStatus.ACTIVE.value):
             check_leaves_an_active_admin(user)
@@ -1134,10 +1311,12 @@ class StaffService:
             user.status = UserStatus(new_status)
 
         roles_before = SessionRevocationService.roles_of(user)
-        user.staff_roles = final_roles
-        SessionRevocationService.revoke_on_role_change(user, roles_before)
-
-        db.session.commit()
+        with atomic_transaction():
+            # After the fields above: a new driver profile takes the name and phone saved here.
+            reopened = StaffService._add_staff_roles(user, final_roles, actor_id=updated_by)
+            user.staff_roles = final_roles
+            SessionRevocationService.revoke_on_role_change(user, roles_before)
+        StaffService._audit_reopened(user.id, reopened)
 
         StaffService._log_activity(
             user_id=updated_by or user.id,
@@ -1268,25 +1447,28 @@ class StaffService:
     @staticmethod
     def update_staff_roles(user_id: int, staff_roles: Any, updated_by: Optional[int] = None) -> StaffRolesChange:
         """
-        Set a person's staff roles. A role that cannot be dropped here stays, and the answer names it (`kept_roles`).
+        Set a person's staff roles. A role only Remove from staff takes away cannot be dropped here
+        (`_refuse_dropped_roles`). One they did not hold comes with a working profile, or is refused (`grant_role`).
         """
-        user = User.query.get(user_id)
+        user = StaffService.lock_account(user_id)
         if not user:
             raise NotFoundError("User not found", error_code="STAFF_USER_NOT_FOUND")
 
         check_may_change_account(user, updated_by)  # before any write
+        refuse_former_staff(user)
         normalized_roles = StaffService._normalize_staff_roles_input(staff_roles)
         if not normalized_roles:
             raise ValidationError("At least one staff role is required", error_code="STAFF_ROLE_REQUIRED")
 
-        normalized_roles = StaffService._keep_profile_backed_roles(user, normalized_roles)
-        StaffService.assert_driver_may_leave(user, staff_roles=normalized_roles)  # before any write
+        StaffService._refuse_dropped_roles(user, normalized_roles)  # before any write
 
         roles_before = SessionRevocationService.roles_of(user)
-        user.staff_roles = normalized_roles
-        changed = SessionRevocationService.roles_of(user) != roles_before
-        SessionRevocationService.revoke_on_role_change(user, roles_before)
-        db.session.commit()
+        with atomic_transaction():
+            reopened = StaffService._add_staff_roles(user, normalized_roles, actor_id=updated_by)
+            user.staff_roles = normalized_roles
+            changed = SessionRevocationService.roles_of(user) != roles_before
+            SessionRevocationService.revoke_on_role_change(user, roles_before)
+        StaffService._audit_reopened(user.id, reopened)
 
         StaffService._log_activity(
             user_id=updated_by or user.id,
@@ -1300,7 +1482,6 @@ class StaffService:
             user=user,
             staff_roles=StaffService._extract_staff_roles(user),
             changed=changed,
-            kept_roles=StaffService.kept_roles(user, staff_roles),
         )
 
     @staticmethod
@@ -1647,11 +1828,8 @@ class StaffService:
         The dispatch map's "Return to pool". A failed delivery is refused (F2):
         it is re-dated through ``OrderScheduleService.reschedule`` (the admin
         Reschedule, or the operator's redispatch_failed_delivery), never pooled.
-        The work itself is ``_pull_back_delivery`` with a SCHEDULED
-        target, the same core the admin reschedule runs. This wrapper adds only
-        what an immediate return needs: the lock, two refusals, an unpaid online
-        order's fresh payment window (``PaymentService.reopen_click_payment_window``,
-        as the reschedule opens one), and the commit.
+        The work itself is ``pool_held_delivery``; this wrapper adds the lock
+        and the commit.
 
         Refuses with 409 (``ConflictError``):
         - ``STAFF_DELIVERY_NOT_POOLABLE`` unless the delivery is in
@@ -1672,6 +1850,37 @@ class StaffService:
         if not delivery:
             raise NotFoundError("Delivery not found", error_code="STAFF_DELIVERY_NOT_FOUND")
 
+        old_status, old_driver_id = StaffService.pool_held_delivery(delivery, actor_id, reason=reason, notes=notes)
+        db.session.commit()
+
+        current_app.logger.info(
+            f"Delivery {delivery_id} returned to pool by user {actor_id} "
+            f"(was {old_status.value if old_status else None}, driver {old_driver_id})"
+        )
+
+        return delivery
+
+    @staticmethod
+    def pool_held_delivery(
+        delivery: Delivery,
+        actor_id: int,
+        *,
+        reason: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Tuple[DeliveryStatus, Optional[int]]:
+        """The non-committing core of ``return_delivery_to_pool``: its two refusals, the pull-back and an unpaid online
+        order's fresh payment window (``PaymentService.reopen_click_payment_window``, as the reschedule opens one).
+
+        The caller must hold the delivery's row lock, read with ``populate_existing``, and owns the commit. The
+        pull-back also takes the driver's DeliveryPerson row and his route row, and may write the order: a caller that
+        must not wait holds those too. The driver's re-plan it queues is published after that commit, and dropped on a
+        rollback.
+
+        Returns ``(old_status, old_driver_user_id)``.
+
+        Raises:
+            ConflictError: STAFF_DELIVERY_NOT_POOLABLE / STAFF_ORDER_NOT_ACTIVE.
+        """
         if delivery.status not in StaffService.POOL_RETURNABLE_DELIVERY_STATUSES:
             if delivery.status == DeliveryStatus.FAILED:
                 # The dispatch map toasts this sentence, so it names the way out.
@@ -1699,7 +1908,7 @@ class StaffService:
                 error_code="STAFF_ORDER_NOT_ACTIVE",
             )
 
-        old_status, old_driver_id = StaffService._pull_back_delivery(
+        pulled_back_from = StaffService._pull_back_delivery(
             delivery,
             actor_id,
             target_status=DeliveryStatus.SCHEDULED,
@@ -1712,14 +1921,8 @@ class StaffService:
             from business_app.services.payment_service import PaymentService
 
             PaymentService.reopen_click_payment_window(delivery.order)
-        db.session.commit()
-
-        current_app.logger.info(
-            f"Delivery {delivery_id} returned to pool by user {actor_id} "
-            f"(was {old_status.value if old_status else None}, driver {old_driver_id})"
-        )
-
-        return delivery
+        db.session.flush()
+        return pulled_back_from
 
     @staticmethod
     def _pull_back_delivery(
@@ -4907,11 +5110,13 @@ class StaffService:
 
         Raises:
             NotFoundError: If delivery person profile not found
+            ConflictError: STAFF_FORMER, the person was removed from staff
         """
         dp = DeliveryPerson.query.filter_by(user_id=user_id).first()
         if not dp:
             raise NotFoundError("Delivery person profile not found", error_code="STAFF_DELIVERY_PERSON_NOT_FOUND")
 
+        refuse_former_staff(dp.user)
         dp.notifications_muted = muted
         db.session.commit()
 

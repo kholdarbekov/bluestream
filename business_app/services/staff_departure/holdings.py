@@ -252,7 +252,7 @@ def _sales(uid: int) -> List[Holding]:
     owing = SalesPayStatementService.outstanding_owed(uid)
     return [
         *_row("open_visit", [visit.id] if visit else []),
-        *_row("outlets", _ids(Outlet.id, OutletService.agent_due_filter(uid))),
+        *_row("outlets", _ids(Outlet.id, OutletService.leaving_agent_filter(uid))),
         *_row("employment", count=int(employed)),
         *_row(PAY_OWED, [statement.id for statement in unpaid], amount=sum(s.total_amount for s in unpaid)),
         *(_row(PAY_OWED, [owing.id], amount=-owing.owed_amount) if owing else []),

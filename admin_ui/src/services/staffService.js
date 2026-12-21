@@ -3,14 +3,13 @@
  * API client for staff management operations (Phase 6)
  */
 import api from './api';
-import { STAFF_ACCOUNT_CODES } from '../utils/staffRefusals';
+import { STAFF_ACCOUNT_CODES, STAFF_DEPARTURE_CODES, STAFF_RETURN_CODES } from '../utils/staffRefusals';
 import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
 
-// The writes that can deactivate a person or take a role away: a driver who still has van stock business is refused
-// with STAFF_DRIVER_HOLDS_STOCK and the only active admin with LAST_ADMIN. Every caller words them itself
-// (`staffRefusalText`; the Roles tab, whose write never answers LAST_ADMIN, `holdsStockRefusalText`), so api.js stays
-// silent.
-const HOLDS_STOCK_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
+// Every write of the staff pages: the refusals about the person (a driver who still has van stock business, the only
+// active admin, former staff, a role only Remove from staff takes away). Every caller words them itself
+// (`staffRefusalText`), so api.js stays silent.
+const STAFF_WRITE_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
 
 class StaffServiceClass {
   // ─── Delivery Persons ─────────────────────────────────
@@ -28,7 +27,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   createDeliveryPerson(payload) {
-    return api.post('/admin/staff/delivery-persons', payload);
+    return api.post('/admin/staff/delivery-persons', payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -45,7 +44,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   updateDeliveryPerson(id, payload) {
-    return api.put(`/admin/staff/delivery-persons/${id}`, payload, HOLDS_STOCK_CONFIG);
+    return api.put(`/admin/staff/delivery-persons/${id}`, payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -54,7 +53,7 @@ class StaffServiceClass {
    * @param {boolean} muted - true to mute, false to unmute
    */
   muteNotifications(id, muted) {
-    return api.put(`/admin/staff/delivery-persons/${id}/mute`, { muted });
+    return api.put(`/admin/staff/delivery-persons/${id}/mute`, { muted }, STAFF_WRITE_CONFIG);
   }
 
   // ─── Operators ────────────────────────────────────────
@@ -72,7 +71,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   createOperator(payload) {
-    return api.post('/admin/staff/operators', payload, HOLDS_STOCK_CONFIG);
+    return api.post('/admin/staff/operators', payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -81,7 +80,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   updateOperator(id, payload) {
-    return api.put(`/admin/staff/operators/${id}`, payload, HOLDS_STOCK_CONFIG);
+    return api.put(`/admin/staff/operators/${id}`, payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -90,7 +89,7 @@ class StaffServiceClass {
    * @param {string[]} staffRoles
    */
   updateStaffRoles(userId, staffRoles) {
-    return api.put(`/admin/staff/users/${userId}/roles`, { staff_roles: staffRoles }, HOLDS_STOCK_CONFIG);
+    return api.put(`/admin/staff/users/${userId}/roles`, { staff_roles: staffRoles }, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -100,6 +99,41 @@ class StaffServiceClass {
    */
   getStaffHoldings(userId) {
     return api.get(`/admin/staff/users/${userId}/holdings`, { callerShowsFailure: true });
+  }
+
+  /**
+   * What removing a person from staff would do: `StaffDepartureService.preview`.
+   * The dialog says when it cannot be read (StaffDepartureDialog.js), so api.js stays silent.
+   * @param {number} userId - User ID, never a delivery person (profile) ID
+   */
+  getStaffDeparture(userId) {
+    return api.get(`/admin/staff/users/${userId}/departure`, { callerShowsFailure: true });
+  }
+
+  /**
+   * Remove a person from staff. The dialog words every refusal it names here (`departureRefusalText`).
+   * @param {number} userId - User ID, never a delivery person (profile) ID
+   * @param {Object} payload - { reason, stop_reminders, last_working_day?, outlets_to? }; `outlets_to` null is no agent
+   */
+  removeFromStaff(userId, payload) {
+    return api.post(`/admin/staff/users/${userId}/departure`, payload, { handledErrorCodes: STAFF_DEPARTURE_CODES });
+  }
+
+  /**
+   * Who left staff and has not come back, the latest first, with `meta.assignable_roles`.
+   * @param {Object} params - { page, per_page (at most 50), search }
+   */
+  getFormerStaff(params = {}) {
+    return api.get('/admin/staff/former', { params });
+  }
+
+  /**
+   * Bring a former staff member back. The dialog words every refusal it names here (`returnErrorText`).
+   * @param {number} userId - User ID
+   * @param {string[]} roles - at least one, from `meta.assignable_roles`; never admin and manager together
+   */
+  returnToStaff(userId, roles) {
+    return api.post(`/admin/staff/users/${userId}/return`, { roles }, { handledErrorCodes: STAFF_RETURN_CODES });
   }
 
   // ─── Sales Agents ─────────────────────────────────────
@@ -117,7 +151,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   createSalesAgent(payload) {
-    return api.post('/admin/staff/sales-agents', payload);
+    return api.post('/admin/staff/sales-agents', payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -136,7 +170,7 @@ class StaffServiceClass {
    * @param {Object} payload
    */
   updateSalesAgent(userId, payload) {
-    return api.put(`/admin/staff/sales-agents/${userId}`, payload);
+    return api.put(`/admin/staff/sales-agents/${userId}`, payload, STAFF_WRITE_CONFIG);
   }
 
   /**
@@ -145,7 +179,7 @@ class StaffServiceClass {
    * @param {boolean} isActive
    */
   setSalesAgentActive(userId, isActive) {
-    return api.put(`/admin/staff/sales-agents/${userId}/active`, { is_active: isActive }, HOLDS_STOCK_CONFIG);
+    return api.put(`/admin/staff/sales-agents/${userId}/active`, { is_active: isActive }, STAFF_WRITE_CONFIG);
   }
 
   // ─── Staff Overview ───────────────────────────────────
@@ -323,7 +357,7 @@ class StaffServiceClass {
         payload.user_id = userId;
       }
     }
-    return api.post('/admin/staff/invite-link', payload);
+    return api.post('/admin/staff/invite-link', payload, STAFF_WRITE_CONFIG);
   }
 }
 

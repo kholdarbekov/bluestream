@@ -37,12 +37,13 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import adminService from '../services/adminService';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
 import { apiErrorCode, apiErrorDetails, extractApiErrorMessage } from '../utils/apiError';
+import { linkedId, withoutParam } from '../utils/linkParams';
 import OfficeReasonModal from '../components/staff/OfficeReasonModal';
 import { vanLabel } from '../components/vanStock/vanLabel';
 
@@ -50,6 +51,8 @@ const { Text } = Typography;
 
 // Page 1 of size 1 is enough: only the `total` is read, for the Bottle Transfers tab badge.
 const DISPUTED_COUNT_PARAMS = { status: 'disputed', page: 1, per_page: 1 };
+
+const TABS = ['balances', 'ledger', 'fines', 'sessions', 'transfers'];
 
 const EVENT_TYPE_COLORS = {
   delivery: 'blue',
@@ -499,7 +502,16 @@ const BottleTracking = () => {
   );
 
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState('balances');
+  // The tab and the one driver whose trips and transfers are listed live in the URL (`?tab=sessions&driver=<users.id>`),
+  // so a staff page can link to them.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = TABS.includes(searchParams.get('tab')) ? searchParams.get('tab') : 'balances';
+  const setActiveTab = (key) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', key);
+    setSearchParams(next);
+  };
+  const driverId = linkedId(searchParams, 'driver');
 
   // Balances state
   const [balanceSearch, setBalanceSearch] = useState('');
@@ -635,8 +647,9 @@ const BottleTracking = () => {
       per_page: sessionPagination.per_page,
       status: sessionStatusFilter || undefined,
       only_discrepancies: sessionOnlyDiscrepancies || undefined,
+      driver_user_id: driverId || undefined,
     }),
-    [sessionPagination, sessionStatusFilter, sessionOnlyDiscrepancies]
+    [sessionPagination, sessionStatusFilter, sessionOnlyDiscrepancies, driverId]
   );
 
   const { data: sessionsData, isLoading: sessionsLoading } = useQuery({
@@ -657,8 +670,9 @@ const BottleTracking = () => {
       page: transferPagination.page,
       per_page: transferPagination.per_page,
       status: transferStatusFilter || undefined,
+      driver_user_id: driverId || undefined,
     }),
-    [transferPagination, transferStatusFilter]
+    [transferPagination, transferStatusFilter, driverId]
   );
 
   // The Bottle Transfers tab label carries the disputed total, so an admin learns of a dispute without opening
@@ -1215,6 +1229,15 @@ const BottleTracking = () => {
   const addressLedgerEntries = addressLedgerData?.data?.items || addressLedgerData?.data || [];
   const placeLedgerEntries = placeLedgerData?.data?.items || placeLedgerData?.data || [];
 
+  const showEveryDriver = () => {
+    setSessionPagination((p) => ({ ...p, page: 1 }));
+    setTransferPagination((p) => ({ ...p, page: 1 }));
+    setSearchParams(withoutParam(searchParams, 'driver'), { replace: true });
+  };
+  const driverTag = driverId ? (
+    <Tag closable onClose={showEveryDriver}>{t('staff:only_this_driver', 'Only this driver')}</Tag>
+  ) : null;
+
   // --- Tab items ---
   const tabItems = [
     {
@@ -1373,6 +1396,7 @@ const BottleTracking = () => {
             >
               {t('discrepancies_only', { defaultValue: 'Discrepancies only' })}
             </Button>
+            {driverTag}
           </Space>
           <Table
             columns={[
@@ -1451,6 +1475,7 @@ const BottleTracking = () => {
                 { value: 'rejected', label: t('transfer_status_rejected', { defaultValue: 'Rejected' }) },
               ]}
             />
+            {driverTag}
           </Space>
           <Table
             columns={[
@@ -1881,7 +1906,7 @@ const BottleTracking = () => {
         open={Boolean(cancelTransferTarget)}
         title={t('cancel_transfer', { defaultValue: 'Cancel transfer' })}
         text={t('cancel_transfer_text', {
-          defaultValue: "The bottles go back to {{name}}'s trip. {{name}} gets a message.",
+          defaultValue: "The bottles go back to {{name}}'s trip. Both drivers get a message.",
           name: personLabel(
             cancelTransferTarget?.sender_name, cancelTransferTarget?.sender_phone, cancelTransferTarget?.sender_driver_id,
           ),

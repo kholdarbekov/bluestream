@@ -54,6 +54,8 @@ _STOCK_LEDGER_ROUTES = (
 _STOCK_CASE_DECISION = f"{_NOT_ON_ROUTE} (van_stock/cases.py: admin /admin/van-stock/cases/<id>/decide)"
 # The admin "Mark delivered anyway" (spec 2026-11-18 §6.14): the flag is sent by the two admin routes only.
 _STOCK_OVERRIDE = f"{_NOT_ON_ROUTE} (van_stock/booking.py: admin /admin/orders/<id>/status, /admin/deliveries/<id>)"
+# The removal of a person from staff (spec 2026-12-16 §6.6): the admin pages' dialog only.
+_DEPARTURE = f"{_NOT_ON_ROUTE} (staff_departure/service.py remove: admin POST /admin/staff/users/<id>/departure)"
 # The pin rules: the customer rules on the customer and legacy routes; the staff OUTLET rule on the admin edit
 # (ADDRESS_PIN_OUTLET only). The operator create has no pin rules, and no staff-bot route edits a pin.
 _ADDRESS_PIN_RULE = (
@@ -199,6 +201,8 @@ NOT_STAFF_FACING: dict[str, str] = {
     "PAYOUT_UNDO_BLOCKED": f"{_NOT_ON_ROUTE} (prepayment_payout_service.py: admin prepayment payout)",
     "EVENT_FUNDS_PREPAYMENT_RETURN": f"{_NOT_ON_ROUTE} (cash_collection_service.py: admin collected-cash correction)",
     "CASH_SESSION_NOT_FORCE_CLOSEABLE": f"{_NOT_ON_ROUTE} (driver_reconciliation_service.py:729: admin force-close)",
+    "CASH_SESSION_NOT_EMPTY": f"{_NOT_ON_ROUTE} (driver_reconciliation_service.py close_empty_session: the removal "
+    "from staff)",
     "CASH_SESSION_EXPENSES_PENDING": f"{_NOT_ON_ROUTE} (driver_reconciliation_service.py verify/resolve/force_close: "
     "admin cash-reconciliation routes)",
     "EVENT_FUNDS_DRIVER_EXPENSE": f"{_NOT_ON_ROUTE} (cash_collection_service.adjust_event_amount, "
@@ -250,6 +254,17 @@ NOT_STAFF_FACING: dict[str, str] = {
     "user-status and bulk-action routes)",
     "LAST_ADMIN": f"{_NOT_ON_ROUTE} (admin_account_guard.check_leaves_an_active_admin: admin staff, user-status and "
     "bulk-action routes)",
+    "STAFF_FORMER": f"{_NOT_ON_ROUTE} (staff_departure/former.py refuse_former_staff: admin staff routes and "
+    "bulk actions)",
+    "STAFF_ROLE_NEEDS_REMOVAL": f"{_NOT_ON_ROUTE} (staff_service._refuse_dropped_roles: admin PUT "
+    "/admin/staff/users/<id>/roles and /admin/staff/operators/<id>; staff_departure/former.py refuse_role_change: "
+    "admin bulk actions and the command line)",
+    "STAFF_RETURN_REFUSED": f"{_NOT_ON_ROUTE} (staff_departure/former.py return_refused: admin POST "
+    "/admin/staff/users/<id>/return, and the admin staff routes that add a role)",
+    "STAFF_DEPARTURE_REFUSED": _DEPARTURE,
+    "STAFF_DEPARTURE_BLOCKED": _DEPARTURE,
+    "STAFF_DEPARTURE_BUSY": _DEPARTURE,
+    "STAFF_DEPARTURE_OUTLETS_REQUIRED": _DEPARTURE,
     "STOCK_PRODUCT_NOT_FOUND": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; StockLedger.lock_products: the bot sends "
     f"only product ids the backend published){_FALLBACK}",
     "STOCK_PRODUCT_NOT_ACCESSORY": f"{_BOT_NEVER_SENDS} ({_STOCK_LEDGER_ROUTES}; the bot builds its lines from "
@@ -424,6 +439,9 @@ NOT_STAFF_FACING: dict[str, str] = {
     "customer /addresses, /auth/addresses and admin /admin/users/<id>/addresses)",
     "ACCOUNT_MERGE_CONTRACT_ADDRESS": f"{_NOT_ON_ROUTE} (auth_service.py send_phone_link_otp / "
     "verify_phone_link_and_merge_accounts: the customer bot's /auth/link-phone-account)",
+    # Owner decision 2026-12-17: a phone link never merges a staff account.
+    "ACCOUNT_MERGE_STAFF": f"{_NOT_ON_ROUTE} (cross_platform_sync_service.py refuse_staff_merge: the customer bot's "
+    "/auth/link-phone-account)",
     "CONTRACT_ADDRESSES_REQUIRED": f"{_NOT_ON_ROUTE} (corporate_contract_service.py create_contract: admin "
     "/admin/corporate/contracts)",
     # The admin Settings page (spec 2026-12-13 §6): a refused save or reset of `app_settings` overrides.

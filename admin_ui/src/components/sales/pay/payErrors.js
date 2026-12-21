@@ -37,6 +37,10 @@ export const payErrorText = (t, error, { agentNames = new Map(), productNames = 
     // Final-review M3: the sync lost only races, so there is no order to name; "()" told nobody why.
     return t('sales_agents:pay.error.sales_pay_sync_incomplete_concurrent', 'Another sync was running at the same moment. Nothing was frozen; try again.');
   }
+  if (details.reason === 'former_staff') {
+    // One sentence for both refusals of a former agent: an employment end (DATE_INVALID) or terms (TERMS_INVALID) too late.
+    return t('sales_agents:pay.error.former_staff', 'This is after the day they left.');
+  }
   const months = details.month ? [details.month] : (details.months || []);
   const sentence = t(`sales_agents:pay.error.${String(code).toLowerCase()}`, {
     defaultValue: extractApiErrorMessage(error),

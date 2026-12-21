@@ -27,7 +27,7 @@ export const CONTRACT_ADDRESSES_CONFIG = {
   handledErrorCodes: ['CONTRACT_ADDRESS_OVERLAP', 'CONTRACT_ADDRESS_FOREIGN'],
 };
 // A status change that deactivates a driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) or the only
-// active admin (LAST_ADMIN) is refused; the Users page words it itself (`staffRefusalText`).
+// active admin (LAST_ADMIN) is refused; the Users page words every refusal named here itself (`staffRefusalText`).
 const USER_STATUS_CONFIG = { handledErrorCodes: [...STAFF_HOLDS_STOCK_CODES, ...STAFF_ACCOUNT_CODES] };
 
 // The `error_code`s the basket quote refuses with, read off `_admin_order_request` and `OrderService.price_order`: the

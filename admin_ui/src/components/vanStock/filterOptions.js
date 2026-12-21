@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 
 import vanStockService from '../../services/vanStockService';
 import staffService from '../../services/staffService';
@@ -7,9 +8,9 @@ import { vanLabel } from './vanLabel';
 import { VEHICLES_KEY } from './VansTab';
 
 /**
- * The van and driver filters of the Van stock page's history tabs (Cases, Movements, Handovers): every van the vans
- * list names (out of service ones too: their history stays), and every driver by his users id (`user_id`, the id the
- * routes' `driver_id` filters by).
+ * The van and driver filters of the Van stock page's history tabs (Cases, Movements, Handovers) and of Driver expenses:
+ * every van the vans list names (out of service ones too: their history stays), and every driver by his users id
+ * (`user_id`, the id the routes' `driver_id` filters by), the former ones marked.
  */
 export const useVanOptions = () => {
   const vans = useQuery({ queryKey: VEHICLES_KEY, queryFn: () => vanStockService.vehicles.list() });
@@ -17,13 +18,15 @@ export const useVanOptions = () => {
 };
 
 export const useDriverOptions = () => {
+  const { t } = useTranslation();
   const drivers = useQuery({
     queryKey: ['vanStock', 'drivers'],
-    queryFn: () => staffService.getDeliveryPersons({ per_page: 100 }),
+    queryFn: () => staffService.getDeliveryPersons({ per_page: 100, include_former: true }),
     staleTime: 5 * 60_000,
   });
   return (drivers.data?.data?.data?.items || []).map((driver) => ({
-    value: driver.user_id, label: driver.full_name || driver.name,
+    value: driver.user_id,
+    label: driver.is_former ? t('staff:former_option', '{{name}} (former)', { name: driver.full_name }) : driver.full_name,
   }));
 };
 

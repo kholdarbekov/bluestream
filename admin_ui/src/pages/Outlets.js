@@ -8,17 +8,16 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import salesService from '../services/salesService';
-import staffService from '../services/staffService';
 import api from '../services/api';
-import { fetchAllPages } from '../utils/pagination';
 import { useClientSetting } from '../hooks/useClientSettings';
-import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
+import { linkedId, withoutParam } from '../utils/linkParams';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import OutletEditModal from '../components/sales/OutletEditModal';
 import OutletPinModal from '../components/sales/OutletPinModal';
 import OutletContactsTab from '../components/sales/OutletContactsTab';
 import OutletPhotosTab from '../components/sales/OutletPhotosTab';
+import useAgentOptions from '../components/sales/useAgentOptions';
 import { OUTLET_CLASSES } from '../components/sales/outletVocabulary';
 import dayjs from 'dayjs';
 
@@ -36,6 +35,9 @@ const STAGE_LABELS = {
 const OUTLET_TYPES = ['grocery_store', 'workplace', 'individual'];
 const LOST_REASONS = ['price', 'has_supplier', 'no_space', 'owner_absent', 'low_footfall', 'payment_terms', 'quality', 'closed', 'not_reached', 'other'];
 
+// The agent filter's own value for shops nobody has; the route takes it as `no_agent`, never as an id.
+const NO_AGENT = 'none';
+
 // The outlet drawer's visit window until the client settings answer: the default of SALES_OUTLET_VISITS_WINDOW_DAYS.
 const OUTLET_VISITS_WINDOW_DAYS = 90;
 
@@ -52,7 +54,9 @@ const Outlets = () => {
   const [stage, setStage] = useState();
   const [outletClass, setOutletClass] = useState();
   const [outletType, setOutletType] = useState();
-  const [agentId, setAgentId] = useState();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // `?no_agent=true` opens the page on the shops a removed agent left behind (the Remove dialog and the Former staff tab).
+  const [agentId, setAgentId] = useState(() => (searchParams.get('no_agent') === 'true' ? NO_AGENT : undefined));
   const [district, setDistrict] = useState();
   const [unvisitedDays, setUnvisitedDays] = useState();
 
@@ -67,24 +71,22 @@ const Outlets = () => {
   const [drawerTab, setDrawerTab] = useState('overview');
 
   // `?outlet_id=` deep-links to an outlet's drawer (the Users page sends an admin here to move an outlet-held pin).
-  // Only a positive integer opens it; anything else (abc, empty, 0, -3, 1.5) is ignored.
-  const [searchParams, setSearchParams] = useSearchParams();
-  const linkedOutletId = searchParams.get('outlet_id');
+  const linkedOutletId = linkedId(searchParams, 'outlet_id');
   useEffect(() => {
-    if (linkedOutletId && /^[1-9]\d*$/.test(linkedOutletId)) setSelectedId(Number(linkedOutletId));
+    if (linkedOutletId) setSelectedId(linkedOutletId);
   }, [linkedOutletId]);
   const closeDrawer = () => {
     setSelectedId(null);
     setDrawerTab('overview');
     // Drop the link too, or the effect above would reopen the drawer, and Back would.
-    if (searchParams.has('outlet_id')) {
-      const rest = new URLSearchParams(searchParams);
-      rest.delete('outlet_id');
-      setSearchParams(rest, { replace: true });
-    }
+    if (searchParams.has('outlet_id')) setSearchParams(withoutParam(searchParams, 'outlet_id'), { replace: true });
   };
 
   const narrow = (setter) => (value) => { setter(value); setPagination((p) => ({ ...p, page: 1 })); };
+  const chooseAgent = (value) => {
+    narrow(setAgentId)(value);
+    if (value !== NO_AGENT && searchParams.has('no_agent')) setSearchParams(withoutParam(searchParams, 'no_agent'), { replace: true });
+  };
 
   const filters = useMemo(() => ({
     page: pagination.page,
@@ -93,7 +95,8 @@ const Outlets = () => {
     stage: stage || undefined,
     class: outletClass || undefined,
     outlet_type: outletType || undefined,
-    agent_user_id: agentId || undefined,
+    agent_user_id: agentId === NO_AGENT ? undefined : agentId,
+    no_agent: agentId === NO_AGENT || undefined,
     district: district || undefined,
     unvisited_days: unvisitedDays || undefined,
   }), [pagination, search, stage, outletClass, outletType, agentId, district, unvisitedDays]);
@@ -149,16 +152,8 @@ const Outlets = () => {
     enabled: Boolean(selectedId) && drawerTab === 'visits',
   });
 
-  const { data: agentsData } = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (page) => staffService.getSalesAgents({ page, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-  });
-  const agents = agentsData || [];
+  const filterAgents = useAgentOptions({ scope: 'history' });
+  const assignableAgents = useAgentOptions({ scope: 'assign', enabled: Boolean(selectedId) || bulkOpen });
 
   // Every district picker on this page — filter, drawer and bulk assign — is fed from geo-config,
   // NOT from the districts present in the loaded rows. Two reasons: its `key`s are exactly the
@@ -215,6 +210,11 @@ const Outlets = () => {
   ];
 
   const outlet = detail?.outlet;
+  // The shop's own agent may be switched off, and so not assignable: without an option the select would show a number.
+  const currentAgentId = outlet?.assigned_agent_user_id;
+  const drawerAgents = !currentAgentId || assignableAgents.some((agent) => agent.value === currentAgentId)
+    ? assignableAgents
+    : [{ value: currentAgentId, label: outlet.assigned_agent_name || `#${currentAgentId}` }, ...assignableAgents];
   // The backend's answer (OutletService.can_approve, C12): the approvable stage AND "not the
   // viewer's own onboarding" (C5). A stage list here was a second copy of the rule, and it drew
   // Approve for a self-approval the backend then refused.
@@ -263,7 +263,7 @@ const Outlets = () => {
           <Col xs={12} sm={3}><Select placeholder={t('sales_agents:class', 'Class')} value={outletClass} onChange={narrow(setOutletClass)} allowClear style={{ width: '100%' }} options={OUTLET_CLASSES.map((c) => ({ value: c, label: c }))} data-testid="filter-class" /></Col>
           <Col xs={12} sm={4}><Select placeholder={t('sales_agents:outlet_type', 'Type')} value={outletType} onChange={narrow(setOutletType)} allowClear style={{ width: '100%' }} options={OUTLET_TYPES.map((v) => ({ value: v, label: v }))} /></Col>
           <Col xs={12} sm={4}><Select placeholder={t('sales_agents:district', 'District')} value={district} onChange={narrow(setDistrict)} allowClear showSearch optionFilterProp="label" style={{ width: '100%' }} options={districtOptions} /></Col>
-          <Col xs={12} sm={4}><Select placeholder={t('sales_agents:agent', 'Agent')} value={agentId} onChange={narrow(setAgentId)} allowClear style={{ width: '100%' }} options={agents.map((a) => ({ value: a.user_id, label: a.full_name }))} /></Col>
+          <Col xs={12} sm={4}><Select placeholder={t('sales_agents:agent', 'Agent')} value={agentId} onChange={chooseAgent} allowClear style={{ width: '100%' }} options={[{ value: NO_AGENT, label: t('sales_agents:no_agent', 'No agent') }, ...filterAgents]} /></Col>
           <Col xs={12} sm={3}><InputNumber placeholder={t('sales_agents:unvisited_days', 'Unvisited ≥ days')} min={1} value={unvisitedDays} onChange={narrow(setUnvisitedDays)} style={{ width: '100%' }} /></Col>
           <Col><Button icon={<ReloadOutlined />} onClick={() => refetch()}>{t('ui.common.refresh', 'Refresh')}</Button></Col>
         </Row>
@@ -344,7 +344,7 @@ const Outlets = () => {
                   </Descriptions>
                   <Space wrap>
                     <span>{t('sales_agents:agent', 'Agent')}:</span>
-                    <Select style={{ minWidth: 240 }} value={outlet.assigned_agent_user_id || undefined} allowClear placeholder="—" options={agents.map((a) => ({ value: a.user_id, label: a.full_name }))} onChange={(v) => assignMutation.mutate({ id: outlet.id, agentUserId: v || null })} data-testid="outlet-agent-select" />
+                    <Select style={{ minWidth: 240 }} value={outlet.assigned_agent_user_id || undefined} allowClear placeholder="—" options={drawerAgents} onChange={(v) => assignMutation.mutate({ id: outlet.id, agentUserId: v || null })} data-testid="outlet-agent-select" />
                     {/* The one place a NULL district gets repaired. The outlet CREATE path stores an
                         unresolvable geocoder hint as NULL rather than blocking a finished walk-in,
                         explicitly on the promise that it is fixed here; until then the outlet is
@@ -477,7 +477,7 @@ const Outlets = () => {
             <Select showSearch optionFilterProp="label" options={districtOptions} data-testid="bulk-district-select" />
           </Form.Item>
           <Form.Item name="agent_user_id" label={t('sales_agents:agent', 'Agent')} rules={[{ required: true }]}>
-            <Select options={agents.map((a) => ({ value: a.user_id, label: a.full_name }))} data-testid="bulk-agent-select" />
+            <Select options={assignableAgents} data-testid="bulk-agent-select" />
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={bulkMutation.isPending}>{t('ui.common.save', 'Save')}</Button>
         </Form>

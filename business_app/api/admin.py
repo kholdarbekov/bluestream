@@ -127,6 +127,8 @@ from business_app.utils.user_types import normalize_user_type
 from business_app.utils.user_search import build_user_search_filter
 from business_app.utils.translations import get_translation
 from business_app.utils.error_handlers import handle_api_exception
+from business_app.services.staff_departure.former import refuse_former_staff, user_ids_matching
+from business_app.services.staff_departure.service import StaffDepartureService
 from business_app.services.stock_ownership import refuse_van_stock_write, stock_status_clause
 from business_app.services.address_guard_service import admin_pin_fields, take_confirm_flag
 from business_app.services.admin_user_address_service import AdminUserAddressService
@@ -1241,6 +1243,7 @@ def get_users():
         # Get user statistics efficiently
         user_ids = [user.id for user in pagination.items]
         user_statistics = AggregationOptimizer.get_user_statistics(user_ids)
+        removal_refusals = StaffDepartureService.removal_refusals(int(get_jwt_identity()), user_ids)
 
         # Serialize users with statistics
         users_data = []
@@ -1257,6 +1260,7 @@ def get_users():
                         if user_stats.get("delivery_count", 0) > 0
                         else 0
                     ),
+                    "removal_refusal": removal_refusals.get(user.id),
                 }
             )
             users_data.append(user_data)
@@ -2679,11 +2683,12 @@ def apply_order_edit(order_id):
                     from business_app.services.notification_service import (
                         NotificationService as _NotificationService,
                     )
+                    from business_app.services.staff_service import StaffService as _StaffService
                     from business_app.utils.translations import get_translation as _gt
 
                     driver_user_id, session_id, edited_order_id = args
                     driver = _User.query.get(driver_user_id)
-                    if driver is not None:
+                    if _StaffService.staff_push_chat_id(driver) is not None:
                         lang = getattr(driver, "preferred_language", None) or "en"
                         body = _gt(
                             "staff.notification.bottle_session_reopened",
@@ -2796,11 +2801,12 @@ def apply_collected_cash_edit(order_id):
                 try:
                     from business_app.models.user import User as _User
                     from business_app.services.notification_service import NotificationService as _NS
+                    from business_app.services.staff_service import StaffService as _StaffService
                     from business_app.utils.translations import get_translation as _gt
 
                     driver_user_id, session_id, edited_order_id = args
                     driver = _User.query.get(driver_user_id)
-                    if driver is not None:
+                    if _StaffService.staff_push_chat_id(driver) is not None:
                         lang = getattr(driver, "preferred_language", None) or "en"
                         body = _gt(
                             "staff.notification.cash_session_reopened",
@@ -11515,30 +11521,41 @@ def upload_file():
 # ============================================================================
 
 
-# The refusals the admin staff routes answer as a 409 with their code.
-_STAFF_CONFLICT_CODES = frozenset({"STAFF_DRIVER_HOLDS_STOCK", "LAST_ADMIN"})
+# The refusals the admin staff routes answer as a 409 with their code and details.
+_STAFF_CONFLICT_CODES = frozenset(
+    {
+        "STAFF_DRIVER_HOLDS_STOCK",
+        "STAFF_FORMER",
+        "STAFF_ROLE_NEEDS_REMOVAL",
+        "STAFF_RETURN_REFUSED",
+        "LAST_ADMIN",
+    }
+)
 
 
 def _staff_conflict_response(e):
-    """The one answer of the admin staff routes to a `ConflictError`: a driver who holds van stock and the last active
-    admin are 409 with their code; every other conflict (a phone or email already used) keeps the 400 these routes
-    always gave."""
+    """The one answer of the admin staff routes to a `ConflictError`: a `_STAFF_CONFLICT_CODES` refusal is a 409 with
+    its code and details; every other conflict (a phone or email already used) keeps the 400 these routes always
+    gave. Not re-raised: the app-level handler drops the code."""
     if e.error_code in _STAFF_CONFLICT_CODES:
-        return conflict_response(e.message, error_code=e.error_code)
+        return conflict_response(e.message, error_code=e.error_code, details=e.details)
     return error_response(str(e), status_code=400)
 
 
-def _serialize_staff_delivery_person_data(dp: DeliveryPerson, active_delivery_count=None) -> dict:
+def _serialize_staff_delivery_person_data(dp: DeliveryPerson, active_delivery_count=None, is_former=None) -> dict:
     """Serialize delivery person with extra staff/admin fields."""
     from business_app.services.staff_service import StaffService
 
     if active_delivery_count is None:
         active_delivery_count = StaffService.get_active_delivery_count(dp.user_id)
+    if is_former is None:
+        is_former = bool(user_ids_matching(StaffService.former_driver_clause(), [dp.user_id]))
     data = serialize_delivery_person_admin(
         dp,
         current_active_deliveries=active_delivery_count,
     )
     data["user_id"] = dp.user_id
+    data["is_former"] = is_former
     data["staff_roles"] = StaffService._extract_staff_roles(dp.user) if dp.user else []
     data["employee_id"] = dp.employee_id
     data["vehicle_capacity_kg"] = dp.vehicle_capacity_kg
@@ -11600,7 +11617,9 @@ def create_staff_delivery_person():
         )
     except ForbiddenError:
         raise
-    except (ValidationError, ConflictError, NotFoundError) as e:
+    except ConflictError as e:
+        return _staff_conflict_response(e)
+    except (ValidationError, NotFoundError) as e:
         return error_response(str(e), status_code=400)
     except Exception as e:
         current_app.logger.error(f"Create staff delivery person error: {e}")
@@ -11612,15 +11631,25 @@ def create_staff_delivery_person():
 @jwt_required()
 @manager_or_higher_required
 def get_staff_delivery_persons():
-    """List delivery persons with filtering and pagination"""
+    """List delivery persons with filtering and pagination. Former drivers are listed alone (`status=former`) or, with
+    no `status`, next to the others (`include_former=true`); the summary never counts them."""
     try:
+        from business_app.services.staff_service import StaffService
+
         page = int(request.args.get("page", 1))
         per_page = min(int(request.args.get("per_page", 20)), 100)
         search = request.args.get("search", "").strip()
-        status = request.args.get("status")  # 'active', 'inactive'
+        status = request.args.get("status")  # 'active', 'inactive', 'former'
+        include_former = parse_bool_arg("include_former", default=False)
         available = request.args.get("available")  # 'true', 'false'
 
         query = DeliveryPerson.query.options(db.joinedload(DeliveryPerson.user))
+        former_clause = StaffService.former_driver_clause()
+        former = DeliveryPerson.user.has(former_clause)
+        if status == "former":
+            query = query.filter(former)
+        elif status or not include_former:
+            query = query.filter(~former)
 
         if search:
             search_term = f"%{search}%"
@@ -11645,21 +11674,26 @@ def get_staff_delivery_persons():
         query = query.order_by(DeliveryPerson.created_at.desc())
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)
 
-        from business_app.services.staff_service import StaffService
-
-        active_counts = StaffService.get_active_delivery_counts([dp.user_id for dp in pagination.items])
+        user_ids = [dp.user_id for dp in pagination.items]
+        active_counts = StaffService.get_active_delivery_counts(user_ids)
+        former_ids = user_ids_matching(former_clause, user_ids)
         persons_data = [
             _serialize_staff_delivery_person_data(
                 dp,
                 active_delivery_count=active_counts.get(dp.user_id, 0),
+                is_former=dp.user_id in former_ids,
             )
             for dp in pagination.items
         ]
+        removal_refusals = StaffDepartureService.removal_refusals(int(get_jwt_identity()), user_ids)
+        for person in persons_data:
+            person["removal_refusal"] = removal_refusals.get(person["user_id"])
 
         # Summary stats
-        total_drivers = DeliveryPerson.query.count()
-        active_drivers = DeliveryPerson.query.filter_by(is_active=True).count()
-        available_drivers = DeliveryPerson.query.filter_by(is_active=True, is_available=True).count()
+        drivers = DeliveryPerson.query.filter(~former)
+        total_drivers = drivers.count()
+        active_drivers = drivers.filter_by(is_active=True).count()
+        available_drivers = drivers.filter_by(is_active=True, is_available=True).count()
 
         now = datetime.now(UTC)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -11669,7 +11703,7 @@ def get_staff_delivery_persons():
 
         avg_rating = (
             db.session.query(func.avg(DeliveryPerson.average_rating))
-            .filter(DeliveryPerson.is_active == True, DeliveryPerson.average_rating > 0)  # noqa: E712
+            .filter(~former, DeliveryPerson.is_active == True, DeliveryPerson.average_rating > 0)  # noqa: E712
             .scalar()
         )
 
@@ -11767,6 +11801,8 @@ def toggle_staff_mute_notifications(person_id):
             data={"muted": muted}, message=f"Notifications {'muted' if muted else 'unmuted'} successfully"
         )
 
+    except ConflictError as e:
+        return _staff_conflict_response(e)
     except Exception as e:
         current_app.logger.error(f"Toggle mute notifications error: {e}")
         return internal_error_response("Failed to toggle notifications")
@@ -11806,6 +11842,9 @@ def get_staff_operators():
         now = datetime.now(UTC)
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
+        removal_refusals = StaffDepartureService.removal_refusals(
+            int(get_jwt_identity()), [user.id for user in pagination.items]
+        )
         operators_data = []
         for user in pagination.items:
             # Count orders created by this operator today
@@ -11830,6 +11869,7 @@ def get_staff_operators():
                     "created_at": user.created_at.isoformat() if user.created_at else None,
                     "orders_today": orders_today,
                     "total_orders_created": total_orders,
+                    "removal_refusal": removal_refusals.get(user.id),
                 }
             )
 
@@ -11920,8 +11960,7 @@ def update_staff_operator(user_id):
 @manager_or_higher_required
 @validate_json(["staff_roles"])
 def update_staff_user_roles(user_id):
-    """Set a person's staff roles. Answers the real roles after the save (`staff_roles`), whether they `changed`, and
-    `kept_roles`: roles not sent that the person still holds."""
+    """Set a person's staff roles. Answers the real roles after the save (`staff_roles`) and whether they `changed`."""
     try:
         from business_app.services.staff_service import StaffService
 
@@ -11938,7 +11977,6 @@ def update_staff_user_roles(user_id):
                 "user": change.user.to_dict(),
                 "staff_roles": change.staff_roles,
                 "changed": change.changed,
-                "kept_roles": change.kept_roles,
             },
             message="Staff roles updated successfully",
         )
@@ -12727,6 +12765,7 @@ def generate_staff_invite_link():
             return not_found_response("Staff user not found")
         # Whoever opens the link signs in as this account and takes over its Telegram link.
         check_may_change_account(user, get_jwt_identity())
+        refuse_former_staff(user)
 
         staff_roles = StaffService._extract_staff_roles(user)
         if role and role not in staff_roles:
@@ -12778,6 +12817,8 @@ def generate_staff_invite_link():
 
     except ForbiddenError:
         raise
+    except ConflictError as e:
+        return _staff_conflict_response(e)
     except Exception as e:
         current_app.logger.error(f"Generate invite link error: {e}")
         return internal_error_response("Failed to generate invite link")

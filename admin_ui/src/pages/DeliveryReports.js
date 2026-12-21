@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
@@ -35,6 +35,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import staffService from '../services/staffService';
 import { usePermissions } from '../components/common/PermissionGuard';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
@@ -42,6 +43,7 @@ import { usePageSize } from '../hooks/useAdminUiSettings';
 import { formatDateTimeSeconds } from '../utils/dateUtils';
 import { describeAllocationScope } from '../utils/cashScopeDisplay';
 import { resolveCollectScope } from '../utils/codCollectScope';
+import { linkedId, withoutParam } from '../utils/linkParams';
 import { categoryLabel, statusLabel } from '../components/driverExpenses/expenseCopy';
 
 const ADJUSTABLE_SESSION_STATUSES = new Set(['submitted', 'partial', 'mismatch', 'overdue']);
@@ -72,6 +74,9 @@ const statusColor = (status, blocked) => {
 };
 
 const money = (value) => `${(value || 0).toLocaleString()} UZS`;
+// The office's dialogs open from the table and from the session's modal. antd keeps a modal where it first opened in
+// <body>, so only a z-index above that modal's default (1000) always draws them over it. 1200 is antd's own nested value.
+const OFFICE_DIALOG_Z_INDEX = 1200;
 const VERIFY_REASON_OPTIONS = [
   { value: 'cash_count_matched', label: 'Cash count matched' },
   { value: 'cash_count_short', label: 'Cash short' },
@@ -360,6 +365,18 @@ const DeliveryReports = () => {
     setDetailOpen(true);
   };
 
+  // `?session=` opens that session. The modal reads it by id, so it may be older than the listed window.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedSessionId = linkedId(searchParams, 'session');
+  useEffect(() => {
+    if (linkedSessionId) openSessionDetail(linkedSessionId);
+  }, [linkedSessionId]);
+  const closeSessionDetail = () => {
+    setDetailOpen(false);
+    // Drop the link too, or the session would open again.
+    if (searchParams.has('session')) setSearchParams(withoutParam(searchParams, 'session'), { replace: true });
+  };
+
   const openVerifyModal = (session, mode = 'approve') => {
     setSelectedSessionId(session.id);
     setVerifyMode(mode);
@@ -390,6 +407,41 @@ const DeliveryReports = () => {
     setForceCloseOpen(true);
   };
 
+  // The office's actions on a session, the same in the table and at the foot of the session's modal.
+  const officeButtons = (session) => (
+    <>
+      {officeAction(
+        session,
+        'verify',
+        <Button icon={<CheckOutlined />} type="primary" onClick={() => openVerifyModal(session, 'approve')}>
+          {t('staff:approve', 'Approve')}
+        </Button>
+      )}
+      {officeAction(
+        session,
+        'verify',
+        <Button danger icon={<ExclamationCircleOutlined />} onClick={() => openVerifyModal(session, 'reject')}>
+          {t('staff:reject', 'Reject')}
+        </Button>
+      )}
+      {officeAction(
+        session,
+        'resolve',
+        <Button icon={<ToolOutlined />} onClick={() => openResolveModal(session)}>
+          {t('staff:resolve', 'Resolve')}
+        </Button>
+      )}
+      {isAdmin()
+        ? officeAction(
+            session,
+            'force_close',
+            <Button danger icon={<StopOutlined />} onClick={() => openForceCloseModal(session)}>
+              {t('staff:force_close', 'Force Close')}
+            </Button>
+          )
+        : null}
+    </>
+  );
 
   const reportColumns = [
     {
@@ -521,36 +573,7 @@ const DeliveryReports = () => {
           <Button icon={<EyeOutlined />} onClick={() => openSessionDetail(record.id)}>
             {t('ui.common.view', 'View')}
           </Button>
-          {officeAction(
-            record,
-            'verify',
-            <Button icon={<CheckOutlined />} type="primary" onClick={() => openVerifyModal(record, 'approve')}>
-              {t('staff:approve', 'Approve')}
-            </Button>
-          )}
-          {officeAction(
-            record,
-            'verify',
-            <Button danger icon={<ExclamationCircleOutlined />} onClick={() => openVerifyModal(record, 'reject')}>
-              {t('staff:reject', 'Reject')}
-            </Button>
-          )}
-          {officeAction(
-            record,
-            'resolve',
-            <Button icon={<ToolOutlined />} onClick={() => openResolveModal(record)}>
-              {t('staff:resolve', 'Resolve')}
-            </Button>
-          )}
-          {isAdmin()
-            ? officeAction(
-                record,
-                'force_close',
-                <Button danger icon={<StopOutlined />} onClick={() => openForceCloseModal(record)}>
-                  {t('staff:force_close', 'Force Close')}
-                </Button>
-              )
-            : null}
+          {officeButtons(record)}
         </Space>
       ),
     },
@@ -964,8 +987,8 @@ const DeliveryReports = () => {
       <Modal
         title={t('staff:session_detail', 'Reconciliation Session')}
         open={detailOpen}
-        onCancel={() => setDetailOpen(false)}
-        footer={null}
+        onCancel={closeSessionDetail}
+        footer={sessionDetail ? <Space wrap>{officeButtons(sessionDetail)}</Space> : null}
         width={1360}
       >
         {sessionDetailQuery.isLoading ? (
@@ -1132,6 +1155,7 @@ const DeliveryReports = () => {
             : t('staff:approve_reconciliation', 'Approve Reconciliation')
         }
         open={verifyOpen}
+        zIndex={OFFICE_DIALOG_Z_INDEX}
         onCancel={() => {
           setVerifyOpen(false);
           setVerifyMode('approve');
@@ -1227,6 +1251,7 @@ const DeliveryReports = () => {
       <Modal
         title={t('staff:resolve_session', 'Resolve session')}
         open={resolveOpen}
+        zIndex={OFFICE_DIALOG_Z_INDEX}
         onCancel={() => setResolveOpen(false)}
         onOk={() => resolveForm.submit()}
         confirmLoading={resolveMutation.isPending}
@@ -1268,6 +1293,7 @@ const DeliveryReports = () => {
       <Modal
         title={t('staff:force_close_session_title', 'Force Close Session')}
         open={forceCloseOpen}
+        zIndex={OFFICE_DIALOG_Z_INDEX}
         onCancel={() => setForceCloseOpen(false)}
         onOk={() => forceCloseForm.submit()}
         confirmLoading={forceCloseMutation.isPending}

@@ -7,19 +7,26 @@ days they were not paid for (spec §4.10, §3.3, C2).
 - **Employment dates** live on the agent's profile. They are the one pay decision with its own
   actor columns, because the self-decision tag reads them (§4.13).
 - **Unpaid days** are dates, so the gate can leave them out.
+- **A former agent** (`_former_agent_limit`) keeps a Pay tab: late commission still posts and needs terms. Their
+  employment cannot end later than the day they left, and their terms stop at `_terms_latest_month`. One who gets the
+  role back goes on being paid (`reopen_employment`), the days away unpaid.
 
 Every write here is about ONE agent's pay, so each calls `check_self_decision` (D-Q11). A manager
 deciding about their own pay is refused. An admin may decide about their own, and the audit row
 says so.
 """
 
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
+
+from sqlalchemy import select, union
 
 from business_app import db
 from business_app.models.sales import SalesAgentProfile
 from business_app.models.sales_pay import SalesAgentPayTerms, SalesAgentUnpaidDay, SalesPayPeriod, SalesPayPlan
+from business_app.models.staff_departure import StaffDeparture
 from business_app.models.user import User
 from business_app.serializers.sales_serializers import person_ref
 from business_app.services.sales.pay_calculator import employed_next_month
@@ -34,10 +41,62 @@ from business_app.services.sales.pay_period_service import (
 )
 from business_app.services.sales.pay_rules import check_amount_bound, check_self_decision, round_uzs
 from business_app.services.sales.work_calendar import WorkCalendarService
+from business_app.services.staff_service import StaffService
 from business_app.utils import local_windows
 from business_app.utils.exceptions import ConflictError, NotFoundError, ValidationError
 from business_app.utils.timezone_utils import ensure_utc
 from business_app.utils.transactions import atomic_transaction
+from shared.enums import UserRole
+
+
+@dataclass(frozen=True)
+class EmploymentChange:
+    """What one write of an agent's employment dates did: what `audit_employment_change` records after the commit.
+    `months` are the months it changed; `start` and `end` are None when a start that had not come yet was cleared."""
+
+    agent_user_id: int
+    old_start: Optional[date]
+    old_end: Optional[date]
+    start: Optional[date]
+    end: Optional[date]
+    months: List[date]
+    self_decided: bool
+
+
+@dataclass(frozen=True)
+class EmploymentExit:
+    """What leaving staff now does to a person's employment dates. `needed`: a last working day must be given, from
+    `earliest` to today, `default` being today. Otherwise the pay has already ended (`kept`), or has not begun and its
+    start is cleared (`clears_start`), or there are no dates at all."""
+
+    needed: bool
+    default: Optional[date] = None
+    earliest: Optional[date] = None
+    kept: Optional[date] = None
+    clears_start: Optional[date] = None
+
+
+@dataclass(frozen=True)
+class EmploymentEnd:
+    """What `end_employment` left: the day the pay ends (None when there was no pay), the start it cleared, and the
+    change to audit (None when nothing was written)."""
+
+    last_working_day: Optional[date]
+    cleared_start: Optional[date]
+    change: Optional[EmploymentChange]
+
+
+@dataclass(frozen=True)
+class ReopenedEmployment:
+    """What `reopen_employment` did: what `audit_reopened` records after the commit. `unpaid_dates` are the days it
+    marked unpaid, in date order; `months` the pay months it changed, none for an agent without pay terms."""
+
+    agent_user_id: int
+    start: Optional[date]
+    old_end: date
+    unpaid_dates: List[date]
+    months: List[date]
+    self_decided: bool
 
 
 def _agent_profile(agent_user_id: int, *, for_update: bool = False) -> SalesAgentProfile:
@@ -62,10 +121,11 @@ def _employed_span(start: Optional[date], end: Optional[date], first: date, last
     return (low, high) if low <= high else None
 
 
-def _lock_affected_periods(months: Sequence[date]) -> List[SalesPayPeriod]:
+def _lock_affected_periods(months: Sequence[date], *, earliest: Optional[date] = None) -> List[SalesPayPeriod]:
     """Lock every affected month's period row, in month order, and refuse the whole change when any
     of them is approved or paid (spec §4.10): its carry or owed amount is already final. A month
-    with no row yet has nothing to protect."""
+    with no row yet has nothing to protect. `earliest` goes into the refusal: the first day that
+    would be accepted."""
     if not months:
         return []
     periods = (
@@ -77,12 +137,85 @@ def _lock_affected_periods(months: Sequence[date]) -> List[SalesPayPeriod]:
     )
     final = [period for period in periods if period.status not in UNAPPROVED_STATUSES]
     if final:
+        details: Dict[str, Any] = {"months": [local_windows.format_month(period.month_start) for period in final]}
+        if earliest is not None:
+            details["earliest"] = earliest.isoformat()
         raise ConflictError(
             "The employment change would alter a month that is already approved",
             error_code="SALES_PAY_MONTH_LOCKED",
-            details={"months": [local_windows.format_month(period.month_start) for period in final]},
+            details=details,
         )
     return periods
+
+
+def _stamp_employment(
+    profile: SalesAgentProfile, start: Optional[date], end: Optional[date], *, actor: User, now: datetime
+) -> None:
+    """Write both dates and who set them when: a CHECK pairs the two actor columns."""
+    profile.employment_start_date = start
+    profile.employment_end_date = end
+    profile.employment_set_by_user_id = actor.id
+    profile.employment_set_at = ensure_utc(now)
+    db.session.flush()
+
+
+def _refreeze_closed(periods: Sequence[SalesPayPeriod], agent_user_id: int, *, actor: User, now: datetime) -> None:
+    """Re-freeze the agent in the earliest closed month of `periods`, which are in month order. Its cascade covers every
+    later closed month of theirs, so each one is re-frozen once."""
+    closed = [period for period in periods if period.status == "closed"]
+    if closed:
+        refreeze_if_closed(closed[0], [agent_user_id], actor_id=actor.id, now=ensure_utc(now))
+
+
+def _refuse_last_day(day: Optional[date], reason: str) -> NoReturn:
+    raise ValidationError(
+        f"The last working day is not valid: {reason}",
+        error_code="SALES_PAY_DATE_INVALID",
+        details={"field": "last_working_day", "date": day.isoformat() if day else None, "reason": reason},
+    )
+
+
+def _former_agent_limit(user: User) -> Optional[date]:
+    """The last day a former agent can be paid for, or None for anyone else.
+
+    A former agent does not hold the sales agent role now and has left staff at least once, the departure still open or
+    closed by a return in another role: pay reads only terms and dates, so a cleared end would pay either of them a
+    full base every month. Their latest departure answers; with no last working day there, it is the day they left."""
+    if UserRole.SALES_AGENT.value in StaffService._extract_staff_roles(user):
+        return None
+    departure = (
+        StaffDeparture.query.filter_by(user_id=user.id)
+        .order_by(StaffDeparture.left_at.desc(), StaffDeparture.id.desc())
+        .first()
+    )
+    if departure is None:
+        return None
+    return departure.last_working_day or local_windows.local_date(departure.left_at)
+
+
+def _terms_latest_month(agent_user_id: int, limit: date, *, now: datetime) -> date:
+    """The last month a former agent's terms may start in, for the guard and the Pay tab alike: the month of `limit`.
+
+    Once that month is final, an agent with no plan version in force for the first month that can still change gets that
+    month instead: a late order posted there could not be credited without terms. Terms that start in that very month
+    count like none, so a wrong entry can be corrected while the month is open."""
+    # Imported here: the plan service imports this module.
+    from business_app.services.sales.pay_plan_service import SalesPayPlanService
+
+    month = local_windows.month_start(limit)
+    editable = SalesPayPeriodService.editable_from_month(now)
+    if month >= editable:
+        return month
+    if SalesPayPlanService.version_for(agent_user_id, editable) is None:
+        return editable
+    starts_there = SalesPayTermsService.terms_for(agent_user_id, editable).effective_month == editable
+    return editable if starts_there else month
+
+
+def _may_have_terms(profile: SalesAgentProfile, limit: Optional[date]) -> bool:
+    """Terms need an employment start, except for a former agent (`limit` set): only terms let a late commission of
+    theirs be credited."""
+    return profile.employment_start_date is not None or limit is not None
 
 
 class SalesPayTermsService:
@@ -98,13 +231,15 @@ class SalesPayTermsService:
         now: Optional[datetime] = None,
     ) -> SalesAgentPayTerms:
         """The agent's base and plan from `effective_month` onward (C2). Every paid agent has an
-        employment start, because terms need one."""
+        employment start, because terms need one. A former agent without one is the exception: their base is 0, and
+        only the terms let their late commission be credited. Their terms start no later than `_terms_latest_month`."""
         now = now or local_windows.local_now()
         actor = db.session.get(User, actor_id)
         with atomic_transaction():
             profile = _agent_profile(agent_user_id)
             self_decided = check_self_decision(agent_user_id, actor)
-            if profile.employment_start_date is None:
+            limit = _former_agent_limit(db.session.get(User, agent_user_id))
+            if not _may_have_terms(profile, limit):
                 raise ValidationError(
                     "Set the employment start date before adding pay terms",
                     error_code="SALES_PAY_TERMS_INVALID",
@@ -122,6 +257,18 @@ class SalesPayTermsService:
                 raise NotFoundError(
                     "No such pay plan", error_code="SALES_PAY_NOT_FOUND", details={"resource": "plan", "id": plan_id}
                 )
+            if limit is not None:
+                latest_month = _terms_latest_month(agent_user_id, limit, now=now)
+                if effective_month > latest_month:
+                    raise ValidationError(
+                        "A former agent's pay terms cannot start after the month they left",
+                        error_code="SALES_PAY_TERMS_INVALID",
+                        details={
+                            "field": "effective_month",
+                            "reason": "former_staff",
+                            "latest_month": local_windows.format_month(latest_month),
+                        },
+                    )
             SalesPayPeriodService.assert_month_editable(effective_month, now=now)
             terms = SalesAgentPayTerms(
                 agent_user_id=agent_user_id,
@@ -176,6 +323,35 @@ class SalesPayTermsService:
         ]
 
     @staticmethod
+    def agent_ids_who_left() -> List[int]:
+        """Agents who have left staff at least once, back in any role or not."""
+        return [
+            agent_id
+            for (agent_id,) in db.session.query(SalesAgentProfile.user_id)
+            .filter(SalesAgentProfile.user_id.in_(select(StaffDeparture.user_id)))
+            .order_by(SalesAgentProfile.user_id)
+        ]
+
+    @staticmethod
+    def _has_terms(agent_user_id: int) -> bool:
+        return db.session.query(SalesAgentPayTerms.id).filter_by(agent_user_id=agent_user_id).first() is not None
+
+    @staticmethod
+    def has_sales_pay_setup(agent_user_id: int) -> bool:
+        """Whether the person has a pay set-up (`agents_with_pay_setup`)."""
+        return agent_user_id in SalesPayTermsService.agents_with_pay_setup([agent_user_id])
+
+    @staticmethod
+    def agents_with_pay_setup(user_ids: Sequence[int]) -> Set[int]:
+        """Those of `user_ids` who have pay terms, or an employment start date, a future one included, in one query.
+        The role is not read: pay ignores it too."""
+        with_terms = select(SalesAgentPayTerms.agent_user_id).where(SalesAgentPayTerms.agent_user_id.in_(user_ids))
+        with_a_start = select(SalesAgentProfile.user_id).where(
+            SalesAgentProfile.user_id.in_(user_ids), SalesAgentProfile.employment_start_date.isnot(None)
+        )
+        return set(db.session.scalars(union(with_terms, with_a_start)))
+
+    @staticmethod
     def affected_months(
         old_start: Optional[date],
         old_end: Optional[date],
@@ -211,7 +387,8 @@ class SalesPayTermsService:
     ) -> SalesAgentProfile:
         """The agent's one employment span (spec §3.3), stamped with who set it and when.
 
-        It is refused whole when any month it would change is approved or paid.
+        It is refused whole when any month it would change is approved or paid. A former agent's employment must end, on
+        or before the day `_former_agent_limit` gives.
         """
         now = now or local_windows.local_now()
         actor = db.session.get(User, actor_id)
@@ -229,35 +406,236 @@ class SalesPayTermsService:
             )
         with atomic_transaction():
             profile = _agent_profile(agent_user_id, for_update=True)
-            self_decided = check_self_decision(agent_user_id, actor)
-            old_start, old_end = profile.employment_start_date, profile.employment_end_date
+            limit = _former_agent_limit(db.session.get(User, agent_user_id))
+            if limit is not None and (end is None or end > limit):
+                raise ValidationError(
+                    "A former agent's employment must end on or before the day they left",
+                    error_code="SALES_PAY_DATE_INVALID",
+                    details={"field": "end", "reason": "former_staff", "latest": limit.isoformat()},
+                )
+            change = SalesPayTermsService.write_employment(profile, start=start, end=end, actor=actor, now=now)
+        SalesPayTermsService.audit_employment_change(change)
+        return profile
+
+    @staticmethod
+    def write_employment(
+        profile: SalesAgentProfile, *, start: date, end: Optional[date], actor: User, now: datetime
+    ) -> EmploymentChange:
+        """The non-committing core of `set_employment` and `end_employment`: the self-decision rule, the locks on the
+        months the change affects, the dates, and the re-freeze of the closed ones.
+
+        Flushes, never commits; audit with `audit_employment_change` after the commit. The caller must hold the
+        agent's SalesAgentProfile row. The period rows are locked here, in month order: a caller that must not wait
+        holds them already.
+        """
+        agent_user_id = profile.user_id
+        self_decided = check_self_decision(agent_user_id, actor)
+        old_start, old_end = profile.employment_start_date, profile.employment_end_date
+        if old_start is not None:
             months = SalesPayTermsService.affected_months(old_start, old_end, start, end, now=now)
-            periods = _lock_affected_periods(months)
-            profile.employment_start_date = start
-            profile.employment_end_date = end
-            profile.employment_set_by_user_id = actor_id
-            profile.employment_set_at = ensure_utc(now)
-            # The earliest affected closed month is re-frozen; its cascade covers every later
-            # closed month of the agent, so each affected one is re-frozen once, in month order.
-            closed = [period for period in periods if period.status == "closed"]
-            if closed:
-                refreeze_if_closed(closed[0], [agent_user_id], actor_id=actor_id, now=ensure_utc(now))
+        else:
+            months = SalesPayTermsService._months_of_a_first_span(agent_user_id, start, end, now=now)
+        periods = _lock_affected_periods(months)
+        _stamp_employment(profile, start, end, actor=actor, now=now)
+        _refreeze_closed(periods, agent_user_id, actor=actor, now=now)
+        return EmploymentChange(
+            agent_user_id=agent_user_id,
+            old_start=old_start,
+            old_end=old_end,
+            start=start,
+            end=end,
+            months=months,
+            self_decided=self_decided,
+        )
+
+    @staticmethod
+    def _months_of_a_first_span(agent_user_id: int, start: date, end: Optional[date], *, now: datetime) -> List[date]:
+        """The months a start date changes when there was none. Without pay terms there is no statement to change. With
+        them no day was employed until now (`WorkCalendarService.day_statuses_many`), so only a month where the new
+        span has a day changes. `affected_months` reads a NULL start as unbounded, so any approved month would refuse
+        the start."""
+        epoch = SalesPayPeriodService.epoch()
+        if epoch is None or not SalesPayTermsService._has_terms(agent_user_id):
+            return []
+        return [
+            month
+            for month in month_range(epoch, local_windows.local_month(now))
+            if _employed_span(start, end, month, local_windows.month_end(month)) is not None
+        ]
+
+    @staticmethod
+    def audit_employment_change(change: EmploymentChange) -> None:
+        """The audit row of one employment write. Call it after the commit."""
         audit_pay_write(
             "employment_set",
             resource_type="sales_agent",
-            resource_id=agent_user_id,
+            resource_id=change.agent_user_id,
             old_values={
-                "start": old_start.isoformat() if old_start else None,
-                "end": old_end.isoformat() if old_end else None,
+                "start": change.old_start.isoformat() if change.old_start else None,
+                "end": change.old_end.isoformat() if change.old_end else None,
             },
             new_values={
-                "start": start.isoformat(),
-                "end": end.isoformat() if end else None,
-                "months": [local_windows.format_month(month) for month in months],
+                "start": change.start.isoformat() if change.start else None,
+                "end": change.end.isoformat() if change.end else None,
+                "months": [local_windows.format_month(month) for month in change.months],
             },
+            self_decided=change.self_decided,
+        )
+
+    @staticmethod
+    def reopen_employment(
+        agent_user_id: int, *, actor_id: int, now: Optional[datetime] = None
+    ) -> Optional[ReopenedEmployment]:
+        """The pay of an agent who gets the sales agent role back goes on from today: the employment end is cleared and
+        the days away, up to yesterday, are marked unpaid. Unpaid days already recorded stay as they are. Returns None,
+        with nothing changed, when no end is set.
+
+        Flushes, never commits; `audit_reopened` after the commit. It locks the agent's SalesAgentProfile row and then
+        the period rows of the months it changes, in month order: a caller that locks the driver profile or the users
+        row too takes them first.
+
+        Raises:
+            ConflictError: SALES_PAY_MONTH_LOCKED (`details.months`), one of those months is approved or paid. Never
+                for an agent without pay terms: no statement of theirs can change.
+            ForbiddenError: SALES_PAY_SELF_DECISION, a manager reopening their own pay.
+        """
+        now = now or local_windows.local_now()
+        actor = db.session.get(User, actor_id)
+        profile = _agent_profile(agent_user_id, for_update=True)
+        start, old_end = profile.employment_start_date, profile.employment_end_date
+        if old_end is None:
+            return None
+        self_decided = check_self_decision(agent_user_id, actor)
+        months: List[date] = []
+        if SalesPayTermsService._has_terms(agent_user_id):
+            months = SalesPayTermsService.affected_months(start, old_end, start, None, now=now)
+        periods = _lock_affected_periods(months)
+        _stamp_employment(profile, start, None, actor=actor, now=now)
+        unpaid_dates = SalesPayTermsService._mark_away_unpaid(agent_user_id, old_end, actor=actor, now=now)
+        _refreeze_closed(periods, agent_user_id, actor=actor, now=now)
+        return ReopenedEmployment(
+            agent_user_id=agent_user_id,
+            start=start,
+            old_end=old_end,
+            unpaid_dates=unpaid_dates,
+            months=months,
             self_decided=self_decided,
         )
-        return profile
+
+    @staticmethod
+    def _mark_away_unpaid(agent_user_id: int, old_end: date, *, actor: User, now: datetime) -> List[date]:
+        """Mark each working day between `old_end` and today unpaid, and return those dates. Call it once the end is
+        cleared: `worked_dates` then leaves out only the holidays and the days already unpaid. Not `set_unpaid_days`,
+        which replaces a month's whole list. Nothing before pay started."""
+        epoch = SalesPayPeriodService.epoch()
+        if epoch is None:
+            return []
+        one_day = timedelta(days=1)
+        away = WorkCalendarService.worked_dates(
+            agent_user_id, max(old_end + one_day, epoch), local_windows.local_date(now) - one_day
+        )
+        db.session.add_all(
+            [
+                SalesAgentUnpaidDay(agent_user_id=agent_user_id, unpaid_date=day, created_by_user_id=actor.id)
+                for day in sorted(away)
+            ]
+        )
+        db.session.flush()
+        return sorted(away)
+
+    @staticmethod
+    def audit_reopened(reopened: ReopenedEmployment) -> None:
+        """The audit row of `reopen_employment`. Call it after the commit."""
+        start = reopened.start.isoformat() if reopened.start else None
+        audit_pay_write(
+            "employment_set",
+            resource_type="sales_agent",
+            resource_id=reopened.agent_user_id,
+            old_values={"start": start, "end": reopened.old_end.isoformat()},
+            new_values={
+                "start": start,
+                "end": None,
+                "months": [local_windows.format_month(month) for month in reopened.months],
+                "unpaid_dates": [day.isoformat() for day in reopened.unpaid_dates],
+            },
+            self_decided=reopened.self_decided,
+        )
+
+    @staticmethod
+    def employment_exit(agent_user_id: int, *, now: Optional[datetime] = None) -> EmploymentExit:
+        """What leaving staff now asks about a person's pay, for anyone: a person with no agent profile has none.
+        Reads only. `end_employment` judges the day it is sent by this same answer.
+
+        `earliest` is the first of the month after the last approved or paid one, not that month's last day: an end
+        there would turn its final carry into a debt (`employed_next_month`)."""
+        now = now or local_windows.local_now()
+        today = local_windows.local_date(now)
+        start, end = WorkCalendarService.employment(agent_user_id)
+        if start is None:
+            return EmploymentExit(needed=False)
+        if start > today:
+            return EmploymentExit(needed=False, clears_start=start)
+        if end is not None and end <= today:
+            return EmploymentExit(needed=False, kept=end)
+        last_final = SalesPayPeriodService.last_final_month()
+        earliest = start if last_final is None else max(start, local_windows.next_month(last_final))
+        return EmploymentExit(needed=True, default=today, earliest=earliest)
+
+    @staticmethod
+    def end_employment(
+        agent_user_id: int, *, last_working_day: Optional[date], actor: User, now: datetime
+    ) -> EmploymentEnd:
+        """End a person's pay as they leave staff, as `employment_exit` says: at `last_working_day`, or by clearing a
+        start that has not come yet, or not at all.
+
+        Flushes, never commits; `audit_employment_change(change)` after the commit. The caller must hold the person's
+        SalesAgentProfile row, if there is one, and the pay period rows from the employment start month on.
+
+        Raises:
+            ValidationError: SALES_PAY_DATE_INVALID, the day is missing, not needed, before the start or in the future.
+            ConflictError: SALES_PAY_MONTH_LOCKED, the day is before `earliest`.
+            ForbiddenError: SALES_PAY_SELF_DECISION, a manager ending their own pay.
+        """
+        leaving = SalesPayTermsService.employment_exit(agent_user_id, now=now)
+        if not leaving.needed:
+            if last_working_day is not None and last_working_day != leaving.kept:
+                _refuse_last_day(last_working_day, "not_needed")
+            change = None
+            if leaving.clears_start is not None:
+                change = SalesPayTermsService._clear_future_start(_agent_profile(agent_user_id), actor=actor, now=now)
+            return EmploymentEnd(last_working_day=leaving.kept, cleared_start=leaving.clears_start, change=change)
+
+        profile = _agent_profile(agent_user_id)
+        start, end = profile.employment_start_date, profile.employment_end_date
+        if last_working_day is None:
+            _refuse_last_day(None, "required")
+        if last_working_day < start:
+            _refuse_last_day(last_working_day, "before_start")
+        if last_working_day > leaving.default:
+            _refuse_last_day(last_working_day, "in_future")
+        if last_working_day < leaving.earliest:
+            # Refuses with the first day that would be accepted, which `write_employment` cannot name.
+            months = SalesPayTermsService.affected_months(start, end, start, last_working_day, now=now)
+            _lock_affected_periods(months, earliest=leaving.earliest)
+        change = SalesPayTermsService.write_employment(profile, start=start, end=last_working_day, actor=actor, now=now)
+        return EmploymentEnd(last_working_day=last_working_day, cleared_start=None, change=change)
+
+    @staticmethod
+    def _clear_future_start(profile: SalesAgentProfile, *, actor: User, now: datetime) -> EmploymentChange:
+        """Both dates to NULL for somebody who leaves before their first day. No month is locked or re-frozen: the
+        start is after today, so at most the current month changes, and that month is always open."""
+        self_decided = check_self_decision(profile.user_id, actor)
+        old_start, old_end = profile.employment_start_date, profile.employment_end_date
+        _stamp_employment(profile, None, None, actor=actor, now=now)
+        return EmploymentChange(
+            agent_user_id=profile.user_id,
+            old_start=old_start,
+            old_end=old_end,
+            start=None,
+            end=None,
+            months=[],
+            self_decided=self_decided,
+        )
 
     @staticmethod
     def set_unpaid_days(
@@ -323,7 +701,11 @@ class SalesPayTermsService:
         """A16, and the answer of A17 and A18: the agent's Pay tab (§5.2).
 
         `owed_to_date` is the statement service's one outstanding balance, never a sum (I-28);
-        `editable_from_month` is the guard's own function, so the month picker and the refusal agree.
+        `editable_from_month` is the guard's own function, so the month picker and the refusal agree. So are
+        `former_until` (the latest employment end) and `terms_latest_month`, both None unless the agent is a former one,
+        and `can_add_terms`: whether `add_terms` accepts any month at all (a start date or a former agent, and a month
+        from `editable_from_month` up to `terms_latest_month`), so the page works out no rule (rulings 23, 24).
+        `start_required` is the first half alone: the page asks for the start date instead of listing terms.
         """
         # Imported here: the statement service imports this module.
         from business_app.services.sales.pay_statement_service import SalesPayStatementService
@@ -337,6 +719,11 @@ class SalesPayTermsService:
             .all()
         )
         in_force = SalesPayTermsService.terms_for(agent_user_id, local_windows.local_month(now))
+        limit = _former_agent_limit(user)
+        latest_month = _terms_latest_month(agent_user_id, limit, now=now) if limit is not None else None
+        editable = SalesPayPeriodService.editable_from_month(now)
+        start_required = not _may_have_terms(profile, limit)
+        can_add_terms = not start_required and (latest_month is None or latest_month >= editable)
 
         def term_row(terms: SalesAgentPayTerms) -> Dict[str, Any]:
             return {
@@ -356,5 +743,9 @@ class SalesPayTermsService:
             "terms": [term_row(row) for row in rows],
             "term_in_force": term_row(in_force) if in_force is not None else None,
             "plans": [{"id": plan.id, "name": plan.name} for plan in SalesPayPlan.query.order_by(SalesPayPlan.name)],
-            "editable_from_month": local_windows.format_month(SalesPayPeriodService.editable_from_month(now)),
+            "editable_from_month": local_windows.format_month(editable),
+            "former_until": limit,
+            "terms_latest_month": local_windows.format_month(latest_month) if latest_month is not None else None,
+            "can_add_terms": can_add_terms,
+            "start_required": start_required,
         }

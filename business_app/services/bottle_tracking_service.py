@@ -4757,19 +4757,46 @@ class BottleTrackingService:
         )
         return membership
 
-    @transactional
+    def leave_trip_if_riding(self, member_driver_id: int) -> Optional[DriverSessionMembership]:
+        """Take a person leaving staff off the colleague's trip he rides on: his membership becomes REVOKED, because
+        the office ended the ride. None when he rides with nobody. Refused while he owns a stop on the way
+        (`_end_membership`).
+
+        Flushes, never commits. The caller must hold his DeliveryPerson row and the trip's row, as
+        `office_remove_member` takes them."""
+        membership = self.get_active_membership(member_driver_id)
+        if membership is None:
+            return None
+        return self._end_membership(membership, status=DriverSessionMembershipStatus.REVOKED, note="Removed from staff")
+
     def office_remove_member(
         self, session_id: int, driver_user_id: int, actor_user_id: int, reason: str
     ) -> DriverSessionMembership:
         """The office takes a co-driver off a trip (spec 2026-12-16 §5.4): his membership becomes REVOKED (he did not
         leave himself), and its notes say who did it and why. The trip, its other co-drivers and his Assigned and
-        Picked-up stops do not change.
+        Picked-up stops do not change. After the commit he is told (`member_removed`), best-effort: a message that
+        cannot go out never undoes the action, and a refused action tells nobody.
 
         Locks as a join (`_join_session`): his DeliveryPerson row, which his On the way tap takes too, then the trip's
         row; his membership is read after both. NotFoundError BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND unless he is an active
         co-driver of this trip (a closed trip has none); ConflictError BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS as for
         his own leave (`_end_membership`).
         """
+        from business_app.services import bottle_notifications
+
+        membership = self._record_member_removal(session_id, driver_user_id, actor_user_id, reason)
+        try:
+            bottle_notifications.notify_member_removed(membership)
+        except Exception:  # noqa: BLE001 - after commit; the removal stands
+            db.session.rollback()
+            logger.exception("[BOTTLE] member_removed message after session %s's commit failed", session_id)
+        return membership
+
+    @transactional
+    def _record_member_removal(
+        self, session_id: int, driver_user_id: int, actor_user_id: int, reason: str
+    ) -> DriverSessionMembership:
+        """`office_remove_member`'s write, in its own transaction."""
         self._lock_delivery_persons([driver_user_id])
         self._lock_session(session_id)
         membership = self.get_active_membership(driver_user_id)
@@ -6345,17 +6372,18 @@ class BottleTrackingService:
     def office_cancel_transfer(self, transfer_id: int, actor_user_id: int, reason: str) -> TransferRejectOutcome:
         """The office cancels a pending transfer its receiver never answered (spec 2026-12-16 §5.4): every line goes
         back as at his own reject (`_record_office_cancel`), then the same steps after the commit, less the Slack alert
-        (its text says the receiver rejected, and the office did this itself)."""
+        (its text says the receiver rejected, and the office did this itself), plus the receiver's message that he need
+        not count it."""
         sender_trip_was_closed = self._record_office_cancel(transfer_id, actor_user_id, reason)
-        return self._reject_outcome(transfer_id, sender_trip_was_closed, alert_admins=False)
+        return self._reject_outcome(transfer_id, sender_trip_was_closed, by_office=True)
 
     def _reject_outcome(
-        self, transfer_id: int, sender_trip_was_closed: bool, *, alert_admins: bool = True
+        self, transfer_id: int, sender_trip_was_closed: bool, *, by_office: bool = False
     ) -> TransferRejectOutcome:
         """The steps after a reject or an office cancel has committed, and the answer both give."""
         line_head = self._after_commit_step(transfer_id, "line head", self.returnable_line_head)
         as_committed, admins_alerted = self._after_transfer_rejected(
-            transfer_id, sender_trip_was_closed, alert_admins=alert_admins
+            transfer_id, sender_trip_was_closed, by_office=by_office
         )
         transfer = self._after_commit_step(
             transfer_id, "final read", lambda: self._committed_transfer(transfer_id), as_committed
@@ -6363,22 +6391,22 @@ class BottleTrackingService:
         return TransferRejectOutcome(transfer, sender_trip_was_closed, admins_alerted, line_head)
 
     def _after_transfer_rejected(
-        self, transfer_id: int, sender_trip_was_closed: bool, *, alert_admins: bool = True
+        self, transfer_id: int, sender_trip_was_closed: bool, *, by_office: bool = False
     ) -> Tuple[Optional[DriverBottleTransfer], bool]:
         """The post-commit steps of `_reject_outcome`, each reading the transfer afresh (`_committed_transfer`) inside
-        its own guard (`_after_commit_step`): the admins' Slack alert (`alert_admins`), the sender's push, then the
-        pool re-offer when full bottles went back to a trip that is OPEN (`_gains_capacity`; a closed trip's bottles
-        are at the depot). The alert and the push run even when the read right after the commit failed, since each
-        reads the transfer itself; only the re-offer needs that read (its full-bottle count) and is skipped without it.
-        Returns the transfer as read right after the commit (`_kept_as_read`; None if that read failed) and whether
-        Slack took the alert."""
+        its own guard (`_after_commit_step`): the admins' Slack alert (a receiver's reject only), the sender's push,
+        the receiver's push (an office cancel only: he never answered it), then the pool re-offer when full bottles
+        went back to a trip that is OPEN (`_gains_capacity`; a closed trip's bottles are at the depot). The alert and
+        the pushes run even when the read right after the commit failed, since each reads the transfer itself; only the
+        re-offer needs that read (its full-bottle count) and is skipped without it. Returns the transfer as read right
+        after the commit (`_kept_as_read`; None if that read failed) and whether Slack took the alert."""
         from business_app.services import bottle_notifications
 
         def step(name, run, default=None):
             return self._after_commit_step(transfer_id, name, run, default)
 
         rejected = step("read", lambda: self._kept_as_read(self._committed_transfer(transfer_id)))
-        alerted = alert_admins and step(
+        alerted = not by_office and step(
             "reject alert",
             lambda: bottle_notifications.notify_admins_transfer_rejected(
                 self._committed_transfer(transfer_id), sender_trip_was_closed=sender_trip_was_closed
@@ -6391,6 +6419,13 @@ class BottleTrackingService:
                 self._committed_transfer(transfer_id), sender_trip_was_closed=sender_trip_was_closed
             ),
         )
+        if by_office:
+            step(
+                "receiver message",
+                lambda: bottle_notifications.notify_transfer_withdrawn_to_receiver(
+                    self._committed_transfer(transfer_id)
+                ),
+            )
         if (
             rejected is not None
             and self._gains_capacity(

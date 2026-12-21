@@ -840,7 +840,8 @@ def test_pay_handled_codes_are_raised_codes_each_with_its_sentence():
     that never comes while the real one is toasted. Each needs its `pay.error.*` sentence in
     three languages; `sales_outlet_self_approval` is the Tryouts page's one extra (§6.6),
     `sales_pay_sync_incomplete_concurrent` is SYNC_INCOMPLETE's `details.reason: "concurrent"`
-    sentence (final-review M3), and `tier_position` is the fragment a plan refusal appends when
+    sentence (final-review M3), `former_staff` is the sentence DATE_INVALID and TERMS_INVALID share for
+    `details.reason: "former_staff"`, and `tier_position` is the fragment a plan refusal appends when
     `details.tier` names a tier (D-BANDS, §6.2), not a code.
     """
     from scripts.seed_ui_sales_translations import UI_SALES_TRANSLATIONS
@@ -858,6 +859,7 @@ def test_pay_handled_codes_are_raised_codes_each_with_its_sentence():
     expected = {code.lower() for code in codes} | {
         "sales_outlet_self_approval",
         "sales_pay_sync_incomplete_concurrent",
+        "former_staff",
         "tier_position",
     }
     for language, block in UI_SALES_TRANSLATIONS.items():

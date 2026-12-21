@@ -451,11 +451,13 @@ describe('AdminService', () => {
       const result = await adminService.updateUserStatus(1, 'inactive', 'Account suspended');
 
       // A driver holding van stock (STAFF_DRIVER_HOLDS_STOCK) and the only active admin (LAST_ADMIN) are refused;
-      // the Users page words both itself.
+      // the Users page words every code named here itself.
       expect(api.put).toHaveBeenCalledWith('/admin/users/1/status', {
         status: 'inactive',
         reason: 'Account suspended'
-      }, { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] });
+      }, { handledErrorCodes: [
+          'STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN', 'STAFF_FORMER', 'STAFF_ROLE_NEEDS_REMOVAL', 'STAFF_RETURN_REFUSED',
+        ] });
       expect(result).toEqual(mockResponse);
     });
 

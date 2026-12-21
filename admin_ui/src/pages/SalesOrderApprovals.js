@@ -5,10 +5,8 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import salesService, { ORDER_APPROVAL_HANDLED_CODES } from '../services/salesService';
-import staffService from '../services/staffService';
+import useAgentOptions from '../components/sales/useAgentOptions';
 import { useAuthStore } from '../stores/authStore';
-import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 import { apiErrorCode, extractApiErrorMessage } from '../utils/apiError';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
@@ -53,17 +51,7 @@ const SalesOrderApprovals = () => {
   });
   const listing = approvalsQuery.data;
 
-  // Same query key as Outlets.js and Visits.js, so react-query serves every page from one fetch.
-  const { data: agentsData } = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (agentsPage) => staffService.getSalesAgents({ page: agentsPage, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-  });
-  const agents = agentsData || [];
+  const agentOptions = useAgentOptions({ scope: 'history' });
 
   const closeDecision = () => {
     setDecision(null);
@@ -245,7 +233,7 @@ const SalesOrderApprovals = () => {
             style={{ minWidth: 220 }}
             placeholder={t('sales_agents:agent', 'Agent')}
             value={agentId}
-            options={agents.map((agent) => ({ value: agent.user_id, label: agent.full_name }))}
+            options={agentOptions}
             onChange={resetToFirstPage(setAgentId)}
           />
         </Space>

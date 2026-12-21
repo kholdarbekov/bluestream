@@ -1,4 +1,5 @@
-"""After-commit pushes to drivers about bottle transfers and join requests, and the admins' dispute and reject alerts.
+"""After-commit pushes to drivers about bottle transfers, join requests and what the office did without them, and the
+admins' dispute and reject alerts.
 
 Call these ONLY after the write they announce has committed. Best-effort: the
 work is already saved, so a broker that refuses the publish is logged, never
@@ -22,10 +23,12 @@ from shared.staff_constants import (
     BOTTLE_EVENT_JOIN_APPROVED,
     BOTTLE_EVENT_JOIN_DECLINED,
     BOTTLE_EVENT_JOIN_REQUESTED,
+    BOTTLE_EVENT_MEMBER_REMOVED,
     BOTTLE_EVENT_TRANSFER_CONFIRMED,
     BOTTLE_EVENT_TRANSFER_DISPUTED,
     BOTTLE_EVENT_TRANSFER_RECEIVED,
     BOTTLE_EVENT_TRANSFER_REJECTED,
+    BOTTLE_EVENT_TRANSFER_WITHDRAWN,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,11 +42,18 @@ def _display_name(user) -> str:
 
 
 def _push(recipient, event: str, payload: dict) -> None:
-    if recipient is None or not recipient.telegram_id:
-        logger.info("[BOTTLE] %s push skipped: user %s has no Telegram chat", event, getattr(recipient, "id", None))
+    from business_app.services.staff_service import StaffService  # it imports the bottle services
+
+    chat = StaffService.staff_push_chat_id(recipient)
+    if chat is None:
+        logger.info(
+            "[BOTTLE] %s push skipped: user %s has no Telegram chat or is former staff",
+            event,
+            getattr(recipient, "id", None),
+        )
         return
     try:
-        push_bottle_event.delay(int(recipient.telegram_id), event, payload)
+        push_bottle_event.delay(chat, event, payload)
     except Exception:  # noqa: BLE001 - after commit; the bot's own screens still show it
         logger.exception("[BOTTLE] %s push for user %s was not queued", event, recipient.id)
 
@@ -147,6 +157,35 @@ def notify_transfer_rejected_to_sender(transfer, *, sender_trip_was_closed: bool
         "cancelled_by_office": cancelled_by_office(transfer),
     }
     _push(transfer.sender_driver, BOTTLE_EVENT_TRANSFER_REJECTED, payload)
+
+
+def notify_transfer_withdrawn_to_receiver(transfer) -> None:
+    """The receiver: the office cancelled a transfer he never answered, so he need not count it. Rendered by
+    staff_bot/webhook_server.py::_render_bottle_event.
+
+    `transfer_withdrawn`: {"id", "transfer_ref", "sender_name", "lines"}
+        `lines` is every line as declared (`transfer_lines`). The office's reason is its own note and is not sent.
+    """
+    payload = {
+        "id": transfer.id,
+        "transfer_ref": transfer.transfer_ref,
+        "sender_name": _display_name(transfer.sender_driver),
+        "lines": transfer_lines(transfer),
+    }
+    _push(transfer.receiver_driver, BOTTLE_EVENT_TRANSFER_WITHDRAWN, payload)
+
+
+def notify_member_removed(membership) -> None:
+    """The co-driver the office took off a trip (`BottleTrackingService.office_remove_member`); his own stops did not
+    change. Rendered by staff_bot/webhook_server.py::_render_bottle_event.
+
+    `member_removed`: {"session_id", "owner_name"}. The office's reason is its own note and is not sent.
+    """
+    _push(
+        membership.member_driver,
+        BOTTLE_EVENT_MEMBER_REMOVED,
+        {"session_id": membership.session_id, "owner_name": _display_name(membership.session_owner)},
+    )
 
 
 def _slack_text(text: str) -> str:

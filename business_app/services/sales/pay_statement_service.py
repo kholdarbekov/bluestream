@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from flask import current_app
+from sqlalchemy import or_
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from business_app import db
@@ -576,6 +577,23 @@ def _activity_agent_ids(period: SalesPayPeriod) -> Set[int]:
     return {agent_id for query in sources for (agent_id,) in query.distinct()}
 
 
+def _agents_who_earned_in(month: date, *, former_agent_ids: Sequence[int], order_ids: Sequence[int]) -> Set[int]:
+    """The agents who placed an order earned in `month`, among every order these former agents placed and the orders
+    given by id. Judged as the ledger sync judges a first credit: earned, with a delivered instant, by its month."""
+    if not (former_agent_ids or order_ids):
+        return set()
+    candidates = Order.query.filter(or_(agent_placed_clause(former_agent_ids), Order.id.in_(list(order_ids))))
+    orders = [order for order in candidates if order_is_earned(order)]
+    delivered = delivered_instants_by_order(order.id for order in orders)
+    return {
+        order.created_by_staff_id
+        for order in orders
+        if order.created_by_staff_id is not None
+        and order.id in delivered
+        and local_windows.local_month(earned_instant(order, delivered[order.id])) == month
+    }
+
+
 def _employment_overlaps(start: Optional[date], end: Optional[date], month: date) -> bool:
     return (start is None or start <= local_windows.month_end(month)) and (end is None or end >= month)
 
@@ -668,25 +686,26 @@ class SalesPayStatementService:
     def agents_missing_terms(period: SalesPayPeriod, *, skipped_order_ids: Sequence[int]) -> List[int]:
         """Agents the month should pay but cannot, because no terms are in force for it (§4.8):
         an active profile whose employment overlaps the month or is unset; activity in the period;
-        or an order the sync skipped for want of terms that was earned in the month."""
+        or an order earned in the month that cannot be credited for want of terms. The sync reports
+        such an order only for an agent who has terms for another month. A former agent's profile is
+        switched off, so the orders of one who has no terms are read here: without that the close
+        would drop their commission and say nothing."""
         month = period.month_start
+
+        def without_terms(agent_user_ids: Set[int]) -> List[int]:
+            return sorted(
+                agent_user_id
+                for agent_user_id in agent_user_ids
+                if SalesPayPlanService.version_for(agent_user_id, month) is None
+            )
+
         candidates = set(_activity_agent_ids(period))
         for profile in SalesAgentProfile.query.filter_by(is_active=True):
             if _employment_overlaps(profile.employment_start_date, profile.employment_end_date, month):
                 candidates.add(profile.user_id)
-        if skipped_order_ids:
-            delivered = delivered_instants_by_order(skipped_order_ids)
-            for order in Order.query.filter(Order.id.in_(list(skipped_order_ids))):
-                if (
-                    order.id in delivered
-                    and local_windows.local_month(earned_instant(order, delivered[order.id])) == month
-                ):
-                    candidates.add(order.created_by_staff_id)
-        return sorted(
-            agent_user_id
-            for agent_user_id in candidates
-            if agent_user_id is not None and SalesPayPlanService.version_for(agent_user_id, month) is None
-        )
+        former = without_terms(set(SalesPayTermsService.agent_ids_who_left()) - candidates)
+        candidates |= _agents_who_earned_in(month, former_agent_ids=former, order_ids=skipped_order_ids)
+        return without_terms(candidates)
 
     @staticmethod
     def _approved_statements(agent_user_id: int):

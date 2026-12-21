@@ -15,7 +15,7 @@ from typing import Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence,
 
 from business_app import db
 from business_app.models.sales import SalesAgentProfile
-from business_app.models.sales_pay import SalesAgentUnpaidDay, SalesPayPeriod
+from business_app.models.sales_pay import SalesAgentPayTerms, SalesAgentUnpaidDay, SalesPayPeriod
 from business_app.utils.local_windows import month_start
 from shared.settings import get_setting
 from shared.staff_constants import SALES_PAY_DAY_STATUSES
@@ -54,12 +54,15 @@ def _calendar_status(day: date, holidays: Mapping[date, Optional[str]]) -> Optio
 
 def _day_status(
     day: date,
-    employment: Employment,
+    employment: Optional[Employment],
     holidays: Mapping[date, Optional[str]],
     unpaid: Mapping[date, Optional[str]],
 ) -> str:
     """not_employed > non_working > holiday > unpaid > worked (`non_working` is unreachable under
-    the seven-day default, I-37). A NULL employment date leaves its side of the range open."""
+    the seven-day default, I-37). A NULL employment date leaves its side of the range open; `employment` None is
+    somebody employed on no day."""
+    if employment is None:
+        return DAY_NOT_EMPLOYED
     first, last = employment
     if (first is not None and day < first) or (last is not None and day > last):
         return DAY_NOT_EMPLOYED
@@ -102,11 +105,18 @@ class WorkCalendarService:
     @staticmethod
     def day_statuses_many(agent_user_ids: Sequence[int], start: date, end: date) -> Dict[int, Dict[date, str]]:
         """`day_statuses` for a roster in three reads (profiles, unpaid days, holidays), however
-        many agents: `plan_vs_fact` asks for a whole page at once."""
+        many agents: `plan_vs_fact` asks for a whole page at once.
+
+        An agent with pay terms and no employment start is employed on no day. Terms need a start, so theirs was
+        cleared when they left staff before their first day; read as unbounded, it would pay a full base to anyone
+        with an order in the month."""
         agent_ids = sorted({int(agent_user_id) for agent_user_id in agent_user_ids})
         if not agent_ids:
             return {}
-        employment = WorkCalendarService._employment_by_agent(agent_ids)
+        employment: Dict[int, Optional[Employment]] = {
+            agent_id: None if has_terms and first is None else (first, last)
+            for agent_id, (first, last, has_terms) in WorkCalendarService._employment_by_agent(agent_ids).items()
+        }
         unpaid = WorkCalendarService._unpaid_by_agent(agent_ids, start, end)
         holidays = WorkCalendarService.holidays(start, end)
         days = list(_dates(start, end))
@@ -142,21 +152,28 @@ class WorkCalendarService:
     @staticmethod
     def employment(agent_user_id: int) -> Employment:
         """`(employment_start_date, employment_end_date)`; `(None, None)` for a user with no
-        agent profile, who is unbounded."""
-        return WorkCalendarService._employment_by_agent([int(agent_user_id)]).get(int(agent_user_id), _UNBOUNDED)
+        agent profile, who is unbounded. The stored dates: `day_statuses_many` gives a NULL start its meaning."""
+        rows = WorkCalendarService._employment_by_agent([int(agent_user_id)])
+        first, last, _has_terms = rows.get(int(agent_user_id), (*_UNBOUNDED, False))
+        return first, last
 
     @staticmethod
-    def _employment_by_agent(agent_ids: Sequence[int]) -> Dict[int, Employment]:
+    def _employment_by_agent(agent_ids: Sequence[int]) -> Dict[int, Tuple[Optional[date], Optional[date], bool]]:
+        """Each agent profile's `(start, end, has pay terms)`, in one query."""
+        has_terms = db.session.query(SalesAgentPayTerms.id).filter(
+            SalesAgentPayTerms.agent_user_id == SalesAgentProfile.user_id
+        )
         rows = (
             db.session.query(
                 SalesAgentProfile.user_id,
                 SalesAgentProfile.employment_start_date,
                 SalesAgentProfile.employment_end_date,
+                has_terms.exists(),
             )
             .filter(SalesAgentProfile.user_id.in_(agent_ids))
             .all()
         )
-        return {user_id: (first, last) for user_id, first, last in rows}
+        return {user_id: (first, last, terms) for user_id, first, last, terms in rows}
 
     @staticmethod
     def _unpaid_rows(agent_ids: Sequence[int], start: date, end: date) -> List[SalesAgentUnpaidDay]:

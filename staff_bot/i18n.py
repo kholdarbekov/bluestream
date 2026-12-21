@@ -25,7 +25,7 @@ from shared.staff_constants import (
     SALES_PAY_REVERSAL_CAUSES,
     STAFF_BOT_ROLES,
     STOCK_COPY_FAMILIES,
-    STOCK_EVENTS,
+    STOCK_EVENT_KEYS,
     STOCK_TRANSFER_CANCELLED_BY_OFFICE_KEY,
     STOCK_UNKNOWN_LINE_FAMILIES,
 )
@@ -242,6 +242,11 @@ class Translation:
 
         keys.update(SESSION_ENDING_COPY.values())
 
+        # What a person whose session the office ended reads, by the push's reason.
+        from staff_bot.utils.staff_session import SESSION_ENDED_COPY
+
+        keys.update(SESSION_ENDED_COPY.values())
+
         # The status-step confirm's question and ✅ Yes, read per status (spec 2026-12-11
         # driver-status-step-confirmations). Derived from the set the keyboard and handler use.
         from staff_bot.keyboards.delivery import DeliveryKeyboards
@@ -264,8 +269,7 @@ class Translation:
         # Van-stock pushes (`handlers/delivery/van_stock.render_stock_event`): one message per event the
         # `/internal/stock-event` door accepts, and one word per backend value a push carries, each family from the
         # shared tuple or enum the backend writes (twin of the seed script's `_add_dynamic_keys`).
-        for event in STOCK_EVENTS:
-            keys.add(f"staff.stock.notify.{event}")
+        keys.update(STOCK_EVENT_KEYS.values())
         for prefix, enum_cls in STOCK_COPY_FAMILIES.items():
             for member in enum_cls:
                 keys.add(f"{prefix}.{member.value}")
@@ -431,6 +435,12 @@ class Translation:
         """Get user's preferred language"""
         query = "SELECT preferred_language FROM users WHERE telegram_id = $1"
         language = await db_manager.fetchval(query, str(telegram_id))
+        return self.normalize_language(language)
+
+    async def get_account_language(self, user_id: int) -> str:
+        """The preferred language of the account `user_id`, for a chat whose Telegram is no longer on it."""
+        query = "SELECT preferred_language FROM users WHERE id = $1"
+        language = await db_manager.fetchval(query, user_id)
         return self.normalize_language(language)
 
     def get_language_flag(self, language_code: str) -> str:

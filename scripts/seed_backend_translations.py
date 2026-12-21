@@ -535,6 +535,12 @@ BACKEND_TRANSLATIONS = {
         'ru': 'В этом Telegram-аккаунте есть адрес из договора компании, поэтому его нельзя объединить с другим '
               'аккаунтом. Напишите нам в Поддержку, и мы поможем.',
     },
+    # Never says that the OTHER account is a staff account: its reader may be a customer.
+    'api.auth.error.merge_staff_account': {
+        'en': "These two accounts can't be joined. Write to us in Support and we'll help.",
+        'uz': "Bu ikki hisobni birlashtirib bo'lmaydi. Yordam bo'limida bizga yozing, yordam beramiz.",  # NATIVE-READ
+        'ru': 'Эти два аккаунта нельзя объединить. Напишите нам в Поддержку, и мы поможем.',  # NATIVE-READ
+    },
     'api.orders.error.ambiguous_contract_pricing': {
         'en': 'Ambiguous contract pricing for product {product_id}. Multiple active contracts match: {contract_numbers}',
         'uz': '{product_id} mahsulot uchun shartnoma narxi noaniq. Bir nechta faol shartnoma mos keldi: {contract_numbers}',
@@ -5428,9 +5434,9 @@ BACKEND_TRANSLATIONS = {
         'ru': '❌ Этот номер телефона уже зарегистрирован.\nПожалуйста, используйте другой номер или обратитесь в поддержку.'
     },
     'telegram.phone.already_linked_other_account': {
-        'en': '❌ This phone number is already linked to another Telegram account.\nPlease use a different phone number.',
-        'uz': '❌ Bu telefon raqami boshqa Telegram akkauntiga bog\'langan.\nIltimos, boshqa telefon raqamidan foydalaning.',
-        'ru': '❌ Этот номер телефона уже привязан к другому Telegram-аккаунту.\nПожалуйста, используйте другой номер.'
+        'en': '❌ This phone number already belongs to another account.\nPlease use a different phone number.',
+        'uz': '❌ Bu telefon raqami boshqa akkauntga tegishli.\nIltimos, boshqa raqam kiriting.',  # NATIVE-READ
+        'ru': '❌ Этот номер телефона уже принадлежит другому аккаунту.\nПожалуйста, укажите другой номер.',  # NATIVE-READ
     },
     'telegram.phone.verify_unavailable': {
         'en': '❌ Unable to verify phone. Please try again.',
@@ -9355,6 +9361,7 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.users.phone_verified': _ui_tr('Phone Verified', 'Telefon tasdiqlangan', 'Телефон подтверждён'),
     'ui.users.quick_select': _ui_tr('Quick Select', 'Tez tanlash', 'Быстрый выбор'),
     'ui.users.registration_source': _ui_tr('Registration Source', 'Ro\'yxatdan o\'tish manbai', 'Источник регистрации'),
+    'ui.users.remove_from_staff': _ui_tr('Remove from staff', 'Xodimlikdan chiqarish', 'Убрать из персонала'),  # NATIVE-READ
     'ui.users.role': _ui_tr('Role', 'Rol', 'Роль'),
     'ui.users.search_placeholder': _ui_tr('Search users...', 'Foydalanuvchilarni qidirish...', 'Поиск пользователей...'),
     'ui.users.select_district': _ui_tr('Select district', 'Tumanni tanlang', 'Выберите район'),

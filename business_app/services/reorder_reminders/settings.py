@@ -5,12 +5,14 @@ EFFECTIVE setting is the row with the latest `changed_at` across their linked ac
 write wins (D7). Off by the customer is customer-off (D5: no more messages, still escalated once
 per lapse); off by an admin is admin-off (the customer is out of scope).
 
-`ReorderReminderSettingsService.set` is the only writer. Every route that switches reminders
+`ReorderReminderSettingsService.apply` is the only writer. Every route that switches reminders
 (the bot's Stop button and settings toggle, the email unsubscribe, the web switch, the admin Users
-page, the worklist `do_not_contact` outcome) calls it, so D20 and the audit trail hold on every
-route. D20 precisely (contract amendment 16): a CUSTOMER's off over an existing off is a no-op that
-only records the attempt; an ADMIN's off always applies, so it upgrades a customer-off to
-admin-off. `EffectiveSetting.to_dict` is the one published shape (contract amendment 15).
+page, the worklist `do_not_contact` outcome) calls it through `set`, which commits and audits; a
+removal from staff calls it through `switch_off_for_departure`, inside its own transaction, and
+audits after its commit. So D20 and the audit trail hold on every route. D20 precisely (contract
+amendment 16): a CUSTOMER's off over an existing off is a no-op that only records the attempt; an
+ADMIN's off always applies, so it upgrades a customer-off to admin-off.
+`EffectiveSetting.to_dict` is the one published shape (contract amendment 15).
 """
 
 import logging
@@ -27,6 +29,7 @@ from business_app.models.reorder_reminder import (
     SETTING_VIAS,
     SUSPENDABLE_EPISODE_STATUSES,
     ReorderReminderEpisode,
+    ReorderReminderEvent,
     ReorderReminderSetting,
 )
 from business_app.models.user import User
@@ -49,6 +52,9 @@ DETAIL_ALREADY_OFF = "already_off"
 
 INVALID = "REORDER_REMINDER_SETTING_INVALID"
 REASON_REQUIRED = "REASON_REQUIRED"
+
+# The reason a removal from staff leaves on the setting. Saved data that staff read, not a text to translate.
+FORMER_STAFF_REASON = "Former staff"
 
 # The staff shape's one word for the effective setting (final review deferred 507): the answer of
 # `customer_off` / `admin_off`, published so no page re-derives it from `enabled` + `changed_by_kind`.
@@ -110,6 +116,17 @@ DEFAULT_SETTING = EffectiveSetting(
 )
 
 
+@dataclass(frozen=True)
+class SettingWrite:
+    """What one `apply` did. `before` is the customer's effective setting ahead of it; `changed` is False when a
+    customer's off found reminders already off (D20); `member_ids` are the customer's linked accounts."""
+
+    user_id: int
+    before: EffectiveSetting
+    changed: bool
+    member_ids: List[int]
+
+
 def _recency(row: ReorderReminderSetting):
     """Latest change first. At equal instants an off row wins, then an admin row, then the higher
     user id, so a tie can never quietly re-enable reminders."""
@@ -169,6 +186,21 @@ def _suspend_for_admin_off(member_ids: Sequence[int], *, at: datetime, actor_use
 
 class ReorderReminderSettingsService:
     @staticmethod
+    def lock_settings(member_ids: Sequence[int], *, nowait: bool = False) -> None:
+        """THE lock of one customer's reminder setting: the rows of all their linked accounts (`member_ids`), in user
+        id order, FOR NO KEY UPDATE, until the caller's transaction ends. Taken before the effective setting is read by
+        every writer (`apply`) and by the return to staff, so none decides on a setting another is changing (E27). A
+        removal from staff takes it without waiting (`staff_departure.locks`). A row not there yet is not held: its
+        first insert is guarded by the primary key."""
+        (
+            db.session.query(ReorderReminderSetting.user_id)
+            .filter(ReorderReminderSetting.user_id.in_(list(member_ids)))
+            .order_by(ReorderReminderSetting.user_id)
+            .with_for_update(key_share=True, nowait=nowait)
+            .all()
+        )
+
+    @staticmethod
     def effective_for(member_ids: Sequence[int]) -> EffectiveSetting:
         """The effective setting of one customer (all of its linked account ids)."""
         return ReorderReminderSettingsService.effective_by_key({"_": list(member_ids)})["_"]
@@ -199,7 +231,47 @@ class ReorderReminderSettingsService:
         episode_id: Optional[int] = None,
         now: Optional[datetime] = None,
     ) -> EffectiveSetting:
-        """Switch reorder reminders for `user_id`'s customer, writing that user's row. Commits.
+        """Switch reorder reminders for `user_id`'s customer (`apply`), commit, then audit a real write. Returns the
+        customer's effective setting."""
+        write = ReorderReminderSettingsService.apply(
+            user_id,
+            enabled,
+            actor_kind=actor_kind,
+            via=via,
+            reason=reason,
+            actor_user_id=actor_user_id,
+            episode_id=episode_id,
+            now=now,
+        )
+        db.session.commit()
+        if not write.changed:
+            return write.before
+        return ReorderReminderSettingsService.audit_write(
+            write,
+            actor_kind=actor_kind,
+            via=via,
+            enabled=enabled,
+            actor_user_id=actor_user_id,
+            episode_id=episode_id,
+        )
+
+    @staticmethod
+    def apply(
+        user_id: int,
+        enabled: bool,
+        *,
+        actor_kind: str,
+        via: str,
+        reason: Optional[str] = None,
+        actor_user_id: Optional[int] = None,
+        episode_id: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> SettingWrite:
+        """The non-committing core of `set`: its validation, that user's row, the `setting_changed` event and what an
+        admin-off suspends. Flushes; the caller owns the commit and, after it, the audit row (`audit_write`).
+
+        It takes `lock_settings` first, waiting. It writes the user's setting row and the customer's lapses: a caller
+        that must not wait holds those already.
 
         D20 (contract amendment 16): a CUSTOMER switching off a customer whose effective setting is
         already off changes no row; it only records the attempt (`setting_changed`, detail
@@ -207,7 +279,7 @@ class ReorderReminderSettingsService:
         always applies: over a customer-off it upgrades the customer to admin-off. Switching on
         always applies (D7). An admin write needs a reason, and an admin-off suspends the
         customer's open and escalated lapses in this same transaction. A real write records detail
-        `on` or `off`. The audit row follows the commit.
+        `on` or `off`.
         """
         if not isinstance(enabled, bool):
             raise ValidationError("reorder_reminders_enabled must be a boolean", error_code=INVALID)
@@ -225,6 +297,7 @@ class ReorderReminderSettingsService:
 
         at = ensure_utc(now) if now is not None else get_utc_now()
         member_ids = CustomerLinkService().get_cluster_user_ids(user_id)
+        ReorderReminderSettingsService.lock_settings(member_ids)
         before = ReorderReminderSettingsService.effective_for(member_ids)
         payload = {
             "enabled": enabled,
@@ -243,8 +316,8 @@ class ReorderReminderSettingsService:
                 payload=payload,
                 actor_user_id=actor_user_id,
             )
-            db.session.commit()
-            return before
+            db.session.flush()
+            return SettingWrite(user_id=user_id, before=before, changed=False, member_ids=member_ids)
 
         row = db.session.get(ReorderReminderSetting, user_id)
         if row is None:
@@ -266,17 +339,63 @@ class ReorderReminderSettingsService:
         )
         if not enabled and actor_kind == ACTOR_ADMIN:
             _suspend_for_admin_off(member_ids, at=at, actor_user_id=actor_user_id)
-        db.session.commit()
+        db.session.flush()
+        return SettingWrite(user_id=user_id, before=before, changed=True, member_ids=member_ids)
 
-        after = ReorderReminderSettingsService.effective_for(member_ids)
+    @staticmethod
+    def customer_stopped_since(member_ids: Sequence[int], since: datetime) -> bool:
+        """Whether a customer of these accounts pressed Stop over an existing off (a D20 attempt: `already_off`, which
+        only a customer writes) at or after `since`. It changed no setting, but it is their choice: whoever lifts that
+        off later keeps reminders off (E26)."""
+        attempts = ReorderReminderEvent.query.filter(
+            ReorderReminderEvent.user_id.in_(list(member_ids)),
+            ReorderReminderEvent.kind == "setting_changed",
+            ReorderReminderEvent.detail == DETAIL_ALREADY_OFF,
+            ReorderReminderEvent.created_at >= since,
+        )
+        return db.session.query(attempts.exists()).scalar()
+
+    @staticmethod
+    def switch_off_for_departure(user_id: int, *, actor_user_id: int, now: datetime) -> Optional[SettingWrite]:
+        """Admin-off for a person leaving staff, with the reason `FORMER_STAFF_REASON`. None, and nothing written, when
+        reminders are already off: an admin's earlier reason stays, and so does the customer's own Stop (their choice,
+        never turned into the office's). So a write is always the removal's own switch-off, the one a return undoes.
+
+        Flushes, never commits; the row locks are as for `apply`."""
+        member_ids = CustomerLinkService().get_cluster_user_ids(user_id)
+        if not ReorderReminderSettingsService.effective_for(member_ids).enabled:
+            return None
+        return ReorderReminderSettingsService.apply(
+            user_id,
+            False,
+            actor_kind=ACTOR_ADMIN,
+            via="admin_ui",
+            reason=FORMER_STAFF_REASON,
+            actor_user_id=actor_user_id,
+            now=now,
+        )
+
+    @staticmethod
+    def audit_write(
+        write: SettingWrite,
+        *,
+        actor_kind: str,
+        via: str,
+        enabled: bool,
+        actor_user_id: Optional[int],
+        episode_id: Optional[int],
+    ) -> EffectiveSetting:
+        """THE audit row of a write that changed the setting; returns the effective setting after it. `audit_logger`
+        writes through its own session, so the row would survive a rollback: call it after the commit."""
+        after = ReorderReminderSettingsService.effective_for(write.member_ids)
         audit_logger.log_event(
             event_type=AuditEventType.SETTINGS_CHANGED,
             action="reorder_reminders_setting_changed",
             severity=AuditSeverity.MEDIUM,
             resource_type="user",
-            resource_id=str(user_id),
+            resource_id=str(write.user_id),
             description=f"Reorder reminders {'enabled' if enabled else 'disabled'} by {actor_kind} via {via}",
-            old_values=before.to_dict(include_reason=True),
+            old_values=write.before.to_dict(include_reason=True),
             new_values=after.to_dict(include_reason=True),
             additional_data={"actor_user_id": actor_user_id, "episode_id": episode_id},
         )

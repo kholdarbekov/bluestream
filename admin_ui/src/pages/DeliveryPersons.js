@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import staffService from '../services/staffService';
 import { staffRefusalText } from '../utils/staffRefusals';
 import confirmDeactivate from '../components/staff/confirmDeactivate';
+import RemoveFromStaffButton from '../components/staff/RemoveFromStaffButton';
 import DeliveryMap from '../components/DeliveryMap';
 
 const { Title, Text } = Typography;
@@ -72,7 +73,10 @@ const DeliveryPersons = () => {
             });
         },
 
-        onError: () => message.error(t('common:error_occurred')),
+        onError: (err) => {
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
+            message.error(backendMessage || t('common:error_occurred'));
+        },
     });
 
     const saveMutation = useMutation({
@@ -98,8 +102,7 @@ const DeliveryPersons = () => {
         },
 
         onError: (err) => {
-            // A driver who still has van stock business (STAFF_DRIVER_HOLDS_STOCK) and the only active admin
-            // (LAST_ADMIN) are worded here; staffService named the codes, so api.js stayed silent: one message.
+            // The coded refusals are worded here; staffService named the codes, so api.js stayed silent: one message.
             const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
@@ -117,7 +120,7 @@ const DeliveryPersons = () => {
         },
 
         onError: (err) => {
-            const backendMessage = err?.response?.data?.message;
+            const backendMessage = staffRefusalText(t, err) || err?.response?.data?.message;
             message.error(backendMessage || t('common:error_occurred'));
         },
     });
@@ -184,6 +187,11 @@ const DeliveryPersons = () => {
         inviteMutation.mutate({ userId: record.user_id });
     };
 
+    const closeDrawer = () => {
+        setDrawerOpen(false);
+        setSelectedPerson(null);
+    };
+
     const handleCopyInvite = () => {
         navigator.clipboard.writeText(inviteLink);
         message.success(t('staff:link_copied'));
@@ -217,7 +225,7 @@ const DeliveryPersons = () => {
         {
             title: t('staff:status'),
             key: 'status',
-            render: (_, record) => (
+            render: (_, record) => (record.is_former ? <Tag>{t('staff:former', 'Former')}</Tag> : (
                 <Space>
                     <Tag color={record.is_active ? 'green' : 'red'}>
                         {record.is_active ? t('staff:active') : t('staff:inactive')}
@@ -228,7 +236,7 @@ const DeliveryPersons = () => {
                         </Tag>
                     )}
                 </Space>
-            ),
+            )),
         },
         {
             title: t('staff:vehicle'),
@@ -266,7 +274,7 @@ const DeliveryPersons = () => {
         {
             title: t('staff:notifications'),
             key: 'notifications',
-            render: (_, record) => (
+            render: (_, record) => (record.is_former ? null : (
                 <Tooltip title={record.notifications_muted ? t('staff:unmute') : t('staff:mute')}>
                     <Switch
                         checked={!record.notifications_muted}
@@ -278,7 +286,7 @@ const DeliveryPersons = () => {
                         loading={muteMutation.isPending}
                     />
                 </Tooltip>
-            ),
+            )),
         },
         {
             title: t('staff:actions'),
@@ -294,21 +302,25 @@ const DeliveryPersons = () => {
                     >
                         {t('ui.common.view', 'View')}
                     </Button>
-                    <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>
-                        {t('ui.common.edit', 'Edit')}
-                    </Button>
-                    <Button
-                        size="small"
-                        icon={<LinkOutlined />}
-                        loading={inviteMutation.isPending}
-                        onClick={() => handleGenerateInvite(record)}
-                    >
-                        {t('staff:invite')}
-                    </Button>
-                    {record.current_location_lat && (
-                        <Tooltip title={t('staff:view_on_map')}>
-                            <Button size="small" icon={<EnvironmentOutlined />} />
-                        </Tooltip>
+                    {!record.is_former && (
+                        <>
+                            <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>
+                                {t('ui.common.edit', 'Edit')}
+                            </Button>
+                            <Button
+                                size="small"
+                                icon={<LinkOutlined />}
+                                loading={inviteMutation.isPending}
+                                onClick={() => handleGenerateInvite(record)}
+                            >
+                                {t('staff:invite')}
+                            </Button>
+                            {record.current_location_lat && (
+                                <Tooltip title={t('staff:view_on_map')}>
+                                    <Button size="small" icon={<EnvironmentOutlined />} />
+                                </Tooltip>
+                            )}
+                        </>
                     )}
                 </Space>
             ),
@@ -402,6 +414,7 @@ const DeliveryPersons = () => {
                         >
                             <Option value="active">{t('staff:active')}</Option>
                             <Option value="inactive">{t('staff:inactive')}</Option>
+                            <Option value="former">{t('staff:former', 'Former')}</Option>
                         </Select>
                     </Col>
                     <Col xs={12} sm={5}>
@@ -445,8 +458,9 @@ const DeliveryPersons = () => {
             <Drawer
                 title={detail?.full_name || selectedPerson?.full_name || t('staff:details')}
                 open={drawerOpen}
-                onClose={() => { setDrawerOpen(false); setSelectedPerson(null); }}
+                onClose={closeDrawer}
                 width={520}
+                extra={selectedPerson?.is_former ? <Tag>{t('staff:former', 'Former')}</Tag> : null}
             >
                 {detailLoading ? (
                     <div style={{ textAlign: 'center', padding: 40 }}>{t('common:loading')}</div>
@@ -501,14 +515,23 @@ const DeliveryPersons = () => {
                             </Descriptions>
                         )}
 
-                        <Space>
-                            <Button icon={<EditOutlined />} onClick={() => openEditModal(detail)}>
-                                {t('ui.common.edit', 'Edit')}
-                            </Button>
-                            <Button icon={<LinkOutlined />} onClick={() => handleGenerateInvite(detail)}>
-                                {t('staff:invite')}
-                            </Button>
-                        </Space>
+                        {/* A former driver comes back on the Former staff tab, or on the Roles tab if they hold another role. */}
+                        {!selectedPerson?.is_former && (
+                            <Space>
+                                <Button icon={<EditOutlined />} onClick={() => openEditModal(detail)}>
+                                    {t('ui.common.edit', 'Edit')}
+                                </Button>
+                                <Button icon={<LinkOutlined />} onClick={() => handleGenerateInvite(detail)}>
+                                    {t('staff:invite')}
+                                </Button>
+                                {/* The list row, not `detail`: only the list publishes `removal_refusal`. */}
+                                <RemoveFromStaffButton
+                                    userId={selectedPerson?.user_id}
+                                    refusal={selectedPerson?.removal_refusal}
+                                    onRemoved={closeDrawer}
+                                />
+                            </Space>
+                        )}
                     </Space>
                 ) : null}
             </Drawer>

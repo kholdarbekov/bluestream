@@ -13,6 +13,14 @@ from staff_bot.utils import auth_refusals, flow_state, location_nudge, route_car
 
 logger = logging.getLogger(__name__)
 
+# What a person reads when the office ends their session here (`/internal/staff-access-ended`), by the push's
+# `reason`: a removal from staff (`left`, also a body without one) or a promotion to admin that disconnected their
+# Telegram (`promoted`).
+SESSION_ENDED_COPY = {
+    'left': auth_refusals.SESSION_ENDING_COPY['STAFF_NO_ROLE'],
+    'promoted': 'staff.telegram_disconnected',
+}
+
 
 async def _take_route_card(telegram_id: int) -> Optional[dict]:
     """Forget the pinned route card and return what was known of it."""

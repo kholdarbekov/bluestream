@@ -77,6 +77,8 @@ UI_SALES_TRANSLATIONS = {
         "search_agents_placeholder": "Search by name or phone",
         "agent_active": "Active",
         "agent_inactive": "Inactive",
+        "agent_former": "Former",
+        "agent_former_option": "{{name}} (former)",
         "contact_name": "Name",
         "email": "Email",
         "districts": "Districts",
@@ -86,6 +88,7 @@ UI_SALES_TRANSLATIONS = {
         "telegram_linked": "Telegram linked",
         "agent_details": "Details",
         "invite": "Invite",
+        "remove_from_staff": "Remove from staff",
         "invite_link": "Invite link",
         "copy_link": "Copy link",
         "link_copied": "Link copied",
@@ -101,6 +104,7 @@ UI_SALES_TRANSLATIONS = {
         "stage": "Stage",
         "class": "Class",
         "agent": "Agent",
+        "no_agent": "No agent",
         "last_visit": "Last visit",
         "search_outlets": "Search by name or phone",
         "unvisited_days": "Unvisited ≥ days",
@@ -330,6 +334,8 @@ UI_SALES_TRANSLATIONS = {
         "search_agents_placeholder": "Ism yoki telefon bo'yicha qidirish",
         "agent_active": "Faol",
         "agent_inactive": "Nofaol",
+        "agent_former": "Sobiq",  # NATIVE-READ
+        "agent_former_option": "{{name}} (sobiq)",  # NATIVE-READ
         "contact_name": "Ism",
         "email": "Email",
         "districts": "Tumanlar",
@@ -339,6 +345,7 @@ UI_SALES_TRANSLATIONS = {
         "telegram_linked": "Telegram ulangan",
         "agent_details": "Tafsilotlar",
         "invite": "Taklif",
+        "remove_from_staff": "Xodimlikdan chiqarish",  # NATIVE-READ
         "invite_link": "Taklif havolasi",
         "copy_link": "Havolani nusxalash",
         "link_copied": "Havola nusxalandi",
@@ -353,6 +360,7 @@ UI_SALES_TRANSLATIONS = {
         "stage": "Bosqich",
         "class": "Toifa",
         "agent": "Agent",
+        "no_agent": "Agentsiz",  # NATIVE-READ
         "last_visit": "So'nggi tashrif",
         "search_outlets": "Nom yoki telefon bo'yicha qidirish",
         "unvisited_days": "Tashrif yo'q ≥ kun",
@@ -577,6 +585,8 @@ UI_SALES_TRANSLATIONS = {
         "search_agents_placeholder": "Поиск по имени или телефону",
         "agent_active": "Активен",
         "agent_inactive": "Неактивен",
+        "agent_former": "Бывший",  # NATIVE-READ
+        "agent_former_option": "{{name}} (бывший)",  # NATIVE-READ
         "contact_name": "Имя",
         "email": "Email",
         "districts": "Районы",
@@ -586,6 +596,7 @@ UI_SALES_TRANSLATIONS = {
         "telegram_linked": "Telegram привязан",
         "agent_details": "Детали",
         "invite": "Пригласить",
+        "remove_from_staff": "Убрать из персонала",  # NATIVE-READ
         "invite_link": "Ссылка-приглашение",
         "copy_link": "Скопировать ссылку",
         "link_copied": "Ссылка скопирована",
@@ -600,6 +611,7 @@ UI_SALES_TRANSLATIONS = {
         "stage": "Этап",
         "class": "Класс",
         "agent": "Агент",
+        "no_agent": "Без агента",  # NATIVE-READ
         "last_visit": "Последний визит",
         "search_outlets": "Поиск по названию или телефону",
         "unvisited_days": "Без визита ≥ дней",
@@ -1275,6 +1287,12 @@ PAY_UI_TRANSLATIONS = {
         "Reja noto'g'ri: {{field}} ({{reason}}).",
         "План некорректен: {{field}} ({{reason}}).",
     ),
+    # SALES_PAY_DATE_INVALID and SALES_PAY_TERMS_INVALID with `details.reason: "former_staff"`; not a code.
+    "pay.error.former_staff": (
+        "This is after the day they left.",
+        "Bu u ketgan kundan keyin.",  # NATIVE-READ
+        "Это позже дня его ухода.",  # NATIVE-READ
+    ),
     # Appended to a plan refusal whose `details.tier` names a tier (D-BANDS, §6.2); not a code.
     "pay.error.tier_position": ("tier {{tier}}", "{{tier}}-pog'ona", "ступень {{tier}}"),
     "pay.error.sales_pay_terms_invalid": (
@@ -1387,6 +1405,16 @@ PAY_UI_TRANSLATIONS = {
         "Outstanding balance owed by the agent: {{amount}} (statement {{month}})",
         "Agentning qolgan qarzi: {{amount}} ({{month}} hisob-kitobi)",
         "Остаток долга агента: {{amount}} (расчёт за {{month}})",
+    ),
+    "pay.terms.former_until": (
+        "Former sales agent. Employment cannot end after {{date}}.",
+        "Sobiq savdo agenti. Ish {{date}} dan keyin tugashi mumkin emas.",  # NATIVE-READ
+        "Бывший торговый агент. Работа не может закончиться позже {{date}}.",  # NATIVE-READ
+    ),
+    "pay.terms.former_closed": (
+        "Every month they worked is already closed.",
+        "U ishlagan barcha oylar yopilgan.",  # NATIVE-READ
+        "Все месяцы, когда он работал, уже закрыты.",  # NATIVE-READ
     ),
     "pay.terms.record_repayment": ("Record repayment", "To'lovni qayd etish", "Записать погашение"),
     # Visits page plan-vs-fact (C11)

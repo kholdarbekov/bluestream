@@ -467,14 +467,15 @@ class InventoryService:
         return {"success": True, "extended_products": extended, "lapsed_products": lapsed}
 
     @staticmethod
-    def lock_product_rows(product_ids: Iterable[int]) -> Dict[int, Product]:
+    def lock_product_rows(product_ids: Iterable[int], *, nowait: bool = False) -> Dict[int, Product]:
         """Lock these products' rows and re-read them: `{product id: Product}`.
 
         How a bottle-trip path takes product rows (spec 2026-11-18 §6.2): before any trip row, never after it, in one
         statement ordered by id, so two such paths cannot take them in crossing order. `PRODUCT_ROW_LOCK`, the mode
         every trip path uses, so a later lock on a row held here re-requests what this transaction already holds.
         `populate_existing` because the rows are usually loaded before the lock: the stock read after it is what the
-        last writer committed.
+        last writer committed. `nowait` fails at once (55P03) on a row somebody else holds, for the one caller that
+        never waits (a removal from staff).
         """
         ids = sorted(set(product_ids))
         if not ids:
@@ -482,7 +483,7 @@ class InventoryService:
         products = (
             Product.query.filter(Product.id.in_(ids))
             .order_by(Product.id)
-            .with_for_update(**PRODUCT_ROW_LOCK)
+            .with_for_update(**PRODUCT_ROW_LOCK, nowait=nowait)
             .populate_existing()
             .all()
         )

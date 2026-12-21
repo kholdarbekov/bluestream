@@ -147,11 +147,9 @@ class OrderAddressChangeService:
     @classmethod
     def pay_subjects(cls, current: Sequence[Outlet], target: Sequence[Outlet]) -> Set[int]:
         """Whose pay the move changes: the owner and the onboarder of every moved outlet (R13)."""
-        return {
-            uid
-            for outlet in cls.moved_outlets(current, target)
-            for uid in (OutletService.due_owner_id(outlet), outlet.onboarded_by_user_id)
-        } - {None}
+        moved = list(cls.moved_outlets(current, target))
+        owners = OutletService.due_owner_ids(moved).values()
+        return {*owners, *(outlet.onboarded_by_user_id for outlet in moved)} - {None}
 
     @staticmethod
     def _payment_holds_money(order: Order) -> bool:
@@ -279,7 +277,7 @@ class OrderAddressChangeService:
     def options(cls, order: Order, *, actor: User) -> List[Dict[str, Any]]:
         """Every saved address of the customer, each with whether it can take this order and why not."""
         current = OutletService.outlets_for_delivery(order.user_id, order.delivery_address_id)
-        current_owners = {OutletService.due_owner_id(o) for o in current}
+        current_owners = set(OutletService.due_owner_ids(current).values())
         addresses = (
             UserAddress.query.filter_by(user_id=order.user_id)
             .order_by(UserAddress.is_default.desc(), UserAddress.id.asc())
@@ -298,7 +296,7 @@ class OrderAddressChangeService:
                     # The contract, price and method the move would give (spec 2026-12-07 §5): `change` applies this.
                     "contract_effect": quote.effect(),
                     "branch": cls._branch_view(target, address.id),
-                    "agent_differs": current_owners != {OutletService.due_owner_id(o) for o in target},
+                    "agent_differs": current_owners != set(OutletService.due_owner_ids(target).values()),
                 }
             )
         return options

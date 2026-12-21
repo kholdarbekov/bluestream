@@ -1,10 +1,12 @@
 import { payErrorText } from '../../../../components/sales/pay/payErrors';
 
-// The seeded English row for the orders sentence (scripts/seed_ui_sales_translations.py), then
+// The seeded English rows (scripts/seed_ui_sales_translations.py), then
 // i18next's positional default, with `{{token}}` interpolation, so the sentence an admin reads is
 // what is asserted, placeholders filled.
 const SEEDED = {
   'sales_agents:pay.error.sales_pay_sync_incomplete': 'Some orders could not be synced ({{orders}}). Fix them and try again.',
+  'sales_agents:pay.error.sales_pay_date_invalid': 'This date is not allowed: {{date}} ({{reason}}).',
+  'sales_agents:pay.error.sales_pay_terms_invalid': 'The pay terms are not valid: {{field}} ({{reason}}).',
 };
 const t = (key, opts) => {
   const options = typeof opts === 'string' ? {} : (opts || {});
@@ -70,5 +72,25 @@ describe('payErrorText: the refusal envelope', () => {
 
     expect(topLevel).toBe('Some orders could not be synced (401, 402). Fix them and try again.');
     expect(nested).toBe(topLevel);
+  });
+});
+
+describe('payErrorText: a former agent', () => {
+  const invalid = (code, details) => ({
+    response: { status: 400, data: { success: false, error_code: code, message: 'Refused', details } },
+  });
+
+  it.each([
+    ['SALES_PAY_DATE_INVALID', { field: 'end', reason: 'former_staff', latest: '2026-11-20' }],
+    ['SALES_PAY_TERMS_INVALID', { field: 'effective_month', reason: 'former_staff', latest_month: '2026-12' }],
+  ])('%s says the date is after the day they left', (code, details) => {
+    expect(payErrorText(t, invalid(code, details))).toBe('This is after the day they left.');
+  });
+
+  it.each([
+    ['SALES_PAY_DATE_INVALID', { field: 'end', date: '2026-05-01', reason: 'before_start' }, 'This date is not allowed: 2026-05-01 (before_start).'],
+    ['SALES_PAY_TERMS_INVALID', { field: 'employment_start_date', reason: 'required' }, 'The pay terms are not valid: employment_start_date (required).'],
+  ])('%s for another reason keeps its own sentence', (code, details, sentence) => {
+    expect(payErrorText(t, invalid(code, details))).toBe(sentence);
   });
 });

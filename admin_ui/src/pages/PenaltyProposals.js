@@ -5,11 +5,9 @@ import { PlusOutlined } from '@ant-design/icons';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import salesPayService from '../services/salesPayService';
-import staffService from '../services/staffService';
 import PenaltyFormModal, { penaltyTypeName } from '../components/sales/pay/PenaltyFormModal';
+import useAgentOptions from '../components/sales/useAgentOptions';
 import { useAuthStore } from '../stores/authStore';
-import { fetchAllPages } from '../utils/pagination';
-import { BULK_LOAD_PAGE_SIZE } from '../utils/constants';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 import { extractApiErrorMessage } from '../utils/apiError';
 import { formatDate, formatDateTimeShort } from '../utils/dateUtils';
@@ -45,18 +43,7 @@ const PenaltyProposals = () => {
   });
   const listing = proposalsQuery.data;
 
-  // Same query key as Outlets.js and Visits.js, so react-query serves every page from one fetch.
-  const { data: agentsData } = useQuery({
-    queryKey: ['salesAgentOptions'],
-    queryFn: () => fetchAllPages(
-      (agentsPage) => staffService.getSalesAgents({ page: agentsPage, per_page: BULK_LOAD_PAGE_SIZE }),
-      (resp) => resp?.data?.data?.items || [],
-      BULK_LOAD_PAGE_SIZE,
-    ),
-    staleTime: 60_000,
-    enabled: !canManagePay,
-  });
-  const agents = agentsData || [];
+  const agentOptions = useAgentOptions({ scope: 'history', enabled: !canManagePay });
 
   if (canManagePay) {
     return <Navigate to="/sales/compensation?tab=penalties" replace />;
@@ -146,7 +133,7 @@ const PenaltyProposals = () => {
             style={{ minWidth: 220 }}
             placeholder={t('sales_agents:agent', 'Agent')}
             value={agentId}
-            options={agents.map((agent) => ({ value: agent.user_id, label: agent.full_name }))}
+            options={agentOptions}
             onChange={resetToFirstPage(setAgentId)}
           />
         </Space>

@@ -46,6 +46,7 @@ from tests.telegram_bot.ptb_harness import (
     DEFAULT_USER_ID,
     FakeDatabase,
     FakeTokenManager,
+    _install_translations,
     backend_failure,
     build_bot_harness,
 )
@@ -93,9 +94,7 @@ TRANSLATIONS = {
     ),
     "telegram.phone.link_yes_button": "Yes, link them",
     "telegram.phone.link_no_button": "No, use another number",
-    "telegram.phone.already_linked_other_account": (
-        "That number is already tied to a different Telegram account"
-    ),
+    "telegram.phone.already_linked_other_account": "That number already belongs to another account",
     "telegram.phone.verification_code_sent_to_phone_prompt": "Code sent to {phone_masked}",
     "telegram.phone.verification_sms_send_failed": "Could not send the SMS: {error}",
     "telegram.phone.verify_unavailable": "Verification is unavailable, try again",
@@ -400,6 +399,8 @@ def forwarded_contact(user, phone_number, owner_user_id):
 
 
 def phone_belongs_to(bot, *, masked_name="K***a", can_link=True):
+    """The check-phone answer for a number another account holds, in the shape the route sends: a refusal
+    (can_link false) carries no masked account (tests/integration/test_phone_link_refuses_staff.py pins it)."""
     bot.backend.route(
         "POST",
         CHECK_PHONE,
@@ -407,7 +408,7 @@ def phone_belongs_to(bot, *, masked_name="K***a", can_link=True):
             "data": {
                 "available": False,
                 "can_link": can_link,
-                "existing_user_masked": {"name": masked_name},
+                "existing_user_masked": {"name": masked_name} if can_link else None,
             }
         },
     )
@@ -819,9 +820,10 @@ async def test_saying_no_to_the_link_leads_back_to_a_phone_step_that_still_works
 
 
 async def test_a_number_owned_by_another_telegram_account_is_refused_without_an_otp(bot, user):
-    """`can_link=False` means the number is already bound to a DIFFERENT Telegram
-    account. Offering a link there would let anyone who knows a phone number
-    take over that customer's account with one SMS.
+    """`can_link=False` means the number's account may not be claimed: bound to a
+    DIFFERENT Telegram account, inactive, in a linked group, or staff or former
+    staff. Offering a link there would let anyone who knows a phone number take
+    over that account with one SMS.
     """
     await reach_phone_step(bot, user)
     phone_belongs_to(bot, can_link=False)
@@ -830,9 +832,46 @@ async def test_a_number_owned_by_another_telegram_account_is_refused_without_an_
     await bot.send(user.contact(MY_PHONE_AS_TELEGRAM_SENDS_IT))
 
     assert posts(bot, LINK_SEND_OTP) == []
-    assert last_text(bot) == "That number is already tied to a different Telegram account"
+    assert last_text(bot) == "That number already belongs to another account"
     assert has_contact_button(bot)
     assert state(bot) == PHONE
+    assert bot.database.row["phone"] is None
+
+
+NUMBER_TAKEN = "telegram.phone.already_linked_other_account"
+
+
+@pytest.mark.parametrize("language", ["en", "uz", "ru"])
+@pytest.mark.parametrize("how", ["contact", "typed"])
+async def test_a_number_that_can_never_be_joined_gets_a_true_sentence_in_every_language(
+    make_bot, monkeypatch, how, language
+):
+    """E59 (spec 2026-12-16 remove-from-staff): the check refuses the number of a staff or former-staff account
+    (most have no Telegram at all), an inactive one or a linked group's with the same answer it gives for another
+    Telegram's number. The one sentence the bot has for all of them is the seeded copy, read from the real seed,
+    and it must be true for each: it never says the number is on "another Telegram account"."""
+    from scripts.seed_backend_translations import BACKEND_TRANSLATIONS
+
+    bot = await make_bot()
+    _install_translations(
+        monkeypatch,
+        {
+            **TRANSLATIONS,
+            **{(lang, NUMBER_TAKEN): BACKEND_TRANSLATIONS[NUMBER_TAKEN][lang] for lang in ("en", "uz", "ru")},
+        },
+    )
+    user = bot.updates()
+    await reach_phone_step(bot, user, language)
+    phone_belongs_to(bot, can_link=False)  # the route's refusal: {"available": False, "can_link": False, ...: None}
+    bot.telegram.reset()
+
+    await bot.send(user.contact(MY_PHONE_AS_TELEGRAM_SENDS_IT) if how == "contact" else user.text(MY_PHONE_E164))
+
+    assert payloads(bot, CHECK_PHONE) == [{"telegram_id": DEFAULT_USER_ID, "phone": MY_PHONE_E164}]
+    assert posts(bot, LINK_SEND_OTP) == [] and posts(bot, SEND_OTP) == []
+    assert texts(bot) == [BACKEND_TRANSLATIONS[NUMBER_TAKEN][language]]
+    assert "telegram" not in last_text(bot).lower(), "the account behind the number may have no Telegram at all"
+    assert has_contact_button(bot) and state(bot) == PHONE
     assert bot.database.row["phone"] is None
 
 

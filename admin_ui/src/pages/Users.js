@@ -1,4 +1,4 @@
-import React, { useState, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useCallback, useEffect, lazy, Suspense } from 'react';
 import dayjs from 'dayjs';
 import { usePageSize } from '../hooks/useAdminUiSettings';
 import {
@@ -60,9 +60,11 @@ import useResponsive from '../hooks/useResponsive';
 import AddressMapPicker from '../components/AddressMapPicker';
 import { formatLocalDate, formatLocaleDateTime } from '../utils/dateUtils';
 import { apiErrorCode, apiErrorDetails } from '../utils/apiError';
+import { linkedId, withoutParam } from '../utils/linkParams';
 import confirmPossibleDuplicate from '../components/addressDuplicateConfirm';
 import HoldingsWarning from '../components/staff/HoldingsWarning';
-import { staffRefusalText } from '../utils/staffRefusals';
+import StaffDepartureDialog from '../components/staff/StaffDepartureDialog';
+import { offersRemoval, removalRefusalText, staffRefusalText } from '../utils/staffRefusals';
 import { describeReminderSetting, REMINDER_SETTING_STATE } from '../utils/reorderReminderSetting';
 import exportUtils from '../utils/exportUtils';
 
@@ -127,6 +129,8 @@ const Users = () => {
   const [registrationMethodFilter, setRegistrationMethodFilter] = useState('');
   const [selectedUser, setSelectedUser] = useState(null);
   const [editingUser, setEditingUser] = useState(null);
+  // The account in the Remove from staff dialog, drawn beside the table: a menu item goes away with its menu.
+  const [removingUserId, setRemovingUserId] = useState(null);
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [isAddressModalVisible, setIsAddressModalVisible] = useState(false);
@@ -865,6 +869,14 @@ const Users = () => {
                 label: t('ui.users.unlock_account', 'Unlock Account'),
                 icon: <UnlockOutlined />,
                 onClick: () => handleUnlockUser(record.id)
+              }] : []),
+              ...(offersRemoval(record.removal_refusal) ? [{
+                key: 'remove-from-staff',
+                label: t('ui.users.remove_from_staff', 'Remove from staff'),
+                danger: true,
+                disabled: record.removal_refusal !== null,
+                title: removalRefusalText(t, record.removal_refusal),
+                onClick: () => setRemovingUserId(record.id)
               }] : [])
             ]
           }}
@@ -911,6 +923,12 @@ const Users = () => {
       message.error(t('ui.users.map.load_profile_failed', 'Could not load customer profile'));
     }
   }, [t]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // `?user_id=` opens that account, once per value (`t`, and so the opener, may change while it is open).
+  const linkedUserId = linkedId(searchParams, 'user_id');
+  useEffect(() => {
+    if (linkedUserId) openUserDetailById(linkedUserId);
+  }, [linkedUserId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleEditUser = (user) => {
     setEditingUser(user);
@@ -1245,6 +1263,15 @@ const Users = () => {
         ]}
       />
 
+      {removingUserId && (
+        <StaffDepartureDialog
+          userId={removingUserId}
+          open
+          onClose={() => setRemovingUserId(null)}
+          onRemoved={() => setRemovingUserId(null)}
+        />
+      )}
+
       {/* User Details Modal - Responsive */}
       <Modal
         title={
@@ -1271,6 +1298,8 @@ const Users = () => {
           setIsNotificationReasonModalVisible(false);
           setPendingNotificationToggle(null);
           setNotificationReason('');
+          // Drop the link too, or the account would open again.
+          if (searchParams.has('user_id')) setSearchParams(withoutParam(searchParams, 'user_id'), { replace: true });
         }}
         footer={null}
         width={responsive.isMobileDevice ? '95%' : 700}

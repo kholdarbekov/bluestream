@@ -13,7 +13,6 @@ from staff_bot.keyboards.menu import MenuKeyboards
 from staff_bot.utils import auth_refusals
 from staff_bot.utils.staff_session import end_session_if_access_ended, had_staff_session
 from shared.constants import STAFF_INVITE_START_PREFIX
-from shared.staff_constants import STAFF_BOT_ROLES
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +28,8 @@ class StartHandler(BaseHandler):
         user_id = update.effective_user.id
         logger.info(f"Staff bot /start from user {user_id}")
         context.user_data.pop('invite_token', None)
-        # The account's stored staff-bot roles, parsed: asyncpg returns the column as text, where '[]' is truthy.
         user = await self.user_repo.get_user_by_telegram_id(user_id)
-        stored_roles = self._normalize_staff_roles(user.get('staff_roles')) if user else []
-        roles = [role for role in stored_roles if role in STAFF_BOT_ROLES]
+        roles = self.stored_bot_roles(user)
 
         # /start is a hard reset to the top of the bot. Drop any in-progress flow
         # flags so a driver who restarts mid-collection isn't left with a stale

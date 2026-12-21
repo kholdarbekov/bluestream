@@ -28,6 +28,7 @@ API_BOUNDARY_SCORE_BUDGET = {
     "admin_sales_pay.py": 0,
     "admin_settings.py": 0,
     "admin_shared_place.py": 0,
+    "admin_staff_departure.py": 0,
     "admin_tryouts.py": 0,
     "admin_van_stock.py": 0,
     "analytics.py": 25,

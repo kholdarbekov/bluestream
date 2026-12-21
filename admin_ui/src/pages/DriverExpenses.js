@@ -6,11 +6,11 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import driverExpenseService from '../services/driverExpenseService';
-import staffService from '../services/staffService';
 import DecideExpenseModal from '../components/driverExpenses/DecideExpenseModal';
 import {
   EXPENSE_CATEGORIES, EXPENSE_STATUSES, categoryLabel, statusLabel,
 } from '../components/driverExpenses/expenseCopy';
+import { useDriverOptions } from '../components/vanStock/filterOptions';
 import { formatDateTime } from '../utils/dateUtils';
 import { formatMoney } from '../utils/formatMoney';
 import { usePageSize } from '../hooks/useAdminUiSettings';
@@ -43,11 +43,7 @@ const DriverExpenses = () => {
     queryFn: () => driverExpenseService.list({ ...filters, page, perPage }),
     placeholderData: keepPreviousData,
   });
-  const drivers = useQuery({
-    queryKey: ['driverExpenses', 'drivers'],
-    queryFn: () => staffService.getDeliveryPersons({ per_page: 100 }),
-    staleTime: 5 * 60_000,
-  });
+  const driverOptions = useDriverOptions();
   // `?id=` opens one claim whatever the filters show, so the dialog reads its own claim.
   const detail = useQuery({
     queryKey: ['driverExpenses', 'detail', openId],
@@ -57,9 +53,6 @@ const DriverExpenses = () => {
 
   const refilter = (setter) => (value) => { setter(value); setPage(1); };
   const closeDialog = () => setSearchParams({}, { replace: true });
-  const driverOptions = (drivers.data?.data?.data?.items || []).map((driver) => ({
-    value: driver.user_id, label: driver.full_name || driver.name,
-  }));
 
   const columns = [
     { title: t('ui.driver_expenses.col_recorded', 'Recorded'), dataIndex: 'submitted_at', render: (v) => formatDateTime(v) },

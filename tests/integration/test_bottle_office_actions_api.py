@@ -15,15 +15,20 @@ from business_app.models.bottle import (
     DriverBottleTransfer,
     DriverSessionMembership,
 )
+from business_app.models.delivery import DeliveryPerson
 from business_app.services.bottle_tracking_service import BottleTrackingService
+from business_app.utils.timezone_utils import get_utc_now
 from shared.enums import (
     DeliveryStatus,
     DriverBottleSessionStatus,
     DriverBottleTransferStatus,
     DriverSessionMembershipStatus,
     OrderStatus,
+    UserRole,
+    UserStatus,
 )
 from tests.integration._van_stock_helpers import operator_claim_headers  # noqa: F401 -- a fixture
+from tests.integration.staff_departure_builders import make_departure
 from tests.integration.test_bottle_transfer_reject_api import (
     CLOSE,
     CONFIRM,
@@ -72,9 +77,7 @@ REASON = "Bobur left the company"
 
 def _cancel(client, headers, transfer_id, body=None):
     """The Bottle Transfers tab's Cancel transfer."""
-    return client.post(
-        CANCEL.format(transfer_id), json={"reason": REASON} if body is None else body, headers=headers
-    )
+    return client.post(CANCEL.format(transfer_id), json={"reason": REASON} if body is None else body, headers=headers)
 
 
 def _take_off(client, headers, session_id, driver_user_id, body=None):
@@ -138,7 +141,9 @@ def test_the_office_cancels_a_pending_transfer_and_every_line_goes_back(
     assert _moved_out(db, s.id) == (0, 0, [0])
     assert db.session.get(DriverBottleSession, s.id).status == DriverBottleSessionStatus.OPEN
     assert DriverBottleSession.query.filter_by(driver_user_id=receiver.id).count() == 0
-    # The sender is told, and that the office did it. Slack's alert says the receiver rejected, so it gets nothing.
+    # Both drivers are told, and that the office did it: the sender that every line is back, the receiver that he
+    # need not count it (the reason is the office's own note, so neither gets it). Slack's alert says the receiver
+    # rejected, so it gets nothing.
     assert pushes(enqueued) == [
         (
             900000004,
@@ -151,7 +156,17 @@ def test_the_office_cancels_a_pending_transfer_and_every_line_goes_back(
                 "sender_trip_was_closed": False,
                 "cancelled_by_office": True,
             },
-        )
+        ),
+        (
+            900000005,
+            "transfer_withdrawn",
+            {
+                "id": transfer_id,
+                "transfer_ref": data["transfer_ref"],
+                "sender_name": "Aziz",
+                "lines": _lines(small, full=10, empty=4, units=6),
+            },
+        ),
     ]
     assert slack == []
     assert reoffers(enqueued) == 1
@@ -188,15 +203,68 @@ def test_a_cancel_onto_a_closed_trip_recomputes_both_discrepancies(
     )
     line = DriverBottleSessionUnit.query.filter_by(session_id=s.id).one()
     assert (line.returned, line.discrepancy) == (6, 0)
-    [(chat, event, payload)] = pushes(enqueued)
+    [(chat, event, payload), (receiver_chat, receiver_event, _payload)] = pushes(enqueued)
     assert (chat, event, payload["sender_trip_was_closed"], payload["cancelled_by_office"]) == (
         900000004,
         "transfer_rejected",
         True,
         True,
     )
+    assert (receiver_chat, receiver_event) == (900000005, "transfer_withdrawn")
     assert slack == []
     assert reoffers(enqueued) == 0
+
+
+@pytest.mark.parametrize("former", ["sender", "receiver"])
+def test_a_driver_is_not_told_once_they_are_former_staff(
+    client, db, enqueued, sender, receiver, admin_user, admin_claim_headers, former  # noqa: F811
+):
+    """The one push to a driver (`bottle_notifications._push`, asking `StaffService.staff_push_chat_id`): a person
+    removed from staff hears nothing, the other driver still does. A removal refuses to leave an open transfer behind,
+    so the departure, and the roles it takes away, are written by hand here."""
+    trip(db, sender, bottles=10)
+    transfer_id = _sent(client, sender, receiver, full=10)
+    person = {"sender": sender, "receiver": receiver}[former]
+    make_departure(db, person, actor=admin_user, left_at=get_utc_now())
+    person.role, person.staff_roles = UserRole.CUSTOMER, []
+    db.session.commit()
+    enqueued.clear()
+
+    data = _ok(_cancel(client, admin_claim_headers, transfer_id))
+
+    assert (data["status"], data["cancelled_by_office"]) == ("rejected", True)
+    told = {"sender": (900000005, "transfer_withdrawn"), "receiver": (900000004, "transfer_rejected")}[former]
+    assert [(chat, event) for chat, event, _payload in pushes(enqueued)] == [told]
+
+
+@pytest.mark.parametrize("now", ["profile switched off", "account inactive", "back as an operator only"])
+@pytest.mark.parametrize("who", ["sender", "receiver"])
+def test_a_driver_who_is_not_former_staff_is_still_told(
+    client, db, enqueued, sender, receiver, admin_user, admin_claim_headers, who, now  # noqa: F811
+):
+    """Only former staff are skipped (ruling 18, C17 narrowed): a driver whose profile an admin switched off, whose
+    account is inactive, or who was removed and is back in another role only, still hears of the office's cancel. The
+    flags are written by hand: the office's own switches refuse while the transfer is open."""
+    trip(db, sender, bottles=10)
+    transfer_id = _sent(client, sender, receiver, full=10)
+    person = {"sender": sender, "receiver": receiver}[who]
+    if now == "profile switched off":
+        DeliveryPerson.query.filter_by(user_id=person.id).one().is_active = False
+    elif now == "account inactive":
+        person.status = UserStatus.INACTIVE
+    else:
+        make_departure(db, person, actor=admin_user, left_at=get_utc_now(), returned_at=get_utc_now())
+        person.role, person.staff_roles = UserRole.OPERATOR, ["operator"]
+    db.session.commit()
+    enqueued.clear()
+
+    data = _ok(_cancel(client, admin_claim_headers, transfer_id))
+
+    assert (data["status"], data["cancelled_by_office"]) == ("rejected", True)
+    assert [(chat, event) for chat, event, _payload in pushes(enqueued)] == [
+        (900000004, "transfer_rejected"),
+        (900000005, "transfer_withdrawn"),
+    ]
 
 
 @pytest.mark.parametrize("status", ["confirmed", "disputed", "resolved", "rejected"])
@@ -284,7 +352,7 @@ def test_a_receiver_without_a_name_is_named_in_the_senders_message(
 
     data = _ok(_cancel(client, manager_claim_headers, transfer_id))
 
-    [(_chat, event, payload)] = pushes(enqueued)
+    [(_chat, event, payload), _to_the_receiver] = pushes(enqueued)
     assert (event, payload["receiver_name"]) == ("transfer_rejected", label)
     assert push_to_the_bot(server, event, payload=payload).status == 200
     assert bot_message(server)["text"].startswith(
@@ -293,7 +361,15 @@ def test_a_receiver_without_a_name_is_named_in_the_senders_message(
 
 
 def test_the_lists_do_not_read_who_cancelled_row_by_row(
-    client, db, enqueued, slack, admin_claim_headers, manager_claim_headers, sender, receiver, count_queries  # noqa: F811
+    client,
+    db,
+    enqueued,
+    slack,
+    admin_claim_headers,
+    manager_claim_headers,
+    sender,
+    receiver,
+    count_queries,  # noqa: F811
 ):
     """Two transfers cancelled by two people cost the list, and the trip's detail, what one costs."""
     s = trip(db, sender, bottles=10)
@@ -323,9 +399,11 @@ def test_a_final_read_that_fails_still_answers_the_transfer(
     which names who cancelled it without going back to the database."""
     trip(db, sender, bottles=10)
     transfer_id = _sent(client, sender, receiver, full=4)
+    enqueued.clear()
     original = BottleTrackingService._committed_transfer
-    # The read after the commit, then one per message: the sender's, and for a reject Slack's before it.
-    reads_that_work = {"office": 2, "receiver": 3}[who]
+    # The read after the commit, then one per message: the sender's, then for an office cancel the receiver's, and
+    # for a reject Slack's before the sender's.
+    reads_that_work = {"office": 3, "receiver": 3}[who]
     reads = []
 
     def fails_last(read_id):
@@ -347,7 +425,8 @@ def test_a_final_read_that_fails_still_answers_the_transfer(
         who == "office",
         who == "office",
     )
-    assert [event for _chat, event, _payload in pushes(enqueued)][-1] == "transfer_rejected"
+    expected = ["transfer_rejected", "transfer_withdrawn"] if who == "office" else ["transfer_rejected"]
+    assert [event for _chat, event, _payload in pushes(enqueued)] == expected
 
 
 # --------------------------------------------------------------------------- #
@@ -374,8 +453,11 @@ def test_the_office_takes_one_co_driver_off_a_trip(
     }
     assert (data["id"], data["status"], data["bottles_loaded"]) == (s.id, "open", 10)
     assert data == _ok(client.get(SESSION.format(s.id), headers=manager_claim_headers))
-    # No message exists for this, and nobody is told one.
-    assert (enqueued, slack) == ([], [])
+    # Kamol alone is told, whose trip it was (the reason is the office's own note, so it is not sent). No Slack.
+    assert enqueued == [
+        ("staff.push_bottle_event", (900000003, "member_removed", {"session_id": s.id, "owner_name": "Olim"}), {})
+    ]
+    assert slack == []
 
     opened = client.post(
         OPEN, json={"lines": [{"product_id": small.id, "quantity": 4}]}, headers=staff_headers(co_driver)
@@ -395,14 +477,17 @@ def _stop_of(db, session, taker, product, status):
 
 @pytest.mark.parametrize("status", [DeliveryStatus.IN_TRANSIT, DeliveryStatus.ARRIVED], ids=lambda s: s.value)
 def test_a_co_driver_with_stops_on_their_way_is_not_taken_off(
-    client, db, owner, co_driver, big, manager_claim_headers, status  # noqa: F811
+    client, db, enqueued, owner, co_driver, big, manager_claim_headers, status  # noqa: F811
 ):
     s = trip(db, owner, bottles=10)
     membership_id = member(db, s, co_driver).id
     _stop_of(db, s, co_driver, big, status)
     _stop_of(db, s, owner, big, status)  # the owner's own stop is not Kamol's
+    enqueued.clear()
 
     refused = _take_off(client, manager_claim_headers, s.id, co_driver.id)
+
+    assert pushes(enqueued) == []
 
     _refused(refused, 409, "BOTTLE_SESSION_LEAVE_HAS_PROMISED_STOPS")
     assert refused.get_json()["details"] == {"count": 1}
@@ -430,17 +515,19 @@ def test_stops_that_hold_no_bottles_yet_do_not_keep_him_on(
 
 
 def test_a_member_of_another_trip_is_not_found(
-    client, db, owner, co_driver, sender, manager_claim_headers  # noqa: F811
+    client, db, enqueued, owner, co_driver, sender, manager_claim_headers  # noqa: F811
 ):
     """Kamol rides with Olim, not with Aziz; Olim owns his trip, he is not a co-driver on it."""
     s, another = trip(db, owner, bottles=10), trip(db, sender, bottles=5)
     membership_id = member(db, s, co_driver).id
     code = "BOTTLE_SESSION_MEMBERSHIP_NOT_FOUND"
+    enqueued.clear()
 
     _refused(_take_off(client, manager_claim_headers, another.id, co_driver.id), 404, code)
     _refused(_take_off(client, manager_claim_headers, 987654, co_driver.id), 404, code)
     _refused(_take_off(client, manager_claim_headers, s.id, owner.id), 404, code)
     assert _membership(db, membership_id).status == DriverSessionMembershipStatus.ACTIVE
+    assert pushes(enqueued) == []
 
     _ok(_take_off(client, manager_claim_headers, s.id, co_driver.id))
     note = _membership(db, membership_id).notes
@@ -512,6 +599,77 @@ def pending_world(client, db, enqueued, slack, sender, receiver, owner, co_drive
         assert (enqueued, slack) == (published, [])
 
     return call, nothing_written
+
+
+@pytest.mark.parametrize("action", ["cancel", "take_off"])
+def test_the_action_stands_when_the_message_cannot_be_queued(
+    client,
+    db,
+    monkeypatch,
+    enqueued,
+    slack,
+    sender,
+    receiver,
+    owner,
+    co_driver,  # noqa: F811
+    manager_claim_headers,
+    action,
+):
+    """The broker is down: the office's action has committed before any message is queued, so it stands and the page
+    gets its answer."""
+    from business_app.tasks.staff_tasks import push_bottle_event
+
+    trip(db, sender, bottles=10)
+    transfer_id = _sent(client, sender, receiver, full=4)
+    s = trip(db, owner, bottles=10)
+    membership_id = member(db, s, co_driver).id
+
+    def broker_down(*_args, **_kwargs):
+        raise ConnectionError("broker unreachable")
+
+    monkeypatch.setattr(push_bottle_event, "delay", broker_down)
+
+    if action == "cancel":
+        data = _ok(_cancel(client, manager_claim_headers, transfer_id))
+        assert (data["status"], data["cancelled_by_office"]) == ("rejected", True)
+        assert _status_of(db, transfer_id) == DriverBottleTransferStatus.REJECTED
+    else:
+        data = _ok(_take_off(client, manager_claim_headers, s.id, co_driver.id))
+        assert data["id"] == s.id
+        assert _membership(db, membership_id).status == DriverSessionMembershipStatus.REVOKED
+
+
+def test_the_bot_tells_each_driver_in_their_words(
+    client,
+    db,
+    enqueued,
+    slack,
+    sender,
+    receiver,
+    owner,
+    co_driver,  # noqa: F811
+    manager_claim_headers,
+    server,
+    real_copy,  # noqa: F811
+):
+    """The pushes the two routes published, through the staff bot's real webhook: the sentence each driver reads."""
+    trip(db, sender, bottles=10)
+    transfer_id = _sent(client, sender, receiver, full=4)
+    s = trip(db, owner, bottles=10)
+    member(db, s, co_driver)
+    enqueued.clear()
+
+    ref = _ok(_cancel(client, manager_claim_headers, transfer_id))["transfer_ref"][:8]
+    _ok(_take_off(client, manager_claim_headers, s.id, co_driver.id))
+
+    texts = []
+    for _chat, event, payload in pushes(enqueued):
+        assert push_to_the_bot(server, event, payload=payload).status == 200
+        texts.append(bot_message(server)["text"])
+    assert texts[1:] == [
+        f"The office cancelled transfer #{ref} from Aziz. You don't need to count it.",
+        "The office took you off Olim's trip. Your own stops did not change.",
+    ]
 
 
 @pytest.mark.parametrize("action", ["cancel", "take_off"])

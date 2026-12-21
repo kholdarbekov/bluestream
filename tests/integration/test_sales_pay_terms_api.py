@@ -52,17 +52,27 @@ def test_the_pay_tab_round_trip(client, db, monkeypatch, admin_user, admin_claim
     tab = f"{PAY_API}/agents/{agent}"
     water = make_product(db, name="Water 19L", price="20000")
     plan = pay_call(
-        client, "POST", f"{PAY_API}/plans", admin_claim_headers,
-        {"name": "Standard", "version": version_payload("2026-10", water.id)}, status=201,
+        client,
+        "POST",
+        f"{PAY_API}/plans",
+        admin_claim_headers,
+        {"name": "Standard", "version": version_payload("2026-10", water.id)},
+        status=201,
     )["plan"]
     terms = {"effective_month": "2026-10", "base_salary": "3000000", "plan_id": plan["id"]}
 
     empty = pay_call(client, "GET", f"{tab}/terms", admin_claim_headers)
     no_start = pay_call(client, "POST", f"{tab}/terms", admin_claim_headers, terms, status=400)
     employed = pay_call(client, "PUT", f"{tab}/employment", admin_claim_headers, {"start": "2026-10-01", "end": None})
-    added = pay_call(client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "note": "Hired on 3,000,000"}, status=201)
-    fractional = pay_call(client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "base_salary": "1.5"}, status=400)
-    unknown_plan = pay_call(client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "plan_id": 999999}, status=404)
+    added = pay_call(
+        client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "note": "Hired on 3,000,000"}, status=201
+    )
+    fractional = pay_call(
+        client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "base_salary": "1.5"}, status=400
+    )
+    unknown_plan = pay_call(
+        client, "POST", f"{tab}/terms", admin_claim_headers, {**terms, "plan_id": 999999}, status=404
+    )
     not_an_agent = pay_call(
         client, "POST", f"{PAY_API}/agents/{admin_user.id}/terms", admin_claim_headers, terms, status=404
     )
@@ -77,9 +87,20 @@ def test_the_pay_tab_round_trip(client, db, monkeypatch, admin_user, admin_claim
         "term_in_force": None,
         "plans": [{"id": plan["id"], "name": "Standard"}],
         "editable_from_month": "2026-10",
+        "former_until": None,
+        "terms_latest_month": None,
+        "can_add_terms": False,
+        "start_required": True,
     }
-    assert (no_start["error_code"], no_start["details"]["field"]) == ("SALES_PAY_TERMS_INVALID", "employment_start_date")
-    assert employed["employment"] == {"start": "2026-10-01", "end": None}
+    assert (no_start["error_code"], no_start["details"]["field"]) == (
+        "SALES_PAY_TERMS_INVALID",
+        "employment_start_date",
+    )
+    assert (employed["employment"], employed["can_add_terms"], employed["start_required"]) == (
+        {"start": "2026-10-01", "end": None},
+        True,
+        False,
+    )
     row = added["term_in_force"]
     assert {key: row[key] for key in ("effective_month", "base_salary", "plan", "note", "created_by")} == {
         "effective_month": "2026-10",
@@ -93,9 +114,15 @@ def test_the_pay_tab_round_trip(client, db, monkeypatch, admin_user, admin_claim
         "SALES_PAY_AMOUNT_INVALID",
         {"field": "base_salary", "validation_errors": []},
     )
-    assert (unknown_plan["error_code"], unknown_plan["details"]) == ("SALES_PAY_NOT_FOUND", {"resource": "plan", "id": 999999})
+    assert (unknown_plan["error_code"], unknown_plan["details"]) == (
+        "SALES_PAY_NOT_FOUND",
+        {"resource": "plan", "id": 999999},
+    )
     assert (not_an_agent["error_code"], not_an_agent["details"]["resource"]) == ("SALES_PAY_NOT_FOUND", "agent")
-    assert (unknown_user["error_code"], unknown_user["details"]) == ("SALES_PAY_NOT_FOUND", {"resource": "agent", "id": 999999})
+    assert (unknown_user["error_code"], unknown_user["details"]) == (
+        "SALES_PAY_NOT_FOUND",
+        {"resource": "agent", "id": 999999},
+    )
 
 
 def test_an_end_date_moves_a_closed_months_shortfall_between_carry_and_owed(make_world):

@@ -57,7 +57,11 @@ vi.setConfig({ testTimeout: 20000 });
 
 const HOLDINGS_URL = '/admin/staff/users/41/holdings';
 // api.js stays silent only for the codes the request names.
-const HANDLED = { handledErrorCodes: ['STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN'] };
+const HANDLED = {
+  handledErrorCodes: [
+    'STAFF_DRIVER_HOLDS_STOCK', 'LAST_ADMIN', 'STAFF_FORMER', 'STAFF_ROLE_NEEDS_REMOVAL', 'STAFF_RETURN_REFUSED',
+  ],
+};
 const LAST_ADMIN_COPY = 'This is the only active admin. Make someone else an admin first.';
 const UNAVAILABLE = 'Could not check what they still hold';
 

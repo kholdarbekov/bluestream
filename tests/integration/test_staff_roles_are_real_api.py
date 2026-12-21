@@ -49,10 +49,15 @@ def stored(db, user_id):
     return user.role, list(user.staff_roles or [])
 
 
-def put_roles(client, headers, user_id, roles):
+def put_roles(client, headers, user_id, roles, *, status=200):
     response = client.put(f"{STAFF}/users/{user_id}/roles", json={"staff_roles": roles}, headers=headers)
-    assert response.status_code == 200, response.get_json()
+    assert response.status_code == status, response.get_json()
     return response.get_json()["data"]
+
+
+def needs_removal(*roles):
+    """The `data` of a refused drop of `roles` (409)."""
+    return {"error_code": "STAFF_ROLE_NEEDS_REMOVAL", "details": {"roles": list(roles)}}
 
 
 @pytest.mark.parametrize("is_active", [True, False])
@@ -116,29 +121,27 @@ def test_the_roles_tab_does_not_add_a_left_over_profiles_role(client, db, admin_
 
     data = put_roles(client, admin_claim_headers, user_id, ["operator"])
 
-    assert (data["staff_roles"], data["changed"], data["kept_roles"]) == (["operator"], True, [])
-    assert data["user"]["id"] == user_id
+    assert set(data) == {"user", "staff_roles", "changed"}
+    assert (data["staff_roles"], data["changed"], data["user"]["id"]) == (["operator"], True, user_id)
     assert stored(db, user_id) == (UserRole.CUSTOMER, ["operator"])
 
 
-def test_a_held_profile_role_stays_and_the_answer_says_so(client, db, admin_claim_headers):
+def test_dropping_a_held_profile_role_is_refused_and_the_answer_names_it(client, db, admin_claim_headers):
     user_id = make_person(db, staff_roles=["delivery_driver", "operator"], driver_profile=True)
 
-    data = put_roles(client, admin_claim_headers, user_id, ["operator"])
+    data = put_roles(client, admin_claim_headers, user_id, ["operator"], status=409)
 
-    assert (data["changed"], data["kept_roles"]) == (False, ["delivery_driver"])
-    assert set(data["staff_roles"]) == {"operator", "delivery_driver"}
-    assert set(stored(db, user_id)[1]) == {"operator", "delivery_driver"}
+    assert data == needs_removal("delivery_driver")
+    assert stored(db, user_id) == (UserRole.CUSTOMER, ["delivery_driver", "operator"])
 
 
-def test_a_role_held_by_the_account_itself_is_reported_as_kept(client, db, admin_claim_headers):
+def test_dropping_a_role_held_by_the_account_itself_is_refused(client, db, admin_claim_headers):
     user_id = make_person(db, role=UserRole.OPERATOR, staff_roles=["operator"])
 
-    data = put_roles(client, admin_claim_headers, user_id, ["delivery_driver"])
+    data = put_roles(client, admin_claim_headers, user_id, ["delivery_driver"], status=409)
 
-    assert (data["changed"], data["kept_roles"]) == (True, ["operator"])
-    assert set(data["staff_roles"]) == {"operator", "delivery_driver"}
-    assert stored(db, user_id)[0] == UserRole.OPERATOR
+    assert data == needs_removal("operator")
+    assert stored(db, user_id) == (UserRole.OPERATOR, ["operator"])
 
 
 def test_an_operator_role_ticked_here_can_be_unticked(client, db, admin_claim_headers):
@@ -146,17 +149,17 @@ def test_an_operator_role_ticked_here_can_be_unticked(client, db, admin_claim_he
 
     data = put_roles(client, admin_claim_headers, user_id, ["delivery_driver"])
 
-    assert (data["staff_roles"], data["changed"], data["kept_roles"]) == (["delivery_driver"], True, [])
+    assert (data["staff_roles"], data["changed"]) == (["delivery_driver"], True)
     assert stored(db, user_id) == (UserRole.CUSTOMER, ["delivery_driver"])
 
 
 @pytest.mark.parametrize(
-    "sent, kept",
-    [({"staff_roles": ["operator"]}, ["sales_agent"]), ({}, [])],
+    "sent, status, answered",
+    [({"staff_roles": ["operator"]}, 409, needs_removal("sales_agent")), ({}, 200, [])],
     ids=["roles_box_sent", "no_roles_sent"],
 )
-def test_the_operator_form_names_the_role_it_kept(client, db, admin_claim_headers, sent, kept):
-    """Without the roles box nobody asked to drop anything, so nothing was "kept"."""
+def test_the_operator_form_names_the_role_it_will_not_drop(client, db, admin_claim_headers, sent, status, answered):
+    """Without the roles box nobody asked to drop anything: the edit is saved, and nothing was "kept"."""
     user_id = make_person(db, staff_roles=["operator", "sales_agent"], agent_profile=True)
 
     response = client.put(
@@ -165,10 +168,10 @@ def test_the_operator_form_names_the_role_it_kept(client, db, admin_claim_header
         headers=admin_claim_headers,
     )
 
-    assert response.status_code == 200, response.get_json()
+    assert response.status_code == status, response.get_json()
     data = response.get_json()["data"]
-    assert (data["operator"]["id"], data["kept_roles"]) == (user_id, kept)
-    assert set(stored(db, user_id)[1]) == {"operator", "sales_agent"}
+    assert (data["kept_roles"] if status == 200 else data) == answered
+    assert stored(db, user_id) == (UserRole.CUSTOMER, ["operator", "sales_agent"])
 
 
 def test_the_three_lists_publish_the_same_real_roles(client, db, admin_claim_headers):

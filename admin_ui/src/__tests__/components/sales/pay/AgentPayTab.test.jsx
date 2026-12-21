@@ -43,7 +43,13 @@ const TERMS = {
   term_in_force: TERM_OCT,
   plans: [{ id: 1, name: 'Standard' }, { id: 2, name: 'Senior' }],
   editable_from_month: '2026-12',
+  former_until: null,
+  terms_latest_month: null,
+  can_add_terms: true,
+  start_required: false,
 };
+// The same leaver once he is former staff: pay stops at his last day, terms at the last month they may start in.
+const FORMER = { ...TERMS, former_until: '2026-11-20', terms_latest_month: '2026-12' };
 
 const renderTab = ({ active = true } = {}) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -54,6 +60,24 @@ const renderTab = ({ active = true } = {}) => {
     </QueryClientProvider>,
   );
   return { invalidate };
+};
+
+const openDialog = async (button) => {
+  fireEvent.click(await screen.findByRole('button', { name: button }));
+  return screen.findByRole('dialog');
+};
+
+const openPicker = (dialog, label) => {
+  const input = within(dialog).getByLabelText(label);
+  fireEvent.mouseDown(input);
+  fireEvent.click(input);
+};
+
+// A calendar cell by the date antd titles it with: "2026-11-20", or "2026-12" in a month picker.
+const cell = (title) => document.querySelector(`.ant-picker-dropdown td[title="${title}"]`);
+const isClosed = async (title) => {
+  await waitFor(() => expect(cell(title)).toBeTruthy());
+  return cell(title).classList.contains('ant-picker-cell-disabled');
 };
 
 beforeEach(() => {
@@ -118,7 +142,9 @@ it('lists the terms newest first and tags the one in force', async () => {
 });
 
 it('asks for the employment start before any terms', async () => {
-  salesPayService.getAgentTerms.mockResolvedValue({ ...TERMS, employment: { start: null, end: null }, terms: [], term_in_force: null });
+  salesPayService.getAgentTerms.mockResolvedValue({
+    ...TERMS, employment: { start: null, end: null }, terms: [], term_in_force: null, can_add_terms: false, start_required: true,
+  });
   renderTab();
 
   expect(await screen.findByText('Set the employment start date before adding pay terms')).toBeInTheDocument();
@@ -150,4 +176,101 @@ it('fires no pay read while the tab is not the active one', async () => {
 
   await new Promise((resolve) => { setTimeout(resolve, 0); });
   expect(salesPayService.getAgentTerms).not.toHaveBeenCalled();
+});
+
+describe('a former agent', () => {
+  // The month picker opens on today's year.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-02T09:00:00+05:00') }));
+  afterEach(() => vi.useRealTimers());
+
+  const nextYear = () => fireEvent.click(document.querySelector('.ant-picker-dropdown .ant-picker-header-super-next-btn'));
+
+  it("a former agent's end date stops at the last day", async () => {
+    salesPayService.getAgentTerms.mockResolvedValue(FORMER);
+    renderTab();
+    const dialog = await openDialog('Edit');
+
+    expect(within(dialog).getByText('Former sales agent. Employment cannot end after 20.11.2026.')).toBeInTheDocument();
+    openPicker(dialog, 'Employment end');
+    expect(await isClosed('2026-11-21')).toBe(true);
+    expect(await isClosed('2026-11-20')).toBe(false);
+    expect(dialog.querySelectorAll('.ant-picker-clear')).toHaveLength(1); // the start's own
+    expect(within(dialog).getByLabelText('Employment end').closest('.ant-picker').querySelector('.ant-picker-clear')).toBeNull();
+  });
+
+  it('a former agent with no end date has to be given one', async () => {
+    salesPayService.getAgentTerms.mockResolvedValue({ ...FORMER, employment: { start: '2026-06-01', end: null } });
+    renderTab();
+    const dialog = await openDialog('Edit');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(await within(dialog).findByText('Required')).toBeInTheDocument();
+    expect(salesPayService.setEmployment).not.toHaveBeenCalled();
+  });
+
+  it('terms stop at the latest month', async () => {
+    salesPayService.getAgentTerms.mockResolvedValue(FORMER);
+    renderTab();
+    const dialog = await openDialog('New terms');
+    openPicker(dialog, 'Effective month');
+
+    expect(await isClosed('2026-11')).toBe(true);
+    expect(await isClosed('2026-12')).toBe(false);
+    nextYear();
+    expect(await isClosed('2027-01')).toBe(true);
+  });
+
+  it('no month left: the published can_add_terms says so, the page compares no months', async () => {
+    // The months alone (latest 2026-12, editable from 2026-12) would leave one: only the server's answer counts.
+    salesPayService.getAgentTerms.mockResolvedValue({ ...FORMER, can_add_terms: false });
+    renderTab();
+    const button = await screen.findByRole('button', { name: 'New terms' });
+
+    expect(button).toBeDisabled();
+    fireEvent.mouseEnter(button.parentElement);
+    expect(await screen.findByText('Every month they worked is already closed.')).toBeInTheDocument();
+  });
+
+  it('a former agent without a start date can get terms', async () => {
+    salesPayService.getAgentTerms.mockResolvedValue({
+      ...FORMER, employment: { start: null, end: null }, terms: [], term_in_force: null,
+    });
+    salesPayService.addAgentTerms.mockResolvedValue({});
+    renderTab();
+    const dialog = await openDialog('New terms');
+    expect(screen.queryByText('Set the employment start date before adding pay terms')).toBeNull();
+
+    openPicker(dialog, 'Effective month');
+    expect(await isClosed('2026-12')).toBe(false);
+    fireEvent.click(cell('2026-12').querySelector('.ant-picker-cell-inner'));
+    fireEvent.change(within(dialog).getByLabelText('Base salary'), { target: { value: '0' } });
+    fireEvent.mouseDown(within(dialog).getByLabelText('Plan'));
+    fireEvent.click(await screen.findByTitle('Senior'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(salesPayService.addAgentTerms).toHaveBeenCalledTimes(1));
+    expect(salesPayService.addAgentTerms).toHaveBeenCalledWith(41, {
+      effective_month: '2026-12', base_salary: 0, plan_id: 2, note: null,
+    });
+  });
+
+  it('a current agent is unchanged', async () => {
+    salesPayService.setEmployment.mockResolvedValue({});
+    renderTab();
+    const terms = await openDialog('New terms');
+    openPicker(terms, 'Effective month');
+    expect(await isClosed('2026-11')).toBe(true);
+    nextYear();
+    expect(await isClosed('2027-01')).toBe(false);
+    expect(await isClosed('2027-12')).toBe(false);
+    fireEvent.click(within(terms).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const employment = await openDialog('Edit');
+    expect(within(employment).queryByText(/Former sales agent/)).toBeNull();
+    fireEvent.click(within(employment).getByLabelText('Employment end').closest('.ant-picker').querySelector('.ant-picker-clear'));
+    fireEvent.click(within(employment).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(salesPayService.setEmployment).toHaveBeenCalledWith(41, { start: '2026-06-01', end: null }));
+  });
 });

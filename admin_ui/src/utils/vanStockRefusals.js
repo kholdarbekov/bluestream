@@ -7,8 +7,8 @@
  * of the two places.
  */
 
-// A driver who still has van stock business cannot be deactivated or lose the driver role: the admin staff routes
-// (driver profile, operator, roles) and the user-status route answer 409 STAFF_DRIVER_HOLDS_STOCK.
+// A driver who still has van stock business cannot be deactivated: the admin staff routes (driver profile, operator,
+// sales agent) and the user-status route answer 409 STAFF_DRIVER_HOLDS_STOCK.
 export const STAFF_HOLDS_STOCK_CODES = ['STAFF_DRIVER_HOLDS_STOCK'];
 
 // A move to Delivered on the Orders page or the Delivery page: STOCK_NOT_ON_BOARD (the van does not hold the order's

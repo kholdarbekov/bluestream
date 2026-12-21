@@ -4,9 +4,9 @@ The login writes `users.staff_roles` back whenever the stored list lacks the rol
 before it waited for anything, so a login that landed after a removal made the person staff again. It now takes the
 users row FOR NO KEY UPDATE as soon as it knows whose it is, and decides on what it reads there:
 
-* Behind a removal (`staff_departure_races.StandInRemoval`) it answers STAFF_NO_ROLE, gives no token and writes
+* Behind a removal it answers STAFF_NO_ROLE, gives no token and writes
   nothing, for a linked Telegram and for an invite.
-* A removal behind a login waits for it, and has the last word on the roles.
+* A removal behind a login gives way to it, and has the last word on the roles when pressed again.
 * Behind a promotion to admin the Telegram is no longer linked (STAFF_TELEGRAM_NOT_APPROVED), and the invite a manager
   made is no longer good (STAFF_INVALID_INVITE_TOKEN).
 * A promotion behind a login waits for it, then disconnects the Telegram that login linked and ends the login
@@ -21,7 +21,7 @@ from business_app.models.user import User
 from business_app.services.staff_service import StaffService
 from shared.enums import UserRole
 from tests.integration.pg_race_harness import double_tap, tables_waited_on
-from tests.integration.staff_departure_races import ahead_of_a_removal, behind_a_removal
+from tests.integration.staff_departure_races import ahead_of_a_removal, behind_a_removal, office, removes
 from tests.integration.test_promotion_disconnects_telegram import invite, staff_bot_sign_in
 from tests.integration.test_van_stock_races_pg_e2e import _office
 from tests.integration.trip_unit_builders import trip_driver
@@ -71,9 +71,10 @@ def _assert_refused(status, body, code):
 @pytest.mark.parametrize("door", ["telegram", "invite"])
 def test_a_login_behind_a_removal_gets_no_token_and_writes_no_role(pg_app, pg_db, monkeypatch, door):
     """Kamol opens the staff bot while the office removes him."""
+    admin = office(pg_db)
     kamol_id, signs_in = _kamol_signs_in(pg_app, pg_db, door)
 
-    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, kamol_id, signs_in)
+    (status, body), waited_on = behind_a_removal(pg_app, pg_db, monkeypatch, admin, kamol_id, signs_in)
 
     # A removal keeps the Telegram (it is also his customer login); a refused invite links none.
     assert _account(pg_db, kamol_id) == (UserRole.CUSTOMER, [], TELEGRAM if door == "telegram" else None)
@@ -81,18 +82,20 @@ def test_a_login_behind_a_removal_gets_no_token_and_writes_no_role(pg_app, pg_db
     assert waited_on == ["users"]
 
 
-def test_a_removal_behind_a_login_waits_for_it(pg_app, pg_db, monkeypatch):
-    """Kamol's login came first, held once it has read his roles: the removal waits for it and then takes away the
-    list the login wrote. (The real removal also ends the login: its token is from before the cut-off.)"""
+def test_a_removal_behind_a_login_gives_way_to_it(pg_app, pg_db, monkeypatch):
+    """Kamol's login came first, held once it has read his roles: the removal gives way, the login writes the list.
+    Pressed again, the removal takes that list away."""
+    admin = office(pg_db)
     kamol_id, signs_in = _kamol_signs_in(pg_app, pg_db, "telegram")
 
-    (status, body), waited_on = ahead_of_a_removal(
-        pg_app, pg_db, monkeypatch, kamol_id, signs_in, owner=StaffService, held_method="_extract_staff_roles"
+    status, body = ahead_of_a_removal(
+        pg_app, pg_db, monkeypatch, admin, kamol_id, signs_in, owner=StaffService, held_method="_extract_staff_roles"
     )
 
     assert status == 200, body
     assert body["data"]["user"]["staff_roles"] == ["delivery_driver"]
-    assert waited_on == ["users"]
+    assert _account(pg_db, kamol_id) == (UserRole.DELIVERY_DRIVER, ["delivery_driver"], TELEGRAM)
+    assert removes(admin, kamol_id)(pg_app.test_client()).status_code == 200
     assert _account(pg_db, kamol_id) == (UserRole.CUSTOMER, [], TELEGRAM)
 
 

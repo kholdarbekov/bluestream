@@ -14,12 +14,15 @@ anything is written:
   is deferred: there is no actor record for these writes yet).
 """
 
+from datetime import timedelta
+
 import pytest
 
-from business_app.models.sales import Outlet
+from business_app.models.sales import Outlet, SalesAgentProfile
 from business_app.services.sales.outlet_service import OutletService
-from shared.enums import UserRole
+from shared.enums import UserRole, UserStatus
 from tests.integration.sales_pay_builders import claim_headers, make_outlet, pay_call, refusal, staff_agent, utc_at
+from tests.integration.staff_departure_builders import make_departure
 
 pytestmark = pytest.mark.integration
 
@@ -129,6 +132,19 @@ def test_an_admin_who_is_the_due_owner_is_allowed(app, client, db):
     assert _plan_columns(db, outlet.id) == ("A", 365, aziz.id, "lost", "closed")
 
 
+def _assert_the_twins_name(outlet, owner, agents):
+    """`due_owner_id` names `owner`, `agent_due_filter(X)` matches exactly when X is that owner, and `no_agent_clause`
+    matches exactly when there is none."""
+    assert OutletService.due_owner_id(outlet) == (owner.id if owner is not None else None)
+
+    def matches(clause):
+        return Outlet.query.filter(Outlet.id == outlet.id, clause).count() == 1
+
+    for agent in agents:
+        assert matches(OutletService.agent_due_filter(agent.id)) is (agent is owner), agent.first_name
+    assert matches(OutletService.no_agent_clause()) is (owner is None)
+
+
 @pytest.mark.parametrize(
     "assigned, onboarded, expected",
     [("a", "b", "a"), (None, "b", "b"), (None, None, None), ("a", None, "a")],
@@ -147,7 +163,55 @@ def test_due_owner_id_is_the_python_twin_of_agent_due_filter(db, assigned, onboa
         assigned_agent=agents[assigned] if assigned else None,
     )
 
-    assert OutletService.due_owner_id(outlet) == (agents[expected].id if expected else None)
-    for agent in agents.values():
-        matches = Outlet.query.filter(Outlet.id == outlet.id, OutletService.agent_due_filter(agent.id)).count() == 1
-        assert matches is (OutletService.due_owner_id(outlet) == agent.id), agent.first_name
+    _assert_the_twins_name(outlet, agents.get(expected), agents.values())
+
+
+def _profile_off(db, agent, admin):
+    SalesAgentProfile.query.filter_by(user_id=agent.id).one().is_active = False
+
+
+def _account_inactive(db, agent, admin):
+    agent.status = UserStatus.INACTIVE
+
+
+def _role_gone(db, agent, admin):
+    agent.role, agent.staff_roles = UserRole.CUSTOMER, []
+
+
+def _left(*, days, returned_days=None):
+    """A departure dated `days` after the shop was signed up, closed `returned_days` after it when given."""
+
+    def arrange(db, agent, admin):
+        make_departure(
+            db,
+            agent,
+            actor=admin,
+            left_at=ONBOARDED_AT + timedelta(days=days),
+            returned_at=None if returned_days is None else ONBOARDED_AT + timedelta(days=returned_days),
+        )
+
+    return arrange
+
+
+@pytest.mark.parametrize(
+    "arrange, falls_back",
+    [
+        pytest.param(_profile_off, False, id="profile off"),
+        pytest.param(_account_inactive, False, id="account inactive"),
+        pytest.param(_role_gone, False, id="without the role"),
+        pytest.param(_left(days=5), False, id="left since"),
+        pytest.param(_left(days=5, returned_days=20), False, id="left since and returned"),
+        pytest.param(_left(days=-20, returned_days=-5), True, id="left and returned before the sign-up"),
+    ],
+)
+def test_an_unassigned_shop_falls_back_only_to_an_active_agent_who_has_not_left_since(
+    db, admin_user, arrange, falls_back
+):
+    """Spec 2026-12-16 §5.7, in the filter, its Python twin and the No agent clause alike."""
+    alisher = staff_agent(db, phone="+998901238421", first_name="Alisher")
+    bekzod = staff_agent(db, phone="+998901238422", first_name="Bekzod")
+    outlet = make_outlet(db, onboarded_by=bekzod, created_at=ONBOARDED_AT)
+    arrange(db, bekzod, admin_user)
+    db.session.commit()
+
+    _assert_the_twins_name(outlet, bekzod if falls_back else None, [alisher, bekzod])

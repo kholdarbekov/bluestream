@@ -1061,6 +1061,19 @@ DEFS: List[SettingDef] = [
         "saying which language was chosen and why. For looking into a wrong-language report; leave it off otherwise.",
         services=("business_app",),
     ),
+    SettingDef(
+        key="CUSTOMER_KIND_SHADOW_ENABLED",
+        group="system",
+        section="diagnostics",
+        type="bool",
+        default=FLASK_CONFIG,
+        label="Customer-kind shadow log",
+        description="When on, every Bank Transfer, contract, cash-on-delivery exemption, tier discount, AquaCoins, "
+        "order refusal and account-link decision is also worked out by the per-address rule a later release switches "
+        "to, and one customer_kind_shadow line per decision is logged. Customers and staff see no change. Removed "
+        "once the per-address rule is live.",
+        services=("business_app", "celery_worker"),
+    ),
     # ── Analytics ─────────────────────────────────────────────────────────
     # Read when a report, forecast or KPI check runs (analytics_tasks, AnalyticsService): no restart.
     _analytics(

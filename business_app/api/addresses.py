@@ -9,6 +9,7 @@ from sqlalchemy import desc
 from sqlalchemy.exc import IntegrityError
 
 from business_app.models.user import User, UserAddress
+from business_app.serializers.address_kind import address_payloads
 from business_app.services.address_guard_service import assert_not_duplicate, take_confirm_flag
 from business_app.services.address_pin_service import AddressPinService
 from business_app.utils.error_handlers import handle_api_exception
@@ -40,7 +41,7 @@ def get_user_addresses():
         .all()
     )
 
-    return success_response(data={"addresses": [addr.to_dict() for addr in addresses]})
+    return success_response(data={"addresses": address_payloads(user_id, addresses)})
 
 
 @addresses_bp.route("/<int:address_id>", methods=["GET"])
@@ -55,7 +56,7 @@ def get_address(address_id):
     if not address:
         return not_found_response(message=get_translation("api.addresses.error.not_found"))
 
-    return success_response(data={"address": address.to_dict()})
+    return success_response(data={"address": address_payloads(user_id, [address])[0]})
 
 
 @addresses_bp.route("/", methods=["POST"])
@@ -148,7 +149,8 @@ def create_address():
     current_app.logger.info(f"User {user_id} created new address {address.id}")
 
     return created_response(
-        data={"address": address.to_dict()}, message=get_translation("api.addresses.success.created")
+        data={"address": address_payloads(user_id, [address])[0]},
+        message=get_translation("api.addresses.success.created"),
     )
 
 
@@ -199,7 +201,8 @@ def update_address(address_id):
     current_app.logger.info(f"User {user_id} updated address {address_id}")
 
     return success_response(
-        data={"address": address.to_dict()}, message=get_translation("api.addresses.success.updated")
+        data={"address": address_payloads(user_id, [address])[0]},
+        message=get_translation("api.addresses.success.updated"),
     )
 
 
@@ -284,7 +287,8 @@ def set_default_address(address_id):
     current_app.logger.info(f"User {user_id} set address {address_id} as default")
 
     return success_response(
-        data={"address": address.to_dict()}, message=get_translation("api.addresses.success.default_updated")
+        data={"address": address_payloads(user_id, [address])[0]},
+        message=get_translation("api.addresses.success.default_updated"),
     )
 
 

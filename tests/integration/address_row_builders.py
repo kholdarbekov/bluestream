@@ -1,29 +1,34 @@
 """Saved addresses exactly as the backend sends them, for the bots' fake backends.
 
-Every address row the bots read is `UserAddress.to_dict()`: `GET`/`POST /api/v1/staff/operator/users/<id>/addresses`
+Every address row the bots read is what `serializers/address_kind.address_payloads` sends: `UserAddress.to_dict()`
+plus the two kind keys (`commercial_kind`, `business_name`). `GET`/`POST /api/v1/staff/operator/users/<id>/addresses`
 (operator) answers exactly that, and `GET /api/v1/auth/addresses` (customer bot) answers it plus `pin_move_refusal`
-(`customer_list_row`, `CUSTOMER_LIST_KEYS`). A row built here goes through that same serializer, so it carries the
-producer's keys and nothing else: `display_label` is the backend's answer, never a test's guess, and a key the model
-does not have (`address_line1`, `label`) is refused by the model itself.
+(`customer_list_row`, `CUSTOMER_LIST_KEYS`). A row built here goes through that same serializer and
+`address_kind_fields(None)` (an unbound address's values: personal, no business name), so it carries the producer's
+keys and nothing else: `display_label` is the backend's answer, never a test's guess, and a key the model does not
+have (`address_line1`, `label`) is refused by the model itself.
 tests/contract/test_bot_address_fakes_match_producer.py holds these rows to the live endpoints.
 """
 
 from typing import Optional
 
 from business_app.models.user import UserAddress
+from business_app.serializers.address_kind import address_kind_fields
 
 
 def address_row(address_id, **columns) -> dict:
     """One saved address as an address endpoint answers it. Only `UserAddress` columns are accepted; an unset
-    `is_default` / `is_business` is False, as the database column default writes it."""
+    `is_default` / `is_business` is False, as the database column default writes it. The kind keys are an unbound
+    address's (`address_kind_fields(None)`): personal, no business name."""
     columns.setdefault("is_default", False)
     columns.setdefault("is_business", False)
-    return UserAddress(id=address_id, **columns).to_dict()
+    return {**UserAddress(id=address_id, **columns).to_dict(), **address_kind_fields(None)}
 
 
-# The keys of `UserAddress.to_dict()`: exactly what the operator address endpoints send, and what the customer's list
-# sends before it adds `pin_move_refusal`. tests/contract/test_bot_address_fakes_match_producer.py holds them to the
-# live endpoints; the bots' fake backends refuse any stored row without exactly these keys (`producer_rows`).
+# The keys `address_payloads` sends (the serializer's keys plus `commercial_kind` and `business_name`): exactly what the
+# operator address endpoints send, and what the customer's list sends before it adds `pin_move_refusal`.
+# tests/contract/test_bot_address_fakes_match_producer.py holds them to the live endpoints; the bots' fake backends
+# refuse any stored row without exactly these keys (`producer_rows`).
 ADDRESS_KEYS = frozenset(address_row(0, full_address="").keys())
 
 
@@ -38,7 +43,7 @@ def customer_list_row(row: dict, pin_move_refusal: Optional[str] = None) -> dict
 
 # The 409 an address write answers when its point lands next to one of the customer's saved addresses
 # (`address_guard_service.assert_not_duplicate`): the customer's create, edit and move routes and the operator's create
-# all send it. Each candidate it names is the saved address as `UserAddress.to_dict()` sends it, plus its whole-metre
+# all send it. Each candidate it names is the saved address as `address_payloads` sends it, plus its whole-metre
 # `distance_m` from the new point.
 POSSIBLE_DUPLICATE = "ADDRESS_POSSIBLE_DUPLICATE"
 DUPLICATE_CANDIDATE_KEYS = ADDRESS_KEYS | {"distance_m"}

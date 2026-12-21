@@ -10,10 +10,10 @@ A customer moves an order only with their subscription's address change (spec 20
 preview publishes and `change(for_customer=True)` re-asks under its locks.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from business_app import db
 from business_app.models.delivery import Delivery
@@ -31,6 +31,9 @@ from business_app.utils.staff_order_info import build_staff_order_info
 from business_app.utils.geo_validation import address_in_delivery_zone
 from business_app.utils.timezone_utils import get_utc_now
 from shared.enums import PaymentMethod
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from business_app.models.corporate import CorporateContract
 
 # The admin permissions that may change an order's address (any one is enough).
 ADDRESS_CHANGE_PERMISSIONS: Tuple[str, ...] = ("manage_orders", "edit_orders")
@@ -68,7 +71,8 @@ class AddressMoveQuote:
 
     `refusal` is a `disabled_reason`: ADDRESS_OTHER_CONTRACT (a Bank Transfer order cannot move onto another
     contract) or PAID_PRICE_CHANGE (the price would change on an order whose payment already holds money). `to_cash`:
-    a Bank Transfer order leaving its contract becomes a cash order."""
+    a Bank Transfer order leaving its contract becomes a cash order. `new_contract` is the row `new_contract_id` names,
+    for `stamp_contract`; it is never published (`effect()` and the history carry ids)."""
 
     current_contract_id: Optional[int]
     new_contract_id: Optional[int]
@@ -77,6 +81,7 @@ class AddressMoveQuote:
     changes: bool
     to_cash: bool = False
     refusal: Optional[str] = None
+    new_contract: Optional["CorporateContract"] = field(default=None, compare=False, repr=False)
 
     @property
     def contract_changes(self) -> bool:
@@ -182,14 +187,14 @@ class OrderAddressChangeService:
         # Staying at its own address never changes the order's contract, even when that contract no longer covers it
         # (an admin unbound the address after the order was placed): the order keeps the contract it was placed under.
         if address.id == order.delivery_address_id:
-            return AddressMoveQuote(current_id, current_id, method, total, changes=False)
-        unchanged = AddressMoveQuote(current_id, new_id, method, total, changes=False)
+            return AddressMoveQuote(current_id, current_id, method, total, changes=False, new_contract=current)
+        unchanged = AddressMoveQuote(current_id, new_id, method, total, changes=False, new_contract=new)
         if new_id == current_id:
             return unchanged
         if order.payment_method == PaymentMethod.BUSINESS_ACCOUNT:
             if new is not None:
                 return AddressMoveQuote(
-                    current_id, new_id, method, total, changes=False, refusal="ADDRESS_OTHER_CONTRACT"
+                    current_id, new_id, method, total, changes=False, refusal="ADDRESS_OTHER_CONTRACT", new_contract=new
                 )
             quote = quote_order_for_rail(order, PaymentMethod.CASH, contract=None)
             return AddressMoveQuote(current_id, None, PaymentMethod.CASH.value, quote.total, changes=True, to_cash=True)
@@ -197,7 +202,9 @@ class OrderAddressChangeService:
         if not quote.changed:
             return unchanged
         refusal = "PAID_PRICE_CHANGE" if cls._payment_holds_money(order) else None
-        return AddressMoveQuote(current_id, new_id, method, quote.total, changes=True, refusal=refusal)
+        return AddressMoveQuote(
+            current_id, new_id, method, quote.total, changes=True, refusal=refusal, new_contract=new
+        )
 
     @classmethod
     def _disabled_reason(
@@ -276,6 +283,8 @@ class OrderAddressChangeService:
     @classmethod
     def options(cls, order: Order, *, actor: User) -> List[Dict[str, Any]]:
         """Every saved address of the customer, each with whether it can take this order and why not."""
+        from business_app.serializers.address_kind import address_payloads
+
         current = OutletService.outlets_for_delivery(order.user_id, order.delivery_address_id)
         current_owners = set(OutletService.due_owner_ids(current).values())
         addresses = (
@@ -283,14 +292,15 @@ class OrderAddressChangeService:
             .order_by(UserAddress.is_default.desc(), UserAddress.id.asc())
             .all()
         )
+        payloads = address_payloads(order.user_id, addresses)
         options = []
-        for address in addresses:
+        for address, payload in zip(addresses, payloads):
             target = OutletService.outlets_for_delivery(order.user_id, address.id)
             quote = cls.quote_move(order, address)
             reason = cls._disabled_reason(order, address, actor=actor, current=current, target=target, quote=quote)
             options.append(
                 {
-                    **address.to_dict(),
+                    **payload,
                     "selectable": reason is None,
                     "disabled_reason": reason,
                     # The contract, price and method the move would give (spec 2026-12-07 §5): `change` applies this.
@@ -439,7 +449,7 @@ class OrderAddressChangeService:
 
         if not quote.contract_changes:
             return
-        order.contract_id = quote.new_contract_id
+        CorporateContractService.stamp_contract(order, quote.new_contract)
         if quote.to_cash:
             OrderPaymentMethodEditService().move_to_cash_in_transaction(
                 order=order, reason=reason, actor_user_id=actor.id

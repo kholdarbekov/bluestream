@@ -508,14 +508,17 @@ def assert_not_duplicate(
         near = ",".join(str(address.id) for address, _ in candidates)
         logger.info("[ADDRESS_DUP] confirmed user=%s near=[%s]", user_id, near)
         return
+    from business_app.serializers.address_kind import address_payloads
+
     nearest = candidates[0][0]
     movable = offer_move and pin_move_refusal(nearest, latitude, longitude) is None
+    rows = address_payloads(user_id, [address for address, _ in candidates])
     raise ConflictError(
         translated_message("api.addresses.error.possible_duplicate", "You already have an address saved at this spot."),
         error_code="ADDRESS_POSSIBLE_DUPLICATE",
         details={
             "move_address_id": nearest.id if movable else None,
-            "candidates": [{**address.to_dict(), "distance_m": distance} for address, distance in candidates],
+            "candidates": [{**row, "distance_m": distance} for row, (_, distance) in zip(rows, candidates)],
         },
     )
 

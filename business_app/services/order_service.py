@@ -27,6 +27,7 @@ from business_app.models.order import Order, OrderItem  # noqa: E402
 from business_app.models.payment import Payment  # noqa: E402
 from business_app.models.price_change import PriceCourtesy  # noqa: E402
 from business_app.models.product import Product  # noqa: E402
+from business_app.services import customer_kind_shadow  # noqa: E402
 from business_app.services.basket_rules import paid_lines_with_products  # noqa: E402
 from business_app.utils.order_totals import compute_order_total  # noqa: E402
 from business_app.services.stock_ownership import stock_owner  # noqa: E402
@@ -212,10 +213,13 @@ class OrderService:
         stay NULL until then.
         """
         if OrderService.missing_phone(user):
-            return OrderService._phone_required(user)
-        if OrderService.entity_subtype_unassigned(user):
-            return "Entity subtype must be assigned by admin before placing orders"
-        return None
+            refusal = OrderService._phone_required(user)
+        elif OrderService.entity_subtype_unassigned(user):
+            refusal = "Entity subtype must be assigned by admin before placing orders"
+        else:
+            refusal = None
+        customer_kind_shadow.record("may_order", site="customer_order_refusal", user_id=user.id, old=refusal is None)
+        return refusal
 
     @staticmethod
     def missing_phone(user: User) -> bool:
@@ -420,8 +424,6 @@ class OrderService:
             tier_discount=priced.tier_discount,
             total_amount=priced.total_amount,
             delivery_address_id=order_data["delivery_address"]["delivery_address_id"],
-            # The contract covering that address when the order is placed (spec 2026-12-07 §3): the order keeps it.
-            contract_id=priced.contract.id if priced.contract is not None else None,
             payment_method=priced.payment_method,
             # A subscription-generated order is an ordinary order that happens to
             # carry a subscription_id — nothing downstream may branch on origin. Two exceptions:
@@ -447,6 +449,10 @@ class OrderService:
             # is already real (and paid for).
             visit_id=order_data.get("visit_id"),
         )
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        # The contract covering that address when the order is placed (spec 2026-12-07 §3): the order keeps it.
+        CorporateContractService.stamp_contract(order, priced.contract)
 
         # ARCH-008: explicit transaction boundary covering the entire order
         # creation flow. The previous code had three separate db.session.commit()
@@ -536,9 +542,7 @@ class OrderService:
                     )
 
                 # Reserve corporate prepayment bottle units (DB writes participate
-                # in this transaction).
-                from business_app.services.corporate_contract_service import CorporateContractService
-
+                # in this transaction). CorporateContractService is imported above, at stamp_contract.
                 CorporateContractService().reserve_for_order(order.id)
 
                 # C14: the same-day hold is written BEFORE the payment row. A business-account
@@ -710,9 +714,17 @@ class OrderService:
         # The contract is the one covering THIS delivery address (spec 2026-12-07 §3), and the order records it.
         from business_app.services.corporate_contract_service import CorporateContractService
 
-        contract = CorporateContractService().contract_for_delivery(
-            user.id, (order_data.get("delivery_address") or {}).get("delivery_address_id")
-        )
+        delivery_address_id = (order_data.get("delivery_address") or {}).get("delivery_address_id")
+        contract = CorporateContractService().contract_for_delivery(user.id, delivery_address_id)
+        if delivery_address_id is not None:
+            customer_kind_shadow.record(
+                "tier_allowed",
+                site="price_order",
+                user_id=user.id,
+                old=customer_kind_shadow.PERSON_LOYALTY_RULE,
+                address_id=delivery_address_id,
+                contract_id=contract.id if contract is not None else None,
+            )
         items, _catalogue_subtotal = self._process_order_items(
             order_data["items"],
             contract=contract,
@@ -3541,7 +3553,17 @@ class OrderService:
             # ineligible entity user (entity with no active loyalty-eligible
             # corporate contract) earns NO purchase AquaCoins. Clean early-return
             # so delivery/payment flow is never blocked.
-            if not LoyaltyService.is_user_loyalty_eligible(order.user):
+            eligible = LoyaltyService.is_user_loyalty_eligible(order.user)
+            customer_kind_shadow.record(
+                "loyalty_earns",
+                site="award_purchase_points",
+                user_id=order.user_id,
+                old=eligible,
+                address_id=order.delivery_address_id,
+                order_id=order.id,
+                contract_id=order.contract_id,
+            )
+            if not eligible:
                 return
 
             self._process_loyalty_points_for_order(order, commit=commit)

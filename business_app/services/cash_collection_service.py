@@ -21,6 +21,7 @@ from business_app.models.payment import (
     Payment,
 )
 from business_app.models.user import User, UserAddress
+from business_app.services import customer_kind_shadow
 from business_app.utils.audit_logger import AuditEventType, AuditSeverity, audit_logger
 from business_app.utils.cod_cap import cod_cap_reached
 from business_app.utils.decorators import has_admin_permission
@@ -569,7 +570,9 @@ class CashCollectionService:
             ids |= {r[0] for r in db.session.query(User.id).filter(User.canonical_customer_id.in_(canonical_ids)).all()}
         return sorted(ids)
 
-    def _cluster_has_cod_exempt_member(self, customer_id: int) -> bool:
+    def cluster_has_cod_exempt_member(self, customer_id: int) -> bool:
+        """Is any member of the customer's linked cluster admin-flagged `cod_debt_check_exempt`: the admin COD
+        exemption."""
         return any(bool(m.cod_debt_check_exempt) for m in self._cluster_members(customer_id))
 
     def _cluster_has_grocery_member(self, customer_id: int) -> bool:
@@ -782,7 +785,7 @@ class CashCollectionService:
         # with no delivery_address_id. Callers that know the destination address
         # must use get_cod_restriction_context / validate_customer_can_use_cod so
         # the PLACE arm is evaluated too (spec 5.5).
-        if self._cluster_has_cod_exempt_member(customer_id):
+        if self.cluster_has_cod_exempt_member(customer_id):
             return False
         if self._cluster_has_grocery_member(customer_id):
             return False
@@ -823,7 +826,7 @@ class CashCollectionService:
 
         # (2) every member of every touched cluster, as ORM rows so the exemption
         # reads stay `cod_debt_check_exempt` / `is_grocery_store` — the very
-        # attributes `_cluster_has_cod_exempt_member` / `_cluster_has_grocery_member`
+        # attributes `cluster_has_cod_exempt_member` / `_cluster_has_grocery_member`
         # use, rather than a re-implementation of the grocery predicate.
         member_filter = User.id.in_(ids)
         if canonical_ids:
@@ -908,7 +911,12 @@ class CashCollectionService:
         keeps its own exempt/grocery composition because it still publishes totals; both read
         the same two helpers for the place decision.
         """
-        if self._cluster_has_cod_exempt_member(customer_id) or self._cluster_has_grocery_member(customer_id):
+        exempt = self.cluster_has_cod_exempt_member(customer_id) or self._cluster_has_grocery_member(customer_id)
+        if delivery_address_id is not None:
+            customer_kind_shadow.record(
+                "cod_exempt", site="place_cod_capped", user_id=customer_id, old=exempt, address_id=delivery_address_id
+            )
+        if exempt:
             return False
         group_id, place_debt_count = self._place_arm_input(delivery_address_id)
         if group_id is None:
@@ -943,8 +951,16 @@ class CashCollectionService:
         whether the cap fires today.
         """
         active_debt_count = self.get_cluster_active_cod_debt_count(customer_id)
-        is_cod_exempt = self._cluster_has_cod_exempt_member(customer_id)
+        is_cod_exempt = self.cluster_has_cod_exempt_member(customer_id)
         is_grocery_store = self._cluster_has_grocery_member(customer_id)
+        if delivery_address_id is not None:
+            customer_kind_shadow.record(
+                "cod_exempt",
+                site="cod_restriction_context",
+                user_id=customer_id,
+                old=is_cod_exempt or is_grocery_store,
+                address_id=delivery_address_id,
+            )
 
         # Place arm only applies when the delivery address is grouped. The
         # COUNT is a cheap `func.count` query, so — unlike the NET total below

@@ -27,6 +27,7 @@ from business_app.models.loyalty import ReferralProgram
 from business_app.models.order import Order
 from business_app.models.shared_place_case import SHARED_PLACE_OPEN_STATUSES, SharedPlaceCase
 from business_app.models.user import User, UserAddress
+from business_app.services import customer_kind_shadow
 from business_app.services.address_guard_service import (
     as_point,
     distance_m,
@@ -82,6 +83,15 @@ class CustomerLinkService:
     """Resolve a user/address to its canonical cluster / address group."""
 
     @staticmethod
+    def is_eligible_customer_by_role(user) -> bool:
+        """Phase 5's link rule (spec 2026-12-15 §6.11, D13), published now for the shadow: a customer-role account
+        that is not staff, whatever its stored type."""
+        from business_app.services.staff_service import StaffService
+
+        u_role = user.role.value if hasattr(user.role, "value") else user.role
+        return u_role == UserRole.CUSTOMER.value and not StaffService.is_staff(user)
+
+    @staticmethod
     def is_eligible_individual_customer(user) -> bool:
         """The one eligibility rule: an individual, customer-role, non-grocery account that is not staff.
 
@@ -92,17 +102,15 @@ class CustomerLinkService:
         is a @property, so the SQL form cannot test it; grocery stores are ENTITY
         and the clause already excludes them). Values are normalised enum-or-str.
         """
-        # Local import: a top-level one here or there could one day form a cycle.
-        from business_app.services.staff_service import StaffService
-
         u_type = user.user_type.value if hasattr(user.user_type, "value") else user.user_type
-        u_role = user.role.value if hasattr(user.role, "value") else user.role
-        return (
+        eligible = (
             u_type == UserType.INDIVIDUAL.value
-            and u_role == UserRole.CUSTOMER.value
             and not user.is_grocery_store
-            and not StaffService.is_staff(user)
+            and CustomerLinkService.is_eligible_customer_by_role(user)
         )
+        if user.id is not None:  # a transient User is never recorded
+            customer_kind_shadow.record("link_eligible", site="link_eligibility", user_id=user.id, old=eligible)
+        return eligible
 
     @staticmethod
     def eligible_individual_customer_clause():

@@ -51,6 +51,7 @@ WEB_EDIT = json.loads((_WEB_ADDRESSES / "edit_payload.json").read_text(encoding=
 CITY_CENTRE = (TASHKENT_COORDINATES["latitude"], TASHKENT_COORDINATES["longitude"])
 CHILANZAR = TASHKENT_DISTRICTS["chilanzar"]["center"]
 YUNUSABAD = TASHKENT_DISTRICTS["yunusabad"]["center"]
+UNBOUND_KIND = {"commercial_kind": "personal", "business_name": None}
 
 
 def bot_pin_body(point, **extra):
@@ -585,7 +586,7 @@ def test_the_website_move_replaces_the_pin_and_written_line_and_only_fills_empty
         "floor_number": "3",  # the saved one was empty
         "landmark": WEB_NEW["landmark"],  # the saved one was empty
     }
-    assert response.get_json()["data"]["address"] == expected
+    assert response.get_json()["data"]["address"] == {**expected, **UNBOUND_KIND}
     assert _row(uy.id) == expected
 
 
@@ -599,7 +600,7 @@ def test_the_bot_move_changes_only_the_pin(client, auth_headers, uy):
 
     assert response.status_code == 200, response.get_data(as_text=True)
     expected = {**before, "latitude": target[0], "longitude": target[1]}
-    assert response.get_json()["data"]["address"] == expected
+    assert response.get_json()["data"]["address"] == {**expected, **UNBOUND_KIND}
     assert _row(uy.id) == expected
 
 
@@ -676,7 +677,10 @@ def test_a_move_next_to_another_own_address_asks_first(client, auth_headers, uy,
     assert asked.status_code == 409, asked.get_data(as_text=True)
     body = asked.get_json()
     assert body["error_code"] == "ADDRESS_POSSIBLE_DUPLICATE"
-    assert body["details"] == {"move_address_id": None, "candidates": [{**_row(other.id), "distance_m": 10}]}
+    assert body["details"] == {
+        "move_address_id": None,
+        "candidates": [{**_row(other.id), **UNBOUND_KIND, "distance_m": 10}],
+    }
     assert pin_after_asking == BASE
     assert confirmed.status_code == 200, confirmed.get_data(as_text=True)
     assert _stored_pin(uy.id) == pytest.approx(target)

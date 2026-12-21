@@ -439,7 +439,9 @@
      "addresses": [
       {
        "apartment_number": null,
+       "business_name": null,
        "city": "Tashkent",
+       "commercial_kind": "personal",
        "country": "Uzbekistan",
        "delivery_instructions": null,
        "display_label": "1 Test St, Tashkent",
@@ -460,7 +462,9 @@
       },
       {
        "apartment_number": null,
+       "business_name": null,
        "city": "Tashkent",
+       "commercial_kind": "personal",
        "country": "Uzbekistan",
        "delivery_instructions": null,
        "display_label": "Office",

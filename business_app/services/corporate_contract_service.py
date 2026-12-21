@@ -25,12 +25,15 @@ from business_app.models.corporate import (
 from business_app.models.order import Order, OrderItem
 from business_app.models.payment import CashCollectionEvent
 from business_app.models.product import Product
+from business_app.models.sales import Outlet
 from business_app.models.user import User, UserAddress
+from business_app.services import customer_kind_shadow
 from business_app.services.cash_collection_service import ORDER_CANCEL_CREDIT_FLOW
 from business_app.utils.audit_logger import audit_logger, AuditEventType, AuditSeverity
 from shared.enums import PaymentMethod, SubscriptionStatus, UserType
 from business_app.utils.exceptions import NotFoundError, ValidationError
 from business_app.utils.translations import get_translation
+from shared.contract_legal import resolve_contract_legal
 from shared.enums import CorporateContractTrackingMode
 from shared.payment_methods import canonical_rail
 
@@ -608,7 +611,18 @@ class CorporateContractService:
     ) -> Optional[CorporateContract]:
         """The contract in force at `effective_at` bound to `address_id` for this legal-entity user, or None. No
         address → None: an order with no address is never under a contract."""
-        if address_id is None or not self._is_legal_entity_user(User.query.get(user_id)):
+        if address_id is None:  # an address-less call is not shadowed (R8)
+            return None
+        requested_at = effective_at  # the caller's instant, before it is normalised: the shadow asks at the same one
+        if not self._is_legal_entity_user(User.query.get(user_id)):
+            customer_kind_shadow.record(
+                "contract_for_delivery",
+                site="contract_for_delivery",
+                user_id=user_id,
+                old=None,
+                address_id=address_id,
+                at=requested_at,
+            )
             return None
         effective_at = self._normalize_effective_at(effective_at)
         contracts = (
@@ -640,17 +654,81 @@ class CorporateContractService:
                 [c.contract_number for c in contracts],
                 contracts[0].contract_number,
             )
-        return contracts[0] if contracts else None
+        contract = contracts[0] if contracts else None
+        contract_id = contract.id if contract is not None else None
+        customer_kind_shadow.record(
+            "contract_for_delivery",
+            site="contract_for_delivery",
+            user_id=user_id,
+            old=contract_id,
+            address_id=address_id,
+            contract_id=contract_id,
+            at=requested_at,
+        )
+        return contract
+
+    def contracts_at_addresses(
+        self, user_id: int, address_ids: Iterable[int], at: Optional[datetime] = None
+    ) -> Dict[int, CorporateContract]:
+        """The contract in force at `at` bound to each of `address_ids` that belongs to `user_id`: the new coverage
+        rule (spec 2026-12-15 §5.3). The owner is the ADDRESS owner and there is no person gate. One query; the
+        newest contract wins at an address with two (as `contract_for_delivery`), and that overlap is logged.
+        PurchaseContext reads only scalar columns, so nothing is eager-loaded."""
+        wanted = sorted({int(address_id) for address_id in address_ids or []})
+        if not wanted:
+            return {}
+        rows = (
+            db.session.query(CorporateContractAddress.address_id, CorporateContract)
+            .join(CorporateContract, CorporateContract.id == CorporateContractAddress.contract_id)
+            .join(UserAddress, UserAddress.id == CorporateContractAddress.address_id)
+            .filter(
+                UserAddress.user_id == user_id,
+                CorporateContractAddress.address_id.in_(wanted),
+                *self._active_contract_criteria(self._normalize_effective_at(at)),
+            )
+            .order_by(
+                CorporateContractAddress.address_id, CorporateContract.start_date.desc(), CorporateContract.id.desc()
+            )
+            .all()
+        )
+        by_address: Dict[int, List[CorporateContract]] = defaultdict(list)
+        for address_id, contract in rows:
+            by_address[address_id].append(contract)
+        for address_id, contracts in by_address.items():
+            if len(contracts) > 1:
+                logger.error(
+                    "contracts_at_addresses address_id=%s user_id=%s live_contract_ids=%s using=%s",
+                    address_id,
+                    user_id,
+                    [c.id for c in contracts],
+                    contracts[0].id,
+                )
+        return {address_id: contracts[0] for address_id, contracts in by_address.items()}
+
+    @staticmethod
+    def stamp_contract(order: Order, contract: Optional[CorporateContract]) -> None:
+        """THE one writer of `orders.contract_id` (spec §5.5 I3): the contract the order is placed (or moved) under.
+        A plain assignment: no query, no flush. It never touches the lines (`OrderItem.from_priced_line` writes
+        them at insert, `reprice_order_for_rail` rewrites them).
+        Guarded by tests/unit/test_order_contract_writer_guard.py."""
+        order.contract_id = contract.id if contract is not None else None
+
+    @staticmethod
+    def order_snapshot_contract(order: Optional[Order]) -> Optional[CorporateContract]:
+        """The contract the order was placed (or last moved) under, WHATEVER its status today (spec §5.1 rules 6-7):
+        the source of the order's kind and money scope. `contract_for_order` is this plus the live-contract gate,
+        for actions that start new business."""
+        contract_id = getattr(order, "contract_id", None)
+        if contract_id is None:
+            return None
+        return db.session.get(CorporateContract, contract_id)
 
     @staticmethod
     def contract_for_order(order: Optional[Order]) -> Optional[CorporateContract]:
         """The contract the order was placed (or last moved) under, while that contract is still live (`is_active` and
         ACTIVE). Its period is not re-checked: the order was placed inside it. Never reads the address bindings, so
         binding or unbinding an address never changes a placed order."""
-        contract_id = getattr(order, "contract_id", None)
-        if contract_id is None:
-            return None
-        contract = db.session.get(CorporateContract, contract_id)
+        contract = CorporateContractService.order_snapshot_contract(order)
         if contract is None or not contract.is_active or contract.status != CorporateContractStatus.ACTIVE:
             return None
         return contract
@@ -1168,6 +1246,8 @@ class CorporateContractService:
         }
 
     def create_contract(self, payload: Dict[str, Any], actor_user_id: Optional[int] = None) -> CorporateContract:
+        """Legal name, form and tax ID come from the owner and the outlets at the contract's own bound addresses (R11).
+        Legal data that does not fit is written as NULL and logged for review, never raised."""
         user_id = payload.get("user_id")
         if not user_id:
             raise ValidationError("user_id is required")
@@ -1273,6 +1353,41 @@ class CorporateContractService:
         self._validate_contract_price_overlaps(contract)
         if address_ids:
             self.set_contract_addresses(contract.id, address_ids, actor_user_id=actor_user_id)
+        # Spec §7 Phase 2, R11: the outlets at this contract's own bound addresses, lowest binding id first, then
+        # outlet id -- the same outlets, in the same order, that scripts/backfill_contract_legal.py reads. One rule
+        # picks the values and proves them against both CHECKs before the flush. A source that does not fit is
+        # written as NULL and listed, never raised: outlet approval's contract step catches no IntegrityError, so a
+        # CHECK violation there would be a 500.
+        outlets = (
+            db.session.query(Outlet.legal_form, Outlet.tax_id)
+            .join(CorporateContractAddress, CorporateContractAddress.address_id == Outlet.address_id)
+            .filter(CorporateContractAddress.contract_id == contract.id)
+            .order_by(CorporateContractAddress.id, Outlet.id)
+            .all()
+        )
+        source = outlets[0] if outlets else None
+        bank_details = contract.bank_details if isinstance(contract.bank_details, dict) else {}
+        inn = bank_details.get("inn")
+        legal = resolve_contract_legal(
+            contract_name=contract.name,
+            owner_company_name=user.company_name,
+            owner_tax_id=user.tax_id,
+            outlet_legal_form=source.legal_form if source is not None else None,
+            outlet_tax_id=source.tax_id if source is not None else None,
+            bank_details_inn=None if inn is None else str(inn),
+            outlet_count=len(outlets),
+        )
+        contract.legal_name = legal.legal_name
+        contract.legal_form = legal.legal_form
+        contract.tax_id = legal.tax_id
+        db.session.flush()
+        if legal.review_reasons:
+            logger.warning(
+                "contract_legal_review contract_id=%s reasons=%s",
+                contract.id,
+                ",".join(legal.review_reasons),
+                extra={"contract_id": contract.id, "review_reasons": list(legal.review_reasons)},
+            )
         return contract
 
     def update_contract(
@@ -3133,18 +3248,32 @@ class CorporateContractService:
         """
         return bool(self.get_business_account_balances(user, delivery_address_id=delivery_address_id))
 
+    def business_account_contract(self, user, *, delivery_address_id: Optional[int]) -> Optional[CorporateContract]:
+        """The contract Bank Transfer would charge for this delivery, else None (Bank Transfer not offered): THE old
+        offer decision. Only a workplace entity qualifies, at a bound address (no address → None, D18). It reads no
+        balance (`get_balance` may insert an account), so the shadow and the parity script can ask it."""
+        if user is None or delivery_address_id is None or not getattr(user, "is_workplace_entity", False):
+            return None
+        return self.contract_for_delivery(user.id, delivery_address_id)
+
     def get_business_account_balances(self, user, *, delivery_address_id: Optional[int]) -> List[Dict[str, Any]]:
         """The contract balances Bank Transfer would charge for this delivery, else [] (Bank Transfer not offered).
 
         Only workplace entities qualify. Grocery stores never use prepaid bottle
         settlement; individuals have no contracts. The contract is the one bound to ``delivery_address_id``
         (spec 2026-12-07 §3). No address → [] (spec 2026-12-15 D18): Bank Transfer is decided per delivery address,
-        so a menu drawn before the address step never offers it. This is the single source for "is business_account
-        offered to a user".
+        so a menu drawn before the address step never offers it. The offer decision is `business_account_contract`.
         """
-        if user is None or delivery_address_id is None or not getattr(user, "is_workplace_entity", False):
-            return []
-        contract = self.contract_for_delivery(user.id, delivery_address_id)
+        contract = self.business_account_contract(user, delivery_address_id=delivery_address_id)
+        if user is not None and delivery_address_id is not None:
+            customer_kind_shadow.record(
+                "bank_transfer_offered",
+                site="business_account_balances",
+                user_id=user.id,
+                old=contract is not None,
+                address_id=delivery_address_id,
+                contract_id=contract.id if contract is not None else None,
+            )
         return [self._contract_balance_row(contract)] if contract is not None else []
 
     def get_ledger(

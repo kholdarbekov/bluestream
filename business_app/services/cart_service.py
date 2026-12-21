@@ -20,6 +20,7 @@ from business_app.models.analytics import PromotionalCampaign
 from business_app.models.price_change import PriceCourtesy
 from business_app.serializers.price_courtesy_serializers import serialize_price_courtesy
 from business_app.serializers.product_serializers import is_product_in_stock
+from business_app.services import customer_kind_shadow
 from business_app.services.basket_rules import assert_method_allowed_for_basket, paid_products
 from business_app.services.stock_ownership import customer_stock_quantity, stock_owner
 from business_app.utils import timezone_utils
@@ -249,6 +250,15 @@ class CartService:
 
         # Validate and price items
         scope = self._contract_scope(user, delivery_address_id)
+        if delivery_address_id is not None:
+            customer_kind_shadow.record(
+                "tier_allowed",
+                site="cart_estimate",
+                user_id=user.id,
+                old=customer_kind_shadow.PERSON_LOYALTY_RULE,
+                address_id=delivery_address_id,
+                contract_id=scope.contract.id if scope.contract is not None else None,
+            )
         validated_items, errors, codes = self._validate_cart_lines(items, user, payment_method, scope)
         if errors:
             self._refuse_invalid_cart(errors, codes)

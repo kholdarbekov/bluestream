@@ -1043,6 +1043,24 @@ SETTINGS = {
             "время держите выключенным.",
         },
     },
+    "CUSTOMER_KIND_SHADOW_ENABLED": {
+        "uz": {
+            "label": "Mijoz turi soya jurnali",
+            "description": "Yoqilgan bo'lsa, Bank o'tkazmasi, shartnoma, yetkazishda naqd to'lovdan ozod qilish, "
+            "daraja chegirmasi, AquaCoins, buyurtmani rad etish va hisoblarni bog'lash bo'yicha har bir qaror keyingi "
+            "versiyada o'tiladigan manzil bo'yicha qoida bilan ham hisoblanadi va har bir qaror uchun bitta "
+            "customer_kind_shadow qatori jurnalga yoziladi. Mijozlar va xodimlar hech qanday o'zgarishni ko'rmaydi. "
+            "Manzil bo'yicha qoida ishga tushgach olib tashlanadi.",
+        },
+        "ru": {
+            "label": "Теневой журнал типа клиента",
+            "description": "Если включено, каждое решение о банковском переводе, договоре, освобождении от оплаты "
+            "наличными при доставке, скидке уровня, AquaCoins, отказе в заказе и связывании аккаунтов также "
+            "вычисляется по правилу «по адресу», на которое перейдёт следующий релиз, и в журнал пишется одна строка "
+            "customer_kind_shadow на решение. Клиенты и сотрудники ничего не замечают. Удаляется, когда правило по "
+            "адресу заработает.",
+        },
+    },
     "KPI_DROP_ALERT_PERCENT": {
         "uz": {
             "label": "Buyurtma va tushum pasayishi ogohlantirishi",

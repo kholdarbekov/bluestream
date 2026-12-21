@@ -786,6 +786,11 @@ def create_app(config_class=None):
 
     init_service_factory(app)
 
+    # Last registered teardown hook = first to run: the shadow reads while db.session is open.
+    from business_app.services.customer_kind_shadow import init_customer_kind_shadow
+
+    init_customer_kind_shadow(app)
+
     # ARCH-001: enforce SoftDeleteMixin via a global query filter so any model
     # adopting the mixin automatically excludes deleted_at IS NOT NULL rows.
     from business_app.utils.soft_delete import install_soft_delete_filter

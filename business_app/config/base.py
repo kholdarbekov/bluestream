@@ -140,6 +140,8 @@ class BaseConfig:
     JINJA_FORCE_AUTO_RELOAD = os.environ.get("JINJA_FORCE_AUTO_RELOAD", "False").lower() == "true"
     JINJA_DISABLE_CACHE = os.environ.get("JINJA_DISABLE_CACHE", "False").lower() == "true"
     LANGUAGE_DEBUG_HEADERS = os.environ.get("LANGUAGE_DEBUG_HEADERS", "False").lower() == "true"
+    # Phase 2 customer-kind shadow (spec 2026-12-15): the admin Settings page is the switch.
+    CUSTOMER_KIND_SHADOW_ENABLED = True
 
     # Bottle session enforcement. When False (PR 1 default), the guards
     # in BottleTrackingService.assert_driver_can_progress_delivery and

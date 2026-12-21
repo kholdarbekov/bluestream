@@ -5,6 +5,8 @@ Provides comprehensive API documentation with schemas, security, and examples
 
 from flasgger import LazyString
 
+from shared.customer_kind import COMMERCIAL_KINDS
+
 
 def get_swagger_template():
     """Get comprehensive Swagger template with all schemas and configurations"""
@@ -338,7 +340,8 @@ For API support, contact: support@aqua-element.uz
             },
             "Address": {
                 "type": "object",
-                "description": "A saved delivery address, as every address endpoint answers it (UserAddress.to_dict)",
+                "description": "A saved delivery address, as every address endpoint answers it "
+                "(business_app/serializers/address_kind.py::address_payloads: UserAddress.to_dict plus the kind)",
                 "properties": {
                     "id": {"type": "integer", "example": 1, "description": "Address identifier"},
                     "title": {
@@ -409,6 +412,19 @@ For API support, contact: support@aqua-element.uz
                     "landmark": {"type": "string", "x-nullable": True, "example": "Near Metro Station"},
                     "floor_number": {"type": "string", "x-nullable": True, "example": "3"},
                     "apartment_number": {"type": "string", "x-nullable": True, "example": "14"},
+                    "commercial_kind": {
+                        "type": "string",
+                        "enum": list(COMMERCIAL_KINDS),
+                        "description": "The address's kind, from the live contract bound to it (personal when none). "
+                        "Address endpoints only: an address embedded in an order or subscription does not carry it. "
+                        "Not read by any client before Phase 4",
+                    },
+                    "business_name": {
+                        "type": "string",
+                        "x-nullable": True,
+                        "description": "The bound contract's legal name; null for a personal address. Address "
+                        "endpoints only",
+                    },
                 },
             },
             "TimeSlot": {

@@ -21,6 +21,14 @@ from sqlalchemy.orm import relationship, backref
 
 from business_app import db
 from business_app.models import TimestampMixin
+from business_app.models.sales import _quoted
+from shared.contract_legal import (
+    LEGAL_FORM_MAX_LENGTH,
+    LEGAL_FORMS,
+    LEGAL_NAME_MAX_LENGTH,
+    TAX_ID_MAX_LENGTH,
+    tax_id_check_sql,
+)
 from shared.enums import CorporateContractTrackingMode
 
 
@@ -59,6 +67,11 @@ class CorporateContract(db.Model, TimestampMixin):
     __table_args__ = (
         Index("idx_corporate_contracts_user_status", "user_id", "status"),
         Index("idx_corporate_contracts_active", "is_active"),
+        CheckConstraint(
+            f"legal_form IS NULL OR legal_form IN ({_quoted(LEGAL_FORMS)})", name="ck_corporate_contracts_legal_form"
+        ),
+        # Postgres only (R4): SQLite has no `~`, so create_all skips it. Every tax-ID refusal test runs on pg_db.
+        CheckConstraint(tax_id_check_sql(), name="ck_corporate_contracts_tax_id").ddl_if(dialect="postgresql"),
     )
 
     id = Column(Integer, primary_key=True)
@@ -94,6 +107,11 @@ class CorporateContract(db.Model, TimestampMixin):
         server_default=CorporateContractTrackingMode.UNITS.value,
         index=True,
     )
+    # Legal data (spec §5.2; Phase 2). Written only through shared.contract_legal: create_contract and
+    # scripts/backfill_contract_legal.py. Nothing reads them before Phase 4, so to_dict() does not publish them.
+    legal_name = Column(String(LEGAL_NAME_MAX_LENGTH), nullable=True)
+    legal_form = Column(String(LEGAL_FORM_MAX_LENGTH), nullable=True)
+    tax_id = Column(String(TAX_ID_MAX_LENGTH), nullable=True)
     created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     updated_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 

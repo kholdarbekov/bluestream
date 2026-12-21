@@ -70,6 +70,7 @@ from business_app.services.customer_map_service import CustomerMapService
 from business_app.services.customer_link_service import _KEEP, CustomerLinkService
 from business_app.services.delivery_time_slot_service import DeliveryTimeSlotService
 from business_app.services.sales.agent_order_approval_service import AgentOrderApprovalService
+from business_app.serializers.address_kind import address_payloads
 from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.serializers.admin_serializers import (
     serialize_user_admin,
@@ -1739,16 +1740,14 @@ def get_user_addresses(user_id):
         # endpoints (auth.py/addresses.py) where this admin concept has no business.
         # `pin_move_refusal` / `pin_outlet`: the staff pin rule, the answer the PUT below enforces.
         pin_fields = admin_pin_fields(addresses)
+        payloads = address_payloads(user_id, addresses)
 
-        def _serialize_admin_address(addr):
-            data = addr.to_dict()
-            data["address_group_id"] = addr.address_group_id
-            data.update(pin_fields[addr.id])
-            return data
+        def _serialize_admin_address(addr, payload):
+            return {**payload, "address_group_id": addr.address_group_id, **pin_fields[addr.id]}
 
         return success_response(
             data={
-                "addresses": [_serialize_admin_address(addr) for addr in addresses],
+                "addresses": [_serialize_admin_address(addr, payload) for addr, payload in zip(addresses, payloads)],
                 "user_id": user_id,
                 "total": len(addresses),
             }
@@ -1795,7 +1794,9 @@ def create_user_address(user_id):
 
     current_app.logger.info(f"Admin {current_user_id} created address {address.id} for user {user_id}")
 
-    return created_response(data={"address": address.to_dict()}, message="Address created successfully")
+    return created_response(
+        data={"address": address_payloads(user_id, [address])[0]}, message="Address created successfully"
+    )
 
 
 @admin_bp.route("/users/<int:user_id>/addresses/<int:address_id>", methods=["PUT"])
@@ -1821,7 +1822,9 @@ def update_user_address(user_id, address_id):
 
     current_app.logger.info(f"Admin {current_user_id} updated address {address_id} for user {user_id}")
 
-    return success_response(data={"address": address.to_dict()}, message="Address updated successfully")
+    return success_response(
+        data={"address": address_payloads(user_id, [address])[0]}, message="Address updated successfully"
+    )
 
 
 @admin_bp.route("/users/<int:user_id>/addresses/<int:address_id>", methods=["DELETE"])

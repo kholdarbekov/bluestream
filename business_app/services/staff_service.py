@@ -4010,12 +4010,12 @@ class StaffService:
             tier_discount=tier_discount,
             total_amount=total_amount,
             delivery_address_id=delivery_address_id,
-            contract_id=pricing["contract"].id if pricing["contract"] is not None else None,
             payment_method=payment_method,
             delivery_notes=order_data.get("delivery_notes"),
             order_source="phone",
             created_by_staff_id=operator_id,
         )
+        corporate_service.stamp_contract(order, pricing["contract"])
         assert_order_address_for_status(order, OrderStatus.CONFIRMED)
 
         db.session.add(order)

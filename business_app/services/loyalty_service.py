@@ -25,6 +25,7 @@ from business_app.models.loyalty import (
     ReferralProgram,
     LoyaltyTierConfig,
 )
+from business_app.models.corporate import CorporateContract
 from business_app.models.user import User
 from business_app.models.order import Order
 from business_app.models.product import Product
@@ -343,6 +344,13 @@ class LoyaltyService:
         if not getattr(user, "is_entity_user", False):
             return True
         return any(c.is_currently_active and c.is_loyalty_points_eligible for c in user.corporate_contracts)
+
+    @staticmethod
+    def order_rewards_eligible(contract: Optional[CorporateContract]) -> bool:
+        """May an order under `contract` (None = a personal order) get the tier discount and earn AquaCoins: no
+        contract, or one flagged `is_loyalty_points_eligible` (spec 2026-12-15 §5.3). The per-line rule
+        `loyalty_eligible_amount` already reads the same flag. The flag alone decides; liveness is the caller's."""
+        return contract is None or bool(contract.is_loyalty_points_eligible)
 
     @staticmethod
     def tier_discount_basis(lines: Iterable[Any]) -> Decimal:

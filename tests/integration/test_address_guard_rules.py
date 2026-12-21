@@ -54,6 +54,7 @@ CITY_CENTRE = (TASHKENT_COORDINATES["latitude"], TASHKENT_COORDINATES["longitude
 CHILANZAR = TASHKENT_DISTRICTS["chilanzar"]["center"]
 YUNUSABAD = TASHKENT_DISTRICTS["yunusabad"]["center"]
 NO_POINT = (None, None)
+UNBOUND_KIND = {"commercial_kind": "personal", "business_name": None}
 
 
 def _saved(user, point, **columns) -> UserAddress:
@@ -671,7 +672,10 @@ def test_the_409_names_the_candidates_and_offers_move_only_for_a_movable_nearest
     assert type(refused.value) is ConflictError
     assert refused.value.error_code == "ADDRESS_POSSIBLE_DUPLICATE"
     assert refused.value.message == BACKEND_TRANSLATIONS["api.addresses.error.possible_duplicate"]["en"]
-    assert refused.value.details == {"move_address_id": uy.id, "candidates": [{**uy.to_dict(), "distance_m": 14}]}
+    assert refused.value.details == {
+        "move_address_id": uy.id,
+        "candidates": [{**uy.to_dict(), **UNBOUND_KIND, "distance_m": 14}],
+    }
 
     with pytest.raises(ConflictError) as without_move:
         assert_not_duplicate(sample_user.id, *near, confirmed=False)
@@ -683,7 +687,10 @@ def test_the_409_names_the_candidates_and_offers_move_only_for_a_movable_nearest
         assert_not_duplicate(sample_user.id, *near, confirmed=False, offer_move=True)
     assert nearest_held.value.details == {
         "move_address_id": None,
-        "candidates": [{**uy.to_dict(), "distance_m": 14}, {**ish.to_dict(), "distance_m": 26}],
+        "candidates": [
+            {**uy.to_dict(), **UNBOUND_KIND, "distance_m": 14},
+            {**ish.to_dict(), **UNBOUND_KIND, "distance_m": 26},
+        ],
     }
 
 

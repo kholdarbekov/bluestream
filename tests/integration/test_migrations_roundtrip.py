@@ -425,6 +425,17 @@ def _insert_address(db, **columns):
     return address_id
 
 
+def _insert_contract(db, **columns):
+    """A `corporate_contracts` row written with Core, and its id, for the same reason as `_insert_user`: the model
+    gained legal_name/legal_form/tax_id (migration 7b3e9d1f4a62), so an ORM `CorporateContract` fails at every older
+    revision. Core sends only what is given plus the model's Python defaults."""
+    from business_app.models.corporate import CorporateContract
+
+    contract_id = db.session.execute(CorporateContract.__table__.insert().values(**columns)).inserted_primary_key[0]
+    db.session.commit()
+    return contract_id
+
+
 def _insert_order(db, **columns):
     """An `orders` row written with Core, and its id, for the same reason as `_insert_user`: fixtures
     staged BEFORE 3f8b2d6a9c41, which predates `orders.online_payable_since`. Core skips the model's
@@ -702,7 +713,7 @@ def test_contract_price_split_copies_the_price_into_both_methods_and_rolls_back(
     from alembic import command
 
     from business_app import db
-    from business_app.models.corporate import CorporateContract, CorporateContractStatus
+    from business_app.models.corporate import CorporateContractStatus
     from shared.enums import UserRole, UserType
 
     app = _migration_app(ephemeral_pg_database)
@@ -710,21 +721,19 @@ def test_contract_price_split_copies_the_price_into_both_methods_and_rolls_back(
         config = app.extensions["migrate"].migrate.get_config()
         command.upgrade(config, CONTRACT_PRICE_PARENT_REVISION)
 
-        # Only corporate_contract_product_prices, users.telegram_blocked_at and products.counted_on_bottle_trip differ between the
-        # parent and head, so the ORM is safe for every other table; the price row goes in as raw SQL
-        # and the user as Core (see `_insert_user`).
+        # Only corporate_contract_product_prices, corporate_contracts, users.telegram_blocked_at and
+        # products.counted_on_bottle_trip differ between the parent and head, so the ORM is safe for every other
+        # table; the price row goes in as raw SQL, the user and the contract as Core (`_insert_user`,
+        # `_insert_contract`).
         user_id = _insert_user(
             db, email="split@example.com", phone="+998901110001", password_hash="x" * 60, first_name="S",
             last_name="P", user_type=UserType.ENTITY, role=UserRole.CUSTOMER, is_verified=True,
         )
         product_id = _insert_product(db, name="Water 19L", price=Decimal("15000.00"))
-        contract = CorporateContract(
-            user_id=user_id, contract_number="SPLIT-1", name="Split",
+        contract_id = _insert_contract(
+            db, user_id=user_id, contract_number="SPLIT-1", name="Split",
             status=CorporateContractStatus.ACTIVE, currency="UZS", is_active=True,
         )
-        db.session.add(contract)
-        db.session.commit()
-        contract_id = contract.id
         db.session.remove()
 
         _run(

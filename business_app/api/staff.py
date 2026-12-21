@@ -9,6 +9,7 @@ from flask import Blueprint, current_app, g, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from pydantic import ValidationError as PydanticValidationError
 
+from business_app.serializers.address_kind import address_payloads
 from business_app.serializers.basket_serializers import parse_basket_items_query
 from business_app.services.address_guard_service import take_confirm_flag
 from business_app.services.driver_expense.claims import DriverExpenseClaims
@@ -1453,7 +1454,7 @@ def add_client_address(user_id):
     address = StaffService.add_client_address(user_id, data, confirm_duplicate=confirm_duplicate)
 
     # The one address payload every address endpoint answers (title, display_label, ...): no staff-only rename.
-    return success_response(address.to_dict(), status_code=201)
+    return success_response(address_payloads(user_id, [address])[0], status_code=201)
 
 
 @staff_bp.route("/operator/users/<int:user_id>/addresses", methods=["GET"])
@@ -1464,7 +1465,7 @@ def get_client_addresses(user_id):
     """Get addresses for a client"""
     addresses = StaffService.get_client_addresses(user_id)
 
-    items = [address.to_dict() for address in addresses]
+    items = address_payloads(user_id, addresses)
     return success_response({"items": items, "total": len(items)})
 
 

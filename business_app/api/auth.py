@@ -22,6 +22,7 @@ from flasgger import swag_from
 from business_app.utils.auth_cookies import set_login_cookies
 from business_app.utils.service_factory import get_auth_service
 from business_app.services.address_guard_service import pin_move_refusals, take_confirm_flag, take_point_source
+from business_app.serializers.address_kind import address_payloads
 from business_app.services.auth_service import SmsCodeStillValid
 from business_app.utils.decorators import (
     validate_json,
@@ -1355,7 +1356,11 @@ def get_user_addresses():
     refusals = pin_move_refusals(user_id)
 
     return success_response(
-        data={"addresses": [{**addr.to_dict(), "pin_move_refusal": refusals.get(addr.id)} for addr in addresses]}
+        data={
+            "addresses": [
+                {**row, "pin_move_refusal": refusals.get(row["id"])} for row in address_payloads(user_id, addresses)
+            ]
+        }
     )
 
 
@@ -1462,7 +1467,9 @@ def add_user_address():
         user_id, data, confirm_duplicate=confirm_duplicate, point_source=point_source
     )
 
-    return created_response(data={"address": address.to_dict()}, message=get_translation("address_added_successfully"))
+    return created_response(
+        data={"address": address_payloads(user_id, [address])[0]}, message=get_translation("address_added_successfully")
+    )
 
 
 @auth_bp.route("/addresses/<int:address_id>", methods=["PUT", "PATCH"])
@@ -1554,7 +1561,8 @@ def update_user_address(address_id):
     address = get_auth_service().update_user_address(user_id, address_id, data, confirm_duplicate=confirm_duplicate)
 
     return success_response(
-        data={"address": address.to_dict()}, message=get_translation("api.auth.address_updated_successfully")
+        data={"address": address_payloads(user_id, [address])[0]},
+        message=get_translation("api.auth.address_updated_successfully"),
     )
 
 
@@ -1662,7 +1670,8 @@ def move_user_address(address_id):
     )
 
     return success_response(
-        data={"address": address.to_dict()}, message=get_translation("api.auth.address_updated_successfully")
+        data={"address": address_payloads(user_id, [address])[0]},
+        message=get_translation("api.auth.address_updated_successfully"),
     )
 
 
@@ -1723,7 +1732,9 @@ def set_default_address(address_id):
     user_id = get_jwt_identity()
     address = get_auth_service().set_default_user_address(user_id, address_id)
 
-    return success_response(data={"address": address.to_dict()}, message=get_translation("success.updated"))
+    return success_response(
+        data={"address": address_payloads(user_id, [address])[0]}, message=get_translation("success.updated")
+    )
 
 
 @auth_bp.route("/profile", methods=["PUT"])

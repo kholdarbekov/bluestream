@@ -24,6 +24,7 @@ from business_app.utils.payment_projection import PAY_REFUSAL_ALREADY_PAID, PAY_
 from business_app.utils.timezone_utils import get_utc_now
 from business_app.utils.translations import get_translation
 from shared.enums import OrderStatus
+from shared.payment_methods import is_contract_rail
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,7 @@ CLOSED_CUSTOMER_ACTIONS: Dict[str, Dict] = {
 ORDERS = "api.orders"
 CANCEL_REFUSED = "cancel_refused"
 SKIP_REFUSED_NOT_SKIPPABLE = "skip_refused.not_skippable"
+CANCEL_REFUSED_ON_CONTRACT = f"{CANCEL_REFUSED}.on_contract"
 
 # The refusals the retry-payment route has always answered in these words.
 _REFUSAL_KEYS = {
@@ -147,7 +149,9 @@ def cancel_action(order, *, language: Optional[str] = None) -> Dict[str, Any]:
         return {
             **_CLOSED_CANCEL,
             "refusal": refusal,
-            "refusal_copy": cancel_refusal_copy(refusal, via=OrderService.customer_removal_kind(order)),
+            "refusal_copy": cancel_refusal_copy(
+                refusal, via=OrderService.customer_removal_kind(order), payment_method=order.payment_method
+            ),
             "subscription_id": order.subscription_id,
             "reasons": [],
         }
@@ -238,16 +242,23 @@ def pay_refusal_message(refusal: str, *, language: Optional[str] = None) -> str:
     return get_translation(_REFUSAL_KEYS.get(refusal, f"{PAY}.refusal.{refusal}"), language)
 
 
-def cancel_refusal_copy(reason_code: str, *, via: Optional[str]) -> str:
+def cancel_refusal_copy(reason_code: str, *, via: Optional[str], payment_method: Any) -> str:
     """The ONE choice of the words a refused removal is told in: its copy id, published as `refusal_copy` on the
     cancel route's 400 and on a closed `customer_actions.cancel`. `reason_code` is the refusal
     (`customer_cancel_block_code`); `via` is the removal the button offered (the route's `expected_via`, or the
     order's `customer_removal_kind`): an order that can no longer be removed, refused to a Skip, "can no longer be
-    skipped", not "cancelled"."""
-    from business_app.services.order_service import CUSTOMER_CANCEL_NOT_CANCELLABLE, CUSTOMER_CANCEL_VIA_SKIP
+    skipped", not "cancelled". `payment_method` is the order's: a PAID refusal of a Bank Transfer order names the
+    company's contract, because no money has arrived (`is_contract_rail`)."""
+    from business_app.services.order_service import (
+        CUSTOMER_CANCEL_NOT_CANCELLABLE,
+        CUSTOMER_CANCEL_PAID,
+        CUSTOMER_CANCEL_VIA_SKIP,
+    )
 
     if via == CUSTOMER_CANCEL_VIA_SKIP and reason_code == CUSTOMER_CANCEL_NOT_CANCELLABLE:
         return SKIP_REFUSED_NOT_SKIPPABLE
+    if reason_code == CUSTOMER_CANCEL_PAID and is_contract_rail(payment_method):
+        return CANCEL_REFUSED_ON_CONTRACT
     return f"{CANCEL_REFUSED}.{reason_code.lower()}"
 
 

@@ -1,0 +1,9 @@
+{% extends "emails/uz/subscription_paid_order_kept.html" %}
+
+{% block title %}Buyurtmangiz saqlanadi - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>Buyurtmangiz saqlanadi</h1>
+{% endblock %}
+
+{% block why %}<p><strong>#{{ order_number }}</strong> buyurtmasi kompaniyangiz shartnomasi bo'yicha rasmiylashtirilgan, shuning uchun u saqlanadi va <strong>{{ delivery_date }}</strong> kuni yetkazib beriladi.</p>{% endblock %}

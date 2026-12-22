@@ -60,6 +60,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.usefixtures(
 
 SIGNED_UP_AT = utc_at(2026, 9, 1, 9)
 
+# Every phone typed in this file is +99899...: the builders number their people +99893, 94, 95 and 97 from counters that
+# run on for a whole worker, so a number typed in one of those ranges is sooner or later already taken.
+
 # What the removal takes FOR UPDATE conflicts with KEY SHARE already; what it takes FOR NO KEY UPDATE does not, and the
 # weakest that conflicts is SHARE.
 WHERE_IT_TAKES_UPDATE = "FOR KEY SHARE"
@@ -142,7 +145,7 @@ def everything_at_once(db):
         assigned_driver_user_id=aziz.id,
     )
 
-    other_agent = staff_agent(db, phone="+998930000103", first_name="Davron")
+    other_agent = staff_agent(db, phone="+998990000103", first_name="Davron")
     # The visit is at a colleague's shop, so its outlet is held for the visit alone.
     visited = make_outlet(db, onboarded_by=other_agent, created_at=SIGNED_UP_AT, assigned_agent=other_agent)
     shop = make_outlet(db, onboarded_by=aziz, created_at=SIGNED_UP_AT)
@@ -355,7 +358,7 @@ def test_it_returns_the_rows_it_holds(pg_db):
 
 
 def test_a_person_with_nothing(pg_db):
-    operator = make_user(pg_db, "+998930000201", role=UserRole.OPERATOR, user_type=UserType.STAFF)
+    operator = make_user(pg_db, "+998990000201", role=UserRole.OPERATOR, user_type=UserType.STAFF)
 
     locked = lock_for_departure(operator.id)
 
@@ -370,10 +373,10 @@ def test_a_person_with_nothing(pg_db):
 
 def test_an_admin_removal_holds_every_admin(pg_db):
     admins = [
-        user_row(make_user(pg_db, f"+99893000030{n}", role=UserRole.ADMIN, user_type=UserType.STAFF).id)
+        user_row(make_user(pg_db, f"+99899000030{n}", role=UserRole.ADMIN, user_type=UserType.STAFF).id)
         for n in range(3)
     ]
-    operator = user_row(make_user(pg_db, "+998930000309", role=UserRole.OPERATOR, user_type=UserType.STAFF).id)
+    operator = user_row(make_user(pg_db, "+998990000309", role=UserRole.OPERATOR, user_type=UserType.STAFF).id)
 
     def held():
         return [row for row in [*admins, operator] if not is_free(pg_db, row, "FOR NO KEY UPDATE")]
@@ -389,9 +392,9 @@ def test_an_admin_removal_holds_every_admin(pg_db):
 
 def test_an_operator_locks_no_products(pg_db):
     product = ("products", "id", make_accessory(pg_db).id)
-    operator = make_user(pg_db, "+998930000401", role=UserRole.OPERATOR, user_type=UserType.STAFF)
+    operator = make_user(pg_db, "+998990000401", role=UserRole.OPERATOR, user_type=UserType.STAFF)
     # A driver the Operators page made, without a delivery profile; and a profile left behind by a role since taken.
-    driver = make_user(pg_db, "+998930000402", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
+    driver = make_user(pg_db, "+998990000402", role=UserRole.DELIVERY_DRIVER, user_type=UserType.STAFF)
     assert DeliveryPerson.query.filter_by(user_id=driver.id).count() == 0
     former_driver = trip_driver(pg_db, "Kamol", telegram_id="930000403")
     former_driver.role, former_driver.staff_roles = UserRole.OPERATOR, []
@@ -434,7 +437,7 @@ def test_the_agent_who_gets_the_shops_is_held_too(pg_db):
 )
 def test_a_role_given_meanwhile_starts_over(pg_db, monkeypatch, given):
     """The rows to lock were chosen for an operator: not the other admins, not the products."""
-    operator_id = make_user(pg_db, "+998930000501", role=UserRole.OPERATOR, user_type=UserType.STAFF).id
+    operator_id = make_user(pg_db, "+998990000501", role=UserRole.OPERATOR, user_type=UserType.STAFF).id
     pg_db.session.remove()
     lock_order_rows = CashCollectionService.lock_order_rows
 
@@ -458,7 +461,7 @@ def test_a_role_given_meanwhile_starts_over(pg_db, monkeypatch, given):
 
 
 def test_the_timeout_is_local(pg_db):
-    operator = make_user(pg_db, "+998930000601", role=UserRole.OPERATOR, user_type=UserType.STAFF)
+    operator = make_user(pg_db, "+998990000601", role=UserRole.OPERATOR, user_type=UserType.STAFF)
 
     def lock_timeout():
         return pg_db.session.execute(text("SHOW lock_timeout")).scalar_one()

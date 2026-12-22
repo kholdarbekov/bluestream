@@ -334,6 +334,16 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Этот заказ уже оплачен, поэтому отменить его здесь нельзя. '
               'Напишите нам в Telegram-бот: {bot_url}'
     },
+    # PAID, on a Bank Transfer order: the company's contract covers it, no money has arrived (owner, 2026-12-22).
+    # uz/ru: NATIVE-READ.
+    'api.orders.cancel_refused.on_contract': {
+        'en': 'This order is covered by your company\'s contract, so it can\'t be cancelled here. '
+              'Message us in our Telegram bot: {bot_url}',
+        'uz': 'Bu buyurtma kompaniyangiz shartnomasi bo\'yicha rasmiylashtirilgan, shuning uchun uni bu yerda '
+              'bekor qilib bo\'lmaydi. Telegram botimizga yozing: {bot_url}',
+        'ru': 'Этот заказ оформлен по договору вашей компании, поэтому отменить его здесь нельзя. '
+              'Напишите нам в Telegram-бот: {bot_url}'
+    },
     'api.orders.cancel_refused.not_cancellable': {
         'en': 'This order can no longer be cancelled. If you have a question about it, '
               'message us in our Telegram bot: {bot_url}',
@@ -1530,6 +1540,11 @@ BACKEND_TRANSLATIONS = {
         'en': 'Paid order {order_number} for {date} stays and will be delivered',
         'uz': '{date} kungi to\'langan {order_number} buyurtmasi saqlanadi va yetkazib beriladi',
         'ru': 'Оплаченный заказ {order_number} на {date} сохранён и будет доставлен'
+    },
+    'api.subscriptions.log.contract_order_kept': {
+        'en': 'Contract order {order_number} for {date} stays and will be delivered',
+        'uz': '{date} kungi shartnoma bo\'yicha {order_number} buyurtmasi saqlanadi va yetkazib beriladi',
+        'ru': 'Заказ по договору {order_number} на {date} сохранён и будет доставлен'
     },
     'api.subscriptions.skip_reason.date_passed': {
         'en': 'the delivery date had already passed',
@@ -4493,6 +4508,15 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Этот заказ уже оплачен, поэтому отменить его здесь нельзя. '
               'Напишите нам здесь, в этом чате.'
     },
+    # PAID, on a Bank Transfer order (owner, 2026-12-22). uz/ru: NATIVE-READ.
+    'telegram.orders.cancel_refused.on_contract': {
+        'en': 'This order is covered by your company\'s contract, so it can\'t be cancelled here. '
+              'Write to us here in the chat.',
+        'uz': 'Bu buyurtma kompaniyangiz shartnomasi bo\'yicha rasmiylashtirilgan, shuning uchun uni bu yerda '
+              'bekor qilib bo\'lmaydi. Shu chatda bizga yozing.',
+        'ru': 'Этот заказ оформлен по договору вашей компании, поэтому отменить его здесь нельзя. '
+              'Напишите нам здесь, в этом чате.'
+    },
     # NOT_CANCELLABLE: next step added 2026-10-22 (owner-approved wording).
     'telegram.orders.cancel_refused.not_cancellable': {
         'en': 'This order can no longer be cancelled. '
@@ -4791,6 +4815,12 @@ BACKEND_TRANSLATIONS = {
         'en': '💵 To pay: {amount} so\'m',
         'uz': '💵 To\'lash kerak: {amount} so\'m',  # NATIVE-READ
         'ru': '💵 К оплате: {amount} сум'  # NATIVE-READ
+    },
+    # A Bank Transfer order, in place of the two lines above: no money has arrived (owner, 2026-12-22).
+    'telegram.orders.detail_contract_line': {
+        'en': '🏦 Bank transfer, under your company\'s contract',
+        'uz': '🏦 Bank o\'tkazmasi, kompaniyangiz shartnomasi bo\'yicha',  # NATIVE-READ
+        'ru': '🏦 Банковский перевод по договору вашей компании'  # NATIVE-READ
     },
     # `{icon}` is presentation, chosen by the rail (💰 cash / 💳 card /
     # 🏦 bank transfer) — never the rail's NAME. The name is already stated
@@ -7397,6 +7427,40 @@ BACKEND_TRANSLATIONS = {
               'Он уже оплачен, поэтому будет доставлен {date}. '
               'Подписка отменена: новые заказы создаваться не будут.'
     },
+    # The same, for an order a company contract covers: never called paid (owner, 2026-12-22). uz/ru: NATIVE-READ.
+    'telegram.customer_notice.contract_order_kept_skip': {
+        'en': '📦 <b>Your order {order_number} stays</b>\n\n'
+              'It is covered by your company\'s contract, so it will be delivered on {date}. '
+              'Your skip applies to the delivery after it; your next delivery after that is {next_date}.',
+        'uz': '📦 <b>{order_number} buyurtmangiz saqlanadi</b>\n\n'
+              'U kompaniyangiz shartnomasi bo\'yicha rasmiylashtirilgan, shuning uchun {date} kuni yetkazib beriladi. '
+              'O\'tkazib yuborish undan keyingi yetkazib berishga tegishli; keyingi yetkazib berish — {next_date}.',
+        'ru': '📦 <b>Заказ {order_number} остаётся</b>\n\n'
+              'Он оформлен по договору вашей компании, поэтому будет доставлен {date}. '
+              'Пропуск относится к следующей за ним доставке; следующая доставка — {next_date}.'
+    },
+    'telegram.customer_notice.contract_order_kept_pause': {
+        'en': '📦 <b>Your order {order_number} stays</b>\n\n'
+              'It is covered by your company\'s contract, so it will be delivered on {date}. '
+              'Your subscription is paused: no new orders until you resume it.',
+        'uz': '📦 <b>{order_number} buyurtmangiz saqlanadi</b>\n\n'
+              'U kompaniyangiz shartnomasi bo\'yicha rasmiylashtirilgan, shuning uchun {date} kuni yetkazib beriladi. '
+              'Obunangiz to\'xtatildi: qayta yoqmaguningizcha yangi buyurtmalar yaratilmaydi.',
+        'ru': '📦 <b>Заказ {order_number} остаётся</b>\n\n'
+              'Он оформлен по договору вашей компании, поэтому будет доставлен {date}. '
+              'Подписка приостановлена: новых заказов не будет, пока вы её не возобновите.'
+    },
+    'telegram.customer_notice.contract_order_kept_cancel': {
+        'en': '📦 <b>Your order {order_number} stays</b>\n\n'
+              'It is covered by your company\'s contract, so it will be delivered on {date}. '
+              'Your subscription is cancelled: no new orders will be created.',
+        'uz': '📦 <b>{order_number} buyurtmangiz saqlanadi</b>\n\n'
+              'U kompaniyangiz shartnomasi bo\'yicha rasmiylashtirilgan, shuning uchun {date} kuni yetkazib beriladi. '
+              'Obunangiz bekor qilindi: yangi buyurtmalar yaratilmaydi.',
+        'ru': '📦 <b>Заказ {order_number} остаётся</b>\n\n'
+              'Он оформлен по договору вашей компании, поэтому будет доставлен {date}. '
+              'Подписка отменена: новые заказы создаваться не будут.'
+    },
     'telegram.customer_notice.payment_expired': {
         'en': '❌ <b>Order {order_number} cancelled</b>\n\nIt was not paid by {deadline}, so we cancelled it.',
         'uz': '❌ <b>{order_number} buyurtmasi bekor qilindi</b>\n\n'
@@ -7411,6 +7475,35 @@ BACKEND_TRANSLATIONS = {
               '💳 Oldindan to\'langan qoldiq endi: {balance} so\'m',
         'ru': '✅ Мы вернули вам {amount} сум из предоплаченного остатка.\n'
               '💳 Предоплаченный остаток теперь: {balance} сум'
+    },
+    # An admin recorded a company's bank transfer on its contract (owner, 2026-12-22): the notice, the amount when one
+    # was entered, then the product's balance, or what is still to pay for while the contract is in debt. No buttons.
+    # uz/ru: NATIVE-READ.
+    'telegram.customer_notice.corporate_topup': {
+        'en': '✅ <b>We received your bank transfer</b>\n\n'
+              '📄 Contract: № {contract_number}\n'
+              '➕ Added: {product}, {units} pcs',
+        'uz': '✅ <b>Bank o\'tkazmangizni qabul qildik</b>\n\n'
+              '📄 Shartnoma: № {contract_number}\n'
+              '➕ Qo\'shildi: {product}, {units} dona',
+        'ru': '✅ <b>Мы получили ваш банковский перевод</b>\n\n'
+              '📄 Договор: № {contract_number}\n'
+              '➕ Начислено: {product}, {units} шт.'
+    },
+    'telegram.customer_notice.corporate_topup_amount': {
+        'en': '💵 Amount: {amount} so\'m',
+        'uz': '💵 Summa: {amount} so\'m',
+        'ru': '💵 Сумма: {amount} сум'
+    },
+    'telegram.customer_notice.corporate_topup_balance': {
+        'en': '📦 Balance now: {units} pcs',
+        'uz': '📦 Hozirgi qoldiq: {units} dona',
+        'ru': '📦 Остаток сейчас: {units} шт.'
+    },
+    'telegram.customer_notice.corporate_topup_owed': {
+        'en': '📦 Still to pay for: {units} pcs',
+        'uz': '📦 To\'lanishi kerak: {units} dona',
+        'ru': '📦 Осталось оплатить: {units} шт.'
     },
     # The price change (spec 2026-11-16 §5.3): the announcement, its reminder, one price line, the subscriber
     # sentence. No buttons, no digits, no courtesy mention; "so'm" / "сум" is typed beside {price} because the
@@ -12063,6 +12156,15 @@ SUBSCRIPTION_PUBLISHED_SENTENCES_TRANSLATIONS = {
         'uz': "Bu buyurtma to'langan, u baribir yetkaziladi: {kept}. Undan keyingisini o'tkazib yuboramiz: {date}.",
         'ru': 'Этот заказ оплачен, он всё равно приедет: {kept}. Пропустим следующую доставку: {date}.',
     },
+    # A Bank Transfer order: covered by the contract, never "paid" (owner, 2026-12-22).
+    'api.subscriptions.actions.skip.confirm_on_contract': {
+        'en': "This order is covered by your company's contract, so it will still arrive on {kept}. "
+              "We'll skip the one after it, on {date}.",
+        'uz': "Bu buyurtma kompaniyangiz shartnomasi bo'yicha rasmiylashtirilgan, u baribir yetkaziladi: {kept}. "
+              "Undan keyingisini o'tkazib yuboramiz: {date}.",  # NATIVE-READ
+        'ru': 'Этот заказ оформлен по договору вашей компании, он всё равно приедет: {kept}. '
+              'Пропустим следующую доставку: {date}.',  # NATIVE-READ
+    },
     'api.subscriptions.actions.skip.confirm_on_the_way': {
         'en': "Your driver already has your order for {kept}, so it will still arrive. "
               "We'll skip the one after it, on {date}.",
@@ -12117,6 +12219,11 @@ SUBSCRIPTION_PUBLISHED_SENTENCES_TRANSLATIONS = {
         'en': 'Your paid order for {date} will still be delivered.',
         'uz': "To'langan buyurtmangiz baribir yetkaziladi: {date}.",
         'ru': 'Оплаченный заказ всё равно будет доставлен: {date}.',
+    },
+    'api.subscriptions.actions.kept.on_contract': {
+        'en': 'Your order for {date} will still be delivered.',
+        'uz': "Buyurtmangiz baribir yetkaziladi: {date}.",
+        'ru': 'Ваш заказ всё равно будет доставлен: {date}.',
     },
     'api.subscriptions.actions.kept.with_driver': {
         'en': 'Your order for {date} is on the way.',

@@ -144,12 +144,13 @@ def test_a_failed_publish_never_clears_a_mark_another_dispatch_wrote_since(app, 
     assert _marked_at(db.session.get(Payment, payment.id)) == theirs
 
 
-@pytest.mark.parametrize("rail, swept", [("click", True), ("payme", False), ("business_account", False)])
+@pytest.mark.parametrize("rail, swept", [("click", True), ("payme", False)])
 def test_a_failed_publish_on_a_rail_no_sweep_covers_is_logged_at_error(
     app, db, sample_order, monkeypatch, caplog, rail, swept
 ):
-    """The side-effect sweep re-sends Click and card confirmations only. A failed Payme or business-account publish is
-    unmarked too, and logged at ERROR with its payment and rail, so a person can follow it up."""
+    """The side-effect sweep re-sends Click and card confirmations only. A failed Payme publish is unmarked too,
+    and logged at ERROR with its payment and rail, so a person can follow it up. A business-account payment has no
+    confirmation to fail."""
     import logging
 
     from business_app.services.payment_service import PaymentService

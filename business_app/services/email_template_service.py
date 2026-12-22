@@ -51,8 +51,10 @@ class EmailTemplateService:
         "subscription_order_created": "subscription_order_created",
         "subscription_delivery_skipped": "subscription_delivery_skipped",
         "subscription_paid_order_kept": "subscription_paid_order_kept",
+        "subscription_contract_order_kept": "subscription_contract_order_kept",
         "order_payment_expired": "order_payment_expired",
         "prepayment_returned": "prepayment_returned",
+        "corporate_topup_received": "corporate_topup_received",
         "subscription_schedule_changed": "subscription_schedule_changed",
         "price_change_announcement": "price_change_announcement",
         "price_change_reminder": "price_change_reminder",
@@ -205,6 +207,12 @@ class EmailTemplateService:
             "en": "Your paid order #{order_number} will be delivered - {company_name}",
             "ru": "Оплаченный заказ #{order_number} будет доставлен - {company_name}",
         },
+        # uz/ru: NATIVE-READ.
+        "subscription_contract_order_kept": {
+            "uz": "#{order_number} buyurtmangiz yetkazib beriladi - {company_name}",
+            "en": "Your order #{order_number} will be delivered - {company_name}",
+            "ru": "Ваш заказ #{order_number} будет доставлен - {company_name}",
+        },
         "order_payment_expired": {
             "uz": "#{order_number} buyurtmasi bekor qilindi: to'lanmagan - {company_name}",
             "en": "Order #{order_number} cancelled: not paid - {company_name}",
@@ -214,6 +222,12 @@ class EmailTemplateService:
             "uz": "Oldindan to'langan qoldiq qaytarildi - {company_name}",
             "en": "Prepaid balance returned - {company_name}",
             "ru": "Предоплаченный остаток возвращён - {company_name}",
+        },
+        # An admin recorded a company's bank transfer on its contract. uz/ru: NATIVE-READ.
+        "corporate_topup_received": {
+            "uz": "Bank o'tkazmangizni qabul qildik - {company_name}",
+            "en": "We received your bank transfer - {company_name}",
+            "ru": "Мы получили ваш банковский перевод - {company_name}",
         },
         # A slot write changed the delivery time or day (spec 2026-10-27 §6.5). uz/ru: NATIVE-READ.
         "subscription_schedule_changed": {

@@ -38,8 +38,16 @@ BOT_KEYS = {
     "telegram.customer_notice.paid_order_kept_skip": {"order_number", "date", "next_date"},
     "telegram.customer_notice.paid_order_kept_pause": {"order_number", "date"},
     "telegram.customer_notice.paid_order_kept_cancel": {"order_number", "date"},
+    "telegram.customer_notice.contract_order_kept_skip": {"order_number", "date", "next_date"},
+    "telegram.customer_notice.contract_order_kept_pause": {"order_number", "date"},
+    "telegram.customer_notice.contract_order_kept_cancel": {"order_number", "date"},
     "telegram.customer_notice.payment_expired": {"order_number", "deadline"},
     "telegram.customer_notice.prepayment_returned": {"amount", "balance"},
+    # A contract top-up (owner, 2026-12-22): the notice, then one line each for the amount and the balance or the debt.
+    "telegram.customer_notice.corporate_topup": {"contract_number", "product", "units"},
+    "telegram.customer_notice.corporate_topup_amount": {"amount"},
+    "telegram.customer_notice.corporate_topup_balance": {"units"},
+    "telegram.customer_notice.corporate_topup_owed": {"units"},
     # A slot write changed the schedule (spec 2026-10-27 §6.5): one line per change inside `schedule_changed`.
     "telegram.customer_notice.schedule_changed": {"subscription_name", "lines"},
     "telegram.customer_notice.schedule_changed_next": {"date"},

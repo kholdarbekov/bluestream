@@ -6190,6 +6190,11 @@ class TestTheDeadlockOracleCanActuallyGoRed:
 SOAK_SECONDS = float(os.environ.get("PLACE_SOAK_SECONDS", "8"))
 SOAK_THREADS = int(os.environ.get("PLACE_SOAK_THREADS", "6"))
 SOAK_ADDRESSES = int(os.environ.get("PLACE_SOAK_ADDRESSES", "6"))
+# How long a soak writer waits for a row, instead of the app's 5 s. Six threads fight over six addresses, so on a loaded
+# machine an honest queue outlasts 5 s, and the soak reported the machine's speed as a failure. Deadlocks are counted by
+# Postgres, whatever this is; a transaction that hangs still fails, here or at the join. The 5 s bound itself is tested
+# in test_bottle_scope_lock_timeout.py.
+SOAK_LOCK_TIMEOUT_MS = 60_000
 
 
 class _SoakResult:
@@ -6356,7 +6361,14 @@ class TestTheRandomisedSoak:
     """§6.5. One soak run, six assertions, in the design's order."""
 
     @pytest.fixture(scope="class")
-    def soak(self, place_pg_app, place_pg_url):
+    def soak_lock_timeout(self, place_pg_app):
+        """`SOAK_LOCK_TIMEOUT_MS` for the soak only: the app is shared by the whole module."""
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setitem(place_pg_app.config, "BOTTLE_SCOPE_LOCK_TIMEOUT_MS", SOAK_LOCK_TIMEOUT_MS)
+            yield
+
+    @pytest.fixture(scope="class")
+    def soak(self, place_pg_app, place_pg_url, soak_lock_timeout):
         """Run the soak ONCE and share the outcome with every assertion below.
 
         Class-scoped on purpose: the run is the expensive part and every

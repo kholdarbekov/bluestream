@@ -314,7 +314,7 @@ class CorporateContractService:
             return False
 
     @staticmethod
-    def _format_units(value: Any) -> str:
+    def format_units(value: Any) -> str:
         units = Decimal(str(value or 0))
         if units == units.to_integral():
             return str(int(units))
@@ -436,9 +436,9 @@ class CorporateContractService:
                     "Contract {contract_number} has insufficient prepaid units for {product_name}: requested {requested_units}, available {available_units}, shortage {shortage_units}.",  # noqa: E501
                     contract_number=contract.contract_number,
                     product_name=product_name or f"product {product_id}",
-                    requested_units=self._format_units(requested_units),
-                    available_units=self._format_units(available_units),
-                    shortage_units=self._format_units(requested_units - available_units),
+                    requested_units=self.format_units(requested_units),
+                    available_units=self.format_units(available_units),
+                    shortage_units=self.format_units(requested_units - available_units),
                 )
             )
 
@@ -3442,6 +3442,17 @@ class CorporateContractService:
             },
         )
         return ledger_entry
+
+    @staticmethod
+    def notify_topup(ledger_entry: CorporatePrepaymentLedger) -> None:
+        """Tell the company its transfer was received. The caller publishes it after its commit; the top-up stands if
+        the publish fails."""
+        from business_app.tasks.notification_tasks import send_corporate_topup_notice_task
+
+        try:
+            send_corporate_topup_notice_task.delay(ledger_entry.id)
+        except Exception:  # noqa: BLE001 - the top-up is committed; only the notice is lost
+            logger.exception("Failed to publish the top-up notice for ledger entry %s", ledger_entry.id)
 
     def get_balance(self, contract_id: int) -> Dict[str, Any]:
         contract = self.get_contract_by_id(contract_id)

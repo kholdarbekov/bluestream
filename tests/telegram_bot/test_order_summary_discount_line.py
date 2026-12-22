@@ -37,6 +37,7 @@ def mock_i18n(monkeypatch):
             "telegram.orders.delivery_fee": "Delivery fee: {amount}",
             "telegram.orders.detail_paid_line": "Paid: {amount}",
             "telegram.orders.detail_to_pay_line": "To pay: {amount}",
+            "telegram.orders.detail_contract_line": "Covered by the contract",
         }
     }
 
@@ -107,3 +108,22 @@ def test_payment_lines_only_when_asked_and_never_for_dead_orders(app, mock_i18n)
 
     dead = _order(status="cancelled", payment_info={"amount_paid": 54000, "net_outstanding_amount": 0})
     assert "Paid" not in MessageBuilder.build_order_summary(dead, "en", include_payment=True)
+
+
+@pytest.mark.parametrize("payment_info", [{"amount_paid": 54000, "net_outstanding_amount": 0}, None])
+def test_a_bank_transfer_order_names_the_contract_and_no_payment(app, mock_i18n, payment_info):
+    """Its payment row completes when the order is placed, before any money arrives (owner, 2026-12-22); an old one
+    has no payment row at all."""
+    order = _order(payment_method="business_account", payment_info=payment_info)
+
+    lines = MessageBuilder.build_order_summary(order, "en", include_payment=True).split("\n")
+
+    total_index = next(i for i, line in enumerate(lines) if line.startswith("💰"))
+    assert lines[total_index + 1] == "Covered by the contract"
+    assert not any(line.startswith(("Paid", "To pay")) for line in lines)
+
+
+def test_a_cancelled_bank_transfer_order_has_no_contract_line(app, mock_i18n):
+    order = _order(status="cancelled", payment_method="business_account")
+
+    assert "contract" not in MessageBuilder.build_order_summary(order, "en", include_payment=True)

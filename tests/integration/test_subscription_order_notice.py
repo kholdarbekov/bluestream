@@ -1390,6 +1390,15 @@ def test_every_notice_has_an_email_template_and_subject_in_every_language(app, k
             "subscription_id": 3,
             "actions": {"pay": {"allowed": False}},
         },
+        "subscription_contract_order_kept": {
+            "order_id": 7,
+            "order_number": "TG_000777_27",
+            "delivery_date": "2027-01-07",
+            "trigger": "skip",
+            "next_delivery_date": "2027-01-21",
+            "subscription_id": 3,
+            "actions": {"pay": {"allowed": False}},
+        },
         "order_payment_expired": {
             "order_id": 7,
             "order_number": "TG_000777_27",
@@ -1412,6 +1421,15 @@ def test_every_notice_has_an_email_template_and_subject_in_every_language(app, k
             "time_kind": "window",
         },
         "prepayment_returned": {"payout_id": 5, "amount": 35000.0, "balance": 0.0},
+        "corporate_topup_received": {
+            "topup_id": 5,
+            "contract_number": "12/2026",
+            "product_name": "Pure Water 18.9L",
+            "units": 100.0,
+            "amount": None,
+            "balance_units": 0.0,
+            "owed_units": 20.0,
+        },
         "price_change_announcement": _PRICE_CHANGE_FACTS,
         "price_change_reminder": _PRICE_CHANGE_FACTS,
     }[kind]
@@ -1439,6 +1457,10 @@ def test_every_notice_has_an_email_template_and_subject_in_every_language(app, k
         assert "Pure Water 19L" in content and "20,000" in content and "UZS" not in content
     if kind == "prepayment_returned":
         assert "<strong>35,000</strong>" in content and "<strong>0</strong>" in content
+    if kind == "corporate_topup_received":
+        assert "12/2026" in content and "Pure Water 18.9L" in content
+        assert "<strong>100</strong>" in content and "<strong>20</strong>" in content
+        assert "None" not in content and "UZS" not in content and "сум" not in content and "so'm" not in content
     if kind == "subscription_order_created":
         assert "07.01.2027" in rendered["content"] or "01/07/2027" in rendered["content"]
     if kind == "subscription_schedule_changed":

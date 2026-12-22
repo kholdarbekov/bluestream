@@ -1,0 +1,9 @@
+{% extends "emails/en/subscription_paid_order_kept.html" %}
+
+{% block title %}Your order stays - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>Your order stays</h1>
+{% endblock %}
+
+{% block why %}<p>Order <strong>#{{ order_number }}</strong> is covered by your company's contract, so it stays and will be delivered on <strong>{{ delivery_date }}</strong>.</p>{% endblock %}

@@ -19,11 +19,15 @@ customer_notice_builders.py::CONTRACT_KEYS and tests/telegram_bot/test_webhook_c
     subscription_delivery_skipped subscription_id, subscription_name, skipped_dates, reason, next_delivery_date
     subscription_paid_order_kept  order_id, order_number, delivery_date, trigger, next_delivery_date,
                                   subscription_id, actions
+    subscription_contract_order_kept  (the same facts, for an order a company contract covers)
     order_payment_expired         order_id, order_number, deadline, subscription_id, actions
     subscription_schedule_changed subscription_id, subscription_name, changes, old_window, new_window, old_weekday,
                                   new_weekday, added_weekdays, removed_weekdays, next_delivery_date,
                                   kept_order_note, time_kind
     prepayment_returned           payout_id, amount, balance (money floats; the balance is read when sent)
+    corporate_topup_received      topup_id, contract_number, product_name, units, amount (None when the admin entered
+                                  none), balance_units, owed_units (units the company still has to pay for; the
+                                  message prints it instead of the balance when above 0; both are read when sent)
     price_change_announcement     price_change_id, effective_date, prices [{name, new_price}], is_subscriber
     price_change_reminder         (the same facts as the announcement)
     nudge_registration_closed     nudge_id, touch, last_touch, step, remaining, welcome_coins (Telegram only)
@@ -69,6 +73,7 @@ from business_app.utils.translations import get_translation
 from shared.constants import DISPLAY_TIMEZONE
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus
 from shared.i18n_rendering import reminder_language
+from shared.payment_methods import is_contract_rail
 
 logger = logging.getLogger(__name__)
 
@@ -79,9 +84,11 @@ _BOT_BLOCKED_STATUS = 410
 SUBSCRIPTION_ORDER_CREATED = NotificationType.SUBSCRIPTION_ORDER_CREATED.value
 SUBSCRIPTION_DELIVERY_SKIPPED = NotificationType.SUBSCRIPTION_DELIVERY_SKIPPED.value
 SUBSCRIPTION_PAID_ORDER_KEPT = NotificationType.SUBSCRIPTION_PAID_ORDER_KEPT.value
+SUBSCRIPTION_CONTRACT_ORDER_KEPT = NotificationType.SUBSCRIPTION_CONTRACT_ORDER_KEPT.value
 ORDER_PAYMENT_EXPIRED = NotificationType.ORDER_PAYMENT_EXPIRED.value
 SUBSCRIPTION_SCHEDULE_CHANGED = NotificationType.SUBSCRIPTION_SCHEDULE_CHANGED.value
 PREPAYMENT_RETURNED = NotificationType.PREPAYMENT_RETURNED.value
+CORPORATE_TOPUP_RECEIVED = NotificationType.CORPORATE_TOPUP_RECEIVED.value
 PRICE_CHANGE_ANNOUNCEMENT = NotificationType.PRICE_CHANGE_ANNOUNCEMENT.value
 PRICE_CHANGE_REMINDER = NotificationType.PRICE_CHANGE_REMINDER.value
 PRICE_CHANGE_KINDS = frozenset({PRICE_CHANGE_ANNOUNCEMENT, PRICE_CHANGE_REMINDER})
@@ -116,9 +123,11 @@ NOTICE_KINDS = frozenset(
         SUBSCRIPTION_ORDER_CREATED,
         SUBSCRIPTION_DELIVERY_SKIPPED,
         SUBSCRIPTION_PAID_ORDER_KEPT,
+        SUBSCRIPTION_CONTRACT_ORDER_KEPT,
         ORDER_PAYMENT_EXPIRED,
         SUBSCRIPTION_SCHEDULE_CHANGED,
         PREPAYMENT_RETURNED,
+        CORPORATE_TOPUP_RECEIVED,
         PRICE_CHANGE_ANNOUNCEMENT,
         PRICE_CHANGE_REMINDER,
     }
@@ -170,10 +179,12 @@ def send_delivery_skipped(subscription, facts: Dict[str, Any], *, notice_id: str
 
 
 def send_paid_order_kept(order: Order, facts: Dict[str, Any], *, notice_id: str) -> str:
-    """A paid upcoming order stays after skip, pause or cancel; the action applies from the next cycle (§2.7)."""
+    """A paid upcoming order stays after skip, pause or cancel; the action applies from the next cycle (§2.7). A Bank
+    Transfer order stays by the same rule, but its message names the contract, never a payment (`is_contract_rail`)."""
+    on_contract = is_contract_rail(order.payment_method)
     return _send(
         order.user,
-        SUBSCRIPTION_PAID_ORDER_KEPT,
+        SUBSCRIPTION_CONTRACT_ORDER_KEPT if on_contract else SUBSCRIPTION_PAID_ORDER_KEPT,
         {
             "order_id": order.id,
             "order_number": order.order_number,
@@ -246,6 +257,34 @@ def send_prepayment_returned(payout_id: int) -> str:
             "balance": float(CashCollectionService().get_customer_prepaid_balance(payout.customer_id)),
         },
         notice_id=f"prepayment_returned:{payout_id}",
+    )
+
+
+def send_corporate_topup_received(ledger_entry_id: int) -> str:
+    """An admin recorded a company's bank transfer on its contract: THE "payment received" of a Bank Transfer
+    customer, whose orders send none (`PaymentService.dispatch_payment_confirmation`). One notice per saved top-up, to
+    the contract's customer. The product's balance is read now, so an order placed since the commit is counted."""
+    from business_app.models.corporate import CorporatePrepaymentEventType, CorporatePrepaymentLedger
+
+    entry = db.session.get(CorporatePrepaymentLedger, ledger_entry_id)
+    if entry is None:
+        return "skipped:topup_missing"
+    if entry.event_type != CorporatePrepaymentEventType.TOPUP:
+        return "skipped:not_a_topup"
+    customer = entry.contract.user
+    return _send(
+        customer,
+        CORPORATE_TOPUP_RECEIVED,
+        {
+            "topup_id": entry.id,
+            "contract_number": entry.contract.contract_number,
+            "product_name": _product_name(entry.product, entry.product_id, _language(customer)),
+            "units": float(entry.units),
+            "amount": float(entry.amount) if entry.amount else None,
+            "balance_units": float(max(entry.balance.available_units, 0)),
+            "owed_units": float(entry.balance.debt_units),
+        },
+        notice_id=f"corporate_topup_received:{entry.id}",
     )
 
 
@@ -439,10 +478,17 @@ def email_template_data(kind: str, facts: Dict[str, Any], language: str) -> Dict
     # Nothing due (a prepaid balance covers it) and no prepaid credit both print as absent.
     for key in ("total", "amount_due", "prepaid_applied"):
         data[key] = NotificationService._format_money(facts[key]) if facts.get(key) else None
-    # A balance of 0 is a fact, not an absence: both print.
+    # A balance of 0 is a fact, not an absence: both print. A top-up saved without an amount has none (None).
     for key in ("amount", "balance"):
-        if key in facts:
+        if facts.get(key) is not None:
             data[key] = NotificationService._format_money(facts[key])
+    if kind == CORPORATE_TOPUP_RECEIVED:
+        from business_app.services.corporate_contract_service import CorporateContractService
+
+        for key in ("units", "balance_units"):
+            data[key] = CorporateContractService.format_units(facts[key])
+        # Nothing owed prints as absent: the template then shows the balance.
+        data["owed_units"] = CorporateContractService.format_units(facts["owed_units"]) if facts["owed_units"] else None
     if facts.get("estimate_total") is not None:
         data["estimate_total"] = NotificationService._format_money(facts["estimate_total"])
     order_id, subscription_id = facts.get("order_id"), facts.get("subscription_id")

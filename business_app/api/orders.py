@@ -639,7 +639,9 @@ def cancel_order(order_id):
         # `refusal_copy` (`telegram.orders.<id>`), so the backend never has to know which
         # client is calling, and both say what the button the customer pressed did.
         reason_code = e.details["reason_code"]
-        refusal_copy = cancel_refusal_copy(reason_code, via=body.expected_via)
+        refusal_copy = cancel_refusal_copy(
+            reason_code, via=body.expected_via, payment_method=e.details["payment_method"]
+        )
         return error_response(
             message=cancel_refusal_message(refusal_copy, bot_url=current_app.config["COMPANY_TELEGRAM_BOT_URL"]),
             status_code=400,

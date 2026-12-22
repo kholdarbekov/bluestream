@@ -6,9 +6,10 @@ transaction notifies no one. Two kinds of entry:
 
 * a cash collection — ``CashCollectionService._allocate_to_payment`` parks one per
   collection event (``queue_payment_confirmation``);
-* a payment settled outside the cash ledger (Click, Payme, card, business
-  account) — ``PaymentService.dispatch_payment_confirmation`` parks one per
-  payment (``queue_online_payment_confirmation``), in the same transaction that
+* a payment settled outside the cash ledger (Click, Payme, card; never a business
+  account, whose payment completes before any money arrives) —
+  ``PaymentService.dispatch_payment_confirmation`` parks one per payment
+  (``queue_online_payment_confirmation``), in the same transaction that
   writes the payment's confirmation mark. It is either the customer bot's push or
   the email task, as the customer's one channel decided;
 * the late-debit credit notice — a genuine Click debit that became the customer's
@@ -193,8 +194,8 @@ def _email_instead_of_the_blocked_bot(payment_id: int, user_id: int) -> bool:
     The account is marked blocked (`TelegramReachabilityService.mark_blocked`, source `send_410`), the customer's one
     channel is resolved again (`NotificationService._resolve_telegram_else_email`), and when it is email the email task
     is published in this same drain: a blocked customer gets the confirmation now, on every rail (no sweep re-sends a
-    Payme or business-account one). True when that settled the confirmation (emailed, or no channel left), so the
-    payment keeps its mark; False leaves it to the sweep.
+    Payme one). True when that settled the confirmation (emailed, or no channel left), so the payment keeps its mark;
+    False leaves it to the sweep.
 
     In an app context of its own, which gives `db.session` a fresh session: the one that committed may emit no SQL
     inside its after-commit hook, and the reachability writer records its event on `db.session`. The email task is

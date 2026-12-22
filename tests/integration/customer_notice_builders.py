@@ -52,8 +52,13 @@ CONTRACT_KEYS = {
     | {"subscription_id", "subscription_name", "skipped_dates", "reason", "next_delivery_date"},
     "subscription_paid_order_kept": ENVELOPE
     | {"order_id", "order_number", "delivery_date", "trigger", "next_delivery_date", "subscription_id", "actions"},
+    # The same facts, for an order a company contract covers: another message, never "paid" (owner, 2026-12-22).
+    "subscription_contract_order_kept": ENVELOPE
+    | {"order_id", "order_number", "delivery_date", "trigger", "next_delivery_date", "subscription_id", "actions"},
     "order_payment_expired": ENVELOPE | {"order_id", "order_number", "deadline", "subscription_id", "actions"},
     "prepayment_returned": ENVELOPE | {"payout_id", "amount", "balance"},
+    "corporate_topup_received": ENVELOPE
+    | {"topup_id", "contract_number", "product_name", "units", "amount", "balance_units", "owed_units"},
     # The price-change announcement and reminder (price-change plan Task 41).
     "price_change_announcement": ENVELOPE | {"price_change_id", "effective_date", "prices", "is_subscriber"},
     "price_change_reminder": ENVELOPE | {"price_change_id", "effective_date", "prices", "is_subscriber"},

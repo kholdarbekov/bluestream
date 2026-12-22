@@ -13,6 +13,7 @@ from shared.payment_methods import (
     UnsupportedPaymentMethodError,
     assert_customer_selectable,
     is_cod_rail,
+    is_contract_rail,
     normalize_payment_method,
 )
 
@@ -179,6 +180,19 @@ class TestIsCodRail:
         # canonical_rail is TOTAL. A guard that raises on unfamiliar input
         # fails the request instead of guarding it.
         assert is_cod_rail(value) is False
+
+
+class TestContractRail:
+    """Bank Transfer: a company contract covers the order, so no customer copy calls it paid (owner, 2026-12-22)."""
+
+    @pytest.mark.parametrize("method", list(PaymentMethod))
+    def test_only_the_business_account_is_one_as_an_enum_or_its_value(self, method):
+        expected = method is PaymentMethod.BUSINESS_ACCOUNT
+        assert (is_contract_rail(method), is_contract_rail(method.value)) == (expected, expected)
+
+    @pytest.mark.parametrize("value", [None, "", "bitcoin"])
+    def test_unrecognised_values_are_not_one_and_do_not_raise(self, value):
+        assert is_contract_rail(value) is False
 
 
 def test_shared_module_does_not_import_business_app():

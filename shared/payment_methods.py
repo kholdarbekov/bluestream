@@ -134,6 +134,17 @@ def is_cod_rail(method: Union[str, PaymentMethod, None]) -> bool:
     return canonical_rail(method) is PaymentMethod.CASH
 
 
+def is_contract_rail(method: Union[str, PaymentMethod, None]) -> bool:
+    """Is an order on ``method`` covered by a company contract (Bank Transfer)?
+
+    Its payment row completes when the order is placed, as bookkeeping:
+    ``is_paid`` and COMPLETED do not mean money arrived, so no customer copy
+    calls it paid (owner, 2026-12-22). THE one test every customer wording
+    asks, in the backend and in the bot.
+    """
+    return canonical_rail(method) is PaymentMethod.BUSINESS_ACCOUNT
+
+
 def assert_customer_selectable(method: PaymentMethod) -> None:
     """Raise ``UnsupportedPaymentMethodError`` unless a surface may offer ``method``."""
     if method not in CUSTOMER_SELECTABLE_METHODS:

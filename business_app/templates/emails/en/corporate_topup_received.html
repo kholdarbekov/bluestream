@@ -1,0 +1,30 @@
+{% extends "emails/base.html" %}
+
+{% block title %}We received your bank transfer - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>We received your bank transfer</h1>
+{% endblock %}
+
+{% block content %}
+<h2>Hello{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+
+<div class="info-box">
+    <p>Contract: № <strong>{{ contract_number }}</strong></p>
+    <p>Added: {{ product_name }}, <strong>{{ units }}</strong> pcs</p>
+    {% if amount %}
+    <p>Amount: <strong>{{ amount }}</strong> UZS</p>
+    {% endif %}
+    {% if owed_units %}
+    <p>Still to pay for: <strong>{{ owed_units }}</strong> pcs</p>
+    {% else %}
+    <p>Balance now: <strong>{{ balance_units }}</strong> pcs</p>
+    {% endif %}
+</div>
+
+<hr class="divider">
+
+<div class="info-box">
+    <p>Questions? Message us in our Telegram bot: <a href="{{ company_telegram_bot_url }}">{{ company_telegram_bot_url }}</a></p>
+</div>
+{% endblock %}

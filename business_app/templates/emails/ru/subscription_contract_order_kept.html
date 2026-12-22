@@ -1,0 +1,9 @@
+{% extends "emails/ru/subscription_paid_order_kept.html" %}
+
+{% block title %}Заказ остаётся - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>Заказ остаётся</h1>
+{% endblock %}
+
+{% block why %}<p>Заказ <strong>#{{ order_number }}</strong> оформлен по договору вашей компании, поэтому он остаётся и будет доставлен <strong>{{ delivery_date }}</strong>.</p>{% endblock %}

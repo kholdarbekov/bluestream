@@ -217,7 +217,8 @@ def test_a_store_cannot_decline_through_the_proposal_an_agent_order_it_has_paid_
     )
     assert declined.status_code == 400, declined.get_data(as_text=True)
     body = declined.get_json()
-    assert (body["error_code"], body["details"]["reason_code"]) == ("ORDER_NOT_CUSTOMER_CANCELLABLE", "PAID")
+    assert body["error_code"] == "ORDER_NOT_CUSTOMER_CANCELLABLE"
+    assert (body["details"]["reason_code"], body["details"]["payment_method"]) == ("PAID", "click")
     db.session.expire_all()
     assert db.session.get(Order, order.id).status is OrderStatus.CONFIRMED
     row = OrderConfirmationRequest.query.filter_by(order_id=order.id).one()

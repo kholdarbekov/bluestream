@@ -10,7 +10,7 @@
 <h2>Assalomu alaykum{% if user_name %}, {{ user_name }}{% endif %}!</h2>
 
 <div class="info-box">
-    <p><strong>#{{ order_number }}</strong> buyurtmasi allaqachon to'langan, shuning uchun u saqlanadi va <strong>{{ delivery_date }}</strong> kuni yetkazib beriladi.</p>
+    {% block why %}<p><strong>#{{ order_number }}</strong> buyurtmasi allaqachon to'langan, shuning uchun u saqlanadi va <strong>{{ delivery_date }}</strong> kuni yetkazib beriladi.</p>{% endblock %}
 </div>
 
 {% if trigger == "skip" %}

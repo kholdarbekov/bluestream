@@ -1,0 +1,30 @@
+{% extends "emails/base.html" %}
+
+{% block title %}Мы получили ваш банковский перевод - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>Мы получили ваш банковский перевод</h1>
+{% endblock %}
+
+{% block content %}
+<h2>Здравствуйте{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+
+<div class="info-box">
+    <p>Договор: № <strong>{{ contract_number }}</strong></p>
+    <p>Начислено: {{ product_name }}, <strong>{{ units }}</strong> шт.</p>
+    {% if amount %}
+    <p>Сумма: <strong>{{ amount }}</strong> сум</p>
+    {% endif %}
+    {% if owed_units %}
+    <p>Осталось оплатить: <strong>{{ owed_units }}</strong> шт.</p>
+    {% else %}
+    <p>Остаток сейчас: <strong>{{ balance_units }}</strong> шт.</p>
+    {% endif %}
+</div>
+
+<hr class="divider">
+
+<div class="info-box">
+    <p>Есть вопросы? Напишите нам в нашем Telegram-боте: <a href="{{ company_telegram_bot_url }}">{{ company_telegram_bot_url }}</a></p>
+</div>
+{% endblock %}

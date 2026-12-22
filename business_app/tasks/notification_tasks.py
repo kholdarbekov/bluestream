@@ -37,6 +37,19 @@ def send_prepayment_returned_notice_task(self, payout_id: int):
         raise self.retry(exc=exc)
 
 
+@shared_task(bind=True, max_retries=3, default_retry_delay=60, time_limit=120, soft_time_limit=100)
+def send_corporate_topup_notice_task(self, ledger_entry_id: int):
+    """Tell a company its bank transfer was received (owner, 2026-12-22): the customer bot's notice route, else email.
+    A bot failure retries; email is one attempt. Published after the admin's top-up committed."""
+    from business_app.services import customer_notices
+
+    try:
+        return customer_notices.send_corporate_topup_received(ledger_entry_id)
+    except customer_notices.RetryableNoticeError as exc:
+        logger.warning("Top-up notice for ledger entry %s will be retried: %s", ledger_entry_id, exc)
+        raise self.retry(exc=exc)
+
+
 @shared_task(bind=True, max_retries=3, default_retry_delay=30, time_limit=1800, soft_time_limit=1700)
 def execute_notification_campaign_task(self, campaign_id: int):
     """Execute one queued notification campaign."""

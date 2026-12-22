@@ -1943,12 +1943,14 @@ class OrderService:
 
     def _refuse_customer_cancel(self, order: Order, code: str) -> None:
         """Refuse the customer's removal of `order` with `customer_cancel_block_code`'s `code`: roll back what the
-        caller locked, then raise ValidationError (ORDER_NOT_CUSTOMER_CANCELLABLE, `details["reason_code"]`)."""
+        caller locked, then raise ValidationError (ORDER_NOT_CUSTOMER_CANCELLABLE, `details["reason_code"]`, and
+        `details["payment_method"]`, which the refusal's words depend on)."""
         message = f"Order {order.order_number} cannot be cancelled by the customer: {code}"
+        payment_method = getattr(order.payment_method, "value", order.payment_method)
         db.session.rollback()
         raise ValidationError(
             message,
-            details={"reason_code": code},
+            details={"reason_code": code, "payment_method": payment_method},
             error_code="ORDER_NOT_CUSTOMER_CANCELLABLE",
         )
 

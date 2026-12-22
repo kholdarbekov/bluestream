@@ -606,6 +606,7 @@ def topup_corporate_contract(contract_id):
         )
         balance = service.get_balance(contract_id)
         _commit_db_session()
+        service.notify_topup(ledger_entry)
 
         return created_response(
             data={

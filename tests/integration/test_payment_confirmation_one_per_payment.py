@@ -363,10 +363,10 @@ def test_a_late_click_payment_for_a_delivered_order_asks_for_no_statement(
     assert channels.pushes == [_push(customer, order, payment, show_delivery_statement=False)]
 
 
-def test_a_business_account_confirmation_asks_for_no_statement(db, sample_user, order_with_address, channels):
-    """Driven at the method and its after-commit publish: a real business-account order needs a funded workplace
-    contract, and the customer has just read the order-placed screen."""
-    customer = _customer(db, sample_user, bot="connected", email=PLACEHOLDER_EMAIL)
+def test_a_business_account_payment_is_never_confirmed(db, sample_user, order_with_address, channels):
+    """Its payment row completes when the order is placed, before any money arrives (owner, 2026-12-22). The one choke
+    point refuses it, whoever calls. tests/integration/test_bank_transfer_payment_messages.py drives the real orders."""
+    _customer(db, sample_user, bot="connected", email=PLACEHOLDER_EMAIL)
     order = order_with_address
     payment = seed_click_payment(db, order)
     payment.payment_method = order.payment_method = PaymentMethod.BUSINESS_ACCOUNT
@@ -376,7 +376,8 @@ def test_a_business_account_confirmation_asks_for_no_statement(db, sample_user, 
     assert PaymentService().dispatch_payment_confirmation(payment) is True
     db.session.commit()
 
-    assert channels.pushes == [_push(customer, order, payment, show_delivery_statement=False)]
+    assert (channels.pushes, channels.email_tasks) == ([], [])
+    assert PaymentService.payment_confirmation_dispatched(payment) is True
 
 
 def test_a_statement_that_cannot_be_decided_drops_the_sentence_never_the_confirmation(

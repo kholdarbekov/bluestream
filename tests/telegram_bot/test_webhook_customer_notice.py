@@ -66,8 +66,13 @@ CONTRACT_KEYS = {
     | {"subscription_id", "subscription_name", "skipped_dates", "reason", "next_delivery_date"},
     "subscription_paid_order_kept": ENVELOPE
     | {"order_id", "order_number", "delivery_date", "trigger", "next_delivery_date", "subscription_id", "actions"},
+    # The same facts, for an order a company contract covers: another message, never "paid" (owner, 2026-12-22).
+    "subscription_contract_order_kept": ENVELOPE
+    | {"order_id", "order_number", "delivery_date", "trigger", "next_delivery_date", "subscription_id", "actions"},
     "order_payment_expired": ENVELOPE | {"order_id", "order_number", "deadline", "subscription_id", "actions"},
     "prepayment_returned": ENVELOPE | {"payout_id", "amount", "balance"},
+    "corporate_topup_received": ENVELOPE
+    | {"topup_id", "contract_number", "product_name", "units", "amount", "balance_units", "owed_units"},
     "subscription_schedule_changed": ENVELOPE
     | {
         "subscription_id",
@@ -130,6 +135,7 @@ PAID_ORDER_KEPT = {
     "next_delivery_date": "2027-01-21",
     "timestamp": "2027-01-06T04:00:00+00:00",
 }
+CONTRACT_ORDER_KEPT = dict(PAID_ORDER_KEPT, kind="subscription_contract_order_kept")
 PAYMENT_EXPIRED = {
     "notice_id": "order-payment-expired:9001",
     "kind": "order_payment_expired",
@@ -169,6 +175,20 @@ PREPAYMENT_RETURNED = {
     "balance": 15000.0,
     "timestamp": "2027-01-07T07:15:00+00:00",
 }
+TOPUP_RECEIVED = {
+    "notice_id": "corporate_topup_received:31",
+    "kind": "corporate_topup_received",
+    "telegram_id": "810000001",
+    "language": "en",
+    "topup_id": 31,
+    "contract_number": "12/2026 <A&B>",
+    "product_name": "Pure <Water> 18.9L",
+    "units": 100.0,
+    "amount": 1800000.0,
+    "balance_units": 140.0,
+    "owed_units": 0.0,
+    "timestamp": "2027-01-07T07:15:00+00:00",
+}
 # Task 41's payload (customer_notices.send_price_change): the date as an ISO day, each product named in the
 # notice's language with its new price as a float, and the caller's answer for the subscription sentence.
 PRICE_ANNOUNCEMENT = {
@@ -193,9 +213,11 @@ ALL = [
     ORDER_CREATED,
     DELIVERY_SKIPPED,
     PAID_ORDER_KEPT,
+    CONTRACT_ORDER_KEPT,
     PAYMENT_EXPIRED,
     SCHEDULE_CHANGED,
     PREPAYMENT_RETURNED,
+    TOPUP_RECEIVED,
     PRICE_ANNOUNCEMENT,
     PRICE_REMINDER,
 ]
@@ -593,6 +615,23 @@ async def test_a_paid_order_that_stays_is_told_per_action(ws, trigger, text):
 
 @pytest.mark.unit
 @pytest.mark.anyio
+@pytest.mark.parametrize("trigger", ["skip", "pause", "cancel"])
+@pytest.mark.parametrize("language, claim", [("en", "paid"), ("uz", "to'langan"), ("ru", "оплачен")])
+async def test_a_contract_order_that_stays_is_never_called_paid(ws, monkeypatch, trigger, language, claim):
+    _use_real_i18n(monkeypatch)
+    payload = dict(CONTRACT_ORDER_KEPT, trigger=trigger, language=language)
+
+    resp = await ws.customer_notice_handler(_make_request(payload))
+
+    assert resp.status == 200
+    text = _sent(ws)["text"]
+    assert "WB_000017_27" in text and "07.01.2027" in text
+    assert ("21.01.2027" in text) == (trigger == "skip")
+    assert claim not in text.lower()
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
 async def test_an_order_cancelled_at_its_deadline_says_by_when(ws):
     resp = await ws.customer_notice_handler(_make_request(PAYMENT_EXPIRED))
 
@@ -758,11 +797,12 @@ async def test_the_english_lost_day_notice_reads_as_written(ws, monkeypatch):
         {"notice_id": None},
         {"telegram_id": None},
         {"kind": "subscription_paid_order_kept", "trigger": "resume"},
+        {"kind": "subscription_contract_order_kept", "trigger": "resume"},
     ],
-    ids=["no-language", "regional", "unsupported", "unknown-kind", "no-notice-id", "no-chat", "unknown-trigger"],
+    ids=["no-language", "regional", "unsupported", "unknown-kind", "no-notice-id", "no-chat", "unknown-trigger", "unknown-trigger-contract"],
 )
 async def test_a_broken_payload_is_refused_before_the_claim(ws, change):
-    base = PAID_ORDER_KEPT if change.get("kind") == "subscription_paid_order_kept" else ORDER_CREATED
+    base = PAID_ORDER_KEPT if "trigger" in change else ORDER_CREATED
     resp = await ws.customer_notice_handler(_make_request(dict(base, **change)))
 
     assert resp.status == 400
@@ -939,6 +979,74 @@ async def test_prepayment_returned_prints_a_zero_balance(ws, monkeypatch):
 )
 async def test_prepayment_returned_with_a_non_numeric_amount_is_refused_before_the_claim(ws, change):
     resp = await ws.customer_notice_handler(_make_request(dict(PREPAYMENT_RETURNED, **change)))
+
+    assert resp.status == 400
+    assert "Unknown kind" not in json.loads(resp.body)["message"]
+    ws.bot_app.bot.send_message.assert_not_awaited()
+    assert _redis(ws).store == {}
+
+
+# --------------------------------------------------------------------------- a contract top-up (owner, 2026-12-22)
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+async def test_a_topup_names_the_contract_the_product_the_amount_and_the_balance(ws, monkeypatch):
+    _use_real_i18n(monkeypatch)
+
+    resp = await ws.customer_notice_handler(_make_request(TOPUP_RECEIVED))
+
+    assert resp.status == 200
+    kwargs = _sent(ws)
+    assert kwargs["text"] == (
+        "✅ <b>We received your bank transfer</b>\n\n"
+        "📄 Contract: № 12/2026 &lt;A&amp;B&gt;\n"
+        "➕ Added: Pure &lt;Water&gt; 18.9L, 100 pcs\n"
+        "💵 Amount: 1,800,000 so'm\n"
+        "📦 Balance now: 140 pcs"
+    )
+    assert kwargs["reply_markup"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "change, last_line",
+    [
+        ({"balance_units": 0.0, "owed_units": 20.0}, "📦 Still to pay for: 20 pcs"),
+        ({"balance_units": 0.0}, "📦 Balance now: 0 pcs"),
+        ({"balance_units": 12.5}, "📦 Balance now: 12.5 pcs"),
+        ({"balance_units": 1200.0}, "📦 Balance now: 1200 pcs"),
+    ],
+)
+async def test_a_topup_ends_with_the_balance_or_what_is_still_owed(ws, monkeypatch, change, last_line):
+    _use_real_i18n(monkeypatch)
+
+    await ws.customer_notice_handler(_make_request(dict(TOPUP_RECEIVED, **change)))
+
+    assert _sent(ws)["text"].split("\n")[-1] == last_line
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+async def test_a_topup_without_an_amount_has_no_amount_line(ws, monkeypatch):
+    _use_real_i18n(monkeypatch)
+
+    await ws.customer_notice_handler(_make_request(dict(TOPUP_RECEIVED, amount=None)))
+
+    text = _sent(ws)["text"]
+    assert "Amount" not in text and "None" not in text
+    assert text.endswith("100 pcs\n📦 Balance now: 140 pcs")
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "change",
+    [{"units": None}, {"units": "100"}, {"balance_units": None}, {"owed_units": float("nan")}, {"amount": "lots"}],
+)
+async def test_a_topup_with_a_broken_figure_is_refused_before_the_claim(ws, change):
+    resp = await ws.customer_notice_handler(_make_request(dict(TOPUP_RECEIVED, **change)))
 
     assert resp.status == 400
     assert "Unknown kind" not in json.loads(resp.body)["message"]

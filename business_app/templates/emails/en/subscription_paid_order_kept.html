@@ -10,7 +10,7 @@
 <h2>Hello{% if user_name %}, {{ user_name }}{% endif %}!</h2>
 
 <div class="info-box">
-    <p>Order <strong>#{{ order_number }}</strong> is already paid, so it stays and will be delivered on <strong>{{ delivery_date }}</strong>.</p>
+    {% block why %}<p>Order <strong>#{{ order_number }}</strong> is already paid, so it stays and will be delivered on <strong>{{ delivery_date }}</strong>.</p>{% endblock %}
 </div>
 
 {% if trigger == "skip" %}

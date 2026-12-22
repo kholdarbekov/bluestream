@@ -34,6 +34,7 @@ from shared.enums import LIVE_SUBSCRIPTION_STATUSES, SubscriptionStatus, Subscri
 from business_app.utils.service_factory import get_notification_service
 from business_app.utils.translations import get_translation
 from shared.i18n_rendering import plural_key
+from shared.payment_methods import is_contract_rail
 from shared.settings import get_setting
 from business_app import db
 from sqlalchemy import func, or_
@@ -1639,7 +1640,11 @@ class SubscriptionService:
                 subscription_id=subscription.id,
                 action=subscription_notices.PAID_ORDER_KEPT,
                 details=get_translation(
-                    "api.subscriptions.log.paid_order_kept",
+                    (
+                        "api.subscriptions.log.contract_order_kept"
+                        if is_contract_rail(order.payment_method)
+                        else "api.subscriptions.log.paid_order_kept"
+                    ),
                     language,
                     order_number=order.order_number,
                     date=order.delivery_date.isoformat() if order.delivery_date else "",

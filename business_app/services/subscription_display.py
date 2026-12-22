@@ -26,6 +26,7 @@ from business_app.utils.payment_projection import (
 from business_app.utils.translations import get_translation
 from shared.enums import OrderStatus, PaymentMethod, PaymentStatus, SubscriptionFrequency
 from shared.i18n_rendering import plural_key
+from shared.payment_methods import is_contract_rail
 
 PAGE = "api.subscriptions.page"
 ACTIONS = "api.subscriptions.actions"
@@ -173,7 +174,8 @@ def action_label(action: str) -> str:
 
 def kept_line(order, code: str) -> str:
     """The sentence for an order a pause or cancel keeps, by the customer's own cancel rule's answer `code`
-    (`OrderService.customer_cancel_block_code`): paid, with the driver, waiting for a new date, or kept as it is."""
+    (`OrderService.customer_cancel_block_code`): paid (or covered by the company's contract), with the driver, waiting
+    for a new date, or kept as it is."""
     from business_app.services.order_service import (
         CUSTOMER_CANCEL_AWAITING_NEW_DATE,
         CUSTOMER_CANCEL_PAID,
@@ -182,7 +184,7 @@ def kept_line(order, code: str) -> str:
 
     when = date_with_window(order.delivery_date, (order.delivery_window_start, order.delivery_window_end))
     if code == CUSTOMER_CANCEL_PAID:
-        return action_text("kept.paid", date=when)
+        return action_text("kept.on_contract" if is_contract_rail(order.payment_method) else "kept.paid", date=when)
     if code == CUSTOMER_CANCEL_WITH_DRIVER:
         return action_text("kept.with_driver", date=when)
     if code == CUSTOMER_CANCEL_AWAITING_NEW_DATE:
@@ -193,7 +195,9 @@ def kept_line(order, code: str) -> str:
 def skip_confirm(plan, shown) -> Tuple[str, str]:
     """The Skip's confirm sentence and its keep button, `(confirm_text, keep_label)`, for what the skip does
     (`SubscriptionService._skip_plan`) with `shown`, the order the page shows coming (or None). The first match wins:
-    an unpaid order it cancels, a paid order it keeps, an order the driver already has, otherwise a plain skip."""
+    an unpaid order it cancels, a paid (or contract) order it keeps, an order the driver already has, otherwise a plain
+    skip.
+    """
     from business_app.services.order_service import OrderService
 
     day = display_labels.day_month(plan.date)
@@ -201,8 +205,11 @@ def skip_confirm(plan, shown) -> Tuple[str, str]:
         text = action_text("skip.confirm_unpaid", date=display_labels.date_long(plan.date), next=_next_label(plan))
         return text, action_text("skip.keep")
     if plan.kept:
-        kept_day = display_labels.day_month(plan.kept[0][0].delivery_date)
-        return action_text("skip.confirm_paid", kept=kept_day, date=day), action_text("skip.keep_both")
+        order = plan.kept[0][0]
+        key = "skip.confirm_on_contract" if is_contract_rail(order.payment_method) else "skip.confirm_paid"
+        return action_text(key, kept=display_labels.day_month(order.delivery_date), date=day), action_text(
+            "skip.keep_both"
+        )
     if shown is not None and OrderService.order_is_with_driver(shown):
         text = action_text("skip.confirm_on_the_way", kept=display_labels.date_long(shown.delivery_date), date=day)
         return text, action_text("skip.keep_both")
@@ -264,11 +271,14 @@ def payment_status_code(order) -> Optional[str]:
     """The order's payment chip, by the ONE pay rule (`payment_projection.pay_refusal`, which the
     retry-payment route enforces): paid; payable online (waiting, or the last attempt failed); partly paid,
     so the rest is paid at the door; none once the time to pay online has ended; otherwise by the rail (cash
-    at the door, bank transfer)."""
+    at the door). A bank transfer order is always "bank transfer", never "paid": its payment row completes when the
+    order is placed, before the company's money arrives (owner, 2026-12-22)."""
     return _payment_status_code(order, pay_refusal(order))
 
 
 def _payment_status_code(order, refusal: Optional[str]) -> Optional[str]:
+    if is_contract_rail(order.payment_method):
+        return "bank_transfer"
     if refusal == PAY_REFUSAL_ALREADY_PAID:
         return "paid"
     if refusal is None:
@@ -277,11 +287,8 @@ def _payment_status_code(order, refusal: Optional[str]) -> Optional[str]:
         return "pay_on_delivery"
     if refusal == PAY_REFUSAL_DEADLINE_PASSED:
         return None
-    method = getattr(order.payment_method, "value", order.payment_method)
-    if method == PaymentMethod.CASH.value:
+    if getattr(order.payment_method, "value", order.payment_method) == PaymentMethod.CASH.value:
         return "pay_on_delivery"
-    if method == PaymentMethod.BUSINESS_ACCOUNT.value:
-        return "bank_transfer"
     return None
 
 

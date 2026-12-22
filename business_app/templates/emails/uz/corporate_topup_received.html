@@ -1,0 +1,30 @@
+{% extends "emails/base.html" %}
+
+{% block title %}Bank o'tkazmangizni qabul qildik - {{ company_name }}{% endblock %}
+
+{% block header %}
+<h1>Bank o'tkazmangizni qabul qildik</h1>
+{% endblock %}
+
+{% block content %}
+<h2>Assalomu alaykum{% if user_name %}, {{ user_name }}{% endif %}!</h2>
+
+<div class="info-box">
+    <p>Shartnoma: № <strong>{{ contract_number }}</strong></p>
+    <p>Qo'shildi: {{ product_name }}, <strong>{{ units }}</strong> dona</p>
+    {% if amount %}
+    <p>Summa: <strong>{{ amount }}</strong> so'm</p>
+    {% endif %}
+    {% if owed_units %}
+    <p>To'lanishi kerak: <strong>{{ owed_units }}</strong> dona</p>
+    {% else %}
+    <p>Hozirgi qoldiq: <strong>{{ balance_units }}</strong> dona</p>
+    {% endif %}
+</div>
+
+<hr class="divider">
+
+<div class="info-box">
+    <p>Savollaringiz bormi? Telegram botimizda yozing: <a href="{{ company_telegram_bot_url }}">{{ company_telegram_bot_url }}</a></p>
+</div>
+{% endblock %}

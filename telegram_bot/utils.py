@@ -12,6 +12,7 @@ import re
 
 from shared.business_config import OTP_CODE_LENGTH
 from shared.constants import DISPLAY_TIMEZONE, ORDER_DISPLAY_AWAITING_NEW_DATE
+from shared.payment_methods import is_contract_rail
 
 import redis.asyncio as aioredis
 import sentry_sdk
@@ -906,7 +907,8 @@ class MessageBuilder:
         Every discount that moved the total is stated. Without it the total
         sits below the sum of the item lines this screen prints beneath it,
         with nothing accounting for the difference. ``include_payment`` adds
-        the Paid / To pay lines under the total (order details screen).
+        the Paid / To pay lines, or a Bank Transfer order's contract line,
+        under the total (order details screen).
         """
         lines = [
             f"📋 {i18n.get('telegram.order.number', language, order.get('order_number', 'N/A'))}",
@@ -958,11 +960,19 @@ class MessageBuilder:
     def _build_payment_lines(order: Dict[str, Any], language: str) -> List[str]:
         """Paid / To pay lines for a live order, or [].
 
+        A Bank Transfer order gets one line naming the company's contract
+        instead: its payment row completes when the order is placed, before any
+        money arrives, so "Paid" would be false (``is_contract_rail``).
+
         Both figures are the server's (``amount_paid``, ``net_outstanding_amount``)
         and add up to the total; paid includes balance reserved for the order.
         """
+        if order.get('status') in ('cancelled', 'returned'):
+            return []
+        if is_contract_rail(order.get('payment_method')):
+            return [i18n.get('telegram.orders.detail_contract_line', language)]
         payment = order.get('payment_info') or {}
-        if order.get('status') in ('cancelled', 'returned') or payment.get('amount_paid') is None:
+        if payment.get('amount_paid') is None:
             return []
         to_pay = payment.get('net_outstanding_amount')
         if to_pay is None:

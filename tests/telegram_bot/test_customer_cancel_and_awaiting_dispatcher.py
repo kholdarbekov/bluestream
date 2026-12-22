@@ -76,12 +76,20 @@ BOT_REFUSAL_KEYS = tuple(bot_key for _code, _web_key, bot_key in REFUSALS)
 # A Skip refused because the order can no longer be removed (live drive D7): the backend publishes the words it chose as
 # `refusal_copy`, and the bot shows `telegram.orders.<refusal_copy>`.
 SKIP_REFUSAL_KEY = "telegram.orders.skip_refused.not_skippable"
-NEW_BOT_COPY_KEYS = BOT_REFUSAL_KEYS + (SKIP_REFUSAL_KEY, AWAITING_LABEL_KEY, STATUS_HEADING_KEY)
+# A PAID refusal of an order a company contract covers: its payment row completed, no money arrived (owner, 2026-12-22).
+CONTRACT_REFUSAL_KEY = "telegram.orders.cancel_refused.on_contract"
+# The details screen of such an order, in place of the Paid / To pay lines (owner, 2026-12-22).
+CONTRACT_LINE_KEY = "telegram.orders.detail_contract_line"
+NEW_BOT_COPY_KEYS = BOT_REFUSAL_KEYS + (
+    SKIP_REFUSAL_KEY, CONTRACT_REFUSAL_KEY, CONTRACT_LINE_KEY, AWAITING_LABEL_KEY, STATUS_HEADING_KEY,
+)
+PAID_LINE_KEY = "telegram.orders.detail_paid_line"
+TO_PAY_LINE_KEY = "telegram.orders.detail_to_pay_line"
 
 # Every bot refusal asks the customer to write to us in this chat (spec §3.3 copy table, F16;
 # `not_cancellable` since 2026-10-22, owner; the skip refusal since 2026-11-02), so the guard below runs over all of
 # them, and the word each language uses for "this chat".
-CHAT_POINTING_KEYS = BOT_REFUSAL_KEYS + (SKIP_REFUSAL_KEY,)
+CHAT_POINTING_KEYS = BOT_REFUSAL_KEYS + (SKIP_REFUSAL_KEY, CONTRACT_REFUSAL_KEY)
 CHAT_WORDS = {"en": "chat", "uz": "chatda", "ru": "чате"}
 
 # The screens here are served the real seeded copy, so every assertion reads what a
@@ -89,7 +97,9 @@ CHAT_WORDS = {"en": "chat", "uz": "chatda", "ru": "чате"}
 # name in `test_seeded_in_all_three_languages_in_the_category_the_bot_loads` instead.
 TRANSLATIONS = {
     (language, key): BACKEND_TRANSLATIONS[key][language]
-    for key in NEW_BOT_COPY_KEYS + (CURRENT_KEY, CONFIRMED_LABEL_KEY, "telegram.orders.status_created")
+    for key in NEW_BOT_COPY_KEYS + (
+        CURRENT_KEY, CONFIRMED_LABEL_KEY, PAID_LINE_KEY, TO_PAY_LINE_KEY, "telegram.orders.status_created",
+    )
     for language in LANGUAGES
     if BACKEND_TRANSLATIONS.get(key, {}).get(language)
 }
@@ -477,6 +487,32 @@ class TestTheAwaitingLabel:
         assert not any("🚚" in line or "⏰" in line for line in lines), "no ETA while the order waits for a new date"
 
 
+class TestThePaymentLinesOfTheDetailScreen:
+    @pytest.mark.parametrize("language", LANGUAGES)
+    @pytest.mark.parametrize("method, on_contract", [("business_account", True), ("click", False)])
+    async def test_a_bank_transfer_order_names_the_contract_a_click_one_its_payment(
+        self, monkeypatch, language, method, on_contract
+    ):
+        harness = await _harness(monkeypatch, language)
+        order = {
+            **_order(status="confirmed", cancel=_refused("PAID")),
+            "payment_method": method,
+            "payment_info": {
+                "payment_method": method, "payment_status": "completed", "amount_paid": 36000.0,
+                "net_outstanding_amount": 0.0,
+            },
+        }
+        _serve(harness, {"order": order})
+
+        await harness.send(harness.updates().tap(f"order_{ORDER_ID}"))
+
+        text = harness.telegram.last_shown().text
+        assert (escape_markdown(_copy(CONTRACT_LINE_KEY, language), version=2) in text) is on_contract
+        for key in (PAID_LINE_KEY, TO_PAY_LINE_KEY):
+            label = escape_markdown(_copy(key, language).split("{")[0].strip(), version=2)
+            assert (label in text) is not on_contract, key
+
+
 class TestTheNewCopyIsRealCopy:
     """Seeded where the bot looks, rendered by the real `get()`, and never a phone."""
 
@@ -546,6 +582,7 @@ class TestTheNewCopyIsRealCopy:
         the button offered): whatever it publishes, the website has `api.orders.<id>` and this chat has
         `telegram.orders.<id>`, a key the guards above check."""
         from business_app.services.customer_order_actions import cancel_refusal_copy
+        from shared.enums import PaymentMethod
         from business_app.services.order_service import (
             CUSTOMER_CANCEL_VIA_CANCEL,
             CUSTOMER_CANCEL_VIA_DECLINE,
@@ -553,9 +590,10 @@ class TestTheNewCopyIsRealCopy:
         )
 
         chosen = {
-            cancel_refusal_copy(code, via=via)
+            cancel_refusal_copy(code, via=via, payment_method=method)
             for code, _web_key, _bot_key in REFUSALS
             for via in (CUSTOMER_CANCEL_VIA_SKIP, CUSTOMER_CANCEL_VIA_CANCEL, CUSTOMER_CANCEL_VIA_DECLINE, None)
+            for method in PaymentMethod
         }
         assert {f"telegram.orders.{copy_id}" for copy_id in chosen} == set(CHAT_POINTING_KEYS)
         for copy_id in chosen:

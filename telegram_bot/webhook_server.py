@@ -58,9 +58,11 @@ _PAYMENT_SUCCESS_FAILED_ENDPOINT = 'payment-success-failed'
 _NOTICE_ORDER_CREATED = 'subscription_order_created'
 _NOTICE_DELIVERY_SKIPPED = 'subscription_delivery_skipped'
 _NOTICE_PAID_ORDER_KEPT = 'subscription_paid_order_kept'
+_NOTICE_CONTRACT_ORDER_KEPT = 'subscription_contract_order_kept'
 _NOTICE_PAYMENT_EXPIRED = 'order_payment_expired'
 _NOTICE_SCHEDULE_CHANGED = 'subscription_schedule_changed'
 _NOTICE_PREPAYMENT_RETURNED = 'prepayment_returned'
+_NOTICE_TOPUP_RECEIVED = 'corporate_topup_received'
 # The price-change announcement and its reminder (spec 2026-11-16 §5.3): one body, two copies. No buttons.
 _NOTICE_PRICE_CHANGE_ANNOUNCEMENT = 'price_change_announcement'
 _NOTICE_PRICE_CHANGE_REMINDER = 'price_change_reminder'
@@ -82,18 +84,28 @@ _CUSTOMER_NOTICE_KINDS = frozenset(
         _NOTICE_ORDER_CREATED,
         _NOTICE_DELIVERY_SKIPPED,
         _NOTICE_PAID_ORDER_KEPT,
+        _NOTICE_CONTRACT_ORDER_KEPT,
         _NOTICE_PAYMENT_EXPIRED,
         _NOTICE_SCHEDULE_CHANGED,
         _NOTICE_PREPAYMENT_RETURNED,
+        _NOTICE_TOPUP_RECEIVED,
         _NOTICE_PRICE_CHANGE_ANNOUNCEMENT,
         _NOTICE_PRICE_CHANGE_REMINDER,
     } | _NUDGE_NOTICE_KINDS
 )
-# A paid order that stays: one copy per action that kept it (spec 2026-10-23 §2.7).
-_PAID_ORDER_KEPT_KEYS = {
-    'skip': 'telegram.customer_notice.paid_order_kept_skip',
-    'pause': 'telegram.customer_notice.paid_order_kept_pause',
-    'cancel': 'telegram.customer_notice.paid_order_kept_cancel',
+# An order that stays: one copy per action that kept it (spec 2026-10-23 §2.7), a paid one's, or one a company
+# contract covers, which is never called paid (owner, 2026-12-22).
+_ORDER_KEPT_KEYS = {
+    _NOTICE_PAID_ORDER_KEPT: {
+        'skip': 'telegram.customer_notice.paid_order_kept_skip',
+        'pause': 'telegram.customer_notice.paid_order_kept_pause',
+        'cancel': 'telegram.customer_notice.paid_order_kept_cancel',
+    },
+    _NOTICE_CONTRACT_ORDER_KEPT: {
+        'skip': 'telegram.customer_notice.contract_order_kept_skip',
+        'pause': 'telegram.customer_notice.contract_order_kept_pause',
+        'cancel': 'telegram.customer_notice.contract_order_kept_cancel',
+    },
 }
 # What a slot write changed in a subscription's schedule (spec 2026-10-27 §6.5): one line per change, in the order
 # the backend lists them (business_app/services/subscription_notices.py::SCHEDULE_CHANGES).
@@ -220,11 +232,17 @@ def _customer_notice_problem(data: dict) -> Optional[str]:
         for field in ('amount', 'balance'):
             if not _is_number(data.get(field)):
                 return f"{field} must be a number, not {data.get(field)!r}"
+    if data['kind'] == _NOTICE_TOPUP_RECEIVED:
+        for field in ('units', 'balance_units', 'owed_units', 'amount'):
+            if field == 'amount' and data.get(field) is None:
+                continue  # the admin saved the top-up without an amount
+            if not _is_number(data.get(field)):
+                return f"{field} must be a number, not {data.get(field)!r}"
     if data['kind'] in _PRICE_CHANGE_KEYS:
         return _price_change_problem(data)
     if data['kind'] in _NUDGE_NOTICE_KINDS:
         return _nudge_notice_problem(data)
-    if data['kind'] == _NOTICE_PAID_ORDER_KEPT and data.get('trigger') not in _PAID_ORDER_KEPT_KEYS:
+    if data['kind'] in _ORDER_KEPT_KEYS and data.get('trigger') not in _ORDER_KEPT_KEYS[data['kind']]:
         return f"Unknown trigger: {data.get('trigger')!r}"
     if data['kind'] == _NOTICE_SCHEDULE_CHANGED:
         changes = data.get('changes')
@@ -319,6 +337,11 @@ def _price_change_problem(data: dict) -> Optional[str]:
 def _is_number(value) -> bool:
     """A money figure as the backend sends it (a float); a bool, a string, NaN or an infinity is not one."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _format_units(value: float) -> str:
+    """A bottle count without a trailing ".0", as the backend's email prints it: 100, 12.5."""
+    return f'{value:.2f}'.rstrip('0').rstrip('.')
 
 
 def _is_weekday(value) -> bool:
@@ -452,7 +475,7 @@ def _customer_notice_text(language: str, data: dict) -> str:
             reason=_html_escaped(data.get('reason')) or '—',
             next_date=format_date(data.get('next_delivery_date')) or '—',
         )
-    if kind == _NOTICE_PAID_ORDER_KEPT:
+    if kind in _ORDER_KEPT_KEYS:
         trigger = data['trigger']
         values = {
             'order_number': _html_escaped(data.get('order_number')),
@@ -460,7 +483,7 @@ def _customer_notice_text(language: str, data: dict) -> str:
         }
         if trigger == 'skip':
             values['next_date'] = format_date(data.get('next_delivery_date')) or '—'
-        return i18n.get(_PAID_ORDER_KEPT_KEYS[trigger], language, **values)
+        return i18n.get(_ORDER_KEPT_KEYS[kind][trigger], language, **values)
     if kind == _NOTICE_SCHEDULE_CHANGED:
         lines = [_schedule_change_line(language, code, data) for code in data['changes']]
         next_date = format_date(data.get('next_delivery_date'))
@@ -480,6 +503,36 @@ def _customer_notice_text(language: str, data: dict) -> str:
             amount=format_price(float(data['amount'])),
             balance=format_price(float(data['balance'])),
         )
+    if kind == _NOTICE_TOPUP_RECEIVED:
+        lines = [
+            i18n.get(
+                'telegram.customer_notice.corporate_topup', language,
+                contract_number=_html_escaped(data.get('contract_number')),
+                product=_html_escaped(data.get('product_name')),
+                units=_format_units(data['units']),
+            )
+        ]
+        if data.get('amount') is not None:
+            lines.append(
+                i18n.get(
+                    'telegram.customer_notice.corporate_topup_amount', language,
+                    amount=format_price(float(data['amount'])),
+                )
+            )
+        if data['owed_units'] > 0:
+            lines.append(
+                i18n.get(
+                    'telegram.customer_notice.corporate_topup_owed', language, units=_format_units(data['owed_units'])
+                )
+            )
+        else:
+            lines.append(
+                i18n.get(
+                    'telegram.customer_notice.corporate_topup_balance', language,
+                    units=_format_units(data['balance_units']),
+                )
+            )
+        return '\n'.join(lines)
     if kind in _NUDGE_NOTICE_KINDS:
         return _nudge_notice_text(language, data)
     if kind in _PRICE_CHANGE_KEYS:
@@ -1560,8 +1613,10 @@ class WebhookServer:
         {
             "notice_id": "subscription-log:41",   # stable across the backend's retries: one message per id
             "kind": "subscription_order_created", # | subscription_delivery_skipped | subscription_paid_order_kept
+                                                  # | subscription_contract_order_kept
                                                   # | order_payment_expired | subscription_schedule_changed
-                                                  # | prepayment_returned | price_change_announcement
+                                                  # | prepayment_returned | corporate_topup_received
+                                                  # | price_change_announcement
                                                   # | price_change_reminder (no buttons)
                                                   # | nudge_registration_closed | nudge_address | nudge_cart
                                                   # (sign-up / address / cart reminders: Continue, Need help,

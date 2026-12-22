@@ -39,6 +39,7 @@ from shared.payment_methods import (
     ORDER_PAYMENT_METHODS,
     PAYMENT_METHOD_CATALOG,
     canonical_rail,
+    is_contract_rail,
 )
 from business_app.utils.helpers import generate_random_string
 from business_app.utils.timezone_utils import ensure_utc, get_utc_now
@@ -1446,12 +1447,16 @@ class PaymentService:
         after-commit hook, so the worker and the bot read only committed money, and a rollback sends nothing
         (incident TG_000092_26).
 
+        A business-account payment is never confirmed (owner, 2026-12-22): it completes when the order is placed, as
+        bookkeeping, before any money arrives. The company is told when the admin records its transfer on the contract
+        (`customer_notices.send_corporate_topup_received`). It is still marked, so no re-driver sends it later.
+
         Stamps provider_data.post_payment.confirmation_enqueued_at whenever it decided (a send, or no channel), in the
         same transaction as the parked message; the caller's commit writes both and publishes. A publish that fails
         after the commit (a broker error, a bot push the bot did not take) unmarks the payment again. The side-effect
-        sweep re-fires unmarked COMPLETED payments on Click and card only (`FISCALIZED_RAILS`); a failed Payme or
-        business-account publish is logged at ERROR instead. NEVER raises: it runs inside the payment-completion chain
-        and must not abort it. A dispatch that raises parks nothing and leaves the payment unmarked.
+        sweep re-fires unmarked COMPLETED payments on Click and card only (`FISCALIZED_RAILS`); a failed Payme publish
+        is logged at ERROR instead. NEVER raises: it runs inside the payment-completion chain and must not abort it. A
+        dispatch that raises parks nothing and leaves the payment unmarked.
 
         The bot push carries `show_delivery_statement`, True only for an online rail on an order whose customer is
         told the statement (`OrderScheduleService.bot_message_shows_delivery_statement`, the rule the order payload's
@@ -1471,7 +1476,8 @@ class PaymentService:
             # A confirmation an earlier dispatch could not send (`unmark_payment_confirmation`): this is its re-send.
             resend = bool(((payment.provider_data or {}).get("post_payment") or {}).get("confirmation_unsent_at"))
             user = payment.user
-            channels = NotificationService._resolve_telegram_else_email(user) if user is not None else []
+            confirmable = user is not None and not is_contract_rail(method)
+            channels = NotificationService._resolve_telegram_else_email(user) if confirmable else []
             if NotificationChannel.TELEGRAM in channels:
                 try:
                     show_delivery_statement = bool(

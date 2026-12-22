@@ -528,10 +528,12 @@ BACKEND_TRANSLATIONS = {
         'ru': 'Выберите адреса, которые покрывает договор.',
     },
     # Never says that the OTHER account is a staff account: its reader may be a customer.
+    # Shown only at the sign-up phone-link step, where the bot has taken the keyboard down and a customer with no
+    # phone has no main menu: it points to the chat (free text there reaches the Support Inbox), never to a button.
     'api.auth.error.merge_staff_account': {
-        'en': "These two accounts can't be joined. Write to us in Support and we'll help.",
-        'uz': "Bu ikki hisobni birlashtirib bo'lmaydi. Yordam bo'limida bizga yozing, yordam beramiz.",  # NATIVE-READ
-        'ru': 'Эти два аккаунта нельзя объединить. Напишите нам в Поддержку, и мы поможем.',  # NATIVE-READ
+        'en': "These two accounts can't be joined. Write to us right here in this chat and we'll help.",
+        'uz': "Bu ikki hisobni birlashtirib bo'lmaydi. Shu chatga bizga yozing, yordam beramiz.",
+        'ru': 'Эти два аккаунта нельзя объединить. Напишите нам прямо в этот чат, и мы поможем.',
     },
     'api.orders.error.ambiguous_contract_pricing': {
         'en': 'Ambiguous contract pricing for product {product_id}. Multiple active contracts match: {contract_numbers}',
@@ -15340,14 +15342,15 @@ CUSTOMER_TYPE_PHASE3_TRANSLATIONS = {
         'ru': 'Договоры {contract_numbers} не подходят к этому типу бизнеса. Договоры в штуках относятся к рабочему '
               'месту, денежные — к продуктовому магазину.',
     },
-    # Customer copy (the bot shows it): never says which account, never says "call".
+    # Customer copy (the bot shows it): never says which account, never says "call". Shown only at the sign-up
+    # phone-link step, with no keyboard on screen: it points to the chat, never to a button.
     'api.auth.error.merge_contract': {
-        'en': "This account is tied to a company contract, so it can't be joined to another account. Write to us in "
-              "Support and we'll help.",
+        'en': "This account is tied to a company contract, so it can't be joined to another account. Write to us "
+              "right here in this chat and we'll help.",
         'uz': "Bu hisob kompaniya shartnomasiga bog'langan, shuning uchun uni boshqa hisobga qo'shib bo'lmaydi. "
-              "Yordam bo'limida bizga yozing, yordam beramiz.",
+              "Shu chatga bizga yozing, yordam beramiz.",
         'ru': 'Этот аккаунт связан с договором компании, поэтому его нельзя объединить с другим аккаунтом. Напишите '
-              'нам в Поддержку, и мы поможем.',
+              'нам прямо в этот чат, и мы поможем.',
     },
     'ui.corporate.locked_hint': {
         'en': "The customer and the number of a contract can't be changed.",

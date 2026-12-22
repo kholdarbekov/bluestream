@@ -103,3 +103,16 @@ def test_a_contract_made_while_the_merge_starts_ends_the_link_with_its_sentence(
     assert db.session.get(User, people.caller.id) is not None
     again = _type_the_code(signed_bot_post, sms)
     assert (again.status_code, again.get_json()["error_code"]) == (404, "OTP_EXPIRED")
+
+
+def test_both_merge_sentences_point_to_this_chat_not_to_a_button():
+    """They are shown only at the sign-up phone-link step: the bot has taken the keyboard down and a customer with no
+    phone has no main menu, so there is no Support button to name. Free text in the chat reaches the Support Inbox."""
+    for key in ("api.auth.error.merge_contract", "api.auth.error.merge_staff_account"):
+        sentences = BACKEND_TRANSLATIONS[key]
+        assert set(sentences) == {"en", "uz", "ru"}, key
+        assert "right here in this chat" in sentences["en"], key
+        assert "Shu chatga bizga yozing" in sentences["uz"], key
+        assert "прямо в этот чат" in sentences["ru"], key
+        for sentence in sentences.values():
+            assert not [word for word in ("Support", "Поддержк", "bo'limi", "🆘") if word in sentence], (key, sentence)

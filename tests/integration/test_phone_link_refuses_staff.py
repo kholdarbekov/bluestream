@@ -300,7 +300,7 @@ def test_a_former_driver_claims_his_own_account_in_the_customer_bot(
 def test_the_sentence_never_says_the_other_account_is_staff():
     """The one who reads it may be a customer who typed a colleague's number."""
     sentences = BACKEND_TRANSLATIONS[TEXT]
-    assert sentences["en"] == "These two accounts can't be joined. Write to us in Support and we'll help."
+    assert sentences["en"] == "These two accounts can't be joined. Write to us right here in this chat and we'll help."
     assert set(sentences) == {"en", "uz", "ru"}
     for sentence in sentences.values():
         assert not [word for word in ("staff", "xodim", "сотрудник") if word in sentence.lower()]

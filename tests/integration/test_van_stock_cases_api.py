@@ -54,6 +54,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (fixtures: `sl
     office_count,
     open_case,
     operator_claim_headers,
+    pending_transfer,
     product_row,
     pump,
     put_on_van,
@@ -206,6 +207,9 @@ def test_each_kind_accepts_exactly_its_decisions(
     case.driver_id = aziz.id
     if kind.startswith("warehouse"):
         case.vehicle_id, case.driver_id = None, None
+    if kind.startswith("transfer"):  # a transfer case always names its transfer
+        transfer = pending_transfer(db, van, aziz, aziz)
+        transfer.status, case.transfer_id = StockTransferStatus.DIFFERENT.value, transfer.id
     db.session.commit()
     enqueued.clear()
 
@@ -400,6 +404,73 @@ def test_each_decision_moves_the_units_where_the_table_says(
             assert movement.reverses_movement_id == ctx["found_id"]
     assert r.get_json()["data"]["id"] == case_id
     assert slack == []
+
+
+@pytest.mark.parametrize(
+    "setup, decision, body, effect",
+    [
+        (_van_over, "found", {}, {"warehouse": 0, "vans": 2}),
+        (_van_over, "load_not_recorded", {}, {"warehouse": -2, "vans": 2}),
+        (_van_over, "counting_error", {}, {"warehouse": 0, "vans": 0}),
+        (_van_short, "found", {}, {"warehouse": 0, "vans": 1}),
+        (_van_short, "write_off", {"reason": "lost"}, {"warehouse": 0, "vans": 0}),
+        (_warehouse_over, "found", {}, {"warehouse": 2, "vans": 0}),
+        (_warehouse_short, "counting_error", {}, {"warehouse": 1, "vans": 0}),
+        (_delivered_unrecorded, "load_not_recorded", {}, {"warehouse": -1, "vans": 0}),
+        (_transfer_short, "receiver_has_them", {}, {"warehouse": 0, "vans": 1}),
+        (_load_disputed, "recorded_right", {}, {"warehouse": 0, "vans": 0}),
+    ],
+    ids=lambda v: v.__name__.strip("_") if callable(v) else None,
+)
+def test_the_effect_a_case_publishes_is_what_the_decision_does(
+    setup,
+    decision,
+    body,
+    effect,
+    client,
+    app,
+    db,
+    van_stock_clock,
+    enqueued,
+    slack,
+    aziz,
+    bobur,
+    pump,
+    van,
+    other,
+    admin_user,
+    admin_claim_headers,
+    manager_claim_headers,
+):
+    """The decision dialog words `decision_effects`, so the admin sees before saving whether "Found" adds units or
+    "Load was not recorded" takes them from the warehouse. Read against the Stock tab's own numbers."""
+    ctx = {"client": client, "app": app, "db": db, "admin": admin_claim_headers, **locals()}
+    if setup is not _load_disputed:  # it opens the trip itself
+        trip_on_van(db, aziz, van)  # someone to answer warehouse stock put onto the van
+    if setup is _van_over:
+        receipt(client, admin_claim_headers, pump.id, 5)
+    case_id = setup(ctx)
+    van_stock_clock.advance(hours=25)  # past the driver's day to answer the count
+    before = product_row(client, manager_claim_headers, pump)
+
+    assert case_json(client, manager_claim_headers, case_id)["decision_effects"][decision] == effect
+    r = decide(client, manager_claim_headers, case_id, decision, **body)
+
+    assert r.status_code == 200, r.get_json()
+    after = product_row(client, manager_claim_headers, pump)
+    assert {"warehouse": after["warehouse"] - before["warehouse"], "vans": after["on_vans"] - before["on_vans"]} == effect
+    # A decided case has nothing left to choose.
+    assert r.get_json()["data"]["decision_effects"] == {}
+
+
+def test_correct_to_n_publishes_no_effect(
+    client, app, db, van_stock_clock, enqueued, slack, aziz, pump, van, admin_claim_headers
+):
+    """What it moves depends on the N the manager has yet to type."""
+    ctx = {"client": client, "app": app, "db": db, "admin": admin_claim_headers, **locals()}
+    case_id = _load_disputed(ctx)
+
+    assert set(case_json(client, admin_claim_headers, case_id)["decision_effects"]) == {"recorded_right"}
 
 
 def test_a_decision_needs_a_note_and_the_fields_it_asks_for(
@@ -1229,6 +1300,12 @@ def test_the_case_row_carries_what_the_decision_dialog_shows(
         "flagged_self": False,
         "notes": None,
         "case_rules": rules(DECISIONS["van_short"], "waiting_for_answer"),
+        "decision_effects": {
+            "found": {"warehouse": 0, "vans": 1},
+            "counting_error": {"warehouse": 0, "vans": 1},
+            "charge": {"warehouse": 0, "vans": 0},
+            "write_off": {"warehouse": 0, "vans": 0},
+        },
     }
     # From the second month after discovery the charge screen adds the lawyer line.
     van_stock_clock.set_local(2026, 12, 18, 23, 59)

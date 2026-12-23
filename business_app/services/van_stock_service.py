@@ -333,6 +333,18 @@ def _open_cases(vehicle_id: int, *, naming_driver_id: Optional[int] = None):
     return StockCase.query.filter(StockCase.status == StockCaseStatus.OPEN.value, or_(*concerns))
 
 
+# A count found more than the record: nothing moves until the case is decided, so the record still lacks the units.
+_COUNT_OVER_KINDS = (StockCaseKind.VAN_OVER.value, StockCaseKind.WAREHOUSE_OVER.value)
+
+
+def _open_over_cases(vehicle_id: Optional[int]):
+    """This van's (None = the warehouse's) undecided cases of a count that found more than the record."""
+    place = StockCase.vehicle_id.is_(None) if vehicle_id is None else StockCase.vehicle_id == vehicle_id
+    return StockCase.query.filter(
+        place, StockCase.kind.in_(_COUNT_OVER_KINDS), StockCase.status == StockCaseStatus.OPEN.value
+    )
+
+
 def _recount_pending(vehicle_id: Optional[int]):
     """The counts of this van (None = the warehouse) a driver disagreed with whose recount is not done yet."""
     return StockCount.query.filter(_count_place(vehicle_id), StockCount.recount_pending.is_(True))
@@ -1029,6 +1041,9 @@ class VanStockService:
 
         `self_record`, `vehicle_inactive`, `stop_under_way`, `transfer_pending` (van only); `recount_pending` (a
         disputed count of this place waits for its recount, unless this count is that recount, `recount_of`);
+        `over_case_open` (an earlier count of this place found more than the record and its case is undecided,
+        `_open_over_cases`: the record still lacks those units, so this count would open a second case for them and
+        deciding both would book them twice; a short case holds its units, so it never blocks);
         `count_lines_changed` (the submitted `lines`' products are not exactly `count_products()`, say one was
         switched on while the screen was open). The caller has refused an unknown van (`VEHICLE_NOT_FOUND`).
         """
@@ -1047,6 +1062,8 @@ class VanStockService:
             pending = pending.filter(StockCount.id != recount_of)
         if pending.first() is not None:
             return "recount_pending"
+        if _open_over_cases(vehicle_id).first() is not None:
+            return "over_case_open"
         if lines is not None:
             boxes = {p.id for p in VanStockService.count_products()}
             if {line["product_id"] for line in lines} != boxes:
@@ -1445,6 +1462,25 @@ class VanStockService:
         return None
 
     @staticmethod
+    def decision_effects(case: StockCase) -> Dict[str, Dict[str, int]]:
+        """What each decision on an open case would do to the balances, `{decision: {"warehouse": n, "vans": n}}`
+        (signed; their sum is the change of the units on hand), read from `case_move`, the rule the decision runs.
+        The decision dialog words it, so "Found" on an over count (new units, the warehouse untouched) never passes
+        for a load. Correct to N is left out: its move depends on the N still to be typed. {} once decided."""
+        if case.status != StockCaseStatus.OPEN.value:
+            return {}
+        effects = {}
+        for decision in VanStockService.case_decisions(case.kind):
+            if decision == StockCaseDecision.CORRECTED.value:
+                continue
+            move = VanStockService.case_move(case, decision)
+            effects[decision] = {
+                key: 0 if move is None else move.quantity * ((move.to_place is place) - (move.from_place is place))
+                for key, place in (("warehouse", StockPlace.WAREHOUSE), ("vans", StockPlace.VEHICLE))
+            }
+        return effects
+
+    @staticmethod
     def correction_move(case: StockCase, quantity: Optional[int]) -> "CaseMove":
         """Correct to N, where N is the right number (spec §6.16). 400 for no N, or one that corrects nothing.
 
@@ -1612,7 +1648,7 @@ class VanStockService:
     @staticmethod
     def case_rows(cases: List[StockCase], viewer: User) -> List[Dict[str, Any]]:
         """The Cases tab's rows: the case, what the decision dialog shows (explanation, price, value, discovered date,
-        charge deadline and the days left to it, the lawyer line) and `case_rules` for `viewer`."""
+        charge deadline and the days left to it, the lawyer line), `case_rules` for `viewer` and `decision_effects`."""
         products = labels_by_id(Product, (c.product_id for c in cases), lambda p: p.name)
         case_vans = VanStockService.case_vans_many(cases)
         van_ids = {c.vehicle_id for c in cases} | {v for pair in case_vans.values() for v in pair}
@@ -1667,6 +1703,7 @@ class VanStockService:
                 "flagged_self": bool(case.flagged_self),
                 "notes": case.notes,
                 "case_rules": VanStockService.case_rules(case, viewer),
+                "decision_effects": VanStockService.decision_effects(case),
             }
             for case in cases
         ]

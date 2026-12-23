@@ -8689,6 +8689,22 @@ ADMIN_UI_PRODUCT_TRANSLATIONS = {
         "Qoldiqdan {{count}} ta ortiq va'da qilingan",  # NATIVE-READ
         'Обещано сверх остатка: {{count}}',  # NATIVE-READ
     ),
+    # An accessory's two numbers: the Stock tag is what is left to sell, the line below it where the units on hand are.
+    'ui.products.stock_left_to_sell': _ui_tr(
+        'left to sell',
+        'sotish mumkin',  # NATIVE-READ
+        'можно продать',  # NATIVE-READ
+    ),
+    'ui.products.stock_on_hand': _ui_tr(
+        '{{n}} on hand: warehouse {{warehouse}}, vans {{vans}}',
+        'Jami {{n}}: omborda {{warehouse}}, mashinalarda {{vans}}',  # NATIVE-READ
+        'Всего {{n}}: на складе {{warehouse}}, в машинах {{vans}}',  # NATIVE-READ
+    ),
+    'ui.products.stock_on_hand_moving': _ui_tr(
+        '{{n}} on hand: warehouse {{warehouse}}, vans {{vans}}, between vans {{moving}}',
+        "Jami {{n}}: omborda {{warehouse}}, mashinalarda {{vans}}, mashinalar orasida yo'lda {{moving}}",  # NATIVE-READ
+        'Всего {{n}}: на складе {{warehouse}}, в машинах {{vans}}, передаётся между машинами {{moving}}',  # NATIVE-READ
+    ),
     'ui.products.stock_quantity_label': _ui_tr('Stock Quantity'),
     'ui.products.stock_quantity_required': _ui_tr('Stock quantity is required'),
     'ui.products.min_order_quantity_label': _ui_tr(

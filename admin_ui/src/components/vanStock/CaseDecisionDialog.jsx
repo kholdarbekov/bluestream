@@ -17,6 +17,26 @@ import { stockWord } from './stockWords';
 
 const { Text, Paragraph } = Typography;
 
+// What a decision does to the balances, worded from the case row's `decision_effects` (`{warehouse, vans}`, signed;
+// `VanStockService.decision_effects`). Null when the row publishes none (Correct to N: its N is still to be typed).
+const effectText = (t, effect) => {
+  if (!effect) return null;
+  const { warehouse, vans } = effect;
+  if (vans > 0 && warehouse < 0) {
+    return t('staff:van_stock_effect_warehouse_to_van', 'Moves {{n}} from the warehouse to the van. The total stays the same', { n: vans });
+  }
+  if (vans > 0) {
+    return t('staff:van_stock_effect_van_added', 'Adds {{n}} to the van and to the total. Nothing is taken from the warehouse', { n: vans });
+  }
+  if (warehouse > 0) {
+    return t('staff:van_stock_effect_warehouse_added', 'Adds {{n}} to the warehouse and to the total', { n: warehouse });
+  }
+  if (warehouse < 0) {
+    return t('staff:van_stock_effect_warehouse_taken', 'Takes {{n}} off the warehouse and the total', { n: -warehouse });
+  }
+  return t('staff:van_stock_effect_none', 'The stock on record does not change');
+};
+
 const Explanation = ({ name, text, at }) => {
   const { t } = useTranslation();
   return (
@@ -68,7 +88,8 @@ const Decided = ({ row }) => {
  * A stock case and its decision (spec 2026-11-18 §6.16). Everything is the case row's (`VanStockService.case_rows`):
  * the facts a decision rests on (the driver's explanation, the day's unit price and the value, when it was found, the
  * charge deadline and the lawyer line, `lawyer_note`) and the decisions this admin may take (`case_rules`: the allowed
- * ones, and each blocked one drawn disabled with its `block_code`'s copy). The dialog decides nothing: it sends
+ * ones, and each blocked one drawn disabled with its `block_code`'s copy), each with what it does to the warehouse, the
+ * van and the total (`decision_effects`). The dialog decides nothing: it sends
  * `StockCaseDecide`'s body (a note always; a write-off's reason from the overview's `write_off_reasons`; Correct to N's
  * N; a charge's witness when one is typed: whether a charge has its evidence is the backend's
  * `STOCK_CHARGE_EVIDENCE_REQUIRED`), and the backend's refusal is worded by `vanStockRefusalText`. After a refusal the
@@ -113,6 +134,7 @@ const CaseDecisionDialog = ({ caseRow, writeOffReasons = [], noteMaxLength, onCl
     save.mutate(body);
   };
 
+  const effects = new Map(Object.entries(row.decision_effects || {}));
   const choices = [
     ...rules.allowed_decisions.map((value) => ({ value, block: null })),
     ...rules.blocked_decisions.map((blocked) => ({ value: blocked.decision, block: blocked.block_code })),
@@ -180,6 +202,9 @@ const CaseDecisionDialog = ({ caseRow, writeOffReasons = [], noteMaxLength, onCl
                 {choices.map(({ value, block }) => (
                   <Radio key={value} value={value} disabled={Boolean(block)}>
                     {stockWord(t, 'decision', value)}
+                    {effects.has(value) && (
+                      <div><Text type="secondary">{effectText(t, effects.get(value))}</Text></div>
+                    )}
                     {block && (
                       <div>
                         <Text type="secondary">

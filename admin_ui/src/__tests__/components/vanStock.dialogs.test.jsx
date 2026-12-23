@@ -298,7 +298,42 @@ describe('Count', () => {
   });
 });
 
+describe('a count while an earlier over case is undecided', () => {
+  it('is disabled with the reason, so the same units never get a second case', async () => {
+    wire({ 'get /admin/van-stock/counts/new': countScreen({ block_code: 'over_case_open' }) });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(within(await vanRow()).getByRole('button', { name: 'Count' }));
+    const count = await dialog('Count Damas 01A123BC');
+    expect(await count.findByText('An earlier count found more than the record and its case is not decided yet. Decide it before counting again')).toBeInTheDocument();
+    expect(count.getByRole('button', { name: 'Save count' })).toBeDisabled();
+  });
+});
+
+// Load's step 1 names itself: a count of what is already there, never the units being loaded.
+const LOAD_STEP_ONE = 'Load Damas 01A123BC · step 1 of 2: count';
+
 describe('Load', () => {
+  it('says step 1 counts what is already on the van, and a plain Count does not', async () => {
+    wire();
+    const user = userEvent.setup();
+    renderPage();
+    const hint = 'First count what is already on the van, before you put anything in it. Type 0 if there is none. You type what you load on the next step.';
+
+    await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
+    const count = await dialog(LOAD_STEP_ONE);
+    expect(count.getByText(hint)).toBeInTheDocument();
+    expect(await count.findByRole('button', { name: 'Save and continue' })).toBeInTheDocument();
+    await user.click(count.getByRole('button', { name: 'Cancel' }));
+
+    await user.click(within(await vanRow()).getByRole('button', { name: 'Count' }));
+    const plain = await dialog('Count Damas 01A123BC');
+    expect(plain.queryByText(hint)).toBeNull();
+    expect(plain.getByRole('button', { name: 'Save count' })).toBeInTheDocument();
+  });
+
+
   it('loads only after its count', async () => {
     const http = wire();
     const user = userEvent.setup();
@@ -306,12 +341,12 @@ describe('Load', () => {
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
     // Step 1: the blind count. Nothing of the load form is asked for before the count is saved.
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     expect(http.of('get', '/admin/van-stock/vehicles/3/load-form')).toEqual([]);
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
 
     // Step 2: the load form after count 9, with what is on the van after it and what today's orders need.
     const form = await dialog('Load Damas 01A123BC');
@@ -341,11 +376,11 @@ describe('Load', () => {
     renderPage();
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
 
     // The saved count (pump 45 counted, 47 on record) is drawn from the submit's answer, inside the Load dialog.
     const form = await dialog('Load Damas 01A123BC');
@@ -365,11 +400,11 @@ describe('Load', () => {
     renderPage();
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
 
     const form = await dialog('Load Damas 01A123BC');
     await (await loadRows(form)).findByText("Qo'l nasosi");
@@ -386,11 +421,11 @@ describe('Load', () => {
     renderPage();
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
 
     const form = await dialog('Load Damas 01A123BC');
     expect(await form.findByTestId('van-stock-load-count-result')).toBeInTheDocument();
@@ -415,11 +450,11 @@ describe('Load', () => {
     renderPage();
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
 
     const form = await dialog('Load Damas 01A123BC');
     expect(await form.findByText(SEEDED_EN.van_stock_block_open_case)).toBeInTheDocument();
@@ -443,11 +478,11 @@ describe('every write explains its own refusal, never a toast', () => {
     renderPage();
 
     await user.click(within(await vanRow()).getByRole('button', { name: 'Load' }));
-    const count = await dialog('Count Damas 01A123BC');
+    const count = await dialog(LOAD_STEP_ONE);
     const boxes = await count.findAllByRole('spinbutton');
     await typeInto(user, boxes[0], 45);
     await typeInto(user, boxes[1], 0);
-    await user.click(count.getByRole('button', { name: 'Save and load' }));
+    await user.click(count.getByRole('button', { name: 'Save and continue' }));
     const form = await dialog('Load Damas 01A123BC');
     const pump = (await (await loadRows(form)).findByText("Qo'l nasosi")).closest('tr');
     await typeInto(user, within(pump).getByRole('spinbutton'), 99);

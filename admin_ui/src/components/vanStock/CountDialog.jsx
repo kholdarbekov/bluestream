@@ -51,8 +51,9 @@ export const CountCases = ({ count }) => {
  * The blind Count of a van, or of the warehouse (`vehicle` null), spec 2026-11-18 §6.15: one empty box per product
  * the backend's Count screen names (`GET /admin/van-stock/counts/new`), and no figure of the record anywhere until
  * the count is saved. The screen's `block_code` disables the save with its reason; a refusal of the save is worded by
- * `vanStockRefusalText`. `onCounted(count)` makes it step 1 of a load: the saved count goes to Load's form, which shows
- * its result; without it the dialog shows the saved count, expected vs counted.
+ * `vanStockRefusalText`. `onCounted(count)` makes it step 1 of a load, and the dialog says so (what is already on the
+ * van, never the units being loaded: typed here, they would be booked as found): the saved count goes to Load's form,
+ * which shows its result; without it the dialog shows the saved count, expected vs counted.
  */
 const CountDialog = ({ vehicle, onClose, onDone, onCounted }) => {
   const { t } = useTranslation();
@@ -79,9 +80,13 @@ const CountDialog = ({ vehicle, onClose, onDone, onCounted }) => {
 
   const products = screen.data?.products || [];
   const blockCode = screen.data?.block_code;
-  const title = vehicle
+  const loadStepOne = Boolean(onCounted);
+  const countTitle = () => (vehicle
     ? t('staff:van_stock_count_van_title', 'Count {{van}}', { van: vanLabel(vehicle) })
-    : t('staff:van_stock_count_warehouse_title', 'Count the warehouse');
+    : t('staff:van_stock_count_warehouse_title', 'Count the warehouse'));
+  const title = loadStepOne
+    ? t('staff:van_stock_load_count_title', 'Load {{van}} · step 1 of 2: count', { van: vanLabel(vehicle) })
+    : countTitle();
 
   const finish = (values) => {
     setRefusal(null);
@@ -102,7 +107,7 @@ const CountDialog = ({ vehicle, onClose, onDone, onCounted }) => {
         disabled={!screen.isSuccess || Boolean(blockCode) || !products.length}
         onClick={() => form.submit()}
       >
-        {onCounted ? t('staff:van_stock_count_save_and_load', 'Save and load') : t('staff:van_stock_count_save', 'Save count')}
+        {loadStepOne ? t('staff:van_stock_count_save_and_continue', 'Save and continue') : t('staff:van_stock_count_save', 'Save count')}
       </Button>,
     ];
 
@@ -115,6 +120,14 @@ const CountDialog = ({ vehicle, onClose, onDone, onCounted }) => {
         </div>
       ) : (
         <>
+          {loadStepOne && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={t('staff:van_stock_load_count_hint', 'First count what is already on the van, before you put anything in it. Type 0 if there is none. You type what you load on the next step.')}
+            />
+          )}
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
             {t('staff:van_stock_count_hint', 'Count what is there and type every number, 0 for none. The record shows only after you save.')}
           </Text>

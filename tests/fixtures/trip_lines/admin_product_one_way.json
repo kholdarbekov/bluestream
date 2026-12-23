@@ -70,6 +70,7 @@
   "status": "active",
   "stock_editable": true,
   "stock_owner": "manual",
+  "stock_places": null,
   "stock_quantity": 1000,
   "stock_status": "in_stock",
   "suggest_at_checkout": false,

@@ -800,6 +800,17 @@ def _admin_available_quantity(product: Product, owner: str, published_stock: Opt
     return available_stock(product, pool=published_stock if owner == "marking_codes" else None)
 
 
+def _admin_stock_places(product: Product, owner: str) -> Optional[Dict[str, int]]:
+    """Where an accessory's units are (`StockBalances.places`: on_hand, warehouse, on_vans, in_transit), shown beside
+    the Stock tag: the tag is what is left to sell, which falls when an order is placed and stands still when it is
+    delivered, so these are the numbers a load or a Delivered moves. None for a product van stock does not own."""
+    if owner != "van_stock":
+        return None
+    from business_app.services.van_stock.ledger import StockBalances
+
+    return StockBalances.places([product.id])[product.id]
+
+
 def _admin_stock_quantity(product: Product, marking_code_counts: Dict[str, int]) -> Optional[int]:
     """The stock value to publish for the admin listing/edit views.
 
@@ -940,6 +951,7 @@ def serialize_product_admin(product: Product) -> Dict[str, Any]:
         data["available_quantity"] = available
         data["over_promised"] = max(0, -raw) if owner == "van_stock" and raw is not None else 0
         data["stock_status"] = stock_status(product, available=raw)
+        data["stock_places"] = _admin_stock_places(product, owner)
 
         # Calculate days of stock (placeholder calculation) from the same number the Stock tag shows (B17): a
         # marking-code product's live pool, never its stale column.

@@ -376,3 +376,27 @@ def test_bulk_update_stock_fails_a_marking_code_product_item_by_item(db, client,
     assert results["errors"][0]["product_id"] == marked.id
     assert _stock(db, marked.id) == 0
     assert _stock(db, sample_product.id) == 9
+
+
+def test_the_admin_row_says_where_an_accessorys_units_are(
+    db, client, admin_claim_headers, sample_user, accessory, sample_product
+):
+    """The Stock tag is what is left to sell, so it falls when the order is placed and stands still at Delivered; the
+    split beside it is what moves then."""
+    order_id = _cash_order(db, sample_user, [(accessory, 1)], OrderStatus.OUT_FOR_DELIVERY)
+    _driven_from_a_van(db, order_id, accessory, 2)
+
+    row = _admin_row(client, admin_claim_headers, accessory.id)
+    assert row["available_quantity"] == RECEIVED - 1
+    assert row["stock_places"] == {"on_hand": 5, "warehouse": 3, "on_vans": 2, "in_transit": 0}
+
+    delivered = client.put(
+        f"/api/v1/admin/orders/{order_id}/status", json={"status": "delivered", "notes": ""}, headers=admin_claim_headers
+    )
+    assert delivered.status_code == 200, delivered.get_json()
+
+    row = _admin_row(client, admin_claim_headers, accessory.id)
+    assert row["available_quantity"] == RECEIVED - 1
+    assert row["stock_places"] == {"on_hand": 4, "warehouse": 3, "on_vans": 1, "in_transit": 0}
+    # Water is in no van-stock place: the page shows its one number.
+    assert _admin_row(client, admin_claim_headers, sample_product.id)["stock_places"] is None

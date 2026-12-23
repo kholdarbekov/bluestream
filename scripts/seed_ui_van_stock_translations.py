@@ -10,7 +10,8 @@ from the backend's message) and the reasons a van cannot be taken out of service
 `details.reason`, also each vans row's `deactivate_block_code`). Task 4: the ledger's refusals
 (`STOCK_PRODUCT_NOT_ACCESSORY`, and `STOCK_ACTION_BLOCKED` `details.block_code` -> `van_stock_block_<code>`; each later
 task seeds a block code when it first raises it). Task 9: the Count screen's refusals (`count_block`: `self_record`,
-`vehicle_inactive`, `stop_under_way`, `transfer_pending`, `recount_pending`, `count_lines_changed`). Task 11: the Load
+`vehicle_inactive`, `stop_under_way`, `transfer_pending`, `recount_pending`, `over_case_open`,
+`count_lines_changed`). Task 11: the Load
 form's refusals (`load_block`: `no_driver`, `open_case`, `count_required`, `handover_after_count`; the save's
 `warehouse_short`). Task 12: the case decision's codes (`STOCK_CASE_NOT_FOUND`, `STOCK_CASE_SELF_DECISION`,
 `STOCK_CHARGE_EVIDENCE_REQUIRED` -> `van_stock_error_<code>`) and `case_rules`' block codes (`STOCK_CASE_DECISION_BLOCKED`
@@ -66,6 +67,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_block_stop_under_way": "A driver on this van is on the way to a stop with an accessory. Wait until he delivers it",
         "van_stock_block_transfer_pending": "A transfer to or from this van is waiting for an answer",
         "van_stock_block_recount_pending": "The driver disagreed with the last count. It waits for a recount",
+        "van_stock_block_over_case_open": "An earlier count found more than the record and its case is not decided yet. Decide it before counting again",
         "van_stock_block_count_lines_changed": "The list of accessories has changed. Reload the page and count again",
         "van_stock_block_recount_by_counter": "You made this count. A second office person must recount it",
         "van_stock_block_not_disputed": "This count is not waiting for a recount",
@@ -164,7 +166,9 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_count_cannot": "This count cannot be made now",
         "van_stock_count_required": "Type the number you counted, 0 if there is none",
         "van_stock_count_save": "Save count",
-        "van_stock_count_save_and_load": "Save and load",
+        "van_stock_count_save_and_continue": "Save and continue",
+        "van_stock_load_count_title": "Load {{van}} · step 1 of 2: count",
+        "van_stock_load_count_hint": "First count what is already on the van, before you put anything in it. Type 0 if there is none. You type what you load on the next step.",
         "van_stock_count_col_counted": "Counted",
         "van_stock_count_col_expected": "On record",
         "van_stock_count_col_difference": "Difference",
@@ -240,6 +244,11 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_decide_decision": "Decision",
         "van_stock_decide_pick": "Choose the decision",
         "van_stock_decide_blocked": "Not possible now",
+        "van_stock_effect_warehouse_to_van": "Moves {{n}} from the warehouse to the van. The total stays the same",
+        "van_stock_effect_van_added": "Adds {{n}} to the van and to the total. Nothing is taken from the warehouse",
+        "van_stock_effect_warehouse_added": "Adds {{n}} to the warehouse and to the total",
+        "van_stock_effect_warehouse_taken": "Takes {{n}} off the warehouse and the total",
+        "van_stock_effect_none": "The stock on record does not change",
         "van_stock_decide_quantity": "The right number",
         "van_stock_decide_quantity_required": "Type the right number",
         "van_stock_decide_witness": "Witness of the refusal",
@@ -368,6 +377,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_block_stop_under_way": "Bu mashinadagi haydovchi aksessuar bilan manzilga yo'lda. U yetkazib berguncha kuting",  # NATIVE-READ
         "van_stock_block_transfer_pending": "Bu mashinaga yoki mashinadan o'tkazma javob kutmoqda",  # NATIVE-READ
         "van_stock_block_recount_pending": "Haydovchi oxirgi sanoqqa rozi bo'lmadi. Qayta sanash kutilmoqda",  # NATIVE-READ
+        "van_stock_block_over_case_open": "Oldingi sanoqda qayddagidan ko'p topilgan va u holat bo'yicha hali qaror yo'q. Qayta sanashdan oldin qaror qiling",  # NATIVE-READ
         "van_stock_block_count_lines_changed": "Aksessuarlar ro'yxati o'zgardi. Sahifani yangilang va qaytadan sanang",  # NATIVE-READ
         "van_stock_block_recount_by_counter": "Bu sanoqni siz qilgansiz. Uni boshqa ofis xodimi qayta sanashi kerak",  # NATIVE-READ
         "van_stock_block_not_disputed": "Bu sanoq qayta sanashni kutmayapti",  # NATIVE-READ
@@ -466,7 +476,9 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_count_cannot": "Bu sanoqni hozir qilib bo'lmaydi",  # NATIVE-READ
         "van_stock_count_required": "Sanagan soningizni yozing, yo'q bo'lsa 0",  # NATIVE-READ
         "van_stock_count_save": "Sanoqni saqlash",  # NATIVE-READ
-        "van_stock_count_save_and_load": "Saqlash va yuklash",  # NATIVE-READ
+        "van_stock_count_save_and_continue": "Saqlash va davom etish",  # NATIVE-READ
+        "van_stock_load_count_title": "{{van}} ga yuklash · 1-qadam (jami 2): sanash",  # NATIVE-READ
+        "van_stock_load_count_hint": "Avval mashinaga hech narsa qo'ymasdan, unda hozir borini sanang. Yo'q bo'lsa 0 yozing. Yuklanadigan sonni keyingi qadamda yozasiz.",  # NATIVE-READ
         "van_stock_count_col_counted": "Sanaldi",  # NATIVE-READ
         "van_stock_count_col_expected": "Qaydda",  # NATIVE-READ
         "van_stock_count_col_difference": "Farq",  # NATIVE-READ
@@ -538,6 +550,11 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_decide_decision": "Qaror",  # NATIVE-READ
         "van_stock_decide_pick": "Qarorni tanlang",  # NATIVE-READ
         "van_stock_decide_blocked": "Hozir mumkin emas",  # NATIVE-READ
+        "van_stock_effect_warehouse_to_van": "Ombordan mashinaga {{n}} dona o'tkaziladi. Jami son o'zgarmaydi",  # NATIVE-READ
+        "van_stock_effect_van_added": "Mashinaga va jami songa {{n}} dona qo'shiladi. Ombordan hech narsa olinmaydi",  # NATIVE-READ
+        "van_stock_effect_warehouse_added": "Omborga va jami songa {{n}} dona qo'shiladi",  # NATIVE-READ
+        "van_stock_effect_warehouse_taken": "Ombordan va jami sondan {{n}} dona ayiriladi",  # NATIVE-READ
+        "van_stock_effect_none": "Qayddagi zaxira o'zgarmaydi",  # NATIVE-READ
         "van_stock_decide_quantity": "To'g'ri son",  # NATIVE-READ
         "van_stock_decide_quantity_required": "To'g'ri sonni kiriting",  # NATIVE-READ
         "van_stock_decide_witness": "Rad etishning guvohi",  # NATIVE-READ
@@ -665,6 +682,7 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_block_stop_under_way": "Водитель этой машины едет к клиенту с аксессуаром. Дождитесь доставки",  # NATIVE-READ
         "van_stock_block_transfer_pending": "Передача на эту машину или с неё ждёт ответа",  # NATIVE-READ
         "van_stock_block_recount_pending": "Водитель не согласился с последним подсчётом. Ожидается повторный подсчёт",  # NATIVE-READ
+        "van_stock_block_over_case_open": "Прошлый подсчёт нашёл больше, чем по учёту, и по этому случаю ещё нет решения. Примите решение, прежде чем считать снова",  # NATIVE-READ
         "van_stock_block_count_lines_changed": "Список аксессуаров изменился. Обновите страницу и посчитайте заново",  # NATIVE-READ
         "van_stock_block_recount_by_counter": "Этот подсчёт делали вы. Пересчитать должен другой сотрудник офиса",  # NATIVE-READ
         "van_stock_block_not_disputed": "Этот подсчёт не ждёт пересчёта",  # NATIVE-READ
@@ -763,7 +781,9 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_count_cannot": "Этот подсчёт сейчас сделать нельзя",  # NATIVE-READ
         "van_stock_count_required": "Введите посчитанное число, 0 если нет",  # NATIVE-READ
         "van_stock_count_save": "Сохранить подсчёт",  # NATIVE-READ
-        "van_stock_count_save_and_load": "Сохранить и загрузить",  # NATIVE-READ
+        "van_stock_count_save_and_continue": "Сохранить и продолжить",  # NATIVE-READ
+        "van_stock_load_count_title": "Загрузка: {{van}} · шаг 1 из 2: подсчёт",  # NATIVE-READ
+        "van_stock_load_count_hint": "Сначала посчитайте то, что уже есть в машине, пока ничего в неё не положили. Если ничего нет, введите 0. Сколько загружаете, введёте на следующем шаге.",  # NATIVE-READ
         "van_stock_count_col_counted": "Посчитано",  # NATIVE-READ
         "van_stock_count_col_expected": "По учёту",  # NATIVE-READ
         "van_stock_count_col_difference": "Разница",  # NATIVE-READ
@@ -835,6 +855,11 @@ VAN_STOCK_TRANSLATIONS = {
         "van_stock_decide_decision": "Решение",  # NATIVE-READ
         "van_stock_decide_pick": "Выберите решение",  # NATIVE-READ
         "van_stock_decide_blocked": "Сейчас невозможно",  # NATIVE-READ
+        "van_stock_effect_warehouse_to_van": "Переносит {{n}} со склада в машину. Общее количество не меняется",  # NATIVE-READ
+        "van_stock_effect_van_added": "Добавляет {{n}} в машину и в общее количество. Со склада ничего не списывается",  # NATIVE-READ
+        "van_stock_effect_warehouse_added": "Добавляет {{n}} на склад и в общее количество",  # NATIVE-READ
+        "van_stock_effect_warehouse_taken": "Убирает {{n}} со склада и из общего количества",  # NATIVE-READ
+        "van_stock_effect_none": "Остаток по учёту не меняется",  # NATIVE-READ
         "van_stock_decide_quantity": "Правильное количество",  # NATIVE-READ
         "van_stock_decide_quantity_required": "Введите правильное количество",  # NATIVE-READ
         "van_stock_decide_witness": "Свидетель отказа",  # NATIVE-READ

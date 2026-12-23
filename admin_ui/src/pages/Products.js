@@ -728,6 +728,34 @@ const Products = () => {
     onRemove: () => setCsvFileList([]),
   };
 
+  // The one drawing of a product's stock, in the list and in the details. The tag is what is left to sell; an accessory
+  // also says what is on hand and where (`stock_places`), the numbers a load or a delivery moves: the tag already fell
+  // when the order was placed, so a delivery never changes it.
+  const renderStock = (record) => {
+    const places = record.stock_places;
+    const where = places ? { n: places.on_hand, warehouse: places.warehouse, vans: places.on_vans, moving: places.in_transit } : null;
+    return (
+      <Space direction="vertical" size={2}>
+        <Space size={0}>
+          <Tag color={STOCK_STATUS_COLORS[record.stock_status] || 'default'}>{record.available_quantity ?? '—'}</Tag>
+          {places ? <small>{t('ui.products.stock_left_to_sell', 'left to sell')}</small> : null}
+        </Space>
+        {places ? (
+          <small style={{ color: 'rgba(0, 0, 0, 0.65)' }}>
+            {places.in_transit > 0
+              ? t('ui.products.stock_on_hand_moving', '{{n}} on hand: warehouse {{warehouse}}, vans {{vans}}, between vans {{moving}}', where)
+              : t('ui.products.stock_on_hand', '{{n}} on hand: warehouse {{warehouse}}, vans {{vans}}', where)}
+          </small>
+        ) : null}
+        {record.over_promised > 0 ? (
+          <small style={{ color: '#cf1322' }}>
+            {t('ui.products.over_promised', '{{count}} promised beyond stock', { count: record.over_promised })}
+          </small>
+        ) : null}
+      </Space>
+    );
+  };
+
   const columns = [
     {
       title: t('ui.products.image', 'Image'),
@@ -782,17 +810,8 @@ const Products = () => {
       // stock), so the colour always belongs to the number beside it.
       dataIndex: 'available_quantity',
       key: 'stock_quantity',
-      width: 90,
-      render: (stock, record) => (
-        <Space direction="vertical" size={2}>
-          <Tag color={STOCK_STATUS_COLORS[record.stock_status] || 'default'}>{stock ?? '—'}</Tag>
-          {record.over_promised > 0 ? (
-            <small style={{ color: '#cf1322' }}>
-              {t('ui.products.over_promised', '{{count}} promised beyond stock', { count: record.over_promised })}
-            </small>
-          ) : null}
-        </Space>
-      ),
+      width: 170,
+      render: (_, record) => renderStock(record),
     },
     {
       title: t('ui.products.fiscal_profile', 'Fiscal'),
@@ -1034,7 +1053,7 @@ const Products = () => {
                       {selectedProduct.volume || '—'} {selectedProduct.volume_unit || ''}
                     </Descriptions.Item>
                     <Descriptions.Item label={t('ui.products.stock', 'Stock')}>
-                      {selectedProduct.stock_quantity ?? '—'}
+                      {renderStock(selectedProduct)}
                     </Descriptions.Item>
                     <Descriptions.Item label={t('ui.products.status', 'Status')}>
                       <Tag color={getProductStatusColor(selectedProduct.status)}>

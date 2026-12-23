@@ -176,14 +176,27 @@ class StockBalances:
         )
 
     @staticmethod
-    def on_hand(product_ids: Iterable[int]) -> Dict[int, int]:
-        """Warehouse + every van + in transit: the projection `Product.stock_quantity` holds for an accessory, and
-        what `VanStockService.sellable` takes open orders from."""
+    def places(product_ids: Iterable[int]) -> Dict[int, Dict[str, int]]:
+        """`{product id: {on_hand, warehouse, on_vans, in_transit}}`: where the units on hand are, and their sum."""
         ids = sorted(set(product_ids))
         warehouse = StockBalances.held(ids, StockPlace.WAREHOUSE)
         vans = StockBalances.held(ids, StockPlace.VEHICLE)
         transit = StockBalances.in_transit(ids)
-        return {product_id: warehouse[product_id] + vans[product_id] + transit[product_id] for product_id in ids}
+        return {
+            product_id: {
+                "on_hand": warehouse[product_id] + vans[product_id] + transit[product_id],
+                "warehouse": warehouse[product_id],
+                "on_vans": vans[product_id],
+                "in_transit": transit[product_id],
+            }
+            for product_id in ids
+        }
+
+    @staticmethod
+    def on_hand(product_ids: Iterable[int]) -> Dict[int, int]:
+        """Warehouse + every van + in transit: the projection `Product.stock_quantity` holds for an accessory, and
+        what `VanStockService.sellable` takes open orders from."""
+        return {product_id: places["on_hand"] for product_id, places in StockBalances.places(product_ids).items()}
 
 
 # --- The writer -----------------------------------------------------------------------------------------------------

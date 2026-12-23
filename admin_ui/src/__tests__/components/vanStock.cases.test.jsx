@@ -94,6 +94,10 @@ const caseRow = (overrides = {}) => ({
   flagged_self: false,
   notes: null,
   case_rules: { can_decide: true, allowed_decisions: ['found', 'counting_error', 'charge', 'write_off'], blocked_decisions: [] },
+  // `VanStockService.decision_effects`: what each decision does to the balances.
+  decision_effects: {
+    found: { warehouse: 0, vans: 2 }, counting_error: { warehouse: 0, vans: 2 }, charge: { warehouse: 0, vans: 0 }, write_off: { warehouse: 0, vans: 0 },
+  },
   ...overrides,
 });
 const page = (items, extra = {}) => ({ items, page: 1, per_page: 20, total: items.length, ...extra });
@@ -222,6 +226,42 @@ describe('the decision dialog', () => {
     // Exactly `StockCaseDecide`'s body: no reason, N or witness for this decision.
     expect(http.of('post', '/admin/van-stock/cases/70/decide')[0].body).toEqual({ decision: 'found', note: 'Found under the seat' });
     await waitFor(() => expect(screen.queryByText(caseTitle(linked), { selector: '.ant-modal-title' })).toBeNull());
+  });
+
+  it('says under each decision what it does to the warehouse, the van and the total', async () => {
+    const linked = caseRow({
+      kind: 'van_over',
+      quantity: 5,
+      case_rules: { can_decide: true, allowed_decisions: ['found', 'load_not_recorded', 'counting_error'], blocked_decisions: [] },
+      decision_effects: {
+        found: { warehouse: 0, vans: 5 }, load_not_recorded: { warehouse: -5, vans: 5 }, counting_error: { warehouse: 0, vans: 0 },
+      },
+    });
+    wire({ 'get /admin/van-stock/cases': casesById(linked) });
+    renderPage('/delivery/van-stock?case=70');
+
+    const box = await dialog(caseTitle(linked));
+    const under = (decision) => decisionRadio(box, decision).closest('.ant-radio-wrapper').textContent;
+    expect(under('found')).toContain('Adds 5 to the van and to the total. Nothing is taken from the warehouse');
+    expect(under('load_not_recorded')).toContain('Moves 5 from the warehouse to the van. The total stays the same');
+    expect(under('counting_error')).toContain('The stock on record does not change');
+  });
+
+  it('words the warehouse decisions, and says nothing for Correct to N', async () => {
+    const linked = caseRow({
+      kind: 'warehouse_over',
+      quantity: 3,
+      case_rules: { can_decide: true, allowed_decisions: ['found', 'load_not_recorded', 'corrected'], blocked_decisions: [] },
+      decision_effects: { found: { warehouse: 3, vans: 0 }, load_not_recorded: { warehouse: -1, vans: 0 } },
+    });
+    wire({ 'get /admin/van-stock/cases': casesById(linked) });
+    renderPage('/delivery/van-stock?case=70');
+
+    const box = await dialog(caseTitle(linked));
+    const under = (decision) => decisionRadio(box, decision).closest('.ant-radio-wrapper').textContent;
+    expect(under('found')).toContain('Adds 3 to the warehouse and to the total');
+    expect(under('load_not_recorded')).toContain('Takes 1 off the warehouse and the total');
+    expect(under('corrected')).toBe(word('decision', 'corrected'));
   });
 
   it('refuses Save without a decision or a note, and sends nothing', async () => {

@@ -29,6 +29,7 @@ from shared.enums import (
     StockCountKind,
     UserStatus,
 )
+from tests.integration._prepayment_payout_helpers import driver_headers
 from tests.integration._van_stock_helpers import (  # noqa: F401  (`slack`, `operator_claim_headers`: fixtures)
     A_TG,
     ALERT,
@@ -45,6 +46,7 @@ from tests.integration._van_stock_helpers import (  # noqa: F401  (`slack`, `ope
     van_row,
     COUNTS,
     count_dialog,
+    decide,
     make_accessory,
     make_van,
     mine,
@@ -80,6 +82,15 @@ NOW = datetime(2026, 11, 30, 20, 30, tzinfo=UTC)
 def clock(monkeypatch):
     monkeypatch.setattr(timezone_utils, "get_utc_now", lambda: NOW)
     return NOW
+
+
+def answer_count(client, driver, count_id, value):
+    """The staff bot's Roziman / Rozi emasman tap on a count, with the driver's own token."""
+    return client.post(
+        f"/api/v1/staff/stock/counts/{count_id}/answer",
+        json={"answer": value},
+        headers=driver_headers(client.application, driver),
+    )
 
 
 def _stop(db, driver, product, status=DeliveryStatus.IN_TRANSIT):
@@ -488,6 +499,49 @@ def test_counts_are_refused_while(
     assert (StockCase.query.count(), StockCountLine.query.count()) == (0, 0)
     assert StockHolding.query.filter_by(vehicle_id=van.id, product_id=pump.id).one().quantity == 3
     assert enqueued == []
+
+
+@pytest.mark.parametrize("place", ["van", "warehouse"])
+def test_a_count_waits_for_the_undecided_over_case_of_its_place(
+    place, client, db, enqueued, aziz, pump, van, manager_claim_headers, admin_claim_headers
+):
+    """An over case moves nothing until it is decided, so a second count would find the same units again and open a
+    second case for them: deciding both would book them twice."""
+    receipt(client, manager_claim_headers, pump.id, 10)
+    trip_on_van(db, aziz, van)
+    counted_place, elsewhere = (van, None) if place == "van" else (None, van)
+    on_record = {"van": 0, "warehouse": 10}
+    first = office_count(client, manager_claim_headers, counted_place, [(pump, on_record[place] + 3)])
+    assert first.status_code == 201, first.get_json()
+
+    dialog = count_dialog(client, manager_claim_headers, counted_place).get_json()["data"]
+    assert dialog["block_code"] == "over_case_open"
+    blocked(
+        office_count(client, manager_claim_headers, counted_place, [(pump, on_record[place] + 3)]), "over_case_open"
+    )
+    assert (StockCount.query.count(), StockCase.query.count()) == (1, 1)
+    # The other place is counted as usual.
+    assert count_dialog(client, manager_claim_headers, elsewhere).get_json()["data"]["block_code"] is None
+
+    if place == "van":
+        count_id = first.get_json()["data"]["id"]
+        assert answer_count(client, aziz, count_id, "agree").status_code == 200
+    assert decide(client, admin_claim_headers, StockCase.query.one().id, "found").status_code == 200
+    # Decided: the units are on record, so counting again matches and opens nothing.
+    again = office_count(client, manager_claim_headers, counted_place, [(pump, on_record[place] + 3)])
+    assert again.status_code == 201, again.get_json()
+    assert StockCase.query.count() == 1
+
+
+def test_a_short_case_does_not_hold_up_the_next_count(client, db, aziz, pump, van, manager_claim_headers):
+    """A short count's units already left the record for the case, so the next count cannot find them missing again."""
+    trip_on_van(db, aziz, van)
+    put_on_van(db, van, pump, 3)
+    assert office_count(client, manager_claim_headers, van, [(pump, 2)]).status_code == 201
+
+    assert count_dialog(client, manager_claim_headers, van).get_json()["data"]["block_code"] is None
+    assert office_count(client, manager_claim_headers, van, [(pump, 2)]).status_code == 201
+    assert StockCase.query.count() == 1
 
 
 def test_a_water_only_stop_under_way_never_blocks_a_count(client, db, clock, aziz, pump, van, manager_claim_headers):

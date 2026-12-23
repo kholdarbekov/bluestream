@@ -131,6 +131,7 @@ const PUMP = {
   catalogue_unit_price: 60000,
   stock_quantity: 4,
   available_quantity: 1,
+  stock_places: { on_hand: 4, warehouse: 3, on_vans: 1, in_transit: 0 },
   stock_editable: false,
   stock_owner: 'van_stock',
   stock_status: 'low_stock',
@@ -209,6 +210,32 @@ describe('Products page: the stock column reads stock_status', () => {
     // Low or out, by the backend's answer: the pump and the empty 10 L; the 18.9 L with 5 left is in stock.
     const tile = screen.getByText('Low Stock Items').closest('.ant-statistic');
     expect(within(tile).getByText('2')).toBeInTheDocument();
+  });
+});
+
+describe('Products page: where an accessory is', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('names the tag "to sell" and shows the units on hand beside it, in the list and in the details', async () => {
+    const MOVING = { ...PUMP, id: 63, name: 'Moving pump', sku: 'PUMP-3', stock_places: { on_hand: 6, warehouse: 3, on_vans: 1, in_transit: 2 } };
+    wire({ rows: [WATER, PUMP, MOVING] });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Qo'l nasosi");
+
+    const rowOf = (name) => within(screen.getByText(name).closest('tr'));
+    expect(rowOf("Qo'l nasosi").getByText('left to sell')).toBeInTheDocument();
+    expect(rowOf("Qo'l nasosi").getByText('4 on hand: warehouse 3, vans 1')).toBeInTheDocument();
+    expect(rowOf('Moving pump').getByText('6 on hand: warehouse 3, vans 1, between vans 2')).toBeInTheDocument();
+    // Water has one number.
+    expect(rowOf('Aqua Element 18.9L').queryByText('left to sell')).toBeNull();
+    expect(rowOf('Aqua Element 18.9L').queryByText(/on hand/)).toBeNull();
+
+    // The details say the same two numbers, not a different one under the same label.
+    await user.click(screen.getAllByText('View Details')[1]);
+    const details = within(await screen.findByRole('dialog'));
+    const stock = details.getByText('Stock', { selector: '.ant-descriptions-item-label, .ant-descriptions-item-label *' }).closest('tr, .ant-descriptions-item');
+    expect(stock.textContent).toContain('1left to sell4 on hand: warehouse 3, vans 1');
   });
 });
 

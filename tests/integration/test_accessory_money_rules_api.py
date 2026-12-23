@@ -1,7 +1,7 @@
 """The money rules of a basket with accessories (spec 2026-11-18 §6.7, §6.8).
 
-* The loyalty tier discount is taken off the paid lines that are not accessories
-  (`LoyaltyService.tier_discount_basis`); every quote and charge passes that basis, and the channel rule of
+* The loyalty tier discount is taken off every paid line, accessories included (owner rule 2026-12-23;
+  `LoyaltyService.tier_discount_basis`); every quote and charge passes that basis, and the channel rule of
   2026-10-23 still decides whether it applies at all (a phone order never gets it).
 * A sales agent's accessory line earns no commission unless the plan has its own schedule for that product; the
   new-outlet bonus thresholds count the accessory's money [C8].
@@ -151,43 +151,49 @@ def _phone_quote(client, operator_headers, customer, lines):
     return response.get_json()["data"]
 
 
-def test_the_tier_discount_applies_to_water_lines_only(client, db, gold, bottle, stocked_pump, operator_auth_headers):
-    """Gold at TIER_RATE: water 2 x 20 000 + a pump at 60 000. The discount is taken off the 40 000 of water only, and
-    the bot's quote, the website's quote and `POST /orders` agree on it. A pump-only basket has no basis, so neither a
-    discount nor the cash button's "−N%" is published. A phone order never carries the tier (owner rule 2026-10-23),
-    water only or not."""
+def test_the_tier_discount_applies_to_water_and_accessories(
+    client, db, gold, bottle, stocked_pump, operator_auth_headers
+):
+    """Gold at TIER_RATE: water 2 x 20 000 + a pump at 60 000. The discount is taken off the whole 100 000, and the
+    bot's quote, the website's quote and `POST /orders` agree on it. A pump-only basket is discounted too, so the cash
+    button carries its "−N%". A phone order never carries the tier (owner rule 2026-10-23), water only or not."""
     water_and_pump = [(bottle, 2), (stocked_pump, 1)]
     water_only = [(bottle, 2)]
-    on_water = (Decimal("40000.00") * TIER_RATE / 100).quantize(Decimal("0.01"))
+    pump_only = [(stocked_pump, 1)]
+    on_both, on_water, on_pump = Decimal("5000.00"), Decimal("2000.00"), Decimal("3000.00")
 
     picker = _bot_quote(client, gold, water_and_pump)
     assert (picker["cod_savings"], picker["tier_discount_percentage"], picker["tier_name"]) == (
-        float(on_water),
+        float(on_both),
         float(TIER_RATE),
         "Gold",
     )
     bot_cash = _bot_quote(client, gold, water_and_pump, "cash")
     web_cash = _web_quote(client, gold, water_and_pump, "cash")
     assert bot_cash["items_subtotal"] == 100000.0
-    assert bot_cash["tier_discount"] == web_cash["tier_discount"] == float(on_water)
+    assert bot_cash["tier_discount"] == web_cash["tier_discount"] == float(on_both)
 
     placed = _bot_order(client, gold, water_and_pump)
-    assert placed.tier_discount == on_water
+    assert placed.tier_discount == on_both
     assert placed.total_amount == Decimal(str(bot_cash["final_total"]))
 
-    # Water only: the same basis, so the same discount, quoted and charged.
+    # Water only: quoted and charged alike.
     water_cash = _bot_quote(client, gold, water_only, "cash")
     assert water_cash["tier_discount"] == float(on_water)
     assert _bot_order(client, gold, water_only).tier_discount == on_water
 
-    # A pump-only basket: nothing to discount, so the picker's cash button carries no "−N%" either.
-    pump_picker = _bot_quote(client, gold, [(stocked_pump, 1)])
+    # A pump-only basket: discounted like any other, so the picker's cash button carries its "−N%".
+    pump_picker = _bot_quote(client, gold, pump_only)
     assert (pump_picker["cod_savings"], pump_picker["tier_discount_percentage"], pump_picker["tier_name"]) == (
-        0.0,
-        0.0,
-        None,
+        float(on_pump),
+        float(TIER_RATE),
+        "Gold",
     )
-    assert _bot_quote(client, gold, [(stocked_pump, 1)], "cash")["tier_discount"] == 0.0
+    pump_cash = _bot_quote(client, gold, pump_only, "cash")
+    assert pump_cash["tier_discount"] == float(on_pump)
+    pump_order = _bot_order(client, gold, pump_only)
+    assert pump_order.tier_discount == on_pump
+    assert pump_order.total_amount == Decimal(str(pump_cash["final_total"]))
 
     # The operator's quote for the same Gold customer: no tier, water only or with the pump.
     assert _phone_quote(client, operator_auth_headers, gold, water_only)["tier_discount"] == 0.0

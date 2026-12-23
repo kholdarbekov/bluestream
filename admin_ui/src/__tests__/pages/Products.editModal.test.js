@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { message } from 'antd';
 
 import Products from '../../pages/Products';
 import adminService from '../../services/adminService';
@@ -206,6 +207,28 @@ describe('Products edit modal', () => {
     await user.click(editButton);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText('Stock Quantity')).toBeDisabled();
+  });
+
+  it('says why the server refused a photo, and does not save the product', async () => {
+    mockProducts();
+    adminService.uploadImage.mockRejectedValue({
+      response: { status: 400, data: { data: { error_code: 'IMAGE_TOO_MANY_PIXELS', details: { max_megapixels: 25 } } } },
+    });
+    const shown = vi.spyOn(message, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const dialog = await openEditModal(user);
+
+    await user.upload(
+      dialog.querySelector('input[type="file"]'),
+      new File(['png'], 'pump.png', { type: 'image/png' }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Update Product' }));
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(
+      'This photo has too many pixels. The limit is 25 megapixels. Make it smaller and try again.',
+    ));
+    expect(adminService.updateProduct).not.toHaveBeenCalled();
+    shown.mockRestore();
   });
 
   // The two returnable-bottle columns are two halves of ONE fact, and the API

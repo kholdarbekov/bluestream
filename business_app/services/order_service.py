@@ -784,9 +784,9 @@ class OrderService:
         # Loyalty tier discount — the customer's own bot or website order on the
         # COD rail, never a subscription order. LoyaltyService is the ONE
         # place that decides whether it applies and at what live rate; this
-        # method never holds a percentage. The basis is the paid lines that are
-        # not accessories (`tier_discount_basis`, spec 2026-11-18 §6.7), and the
-        # result is clamped LAST against the subtotal so no combination of
+        # method never holds a percentage. The basis is the paid lines
+        # (`tier_discount_basis`), and the result is clamped LAST against the
+        # subtotal so no combination of
         # independently-configurable rates can drive the total negative or
         # violate ck_orders_tier_discount_nonneg. loyalty_discount is zero at
         # this point — a redeemed reward is applied inside `create_order`'s

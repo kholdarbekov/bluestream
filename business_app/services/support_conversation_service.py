@@ -370,7 +370,8 @@ class SupportConversationService:
         if unread_only:
             query = query.filter(unread_col > 0)
 
-        query = query.order_by(SupportConversation.last_message_at.desc().nullslast())
+        # The id breaks ties, so a conversation is never repeated on, or missing from, the next page.
+        query = query.order_by(SupportConversation.last_message_at.desc().nullslast(), SupportConversation.id.desc())
         total = query.count()
         rows = query.limit(per_page).offset((page - 1) * per_page).all()
 
@@ -405,6 +406,8 @@ class SupportConversationService:
         }
 
     def get_thread(self, conversation_id: int, page=1, per_page=50) -> dict:
+        """One conversation's messages, newest page first: page 1 is the latest ``per_page``, page 2 the ones before
+        them. Inside a page they run oldest to newest, as the inbox shows them."""
         page = max(int(page), 1)
         per_page = min(max(int(per_page), 1), 100)
         conv = SupportConversation.query.get(conversation_id)
@@ -413,7 +416,8 @@ class SupportConversationService:
 
         base = SupportMessage.query.filter_by(conversation_id=conversation_id)
         total = base.count()
-        messages = base.order_by(SupportMessage.created_at.asc()).limit(per_page).offset((page - 1) * per_page).all()
+        newest_first = base.order_by(SupportMessage.created_at.desc(), SupportMessage.id.desc())
+        messages = newest_first.limit(per_page).offset((page - 1) * per_page).all()[::-1]
         user = User.query.get(conv.user_id)
         conv_data = conv.to_dict()
         if user:

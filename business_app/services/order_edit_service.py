@@ -894,9 +894,9 @@ class OrderEditService:
         # the admin confirmed and the total the apply wrote were two numbers.
         loyalty_discount = Decimal(str(order.loyalty_discount or 0))
         # The tier discount is re-quoted for the edited lines (decision batch 2026-12-02, B6): the SSOT every
-        # existing-order re-price uses, with the order's own channel and the live tier, so an order edited down to an
-        # accessory loses water's discount and a staff-placed or non-cash order never gains one. `_recompute_totals`
-        # writes this figure, so preview and apply agree.
+        # existing-order re-price uses, with the order's own channel and the live tier, so an order edited down keeps
+        # only the remaining lines' discount and a staff-placed or non-cash order never gains one.
+        # `_recompute_totals` writes this figure, so preview and apply agree.
         tier_discount = tier_discount_for_rail(
             order,
             basis=LoyaltyService.tier_discount_basis(lines),

@@ -84,4 +84,78 @@ describe('SupportInbox page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Send/i }));
     await waitFor(() => expect(adminService.replySupportMessage).toHaveBeenCalledWith(1, 'Hello Ann'));
   });
+
+  describe('more conversations than one page', () => {
+    beforeEach(() => {
+      adminService.getSupportConversations.mockImplementation(({ page }) => Promise.resolve({
+        data: {
+          items: [{ id: page, user: { id: page, name: `Customer on page ${page}` }, unread_count: 0,
+            last_message_at: '2026-06-24T10:00:00Z' }],
+          total: 120, total_unread: 0, page, per_page: 50,
+        },
+      }));
+    });
+
+    it('reaches the conversations after the first 50', async () => {
+      render(<SupportInbox />, { wrapper: wrapper() });
+      await screen.findByText('Customer on page 1');
+
+      fireEvent.click(screen.getByTitle('3'));
+
+      expect(await screen.findByText('Customer on page 3')).toBeInTheDocument();
+      expect(adminService.getSupportConversations).toHaveBeenLastCalledWith({ search: undefined, page: 3, per_page: 50 });
+    });
+
+    it('a new search starts from its first page', async () => {
+      render(<SupportInbox />, { wrapper: wrapper() });
+      await screen.findByText('Customer on page 1');
+      fireEvent.click(screen.getByTitle('3'));
+      await screen.findByText('Customer on page 3');
+
+      fireEvent.change(screen.getByPlaceholderText('Search by name or phone'), { target: { value: ' Ann ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+      await waitFor(() => expect(adminService.getSupportConversations)
+        .toHaveBeenLastCalledWith({ search: 'Ann', page: 1, per_page: 50 }));
+    });
+  });
+
+  describe('a chat longer than one page of messages', () => {
+    const text = (id) => ({
+      id, direction: 'inbound', message_type: 'text', content: `body ${id}`, is_read: true,
+      created_at: `2026-06-24T10:0${id}:00Z`,
+    });
+
+    beforeEach(() => {
+      // Page 1 is the newest. Message 3 is on both pages: a message arrived between the two reads.
+      const pages = { 1: [text(3), text(4)], 2: [text(2), text(3)] };
+      adminService.getSupportThread.mockImplementation((id, { page }) => Promise.resolve({
+        data: {
+          conversation: { id, user: { id: 9, name: 'Ann Lee' } },
+          items: pages[page], total: 200, page, per_page: 100,
+        },
+      }));
+    });
+
+    it('opens on the newest messages and loads the earlier ones above them', async () => {
+      render(<SupportInbox />, { wrapper: wrapper() });
+      fireEvent.click(await screen.findByText('Ann Lee'));
+      await screen.findByText('body 4');
+      expect(screen.queryByText('body 2')).toBeNull();
+      expect(adminService.getSupportThread).toHaveBeenLastCalledWith(1, { page: 1, per_page: 100 });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+
+      await screen.findByText('body 2');
+      expect(adminService.getSupportThread).toHaveBeenLastCalledWith(1, { page: 2, per_page: 100 });
+      expect(screen.getAllByText(/^body \d$/).map((node) => node.textContent)).toEqual(['body 2', 'body 3', 'body 4']);
+      expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    });
+  });
+
+  it('shows no pager when every conversation fits on one page', async () => {
+    const { container } = render(<SupportInbox />, { wrapper: wrapper() });
+    await screen.findByText('Ann Lee');
+    expect(container.querySelector('.ant-pagination')).toBeNull();
+  });
 });

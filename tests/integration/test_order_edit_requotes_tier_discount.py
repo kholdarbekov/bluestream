@@ -1,8 +1,8 @@
 """An admin's "Edit items" re-quotes the loyalty tier discount (decision batch 2026-12-02, B6, spec §4).
 
-The preview and the apply read one projected figure: `tier_discount_for_rail` over the paid lines that are not
-accessories after the edit (`LoyaltyService.tier_discount_basis`), with the order's own channel. So an order edited down
-to a pump loses water's discount, an order edited up gains it at the live rate, and a phone or Click order never gets
+The preview and the apply read one projected figure: `tier_discount_for_rail` over the paid lines after the edit,
+accessories included (`LoyaltyService.tier_discount_basis`), with the order's own channel. So an order edited down to a
+pump keeps the pump's discount only, an order edited up gains it at the live rate, and a phone or Click order never gets
 one (owner rule 2026-10-23: the tier is for the customer's own bot or website order, on the cash rail).
 
 Driven through the routes the admin UI calls (`edit-preview`, `edit`) with the body it sends; orders are placed through
@@ -138,32 +138,31 @@ def _assert_apply_wrote_the_preview(order, preview):
     assert payment.amount == order.total_amount
 
 
-def test_editing_down_to_the_pump_drops_the_tier_discount(client, db, admin_claim_headers, gold, water, stocked_pump):
-    """Gold cash bot order: water 2 x 20 000 + a 60 000 pump; the tier takes 5 % of the 40 000 of water = 2 000.
-    Edited down to the pump only, nothing is left to discount: preview and apply both say 0, and the pump plus the
-    delivery fee is the whole charge."""
+def test_editing_down_to_the_pump_keeps_the_pumps_discount(client, db, admin_claim_headers, gold, water, stocked_pump):
+    """Gold cash bot order: water 2 x 20 000 + a 60 000 pump; the tier takes 5 % of the 100 000 = 5 000.
+    Edited down to the pump only, preview and apply both say the pump's own 3 000."""
     order = _bot_order(client, gold, [(water, 2), (stocked_pump, 1)])
-    assert order.tier_discount == Decimal("2000.00")
+    assert order.tier_discount == Decimal("5000.00")
     fee = _fee(order)
 
     body = _edit_body((_line(order, water), 0))
     preview = _preview(client, admin_claim_headers, order, body)
 
-    assert preview["totals_before"]["tier_discount"] == 2000.0
-    assert preview["totals_after"]["tier_discount"] == 0.0
-    assert preview["totals_after"]["total_amount"] == float(PUMP_PRICE + fee)
+    assert preview["totals_before"]["tier_discount"] == 5000.0
+    assert preview["totals_after"]["tier_discount"] == 3000.0
+    assert preview["totals_after"]["total_amount"] == float(PUMP_PRICE - Decimal("3000") + fee)
 
     edited = _apply(client, admin_claim_headers, order, body)
-    assert edited.tier_discount == Decimal("0.00")
-    assert edited.total_amount == PUMP_PRICE + fee
+    assert edited.tier_discount == Decimal("3000.00")
+    assert edited.total_amount == PUMP_PRICE - Decimal("3000") + fee
     _assert_apply_wrote_the_preview(edited, preview)
 
 
 def test_raising_water_requotes_from_the_live_tier(client, db, admin_claim_headers, gold, water, stocked_pump):
-    """Water 2 -> 4 beside the pump: the basis is the 80 000 of water (the pump is an accessory), 5 % = 4 000 —
-    the SSOT's own answer for the projected lines, not the 2 000 the order was placed with."""
+    """Water 2 -> 4 beside the pump: the basis is 80 000 of water plus the 60 000 pump, 5 % = 7 000 —
+    the SSOT's own answer for the projected lines, not the 5 000 the order was placed with."""
     order = _bot_order(client, gold, [(water, 2), (stocked_pump, 1)])
-    assert order.tier_discount == Decimal("2000.00")
+    assert order.tier_discount == Decimal("5000.00")
 
     body = _edit_body((_line(order, water), 4))
     preview = _preview(client, admin_claim_headers, order, body)
@@ -180,11 +179,11 @@ def test_raising_water_requotes_from_the_live_tier(client, db, admin_claim_heade
         loyalty_discount=Decimal(str(order.loyalty_discount or 0)),
         payment_method=order.payment_method,
     )
-    assert preview["totals_after"]["tier_discount"] == float(ssot) == 4000.0
-    assert preview["totals_after"]["total_amount"] == float(WATER_PRICE * 4 + PUMP_PRICE - Decimal("4000") + _fee(order))
+    assert preview["totals_after"]["tier_discount"] == float(ssot) == 7000.0
+    assert preview["totals_after"]["total_amount"] == float(WATER_PRICE * 4 + PUMP_PRICE - Decimal("7000") + _fee(order))
 
     edited = _apply(client, admin_claim_headers, order, body)
-    assert edited.tier_discount == Decimal("4000.00")
+    assert edited.tier_discount == Decimal("7000.00")
     _assert_apply_wrote_the_preview(edited, preview)
 
 

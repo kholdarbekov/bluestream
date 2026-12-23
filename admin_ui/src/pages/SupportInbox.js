@@ -1,9 +1,9 @@
 // admin_ui/src/pages/SupportInbox.js
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
-  Row, Col, Card, Input, Button, Space, Empty, Modal, Select, message, Spin, Typography,
+  Row, Col, Card, Input, Button, Space, Empty, Modal, Pagination, Select, message, Spin, Typography,
 } from 'antd';
 import { PlusOutlined, MessageOutlined } from '@ant-design/icons';
 import adminService from '../services/adminService';
@@ -18,11 +18,15 @@ import { usePollInterval } from '../hooks/useAdminUiSettings';
 const { TextArea } = Input;
 const { Text } = Typography;
 
+const CONVERSATIONS_PER_PAGE = 50;
+const MESSAGES_PER_PAGE = 100;
+
 const SupportInbox = () => {
   const { t } = useTranslation('common');
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState('');
   const [activeId, setActiveId] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -36,22 +40,34 @@ const SupportInbox = () => {
 
   // Conversation list (polls every ADMIN_SUPPORT_INBOX_POLL_SECONDS)
   const { data: convData, isLoading: convLoading } = useQuery({
-    queryKey: ['support-conversations', search],
-    queryFn: () => adminService.getSupportConversations({ search: search || undefined, per_page: 50 }),
+    queryKey: ['support-conversations', search, page],
+    queryFn: () => adminService.getSupportConversations({
+      search: search || undefined, page, per_page: CONVERSATIONS_PER_PAGE,
+    }),
     refetchInterval: inboxPollMs,
     placeholderData: keepPreviousData,
   });
   const conversations = convData?.data?.items || [];
+  const conversationsTotal = convData?.data?.total || 0;
 
-  // Thread (polls every ADMIN_SUPPORT_THREAD_POLL_SECONDS while open)
-  const { data: threadData } = useQuery({
+  // Thread (polls every ADMIN_SUPPORT_THREAD_POLL_SECONDS while open). Page 1 is the newest messages; "Load earlier
+  // messages" adds the pages before them.
+  const {
+    data: threadData, hasNextPage: hasEarlier, fetchNextPage: loadEarlier, isFetchingNextPage: loadingEarlier,
+  } = useInfiniteQuery({
     queryKey: ['support-thread', activeId],
-    queryFn: () => adminService.getSupportThread(activeId, { per_page: 100 }),
+    queryFn: ({ pageParam }) => adminService.getSupportThread(activeId, { page: pageParam, per_page: MESSAGES_PER_PAGE }),
+    initialPageParam: 1,
+    getNextPageParam: ({ data }) => (data.page * data.per_page < data.total ? data.page + 1 : undefined),
     enabled: Boolean(activeId),
     refetchInterval: activeId ? threadPollMs : false,
   });
-  const messages = threadData?.data?.items || [];
-  const activeConv = threadData?.data?.conversation || conversations.find((c) => c.id === activeId);
+  const messages = useMemo(() => {
+    const oldestFirst = [...(threadData?.pages || [])].reverse().flatMap((threadPage) => threadPage.data.items);
+    // A message that arrives between two page reads pushes one onto both pages: keep it once.
+    return [...new Map(oldestFirst.map((m) => [m.id, m])).values()];
+  }, [threadData]);
+  const activeConv = threadData?.pages?.[0]?.data?.conversation || conversations.find((c) => c.id === activeId);
 
   // Mark read when opening a conversation
   const markReadMutation = useMutation({
@@ -95,7 +111,10 @@ const SupportInbox = () => {
     userDebounce.current = setTimeout(() => setUserSearch(val.trim()), 300);
   };
 
-  const submitSearch = () => setSearch(searchInput.trim());
+  const submitSearch = () => {
+    setSearch(searchInput.trim());
+    setPage(1);
+  };
 
   const renderBody = (m) => {
     if (m.message_type === 'location') return <LocationBubble message={m} />;
@@ -140,6 +159,17 @@ const SupportInbox = () => {
           ) : (
             <ConversationList conversations={conversations} activeId={activeId} onSelect={setActiveId} />
           )}
+          <Pagination
+            style={{ marginTop: 12 }}
+            size="small"
+            align="center"
+            current={page}
+            pageSize={CONVERSATIONS_PER_PAGE}
+            total={conversationsTotal}
+            onChange={setPage}
+            showSizeChanger={false}
+            hideOnSinglePage
+          />
         </Col>
 
         <Col xs={24} md={15}>
@@ -150,8 +180,24 @@ const SupportInbox = () => {
               <div style={{ fontWeight: 600, marginBottom: 8 }}>
                 <MessageOutlined /> {activeConv?.user?.name}
               </div>
-              <div style={{ maxHeight: 420, overflowY: 'auto', padding: 8, background: '#fafafa', borderRadius: 6 }}>
-                <MessageThread messages={messages} renderBody={renderBody} />
+              {/* column-reverse: the box opens at its end, on the newest message, and stays in place when earlier
+                  messages are added above. */}
+              <div
+                style={{
+                  display: 'flex', flexDirection: 'column-reverse', maxHeight: 420, overflowY: 'auto',
+                  padding: 8, background: '#fafafa', borderRadius: 6,
+                }}
+              >
+                <div>
+                  {hasEarlier && (
+                    <div style={{ textAlign: 'center' }}>
+                      <Button size="small" loading={loadingEarlier} onClick={() => loadEarlier()}>
+                        {t('ui.support.load_earlier', 'Load earlier messages')}
+                      </Button>
+                    </div>
+                  )}
+                  <MessageThread messages={messages} renderBody={renderBody} />
+                </div>
               </div>
               <SupportComposer
                 conversationId={activeId}

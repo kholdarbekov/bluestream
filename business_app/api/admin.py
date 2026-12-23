@@ -6,7 +6,7 @@ This file should be placed in business_app/api/admin.py
 from typing import List
 
 from flask import Blueprint, request, current_app, g, Response
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from sqlalchemy import and_, or_, desc, func, text
 from sqlalchemy.exc import IntegrityError
@@ -142,6 +142,7 @@ from business_app.utils.exceptions import (
     StateChangedError,
     AttachmentTooLargeError,
     AttachmentUnavailableError,
+    FileValidationError,
 )
 from business_app.utils.api_responses import (
     success_response,
@@ -11520,6 +11521,16 @@ def upload_image():
             message="Image uploaded successfully",
         )
 
+    except RequestEntityTooLarge:
+        max_mb = round(current_app.config["MAX_CONTENT_LENGTH"] / (1024 * 1024), 1)
+        return error_response(
+            f"File too large. Maximum size: {max_mb:g} MB",
+            status_code=413,
+            data={"error_code": "FILE_TOO_LARGE", "details": {"max_mb": max_mb}},
+        )
+    except FileValidationError as e:
+        current_app.logger.warning(f"Image refused ({e.error_code}): {e}")
+        return error_response(e.message, status_code=400, data={"error_code": e.error_code, "details": e.details})
     except Exception as e:
         current_app.logger.error(f"Error uploading image: {str(e)}")
         return error_response(str(e), status_code=500)
@@ -13277,7 +13288,7 @@ def list_support_conversations():
 @jwt_required()
 @validate_admin_action(["manage_support"])
 def get_support_thread(conversation_id):
-    """Get the chronological message thread for one conversation."""
+    """Get one page of a conversation's messages: page 1 is the newest, each page oldest first."""
     try:
         page = int(request.args.get("page", 1))
         per_page = min(int(request.args.get("per_page", 50)), 100)

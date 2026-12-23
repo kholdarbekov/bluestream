@@ -354,17 +354,14 @@ class LoyaltyService:
 
     @staticmethod
     def tier_discount_basis(lines: Iterable[Any]) -> Decimal:
-        """The money the tier discount is taken off: the paid lines that are not accessories (spec 2026-11-18 §6.7).
+        """The money the tier discount is taken off: every paid line, accessories included (owner rule 2026-12-23).
 
         ``lines`` are priced line dicts (``total_price`` and ``product`` or ``product_id``, as
         `OrderService.price_order`, the cart estimate and `StaffService.price_phone_order` build them) or ``OrderItem``
-        rows. Free reward lines are left out by `basket_rules.paid_lines_with_products`, accessories by
-        `Product.is_accessory`. Every `quote_tier_discount` caller passes this; none passes a subtotal.
+        rows. Free reward lines are left out by `basket_rules.paid_lines_with_products`. Every `quote_tier_discount`
+        caller passes this; none passes a subtotal.
         """
-        return sum(
-            (_line_total(line) for line, product in paid_lines_with_products(lines) if not product.is_accessory),
-            Decimal("0.00"),
-        )
+        return sum((_line_total(line) for line, _product in paid_lines_with_products(lines)), Decimal("0.00"))
 
     def quote_tier_discount(
         self,
@@ -400,11 +397,10 @@ class LoyaltyService:
         No percentage is ever hardcoded here, in copy, or in a test — dev,
         production and an older migration all hold different numbers.
 
-        ``basis`` is `tier_discount_basis` of the order's lines: the paid lines
-        that are not accessories (spec 2026-11-18 §6.7). A basis of 0 (an
-        accessory-only basket) gets no discount at all, so no rate is published
-        for it either. The result is NOT clamped against the other discounts;
-        that is ``clamp_tier_discount``'s job, applied last by the caller.
+        ``basis`` is `tier_discount_basis` of the order's lines: every paid
+        line, accessories included (owner rule 2026-12-23). A basis of 0 gets no
+        discount at all, so no rate is published for it either. The result is
+        NOT clamped against the other discounts; that is ``clamp_tier_discount``'s job, applied last by the caller.
         """
         if order_source not in SELF_SERVICE_ORDER_SOURCES or is_subscription_order:
             return NO_TIER_DISCOUNT

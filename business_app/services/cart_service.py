@@ -319,8 +319,7 @@ class CartService:
         # customer's own checkout (web checkout.js and the bot are its only clients), whose source
         # is always in SELF_SERVICE_ORDER_SOURCES (enforced by the CreateOrderRequest.source
         # validator in order_serializers.py), and a checkout never creates a subscription
-        # order; `web` stands for both. The basis is the paid lines that are not accessories, the one
-        # `create_order` charges on, so an accessory-only basket quotes no discount and no rate.
+        # order; `web` stands for both. The basis is the paid lines, the one `create_order` charges on.
         tier_basis = LoyaltyService.tier_discount_basis(validated_items)
         quote = loyalty_service.quote_tier_discount(
             user, tier_basis, payment_method, order_source="web", is_subscription_order=False

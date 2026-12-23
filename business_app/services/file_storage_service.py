@@ -9,11 +9,11 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any, BinaryIO
 from flask import current_app, url_for
 from werkzeug.utils import secure_filename
-from PIL import Image
+from PIL import Image, ImageOps
 import boto3
 from botocore.exceptions import ClientError
 
-from business_app.utils.exceptions import FileStorageError, ConfigurationError
+from business_app.utils.exceptions import ConfigurationError, FileStorageError, FileValidationError
 from business_app.utils.helpers import sanitize_filename
 
 
@@ -141,6 +141,8 @@ class FileStorageService:
             else:
                 return self._upload_to_local(file, file_info, metadata)
 
+        except FileValidationError:
+            raise
         except Exception as e:
             raise FileStorageError(f"File upload failed: {e}")
 
@@ -170,10 +172,15 @@ class FileStorageService:
 
         Returns:
             Dictionary with image information including thumbnails
+
+        Raises:
+            FileValidationError: The file is refused; `error_code` says why
+            FileStorageError: Storing it failed
         """
         try:
             # Validate image file with enhanced security
-            self._validate_file(file, filename, "images")
+            # The plain ASCII name, for the photo and its thumbnails: a space or a Cyrillic letter breaks a pasted link
+            filename = self._validate_file(file, filename, "images")["safe_filename"]
 
             # Process image
             processed_image = self._process_image(file, resize, max_width, max_height, quality)
@@ -195,6 +202,8 @@ class FileStorageService:
 
             return file_info
 
+        except FileValidationError:
+            raise
         except Exception as e:
             raise FileStorageError(f"Image upload failed: {e}")
 
@@ -275,7 +284,7 @@ class FileStorageService:
     # Private methods for validation
     def _validate_file(self, file: BinaryIO, filename: str, expected_category: str = None):
         """Enhanced file validation with comprehensive security checks"""
-        from business_app.utils.file_validation import validate_upload_file, FileValidationError
+        from business_app.utils.file_validation import validate_upload_file
 
         try:
             # Use comprehensive validation
@@ -290,9 +299,11 @@ class FileStorageService:
             if self.allowed_extensions:
                 extension = validation_result["validation_results"]["file_extension"].split(".")[-1].lower()
                 if extension not in self.allowed_extensions:
-                    raise FileStorageError(
+                    raise FileValidationError(
                         f"File type '{extension}' not allowed by service configuration. "
-                        f"Allowed types: {', '.join(self.allowed_extensions)}"
+                        f"Allowed types: {', '.join(self.allowed_extensions)}",
+                        details={"allowed_types": list(self.allowed_extensions)},
+                        error_code="FILE_TYPE_NOT_ALLOWED",
                     )
 
             # Check against service-specific file size limit
@@ -309,8 +320,8 @@ class FileStorageService:
 
             return validation_result
 
-        except FileValidationError as e:
-            raise FileStorageError(f"File validation failed: {e}")
+        except FileValidationError:
+            raise  # a refusal of the file, with its code; anything else below is our failure
         except Exception as e:
             current_app.logger.exception("File validation error")
             raise FileStorageError(f"File validation failed: {e}")
@@ -359,6 +370,13 @@ class FileStorageService:
         file.seek(0)
 
         with Image.open(file) as img:
+            if resize:
+                # JPEG only: decode a large photo at a reduced size, never below the box it must fill
+                img.draft(None, (max(max_width, max_height),) * 2)
+            # A phone stores a portrait photo lying down, with an EXIF mark that says how to turn it. The JPEG saved
+            # below carries no EXIF, so turn the pixels, before the resize so that the box fits the upright photo.
+            ImageOps.exif_transpose(img, in_place=True)
+
             # Convert to RGB if necessary
             if img.mode in ("RGBA", "LA", "P"):
                 img = img.convert("RGB")

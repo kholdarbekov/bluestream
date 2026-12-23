@@ -1409,8 +1409,7 @@ class OrderHandlers(BaseHandler):
         # separator.
         picker_pricing = (picker_estimate or {}).get('pricing') or {}
         # `cod_savings` is what moving to cash would take off THIS quote; the rate is the cash tier's.
-        # The backend takes the tier off the basket's paid lines that are not accessories, so a
-        # basket of accessories only is quoted a `cod_savings` of 0 (and no rate): no suffix.
+        # A customer without a tier discount is quoted a `cod_savings` of 0 (and no rate): no suffix.
         cod_savings = float(picker_pricing.get('cod_savings') or 0)
         if cod_savings > 0:
             percentage = _format_rate(picker_pricing.get('tier_discount_percentage'))

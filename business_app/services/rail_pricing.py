@@ -21,8 +21,8 @@ Which lines move:
     its stored split; a contract price written beside the old courtesy pair would be a line no
     formula agrees with.
 The subtotal moves by the changed lines only; `delivery_fee` and `discount_amount` stay as stored.
-The tier discount is re-quoted by `loyalty_service.tier_discount_for_rail` on the re-priced paid lines that
-are not accessories (`LoyaltyService.tier_discount_basis`) and with the order's own channel: a move onto
+The tier discount is re-quoted by `loyalty_service.tier_discount_for_rail` on the re-priced paid lines
+(`LoyaltyService.tier_discount_basis`) and with the order's own channel: a move onto
 cash grants it only to the customer's own bot or website order, never to a staff-entered or subscription
 one (spec 2026-10-23).
 """
@@ -159,7 +159,7 @@ def quote_order_for_rail(
     subtotal = previous_subtotal + sum((line.new_total_price - line.old_total_price for line in lines), Decimal("0.00"))
     discount_amount = Decimal(str(order.discount_amount or 0))
     loyalty_discount = Decimal(str(order.loyalty_discount or 0))
-    # The tier's basis is the re-priced lines the customer pays for that are not accessories.
+    # The tier's basis is the re-priced lines the customer pays for.
     basis = LoyaltyService.tier_discount_basis(
         {"product": item.product, "is_reward_item": item.is_reward_item, "total_price": line.new_total_price}
         for item, line in zip(items, lines)

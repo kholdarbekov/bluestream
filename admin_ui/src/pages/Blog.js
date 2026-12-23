@@ -42,6 +42,8 @@ import { useTranslation } from 'react-i18next';
 import { Editor } from '@tinymce/tinymce-react';
 import adminService from '../services/adminService';
 import { formatDate } from '../utils/dateUtils';
+import { extractApiErrorMessage } from '../utils/apiError';
+import { imageRefusalText } from '../utils/imageRefusals';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -421,7 +423,7 @@ const Blog = () => {
         // Return the URL from server
         return response.data.url;
       } catch (error) {
-        throw new Error(`Image upload failed: ${  error.response?.data?.error || error.message}`);
+        throw new Error(imageRefusalText(t, error) ?? `Image upload failed: ${extractApiErrorMessage(error)}`);
       }
     },
     automatic_uploads: true,
@@ -661,7 +663,7 @@ const Blog = () => {
                   form.setFieldsValue({ featured_image_url: imageUrl });
                 } catch (error) {
                   message.error({
-                    content: `${t('ui.blog.form_upload_failed')  }: ${  error.response?.data||error.message}`,
+                    content: `${t('ui.blog.form_upload_failed')}: ${imageRefusalText(t, error) ?? extractApiErrorMessage(error)}`,
                     key: 'upload'
                   });
                 }

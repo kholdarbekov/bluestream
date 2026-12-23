@@ -41,6 +41,10 @@ _EXPENSE_DECISION = f"{_NOT_ON_ROUTE} (driver_expense/decision.py: admin /admin/
 _EXPENSE_RECEIPT = f"{_NOT_ON_ROUTE} (driver_expense/receipt.py: admin /admin/driver-expenses/<id>/receipt)"
 _VEHICLE = f"{_NOT_ON_ROUTE} (vehicle_service.py: admin /admin/vehicles*)"
 _PRODUCT_SAVE = f"{_NOT_ON_ROUTE} (product_service.py: admin /admin/products*, /admin/categories*)"
+_IMAGE_UPLOAD = (
+    f"{_NOT_ON_ROUTE} (file_validation.py, file_storage_service.py: admin /admin/upload/image; the delivery photo "
+    "route answers its own sentence without the code)"
+)
 _STOCK_OWNER = (
     f"{_NOT_ON_ROUTE} (stock_ownership.py refuse_van_stock_write: admin /admin/products*, /admin/inventory/*, "
     "/admin/bulk-actions)"
@@ -410,6 +414,11 @@ NOT_STAFF_FACING: dict[str, str] = {
     "PRODUCT_FACT_CHANGE_BLOCKED": _PRODUCT_SAVE,
     "PRODUCT_CATEGORY_KIND_LOCKED": _PRODUCT_SAVE,
     "PRODUCT_NAMED_BY_REWARD": _PRODUCT_SAVE,
+    "FILE_TYPE_NOT_ALLOWED": _IMAGE_UPLOAD,
+    "FILE_CONTENT_MISMATCH": _IMAGE_UPLOAD,
+    "FILE_TOO_LARGE": _IMAGE_UPLOAD,
+    "IMAGE_TOO_MANY_PIXELS": _IMAGE_UPLOAD,
+    "IMAGE_UNREADABLE": _IMAGE_UPLOAD,
     # The accessories' money rules (spec 2026-11-18 §6.8): admin pages only.
     "REWARD_PRODUCT_NOT_ELIGIBLE": f"{_NOT_ON_ROUTE} (loyalty_service.py validate_reward_product: admin "
     "/admin/loyalty/rewards*)",

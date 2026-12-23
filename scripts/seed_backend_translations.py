@@ -9323,6 +9323,34 @@ ADMIN_UI_BACKFILL_TRANSLATIONS = {
     'ui.support.unread': _ui_tr('unread', 'oʻqilmagan', 'непрочитано'),
     'ui.support.empty_thread': _ui_tr('No messages in this conversation', 'Bu suhbatda xabarlar yoʻq', 'В этом диалоге нет сообщений'),
     'ui.support.select_conversation': _ui_tr('Select a conversation to view messages', 'Xabarlarni koʻrish uchun suhbatni tanlang', 'Выберите диалог, чтобы увидеть сообщения'),
+    'ui.support.load_earlier': _ui_tr('Load earlier messages', 'Oldingi xabarlarni yuklash', 'Загрузить более ранние сообщения'),
+
+    # ---- ui.upload.* ---- why a photo was refused (admin_ui/src/utils/imageRefusals.js)
+    'ui.upload.error.type_not_allowed': _ui_tr(
+        'This file type is not accepted. Use one of these: {{types}}.',
+        'Bu turdagi fayl qabul qilinmaydi. Quyidagilardan birini tanlang: {{types}}.',
+        'Файлы этого типа не принимаются. Используйте один из этих: {{types}}.',
+    ),
+    'ui.upload.error.content_mismatch': _ui_tr(
+        'This file is named .{{extension}}, but it is a different kind of file inside. Open it and save it again as JPG or PNG.',
+        'Fayl nomi .{{extension}} bilan tugaydi, lekin ichida boshqa turdagi fayl. Uni ochib, JPG yoki PNG sifatida qayta saqlang.',
+        'Файл назван .{{extension}}, но внутри это файл другого типа. Откройте его и сохраните заново как JPG или PNG.',
+    ),
+    'ui.upload.error.too_large': _ui_tr(
+        'This file is too large. The limit is {{max}} MB.',
+        'Fayl hajmi juda katta. Ruxsat etilgan hajm: {{max}} MB.',
+        'Файл слишком большой. Максимум {{max}} МБ.',
+    ),
+    'ui.upload.error.too_many_pixels': _ui_tr(
+        'This photo has too many pixels. The limit is {{max}} megapixels. Make it smaller and try again.',
+        'Rasm oʻlchami juda katta. Ruxsat etilgan chegara: {{max}} megapiksel. Uni kichraytirib, qayta urinib koʻring.',
+        'В этом фото слишком много пикселей. Максимум {{max}} мегапикселей. Уменьшите его и попробуйте снова.',
+    ),
+    'ui.upload.error.unreadable': _ui_tr(
+        'This photo could not be opened. The file may be damaged.',
+        'Rasmni ochib boʻlmadi. Fayl buzilgan boʻlishi mumkin.',
+        'Не удалось открыть фото. Возможно, файл повреждён.',
+    ),
 
     # ---- ui.orders.* ----
     'ui.orders.bottles_returned': _ui_tr('Bottles Returned', 'Qaytarilgan idishlar', 'Возвращено тары'),

@@ -17,6 +17,12 @@ from business_app.utils.exceptions import FileValidationError
 logger = logging.getLogger(__name__)
 
 
+# The most pixels a photo may have. An image is held in memory decoded (3-4 bytes a pixel), whatever its file size.
+# A JPEG is decoded at a reduced size (`Image.draft`), so a 48 MP phone photo is cheap; no other format can be.
+MAX_JPEG_MEGAPIXELS = 50
+MAX_IMAGE_MEGAPIXELS = 25
+
+
 class FileValidator:
     """Comprehensive file validation for upload security"""
 
@@ -223,7 +229,9 @@ class FileValidator:
             if mime_type not in expected_mimes:
                 raise FileValidationError(
                     f"File content ({mime_type}) doesn't match extension ({file_ext}). "
-                    f"Expected: {', '.join(expected_mimes)}"
+                    f"Expected: {', '.join(expected_mimes)}",
+                    details={"extension": file_ext.lstrip(".")},
+                    error_code="FILE_CONTENT_MISMATCH",
                 )
 
         # Additional category-specific validation
@@ -352,10 +360,12 @@ class FileValidator:
         # Use werkzeug's secure_filename as base
         safe_name = secure_filename(filename)
 
-        if not safe_name:
-            # If secure_filename returns empty, generate a safe name
-            ext = self._extract_extension(filename)
-            safe_name = f"file_{hashlib.md5(filename.encode()).hexdigest()[:8]}{ext}"
+        ext = self._extract_extension(filename)
+        if not safe_name or (ext and "." not in safe_name):
+            # secure_filename drops every non-ASCII letter, so nothing was left of the name, or only its extension
+            # ("Помпа.jpg" -> "jpg"): generate a name and keep the extension.
+            safe_ext = secure_filename(ext)
+            safe_name = f"file_{hashlib.md5(filename.encode()).hexdigest()[:8]}" + (f".{safe_ext}" if safe_ext else "")
 
         # Additional sanitization
         # Remove any remaining dangerous characters
@@ -389,12 +399,15 @@ class FileValidator:
             file.seek(0)
 
             with Image.open(file) as img:
-                # Check image dimensions
                 width, height = img.size
-                max_dimension = 5000  # 5000px max
-
-                if width > max_dimension or height > max_dimension:
-                    raise FileValidationError(f"Image dimensions too large. Max: {max_dimension}x{max_dimension}")
+                # MPO: the JPEG an iPhone writes for an HDR photo
+                max_megapixels = MAX_JPEG_MEGAPIXELS if img.format in ("JPEG", "MPO") else MAX_IMAGE_MEGAPIXELS
+                if width * height > max_megapixels * 1_000_000:
+                    raise FileValidationError(
+                        f"Image has too many pixels. Max: {max_megapixels} megapixels",
+                        details={"max_megapixels": max_megapixels},
+                        error_code="IMAGE_TOO_MANY_PIXELS",
+                    )
 
                 # Check for EXIF data that could contain malicious content
                 if hasattr(img, "_getexif") and img._getexif():
@@ -404,13 +417,17 @@ class FileValidator:
                 results["image_info"] = {"width": width, "height": height, "format": img.format, "mode": img.mode}
 
                 # Load image data to verify it's valid (this will throw if corrupted)
-                # We don't need to store the data, just verify it can be loaded
+                # We don't need to store the data, just verify it can be loaded; `draft` (JPEG only) reads the whole
+                # file but keeps a reduced picture in memory
+                img.draft(None, (1920, 1920))
                 img.load()
 
             file.seek(0)
 
+        except FileValidationError:
+            raise
         except Exception as e:
-            raise FileValidationError(f"Invalid or corrupted image: {e}")
+            raise FileValidationError(f"Invalid or corrupted image: {e}", error_code="IMAGE_UNREADABLE")
 
     def _validate_document_content(self, header: bytes, results: Dict[str, Any]):
         """Additional validation for document files"""

@@ -52,6 +52,7 @@ import { formatLocalDate, formatCalendarDate } from '../utils/dateUtils';
 import { formatMoneyUZS } from '../utils/formatMoney';
 import { apiErrorCode, extractApiErrorMessages } from '../utils/apiError';
 import { productRefusalText } from '../utils/productRefusals';
+import { imageRefusalText } from '../utils/imageRefusals';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -583,7 +584,7 @@ const Products = () => {
         images: imageUrl ? [imageUrl] : [],
       });
     } catch (error) {
-      message.error(t('ui.products.image_upload_failed', 'Image upload failed'));
+      message.error(imageRefusalText(t, error) ?? t('ui.products.image_upload_failed', 'Image upload failed'));
     } finally {
       setUploadingCreate(false);
     }
@@ -616,7 +617,7 @@ const Products = () => {
         },
       });
     } catch (error) {
-      message.error(t('ui.products.image_upload_failed', 'Image upload failed'));
+      message.error(imageRefusalText(t, error) ?? t('ui.products.image_upload_failed', 'Image upload failed'));
     } finally {
       setUploadingEdit(false);
     }

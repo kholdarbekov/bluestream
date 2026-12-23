@@ -3,10 +3,14 @@ import { PRODUCT_SAVE_REFUSAL_CODES } from '../utils/productRefusals';
 import { STAFF_ACCOUNT_CODES } from '../utils/staffRefusals';
 import { CONTRACT_UPDATE_ERROR_CODES, USER_TYPE_CONTRACT_CODES } from '../utils/contractRefusals';
 import { STAFF_HOLDS_STOCK_CODES } from '../utils/vanStockRefusals';
+import { IMAGE_REFUSAL_CODES } from '../utils/imageRefusals';
 
 // A customer's video (up to Telegram's 20 MB) comes through the Pi and Telegram; the instance-wide
 // 10 s cut an 11 MB one off mid-download in production.
 const SUPPORT_ATTACHMENT_TIMEOUT_MS = 60000;
+// Every call that sends a file. The instance-wide 10 s (api.js) also counts the time the browser spends sending, so
+// it cut off a phone photo on an ordinary connection before the server had received it.
+const UPLOAD_TIMEOUT_MS = 120000;
 // The duplicate-address guard's 409 is explained by a dialog on the Users page, so api.js stays silent for it.
 const ADDRESS_DUPLICATE_CONFIG = { handledErrorCodes: ['ADDRESS_POSSIBLE_DUPLICATE'] };
 // An edit may also be refused because an outlet holds the address's pin (ADDRESS_PIN_OUTLET); the Users page opens a dialog
@@ -944,6 +948,7 @@ class AdminService {
             'Content-Type': 'multipart/form-data',
             'X-CSRF-TOKEN': csrfToken,
           },
+          timeout: UPLOAD_TIMEOUT_MS,
           withCredentials: true,
         },
       );
@@ -1574,7 +1579,7 @@ class AdminService {
     return response.data;
   }
 
-  // File upload
+  // File upload. The caller words a refused photo (`imageRefusalText`), so api.js stays silent for those codes.
   async uploadImage(file, options = {}) {
     const formData = new FormData();
     formData.append('file', file);
@@ -1593,6 +1598,8 @@ class AdminService {
         'Content-Type': 'multipart/form-data',
         'X-CSRF-TOKEN': csrfToken,
       },
+      handledErrorCodes: IMAGE_REFUSAL_CODES,
+      timeout: UPLOAD_TIMEOUT_MS,
       withCredentials: true,
     });
     return response.data;
@@ -1607,6 +1614,7 @@ class AdminService {
       headers: {
         'Content-Type': 'multipart/form-data',
       },
+      timeout: UPLOAD_TIMEOUT_MS,
     });
     return response.data;
   }
@@ -1810,7 +1818,7 @@ class AdminService {
     const response = await api.post(
       `/admin/support/conversations/${conversationId}/attachment`,
       formData,
-      { headers: { 'Content-Type': 'multipart/form-data' }, withCredentials: true },
+      { headers: { 'Content-Type': 'multipart/form-data' }, timeout: UPLOAD_TIMEOUT_MS, withCredentials: true },
     );
     return response.data;
   }

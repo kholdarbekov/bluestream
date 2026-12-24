@@ -229,8 +229,12 @@ class StaffServiceClass {
     return api.post('/admin/staff/cash-reconciliation/collections', payload);
   }
 
-  searchCodCollectionUsers(params = {}) {
-    return api.get('/admin/staff/cash-reconciliation/users/search', { params });
+  /**
+   * What a collection with no target order would do (no write): the debts it pays, and what becomes prepayment.
+   * @param {{ customer_id: number, amount: number }} payload
+   */
+  previewCashCollection(payload) {
+    return api.post('/admin/staff/cash-reconciliation/collections/preview', payload);
   }
 
   getCodCollectionUsersWithOpenDebts(params = {}) {

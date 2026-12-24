@@ -573,6 +573,14 @@ _PREVIEW_SURFACES: Dict[Tuple[str, str], Union[Tuple[str, str], Tuple[Tuple[str,
         "apply",
         "self._plan(",
     ),
+    # New prepayment (spec 2026-12-24). ONE-DECISION (shared expressions): the split runs the allocator's own
+    # splitter, and the held share reads the reservation sweep's own people and payments. The post re-runs them on
+    # the live rows.
+    ("business_app.services.cash_collection_service", "CashCollectionService.preview_collection"): (
+        ("post_collection", "self._reservation_owner_ids("),
+        ("_allocate_scoped", "self._plan_allocation("),
+        ("auto_reserve_against_pending_payments", "self._reservable_payments_query("),
+    ),
     # Price-change transition (spec 2026-11-16, Task 25): the admin order screen's quote and the order
     # `create_order` writes both enter the ONE pricing `price_order`. ONE-DECISION (shared expression): the quote
     # (`claim=False`) writes and locks nothing, and `create_order` (`claim=True`) prices the basket afresh rather

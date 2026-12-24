@@ -2030,6 +2030,13 @@
     "rule": "/api/v1/admin/staff/cash-reconciliation/collections"
   },
   {
+    "endpoint": "admin.preview_cash_collection_admin",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/staff/cash-reconciliation/collections/preview"
+  },
+  {
     "endpoint": "admin.get_customer_prepayment_history_admin",
     "methods": [
       "GET"

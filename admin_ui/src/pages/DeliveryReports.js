@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -37,6 +37,7 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tansta
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import staffService from '../services/staffService';
+import CustomerSearchSelect, { userLabel } from '../components/common/CustomerSearchSelect';
 import { usePermissions } from '../components/common/PermissionGuard';
 import ReportRangePicker, { rangeParams } from '../components/common/ReportRangePicker';
 import { usePageSize } from '../hooks/useAdminUiSettings';
@@ -120,7 +121,10 @@ const DeliveryReports = () => {
   const [adjustForm] = Form.useForm();
   const collectionSource = Form.useWatch('source', recordCollectionForm) || 'standalone_meeting';
   const isPersonalCardTransfer = collectionSource === 'personal_card_transfer';
-  const isBackfillCollection = collectionSource === 'backfill';
+  // These two may be recorded for anyone, so the customer is searched for; the others pick from the debtors list.
+  const searchesAllUsers = isPersonalCardTransfer || collectionSource === 'backfill';
+  // One key per opened form: a double click or a retry replays the same collection.
+  const recordCollectionKey = useRef(null);
 
   // A narrower filter usually has fewer pages than the one being viewed, so the
   // session drill-down goes back to page 1.
@@ -176,19 +180,9 @@ const DeliveryReports = () => {
   });
 
   const codDebtUsersQuery = useQuery({
-    queryKey: ['deliveryReportCodDebtUsers', isPersonalCardTransfer, isBackfillCollection],
-
-    queryFn: () => (
-      isPersonalCardTransfer || isBackfillCollection
-        ? staffService.searchCodCollectionUsers({
-          q: '',
-          type: 'phone',
-          only_with_open_cod: false,
-        })
-        : staffService.getCodCollectionUsersWithOpenDebts({ limit: 500 })
-    ),
-
-    enabled: recordCollectionOpen,
+    queryKey: ['deliveryReportCodDebtUsers'],
+    queryFn: () => staffService.getCodCollectionUsersWithOpenDebts({ limit: 500 }),
+    enabled: recordCollectionOpen && !searchesAllUsers,
   });
 
   const refreshReportQueries = () => {
@@ -315,6 +309,20 @@ const DeliveryReports = () => {
     [recordCollectionStatement, collectionSource]
   );
   const codDebtUsers = codDebtUsersQuery.data?.data?.data?.items || [];
+  // Switching the collection type swaps the customer field but keeps the pick: this names it in the other field.
+  const recordCollectionCustomer = recordCollectionStatement && {
+    id: recordCollectionStatement.customer_id,
+    first_name: recordCollectionStatement.first_name,
+    last_name: recordCollectionStatement.last_name,
+    phone: recordCollectionStatement.phone,
+  };
+  const pickedOutsideDebtors = recordCollectionCustomer
+    && !codDebtUsers.some((customer) => customer.id === recordCollectionCustomer.id);
+  const pickRecordCollectionCustomer = (customerId) => {
+    setRecordCollectionCustomerId(customerId);
+    // The target order belongs to the previous customer.
+    recordCollectionForm.setFieldsValue({ order_id: undefined });
+  };
   const deliveryDrivers = driverOptionsQuery.data?.data?.data?.items || [];
 
   const selectedSession = useMemo(
@@ -864,6 +872,7 @@ const DeliveryReports = () => {
               onClick={() => {
                 setRecordCollectionCustomerId(null);
                 recordCollectionForm.resetFields();
+                recordCollectionKey.current = crypto.randomUUID();
                 setRecordCollectionOpen(true);
               }}
             >
@@ -1459,6 +1468,7 @@ const DeliveryReports = () => {
               order_id: values.order_id || null,
               delivery_address_id: recordCollectionScope.deliveryAddressId,
               proof_data: { channel: 'admin_ui_delivery_reports' },
+              idempotency_key: recordCollectionKey.current,
             });
           }}
         >
@@ -1467,26 +1477,29 @@ const DeliveryReports = () => {
             label={t('staff:customer', 'Customer')}
             rules={[{ required: true, message: t('staff:customer_required', 'Customer is required') }]}
           >
-            <Select
-              showSearch
-              optionFilterProp="children"
-              filterOption
-              loading={codDebtUsersQuery.isLoading}
-              onChange={(value) => setRecordCollectionCustomerId(value)}
-              placeholder={isPersonalCardTransfer
-                ? t('staff:search_customer_any', 'Select customer')
-                : (
-                  isBackfillCollection
-                    ? t('staff:search_customer_any', 'Select customer')
-                    : t('staff:search_customer', 'Select user with COD debt')
-                )}
-            >
-              {codDebtUsers.map((customer) => (
-                <Option key={customer.id} value={customer.id}>
-                  {customer.first_name} {customer.last_name} - {customer.phone} | {t('staff:active_cod_debts', 'Active COD debts')}: {customer.active_cod_debt_count || 0}
-                </Option>
-              ))}
-            </Select>
+            {searchesAllUsers ? (
+              <CustomerSearchSelect onChange={pickRecordCollectionCustomer} selectedUser={recordCollectionCustomer} />
+            ) : (
+              <Select
+                showSearch
+                optionFilterProp="children"
+                filterOption
+                loading={codDebtUsersQuery.isLoading}
+                onChange={pickRecordCollectionCustomer}
+                placeholder={t('staff:search_customer', 'Select user with COD debt')}
+              >
+                {pickedOutsideDebtors ? (
+                  <Option key={recordCollectionCustomer.id} value={recordCollectionCustomer.id}>
+                    {userLabel(recordCollectionCustomer)}
+                  </Option>
+                ) : null}
+                {codDebtUsers.map((customer) => (
+                  <Option key={customer.id} value={customer.id}>
+                    {customer.first_name} {customer.last_name} - {customer.phone} | {t('staff:active_cod_debts', 'Active COD debts')}: {customer.active_cod_debt_count || 0}
+                  </Option>
+                ))}
+              </Select>
+            )}
           </Form.Item>
 
           {recordCollectionStatement ? (
@@ -1580,12 +1593,7 @@ const DeliveryReports = () => {
 
           <Form.Item
             name="order_id"
-            label={isPersonalCardTransfer
-              ? t('staff:target_order_required', 'Target Order')
-              : t('staff:target_order_optional', 'Target Order (optional)')}
-            rules={isPersonalCardTransfer
-              ? [{ required: true, message: t('staff:target_order_required_error', 'Target order is required for personal card transfers') }]
-              : []}
+            label={t('staff:target_order_optional', 'Target Order (optional)')}
           >
             <Select
               allowClear

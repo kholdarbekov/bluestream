@@ -12314,6 +12314,34 @@ def record_cash_collection_admin():
         return internal_error_response("Failed to record cash collection")
 
 
+@admin_bp.route("/staff/cash-reconciliation/collections/preview", methods=["POST"])
+@jwt_required()
+@manager_or_higher_required
+def preview_cash_collection_admin():
+    """Dry-run a collection with no target order: the debts it pays, and what becomes prepayment."""
+    try:
+        data = request.get_json(silent=True) or {}
+        if data.get("customer_id") is None:
+            return validation_error_response("customer_id is required")
+        if data.get("amount") is None:
+            return validation_error_response("amount is required")
+
+        from business_app.services.cash_collection_service import CashCollectionService
+
+        plan = CashCollectionService().preview_collection(
+            customer_id=data.get("customer_id"),
+            amount=data.get("amount"),
+        )
+        return success_response(data=plan.to_summary())
+    except NotFoundError as e:
+        return not_found_response(str(e))
+    except ValidationError as e:
+        return validation_error_response(e.message)
+    except Exception:  # noqa: BLE001
+        current_app.logger.exception("cash collection preview failed")
+        return internal_error_response("Failed to preview the collection")
+
+
 @admin_bp.route("/staff/cash-reconciliation/users/search", methods=["GET"])
 @jwt_required()
 @manager_or_higher_required

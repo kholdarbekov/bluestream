@@ -32,11 +32,11 @@ def _sizer(*args: str) -> subprocess.CompletedProcess:
     "cpus, total_mib, free_mib, expected",
     [
         # The VM on 2026-11-23: 9.9 GB, ~5.7 GB free at idle. Memory decides.
-        ("8", "9937", "5826", "4 memory-free"),
-        # The same VM just after a Docker Desktop restart: still memory-bound, one more worker.
-        ("8", "9937", "6758", "5 memory-free"),
+        ("8", "9937", "5826", "3 memory-free"),
+        # The VM on 2026-12-24, 6.5 GB free: five workers ran and one was OOM-killed at 1347 MiB; four finished.
+        ("8", "9937", "6656", "4 memory-free"),
         # Enough free for what the total allows: the total-based count stands.
-        ("8", "9937", "9000", "7 memory-total"),
+        ("8", "9937", "9000", "5 memory-total"),
         # A 4-CPU VM with plenty of memory: the CPUs decide.
         ("4", "16384", "7936", "4 cpu"),
         # A big host: capped at 12 (conftest maps gwN to Redis DB 15-N; DBs 0-2 are the live stack).
@@ -44,8 +44,8 @@ def _sizer(*args: str) -> subprocess.CompletedProcess:
         # Almost nothing free: never below one worker.
         ("8", "9937", "1500", "1 memory-free"),
         # Free memory unreadable: fall back to the total-based count.
-        ("8", "9937", "", "7 memory-total"),
-        ("8", "9937", "n/a", "7 memory-total"),
+        ("8", "9937", "", "5 memory-total"),
+        ("8", "9937", "n/a", "5 memory-total"),
     ],
 )
 def test_the_worker_count_fits_the_vm(cpus, total_mib, free_mib, expected):

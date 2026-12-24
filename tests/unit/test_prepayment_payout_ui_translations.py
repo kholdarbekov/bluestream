@@ -1,8 +1,8 @@
-"""The Return prepayment copy is seeded, in three languages, and says what the admin UI says.
+"""The New and Return prepayment copy is seeded, in three languages, and says what the admin UI says.
 
 Every admin-UI call passes an inline English fallback, so an unseeded key degrades silently to English
 for a ru/uz admin and nothing fails. These pin the rows the Prepayments drawer, the Users prepayment
-card, the Return prepayment modal, the Undo modal and the collected-cash correction modal render.
+card, the New prepayment modal and its user search field, the Return prepayment modal, the Undo modal and the collected-cash correction modal render.
 
 The owner is `PREPAYMENT_TRANSLATIONS` in scripts/seed_prepayment_translations.py. The seeded `en` value
 must be the call site's fallback byte for byte, or the page changes wording the moment the seed runs.
@@ -27,6 +27,8 @@ from tests.unit.test_place_group_translation_seeds import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 UI_FILES = (
+    "src/components/common/CustomerSearchSelect.jsx",
+    "src/components/prepayments/NewPrepaymentModal.jsx",
     "src/components/prepayments/ReturnPrepaymentModal.jsx",
     "src/components/prepayments/PayoutRows.jsx",
     "src/pages/Prepayments.js",
@@ -35,6 +37,23 @@ UI_FILES = (
 )
 
 KEYS = {
+    "ui.common.user_search_placeholder",
+    "ui.common.user_search_hint",
+    "ui.common.no_users_found",
+    "ui.prepayments.new_button",
+    "ui.prepayments.new_customer_required",
+    "ui.prepayments.new_amount",
+    "ui.prepayments.new_source",
+    "ui.prepayments.new_source_cash",
+    "ui.prepayments.new_source_card",
+    "ui.prepayments.new_notes",
+    "ui.prepayments.new_notes_required",
+    "ui.prepayments.new_pays_debt",
+    "ui.prepayments.new_becomes_prepayment",
+    "ui.prepayments.new_held",
+    "ui.prepayments.new_all_to_debts",
+    "ui.prepayments.new_record",
+    "ui.prepayments.new_success",
     "ui.prepayments.return_button",
     "ui.prepayments.mode_amount",
     "ui.prepayments.mode_target",
@@ -105,7 +124,7 @@ ALL_KEYS = sorted(KEYS)
 # Seeded elsewhere (scripts/seed_customer_link_translations.py family); this file must never re-seed it.
 SEEDED_ELSEWHERE = {"ui.prepayments.linked_accounts"}
 
-_PREPAYMENT_LITERAL = re.compile(r"""['"](ui\.prepayments\.[a-z_]+)['"]""")
+_PREPAYMENT_LITERAL = re.compile(r"""['"](ui\.(?:prepayments\.[a-z_]+|common\.(?:user_search_[a-z]+|no_users_found)))['"]""")
 
 # The blocking codes the preview can emit (Tasks 2, 4, 7) and the undo codes (Task 5), in the JS Maps' order.
 BLOCK_CODES = (

@@ -19,8 +19,9 @@
 #     A false positive (a glued option value that happens to contain an n, e.g. -knot) only
 #     leaves pytest.ini's own `-n auto` in charge.
 #
-# Each worker peaks near 1 GB on a full run (0.85-0.94 GB measured 2026-10-17 and 2026-11-23,
-# growing ~50 MB per 1000 tests it runs). Too many for the VM's free memory and the VM's kernel
+# Each worker grows during a full run, and more as the suite grows: it peaked at 0.85-0.94 GB on
+# 2026-10-17 and 2026-11-23, and the two that were OOM-killed in the runs of 2026-12-23 and
+# 2026-12-24 had reached 1329 and 1347 MiB. Too many for the VM's free memory and the VM's kernel
 # OOM-kills them mid-run ("[gwN] node down: Not properly terminated"). FREE_MIB is what is free
 # NOW, so it already accounts for the live compose stack and Docker Desktop's own services
 # (lifecycle-server held ~2.4 GB after 12 days of VM uptime on 2026-11-23; restarting Docker
@@ -45,7 +46,7 @@ if [[ "${1:-}" == "--caller-sets-workers" ]]; then
     exit 1
 fi
 
-worker_mib=1024
+worker_mib=1400
 reserve_mib=2560
 free_margin_mib=1024
 cap=12

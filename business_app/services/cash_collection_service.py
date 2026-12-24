@@ -238,6 +238,17 @@ def card_click_origin_event_clause():
     )
 
 
+def _debt_allocation_summary(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One debt a previewed collection pays (`CashCollectionService._project_debt_payments`), money as floats."""
+    return {
+        "order_id": row["order_id"],
+        "order_number": row["order_number"],
+        "amount": float(row["amount"]),
+        "outstanding_before": float(row["outstanding_before"]),
+        "outstanding_after": float(row["outstanding_after"]),
+    }
+
+
 @dataclass
 class PersonalCardTransferPlan:
     """Projection of where a personal card transfer's money would land.
@@ -269,17 +280,31 @@ class PersonalCardTransferPlan:
             "order_outstanding_after": float(self.order_outstanding_after),
             "applied_to_other_debts": float(self.applied_to_other_debts),
             "remaining_as_credit": float(self.remaining_as_credit),
-            "spill_allocations": [
-                {
-                    "order_id": spill["order_id"],
-                    "order_number": spill["order_number"],
-                    "amount": float(spill["amount"]),
-                    "outstanding_before": float(spill["outstanding_before"]),
-                    "outstanding_after": float(spill["outstanding_after"]),
-                }
-                for spill in self.spill_allocations
-            ],
+            "spill_allocations": [_debt_allocation_summary(spill) for spill in self.spill_allocations],
             "warnings": self.warnings,
+        }
+
+
+@dataclass(frozen=True)
+class CollectionPlan:
+    """Projection of a collection that names no order and no address (the New prepayment form).
+
+    ``becomes_prepayment`` is what no delivered debt absorbs; ``held_for_upcoming_orders`` is the part of it the
+    customer's pending cash orders reserve at once.
+    """
+
+    amount: Decimal
+    debt_allocations: List[Dict[str, Any]]
+    becomes_prepayment: Decimal
+    held_for_upcoming_orders: Decimal
+
+    def to_summary(self) -> Dict[str, Any]:
+        return {
+            "amount": float(self.amount),
+            "applied_to_debts": float(self.amount - self.becomes_prepayment),
+            "debt_allocations": [_debt_allocation_summary(row) for row in self.debt_allocations],
+            "becomes_prepayment": float(self.becomes_prepayment),
+            "held_for_upcoming_orders": float(self.held_for_upcoming_orders),
         }
 
 
@@ -2499,6 +2524,30 @@ class CashCollectionService:
         }
     )
 
+    def _reservable_payments_query(self, owner_ids: Iterable[int]):
+        """The pending CASH payments ring 3 may reserve credit against, oldest first. No locks."""
+        return (
+            Payment.query.join(Order, Payment.order_id == Order.id)
+            .options(contains_eager(Payment.order))
+            .filter(
+                Payment.user_id.in_(list(owner_ids)),
+                Payment.payment_method == PaymentMethod.CASH,
+                Payment.outstanding_amount > Decimal("0.00"),
+                Order.status.in_(self.RESERVABLE_ORDER_STATUSES),
+            )
+            .order_by(Order.created_at.asc(), Payment.id.asc())
+        )
+
+    @staticmethod
+    def _reservation_owner_ids(customer: User) -> List[int]:
+        """Whose pending orders a collection from ``customer`` may reserve against: their CURRENT cluster, or the
+        single account for a grocery store (its cash never co-mingles, mirroring ``resolve_allocation_scope``)."""
+        if customer.is_grocery_store:
+            return [customer.id]
+        from business_app.services.customer_link_service import CustomerLinkService
+
+        return CustomerLinkService().get_cluster_user_ids(customer.id)
+
     def auto_reserve_against_pending_payments(
         self,
         customer_id: int,
@@ -2533,17 +2582,7 @@ class CashCollectionService:
         if self._unapplied_credit_total(self._credit_pool_user_ids(owner_ids)) <= Decimal("0.00"):
             return Decimal("0.00")
 
-        query = (
-            Payment.query.join(Order, Payment.order_id == Order.id)
-            .options(contains_eager(Payment.order))
-            .filter(
-                Payment.user_id.in_(owner_ids),
-                Payment.payment_method == PaymentMethod.CASH,
-                Payment.outstanding_amount > Decimal("0.00"),
-                Order.status.in_(self.RESERVABLE_ORDER_STATUSES),
-            )
-            .order_by(Order.created_at.asc(), Payment.id.asc())
-        )
+        query = self._reservable_payments_query(owner_ids)
 
         # Lock payment rows so concurrent reservation/collection workflows
         # don't race against this sweep. Postgres supports skip_locked; SQLite
@@ -3801,6 +3840,7 @@ class CashCollectionService:
             customer_id=customer_id,
             scope=scope,
             source=source_enum,
+            amount=normalized_amount,
             collector_user_id=collector_user_id,
             recorded_by_user_id=recorded_by_user_id,
             order_id=order_id,
@@ -3846,11 +3886,14 @@ class CashCollectionService:
             # batch holding lower-id debts of the same customer, that is exactly
             # the inversion. A payment row created during resolution (COD order
             # with no payment yet) needs no lock: nobody else can see our insert.
+            #
+            # A transfer that names no order has no target: the debts are paid oldest first by the spill below.
             self._lock_scoped_payments(scope=scope, order_id=order_id)
-            target_payment = self._resolve_target_payment_for_personal_card_transfer(
-                order_id=order_id,
-                actor_user_id=recorded_by_user_id,
-            )
+            if order_id is not None:
+                target_payment = self._resolve_target_payment_for_personal_card_transfer(
+                    order_id=order_id,
+                    actor_user_id=recorded_by_user_id,
+                )
 
         event = CashCollectionEvent(
             customer_id=customer_id,
@@ -3991,15 +4034,10 @@ class CashCollectionService:
         # resolve_allocation_scope's backstop: grocery cash never co-mingles, so
         # it stays the single account no matter what the topology says.
         if self._to_decimal(event.unapplied_amount) > Decimal("0.00"):
-            sweep_user_ids: List[int] = [customer_id]
-            if not customer.is_grocery_store:
-                from business_app.services.customer_link_service import CustomerLinkService
-
-                sweep_user_ids = CustomerLinkService().get_cluster_user_ids(customer_id)
             self.auto_reserve_against_pending_payments(
                 customer_id,
                 actor_user_id=recorded_by_user_id or collector_user_id,
-                cluster_user_ids=sweep_user_ids,
+                cluster_user_ids=self._reservation_owner_ids(customer),
             )
 
         # Mirror the collected money onto the customer's corporate contract via the
@@ -4077,6 +4115,7 @@ class CashCollectionService:
         customer_id: int,
         scope: "AllocationScope",
         source: CashCollectionSource,
+        amount: Decimal,
         collector_user_id: Optional[int],
         recorded_by_user_id: Optional[int],
         order_id: Optional[int],
@@ -4088,10 +4127,12 @@ class CashCollectionService:
         is_replay: bool = False,
     ) -> None:
         """Refuse a collection `post_collection` may not record. Unlocked reads. `is_replay`: a correction, whose
-        collector is not asked whether he is still a driver."""
+        collector is not asked whether he is still a driver, and which may bring an order-less transfer down to 0."""
         if source == CashCollectionSource.PERSONAL_CARD_TRANSFER:
-            if order_id is None:
-                raise ValidationError("order_id is required for personal card transfer collections")
+            # No order: the money pays the customer's debts and the rest is prepayment (owner rule 2026-12-24), so
+            # there must be some. A 0 WITH an order converts it to cash; a replay may correct a transfer to 0.
+            if order_id is None and amount <= Decimal("0.00") and not is_replay:
+                raise ValidationError("A personal card transfer with no target order must be above 0")
             if not notes:
                 raise ValidationError("Notes are required for personal card transfer collections")
             if recorded_by_user_id is None:
@@ -4388,7 +4429,7 @@ class CashCollectionService:
     def _resolve_target_payment_for_personal_card_transfer(
         self,
         *,
-        order_id: Optional[int],
+        order_id: int,
         actor_user_id: Optional[int],
     ) -> Payment:
         """Resolve (creating/converting if needed) the payment a personal card
@@ -4407,9 +4448,6 @@ class CashCollectionService:
         payment it CREATES (a COD order with no payment yet) — that needs no
         lock, because no other transaction can see our un-committed insert.
         """
-        if order_id is None:
-            raise ValidationError("order_id is required for personal card transfer collections")
-
         order = Order.query.options(joinedload(Order.payment)).get(order_id)
         if not order:
             raise NotFoundError("Order not found")
@@ -5481,6 +5519,67 @@ class CashCollectionService:
             trigger_completion_notification=trigger_completion_notification,
         )
 
+    def _project_debt_payments(
+        self,
+        scope: "AllocationScope",
+        amount: Decimal,
+        *,
+        exclude_payment_id: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], Decimal]:
+        """Which delivered debts of ``scope`` ``amount`` would pay, and what is left. Read-only.
+
+        The candidates, their order, the NET balance and the splitter are the ones `_allocate_scoped` walks, so a
+        preview cannot quote a balance the confirm does not use.
+        """
+        candidates = [
+            candidate
+            for candidate in self.get_active_cod_payments_for_scope(scope)
+            if candidate.id != exclude_payment_id
+        ]
+        plan, residual = self._plan_allocation(candidates, amount, net_open_receivable_amount)
+        rows = []
+        for candidate, allocatable in plan:
+            outstanding_before = net_open_receivable_amount(candidate)
+            rows.append(
+                {
+                    "order_id": candidate.order_id,
+                    "order_number": candidate.order.order_number if candidate.order else None,
+                    "amount": allocatable,
+                    "outstanding_before": outstanding_before,
+                    "outstanding_after": outstanding_before - allocatable,
+                }
+            )
+        return rows, residual
+
+    def preview_collection(self, *, customer_id: int, amount: Any) -> CollectionPlan:
+        """Project ``post_collection`` for money that names no order and no address, without writing.
+
+        Debts first, oldest first (owner rule 2026-12-24), then prepayment. With no address the scope is never a
+        place, whichever source the money is recorded under, so the source does not change the answer.
+        """
+        amount = self._to_decimal(amount)
+        if amount <= Decimal("0.00"):
+            raise ValidationError("Amount must be above 0")
+        customer = User.query.get(customer_id)
+        if not customer:
+            raise NotFoundError("Customer not found", error_code="COD_CUSTOMER_NOT_FOUND")
+
+        debts, prepayment = self._project_debt_payments(self.resolve_allocation_scope(customer_id), amount)
+        # Ring 3 spends the oldest credit first, so credit the customer already has covers the pending orders
+        # before the new money does.
+        held = Decimal("0.00")
+        if prepayment > Decimal("0.00"):
+            pending = self._reservable_payments_query(self._reservation_owner_ids(customer)).all()
+            capacity = sum((net_open_receivable_amount(payment) for payment in pending), Decimal("0.00"))
+            uncovered = max(Decimal("0.00"), capacity - self.get_customer_prepaid_balance(customer_id))
+            held = min(prepayment, uncovered)
+        return CollectionPlan(
+            amount=amount,
+            debt_allocations=debts,
+            becomes_prepayment=prepayment,
+            held_for_upcoming_orders=held,
+        )
+
     def preview_personal_card_transfer(
         self,
         *,
@@ -5552,31 +5651,9 @@ class CashCollectionService:
             delivery_address_id=order.delivery_address_id,
             source=CashCollectionSource.PERSONAL_CARD_TRANSFER,
         )
-        candidates = [
-            candidate
-            for candidate in self.get_active_cod_payments_for_scope(scope)
-            if candidate.id != target_payment_id
-        ]
-        # Byte-identical to `_allocate_scoped`'s `live_outstanding`, which is what
-        # the confirm actually walks. Spill candidates are DELIVERED orders and so
-        # normally carry no reservation, making this the same number as the gross
-        # today — but a preview that computes the balance a DIFFERENT way from the
-        # apply is the drift this method exists to prevent, whatever the current
-        # data happens to look like.
-        plan, remaining_as_credit = self._plan_allocation(candidates, residual, net_open_receivable_amount)
-
-        spill_allocations = []
-        for candidate, allocatable in plan:
-            outstanding_before = net_open_receivable_amount(candidate)
-            spill_allocations.append(
-                {
-                    "order_id": candidate.order_id,
-                    "order_number": candidate.order.order_number if candidate.order else None,
-                    "amount": allocatable,
-                    "outstanding_before": outstanding_before,
-                    "outstanding_after": outstanding_before - allocatable,
-                }
-            )
+        spill_allocations, remaining_as_credit = self._project_debt_payments(
+            scope, residual, exclude_payment_id=target_payment_id
+        )
 
         if remaining_as_credit > Decimal("0.00"):
             warnings.append("surplus_becomes_customer_credit")

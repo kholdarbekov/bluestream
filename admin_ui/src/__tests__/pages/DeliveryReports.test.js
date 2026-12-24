@@ -281,21 +281,6 @@ describe('DeliveryReports page', () => {
         },
       },
     });
-    staffService.searchCodCollectionUsers.mockResolvedValue({
-      data: {
-        data: {
-          items: [
-            {
-              id: 77,
-              first_name: 'Ali',
-              last_name: 'Buyer',
-              phone: '+998901234500',
-              active_cod_debt_count: 0,
-            },
-          ],
-        },
-      },
-    });
     staffService.getDeliveryPersons.mockResolvedValue({ data: { data: { items: [] } } });
     staffService.recordCashCollection.mockResolvedValue({ data: { success: true } });
   });
@@ -343,7 +328,7 @@ describe('DeliveryReports page', () => {
     expect(message.success).toHaveBeenCalledWith('Reconciliation rejected and marked as mismatch');
   });
 
-  it('records personal card transfer with required target order', async () => {
+  it('records personal card transfer against a chosen target order', async () => {
     const user = userEvent.setup();
     render(<DeliveryReports />, { wrapper: createWrapper() });
 
@@ -359,7 +344,7 @@ describe('DeliveryReports page', () => {
 
     await user.selectOptions(screen.getByLabelText('Customer'), '77');
     await user.selectOptions(screen.getByLabelText('Collection Type'), 'personal_card_transfer');
-    await user.selectOptions(screen.getByLabelText('Target Order'), '456');
+    await user.selectOptions(screen.getByLabelText('Target Order (optional)'), '456');
 
     const amountInput = screen.getByRole('spinbutton');
     fireEvent.change(amountInput, { target: { value: '12000' } });

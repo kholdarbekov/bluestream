@@ -16,6 +16,7 @@ import {
   message,
 } from 'antd';
 import {
+  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   WalletOutlined,
@@ -24,6 +25,7 @@ import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-quer
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import staffService from '../services/staffService';
+import NewPrepaymentModal from '../components/prepayments/NewPrepaymentModal';
 import PayoutRows from '../components/prepayments/PayoutRows';
 import ReturnPrepaymentModal from '../components/prepayments/ReturnPrepaymentModal';
 import { formatLocaleDateTime } from '../utils/dateUtils';
@@ -63,6 +65,7 @@ const Prepayments = () => {
   const [includeVoided, setIncludeVoided] = useState(false);
   const [includeFullyApplied, setIncludeFullyApplied] = useState(true);
   const [returnOpen, setReturnOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
 
   // Allow deep-linking from Users.js: /staff/prepayments?customer_id=123
   useEffect(() => {
@@ -138,8 +141,8 @@ const Prepayments = () => {
       ? `${selectedRow.first_name || ''} ${selectedRow.last_name || ''}`.trim()
       : '');
 
-  // A return or an undo moves the balance, the events' unapplied amounts and the list row.
-  const refreshAfterPayout = () => {
+  // A new prepayment, a return or an undo moves the balance, the events' unapplied amounts and the list row.
+  const refreshBalances = () => {
     queryClient.invalidateQueries({ queryKey: ['prepayment-history'] });
     queryClient.invalidateQueries({ queryKey: ['prepayment-customers'] });
   };
@@ -343,13 +346,18 @@ const Prepayments = () => {
           </Space>
         </Col>
         <Col>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => customersQuery.refetch()}
-            loading={customersQuery.isFetching}
-          >
-            {t('ui.common.refresh', 'Refresh')}
-          </Button>
+          <Space>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => customersQuery.refetch()}
+              loading={customersQuery.isFetching}
+            >
+              {t('ui.common.refresh', 'Refresh')}
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setNewOpen(true)}>
+              {t('ui.prepayments.new_button', 'New prepayment')}
+            </Button>
+          </Space>
         </Col>
       </Row>
 
@@ -471,7 +479,7 @@ const Prepayments = () => {
               </Col>
             </Row>
 
-            <PayoutRows payouts={historyResponse.payouts} onChanged={refreshAfterPayout} />
+            <PayoutRows payouts={historyResponse.payouts} onChanged={refreshBalances} />
 
             <Card size="small" style={{ marginBottom: 12 }}>
               <Space size="large" wrap>
@@ -531,9 +539,12 @@ const Prepayments = () => {
           customerId={selectedCustomerId}
           freeBalance={historyResponse?.available_prepayment_balance || 0}
           onClose={() => setReturnOpen(false)}
-          onDone={refreshAfterPayout}
+          onDone={refreshBalances}
         />
       )}
+
+      {/* Mounted only while open: one idempotency key per form. */}
+      {newOpen && <NewPrepaymentModal onClose={() => setNewOpen(false)} onDone={refreshBalances} />}
     </div>
   );
 };

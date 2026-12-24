@@ -191,4 +191,12 @@ describe('Prepayments page: returning prepayment', () => {
     await user.click(await screen.findByRole('button', { name: 'Return prepayment' }));
     await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue('20,000'));
   });
+
+  it('opens the New prepayment form', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /New prepayment/ }));
+    expect(await screen.findByLabelText('Amount received')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Cash at the office' })).toBeChecked();
+  });
 });

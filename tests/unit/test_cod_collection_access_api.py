@@ -153,7 +153,7 @@ def test_admin_personal_card_transfer_validation_error_returns_400(
 ):
     monkeypatch.setattr(
         'business_app.services.cash_collection_service.CashCollectionService.post_collection',
-        Mock(side_effect=ValidationError('order_id is required for personal card transfer collections')),
+        Mock(side_effect=ValidationError('A personal card transfer with no target order must be above 0')),
     )
 
     response = client.post(
@@ -161,15 +161,15 @@ def test_admin_personal_card_transfer_validation_error_returns_400(
         headers=_manager_headers(app, admin_user.id, UserRole.ADMIN.value),
         json={
             'customer_id': sample_user.id,
-            'amount': 12000,
+            'amount': 0,
             'source': 'personal_card_transfer',
-            'notes': 'Missing order should fail.',
+            'notes': 'No order and no money.',
         },
     )
 
     assert response.status_code == 400
     payload = response.get_json()
-    assert 'order_id is required for personal card transfer collections' in payload.get('errors', [])
+    assert 'A personal card transfer with no target order must be above 0' in payload.get('errors', [])
 
 
 def test_manager_can_search_cod_collection_users_from_admin_surface(

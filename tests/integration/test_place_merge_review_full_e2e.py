@@ -3403,7 +3403,12 @@ def test_the_api_contract_snapshot_still_lists_the_merge_preview_route(db):
     # 726 -> 731: ... and its five admin reads under /api/v1/admin/support/email (admin_support_email).
     # 731 -> 732: ... and its POST /api/v1/admin/support/email/conversations/<int:conversation_id>/reply.
     # 732 -> 733: ... and POST /api/v1/email/brevo-events.
-    assert len(routes) == 733
+    #
+    # 733 -> 734: the New prepayment form (spec 2026-12-24) -- POST
+    # /api/v1/admin/staff/cash-reconciliation/collections/preview
+    # (admin.preview_cash_collection_admin). Read-only: which delivered debts a collection with no target order
+    # would pay, and what becomes prepayment.
+    assert len(routes) == 734
     entry = next(r for r in routes if r["rule"] == "/api/v1/admin/place-groups/merge-preview")
     assert entry["methods"] == ["GET"]
     assert entry["endpoint"] == "admin.get_place_group_merge_preview"

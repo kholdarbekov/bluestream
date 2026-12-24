@@ -633,6 +633,95 @@ PREPAYMENT_TRANSLATIONS = {
         'ru': 'Запрос не распознан. Обновите страницу и попробуйте снова.',
     },
 
+    # ------------------------------------------------------------------
+    # Admin UI — New prepayment form and the shared user search field
+    # ------------------------------------------------------------------
+    'ui.common.user_search_placeholder': {
+        'en': 'Search by name or phone',
+        'uz': "Ism yoki telefon bo'yicha qidirish",
+        'ru': 'Поиск по имени или телефону',
+    },
+    'ui.common.user_search_hint': {
+        'en': 'Type at least 2 characters to search',
+        'uz': 'Qidirish uchun kamida 2 ta belgi kiriting',
+        'ru': 'Введите не менее 2 символов для поиска',
+    },
+    'ui.common.no_users_found': {
+        'en': 'No users found',
+        'uz': 'Foydalanuvchi topilmadi',
+        'ru': 'Пользователи не найдены',
+    },
+    'ui.prepayments.new_button': {
+        'en': 'New prepayment',
+        'uz': "Yangi oldindan to'lov",
+        'ru': 'Новая предоплата',
+    },
+    'ui.prepayments.new_customer_required': {
+        'en': 'Pick the customer',
+        'uz': 'Mijozni tanlang',
+        'ru': 'Выберите клиента',
+    },
+    'ui.prepayments.new_amount': {
+        'en': 'Amount received',
+        'uz': 'Qabul qilingan summa',
+        'ru': 'Полученная сумма',
+    },
+    'ui.prepayments.new_source': {
+        'en': 'How it was received',
+        'uz': 'Qanday qabul qilindi',
+        'ru': 'Как получены деньги',
+    },
+    'ui.prepayments.new_source_cash': {
+        'en': 'Cash at the office',
+        'uz': 'Ofisda naqd pul',
+        'ru': 'Наличные в офисе',
+    },
+    'ui.prepayments.new_source_card': {
+        'en': 'Personal card transfer',
+        'uz': "Shaxsiy kartaga o'tkazma",
+        'ru': 'Перевод на личную карту',
+    },
+    'ui.prepayments.new_notes': {
+        'en': 'Note',
+        'uz': 'Izoh',
+        'ru': 'Примечание',
+    },
+    'ui.prepayments.new_notes_required': {
+        'en': 'Add a note',
+        'uz': 'Izoh kiriting',
+        'ru': 'Добавьте примечание',
+    },
+    'ui.prepayments.new_pays_debt': {
+        'en': 'Pays the debt on {{order_number}}',
+        'uz': "{{order_number}} qarzini to'laydi",
+        'ru': 'Погашает долг по {{order_number}}',
+    },
+    'ui.prepayments.new_becomes_prepayment': {
+        'en': 'Becomes prepayment',
+        'uz': "Oldindan to'lovga o'tadi",
+        'ru': 'Станет предоплатой',
+    },
+    'ui.prepayments.new_held': {
+        'en': 'Of this, held for upcoming orders',
+        'uz': 'Shundan kutilayotgan buyurtmalar uchun band qilinadi',
+        'ru': 'Из них удерживается под предстоящие заказы',
+    },
+    'ui.prepayments.new_all_to_debts': {
+        'en': 'All of this money goes to unpaid delivered orders. No prepayment will be left.',
+        'uz': "Bu pulning hammasi yetkazilgan, lekin to'lanmagan buyurtmalarga ketadi. Oldindan to'lov qolmaydi.",
+        'ru': 'Все эти деньги уйдут на неоплаченные доставленные заказы. Предоплаты не останется.',
+    },
+    'ui.prepayments.new_record': {
+        'en': 'Record payment',
+        'uz': "To'lovni qayd etish",
+        'ru': 'Записать платёж',
+    },
+    'ui.prepayments.new_success': {
+        'en': 'Payment recorded',
+        'uz': "To'lov qayd etildi",
+        'ru': 'Платёж записан',
+    },
+
     # The 'telegram.cart.*' prepayment block lived here until B4b moved it to
     # scripts/seed_backend_translations.py — see the note above.
 }

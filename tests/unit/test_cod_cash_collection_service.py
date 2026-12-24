@@ -1757,7 +1757,7 @@ class TestCashCollectionService:
             assert plan.spill_allocations == []
             assert plan.remaining_as_credit == Decimal("7000.00")
 
-    def test_personal_card_transfer_requires_target_order_and_disallows_driver_context(
+    def test_personal_card_transfer_with_no_order_needs_money_and_disallows_driver_context(
         self,
         app,
         db,
@@ -1768,13 +1768,13 @@ class TestCashCollectionService:
         with app.app_context():
             service = CashCollectionService()
 
-            with pytest.raises(ValidationError, match="order_id is required"):
+            with pytest.raises(ValidationError, match="must be above 0"):
                 service.post_collection(
                     customer_id=sample_user.id,
-                    amount=Decimal("1000.00"),
+                    amount=Decimal("0.00"),
                     source="personal_card_transfer",
                     recorded_by_user_id=admin_user.id,
-                    notes="Missing target order",
+                    notes="No target order and no money",
                 )
 
             with pytest.raises(ValidationError, match="collector_user_id is not allowed"):

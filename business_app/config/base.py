@@ -218,6 +218,8 @@ class BaseConfig:
     # File Storage Configuration
     STORAGE_TYPE = os.environ.get("STORAGE_TYPE", "local")  # 'local' or 's3'
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "uploads/")
+    # Emailed files. Private: never inside UPLOAD_FOLDER, which is served to the public.
+    MAIL_FILES_FOLDER = os.environ.get("MAIL_FILES_FOLDER") or "mail_files/"
     # Both are Settings-page values (security group); Flask reads MAX_CONTENT_LENGTH on every request.
     MAX_CONTENT_LENGTH = int(os.environ.get("MAX_UPLOAD_SIZE", 16 * 1024 * 1024))  # 16MB
     ALLOWED_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "pdf", "doc", "docx")  # a tuple: the setting default is JSON
@@ -388,6 +390,11 @@ class BaseConfig:
 
     # Email Configuration (Brevo - Primary)
     BREVO_API_KEY = get_secret("brevo_api_key", "BREVO_API_KEY", required=False)
+
+    # Shared with the Cloudflare Email Worker, which posts every received email. Unset: no email is accepted.
+    EMAIL_INBOUND_SECRET = get_secret("email_inbound_secret", "EMAIL_INBOUND_SECRET", required=False)
+    # The bearer token of Brevo's webhook, which reports bounces. Unset: no report is accepted.
+    BREVO_WEBHOOK_SECRET = get_secret("brevo_webhook_secret", "BREVO_WEBHOOK_SECRET", required=False)
 
     # Slack incoming webhook for application-level alerts. Reuses the same
     # docker secret Alertmanager posts to (→ #alerts-prod). Optional: unset in

@@ -3,6 +3,7 @@ import { Badge, Empty, List, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 import { formatDateTimeShort, toTashkent } from '../../utils/dateUtils';
+import senderLabel from './senderLabel';
 
 const { Text } = Typography;
 
@@ -31,13 +32,18 @@ const ConversationList = ({ conversations = [], activeId, onSelect }) => {
           <List.Item.Meta
             title={(
               <Space>
-                <span>{c.user?.name}</span>
+                <span>{c.user?.name ?? c.name ?? senderLabel(c.sender_address, t)}</span>
                 {c.unread_count > 0 && <Badge count={c.unread_count} />}
               </Space>
             )}
             // last_message_preview is computed by the backend (build_preview);
             // deriving a label here too would let the list and the thread disagree.
-            description={<Text type="secondary" ellipsis>{c.last_message_preview}</Text>}
+            description={(
+              <>
+                {c.last_message_subject && <Text ellipsis style={{ display: 'block' }}>{c.last_message_subject}</Text>}
+                <Text type="secondary" ellipsis>{c.last_message_preview}</Text>
+              </>
+            )}
           />
           <Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
             {stamp(c.last_message_at)}

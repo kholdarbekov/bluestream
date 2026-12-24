@@ -8,7 +8,8 @@ Two Celery beat tasks ship here:
     offsite copy via the ``rclone`` binary if ``BACKUP_RCLONE_REMOTE`` is set.
 
   - ``backup_uploads_task`` — runs weekly (Sunday). Tars+gzips the uploads
-    directory (paywall: ``UPLOAD_FOLDER`` config) and ships the same way.
+    directory (paywall: ``UPLOAD_FOLDER`` config), with the private mail files
+    (``MAIL_FILES_FOLDER``) in the same archive, and ships the same way.
 
 Retention is enforced after each run, with the windows the admin Settings
 page holds (group `system`, section `backups`; defaults from the env through
@@ -44,6 +45,7 @@ from flask import current_app
 
 from business_app.models.audit import AuditEventType, AuditSeverity
 from business_app.utils.audit_logger import audit_logger
+from business_app.utils.helpers import resolve_project_path
 
 logger = logging.getLogger(__name__)
 
@@ -354,16 +356,9 @@ def backup_database_task(self):
     bind=True, name="backup.uploads", max_retries=2, default_retry_delay=600, time_limit=BACKUP_TASK_TIME_LIMIT_SECONDS
 )
 def backup_uploads_task(self):
-    """Weekly tar+gzip backup of UPLOAD_FOLDER → optional offsite ship."""
+    """Weekly tar+gzip backup of UPLOAD_FOLDER and MAIL_FILES_FOLDER → optional offsite ship."""
     try:
-        upload_folder = current_app.config.get("UPLOAD_FOLDER", "uploads/")
-        # Resolve relative to project root if not absolute (matches the same
-        # logic in business_app/__init__.py::uploaded_file).
-        if not os.path.isabs(upload_folder):
-            project_root = Path(current_app.root_path).parent
-            uploads_path = (project_root / upload_folder).resolve()
-        else:
-            uploads_path = Path(upload_folder).resolve()
+        uploads_path = resolve_project_path(current_app.config.get("UPLOAD_FOLDER", "uploads/"))
 
         if not uploads_path.exists() or not uploads_path.is_dir():
             logger.warning("Upload folder %s does not exist; skipping backup", uploads_path)
@@ -377,6 +372,9 @@ def backup_uploads_task(self):
         # work, but we want explicit control over the gzip level + permissions.
         logger.info("Starting uploads backup → %s", target)
         argv = ["tar", "-czf", str(target), "-C", str(uploads_path.parent), uploads_path.name]
+        mail_path = resolve_project_path(current_app.config["MAIL_FILES_FOLDER"])
+        if mail_path.is_dir():
+            argv += ["-C", str(mail_path.parent), mail_path.name]
         result = _shell_run(argv, check=False)
         if result.returncode != 0:
             target.unlink(missing_ok=True)

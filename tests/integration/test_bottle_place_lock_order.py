@@ -478,12 +478,19 @@ def test_no_advisory_locks_anywhere_in_the_bottle_or_place_machinery():
     locks structurally remove.
     """
     root = Path(__file__).resolve().parents[2]
+    # Not this machinery: it queues two copies of one email, and a row lock there would put the email in the Postgres log.
+    # Its unique keys, not the lock, stop a writer nobody enumerated.
+    email_inbox = "business_app/services/email_inbox/service.py"
+    source = (root / email_inbox).read_text(encoding="utf-8").lower()
+    for word in ("bottle", "address_group", "addressgroup", "useraddress"):
+        assert word not in source, f"{email_inbox} now touches {word}: it must use row locks like the rest"
+
     hits = []
     for tree in _SOURCE_ROOTS:
         for path in sorted((root / tree).rglob("*.py")):
             if "pg_advisory" in path.read_text(encoding="utf-8"):
                 hits.append(str(path.relative_to(root)))
-    assert hits == [], f"advisory locks are not the mechanism here: {hits}"
+    assert set(hits) <= {email_inbox}, f"advisory locks are not the mechanism here: {hits}"
 
 
 def test_the_order_edit_cascade_takes_rung_1_and_FREEZES_its_scope():

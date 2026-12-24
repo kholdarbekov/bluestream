@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Button, Image, Space, Typography } from 'antd';
+import { Button, Image, Typography } from 'antd';
 import { DownloadOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 
 import adminService from '../../services/adminService';
 import useAuthedObjectUrl from '../../hooks/useAuthedObjectUrl';
+import { AttachmentFailure, CantPlay } from './AttachmentStates';
 
 const { Text } = Typography;
 
@@ -18,7 +19,7 @@ const EXTENSION_BY_MIME = {
   'audio/mpeg': 'mp3',
 };
 
-const formatSize = (bytes) => {
+export const formatSize = (bytes) => {
   if (!bytes) return null;
   const kb = Math.max(1, Math.round(bytes / 1024));
   if (kb < 1024) return `${kb} KB`;
@@ -60,39 +61,8 @@ const SupportAttachment = ({ message }) => {
       </Text>
     );
   }
-  if (failed && errorStatus === 404) {
-    return (
-      <Text type="secondary">
-        {t('ui.support.attachment_unavailable', { defaultValue: 'Attachment is unavailable' })}
-      </Text>
-    );
-  }
-  if (failed) {
-    // A timeout, a dropped connection or a 5xx: the file may well still be there.
-    return (
-      <Space size={8} wrap>
-        <Text type="secondary">
-          {t('ui.support.attachment_load_failed', { defaultValue: "Couldn't load the attachment" })}
-        </Text>
-        <Button size="small" onClick={retry}>
-          {t('ui.support.retry', { defaultValue: 'Retry' })}
-        </Button>
-      </Space>
-    );
-  }
-  if (cantPlay) {
-    // The browser could not decode it (e.g. an HEVC .mov); the admin can still open the file.
-    return (
-      <Space size={8} wrap>
-        <Text type="secondary">
-          {t('ui.support.media_cant_play', { defaultValue: "This file can't play here" })}
-        </Text>
-        <Button icon={<DownloadOutlined />} href={objectUrl} download={downloadName(message)} size="small">
-          {t('ui.support.download', { defaultValue: 'Download' })}
-        </Button>
-      </Space>
-    );
-  }
+  if (failed) return <AttachmentFailure status={errorStatus} onRetry={retry} />;
+  if (cantPlay) return <CantPlay url={objectUrl} fileName={downloadName(message)} />;
 
   if (isVideo && !objectUrl) {
     const size = formatSize(message.attachment_size);

@@ -2422,6 +2422,48 @@
     "rule": "/api/v1/admin/support/conversations/<int:conversation_id>/reply"
   },
   {
+    "endpoint": "admin_support_email.get_email_attachment",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/support/email/attachments/<int:attachment_id>"
+  },
+  {
+    "endpoint": "admin_support_email.list_email_conversations",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/support/email/conversations"
+  },
+  {
+    "endpoint": "admin_support_email.get_email_thread",
+    "methods": [
+      "GET"
+    ],
+    "rule": "/api/v1/admin/support/email/conversations/<int:conversation_id>/messages"
+  },
+  {
+    "endpoint": "admin_support_email.mark_email_conversation_read",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/support/email/conversations/<int:conversation_id>/read"
+  },
+  {
+    "endpoint": "admin_support_email.reply_to_email_conversation",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/support/email/conversations/<int:conversation_id>/reply"
+  },
+  {
+    "endpoint": "admin_support_email.set_email_conversation_spam",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/admin/support/email/conversations/<int:conversation_id>/spam"
+  },
+  {
     "endpoint": "admin.get_support_attachment",
     "methods": [
       "GET"
@@ -3548,6 +3590,20 @@
       "GET"
     ],
     "rule": "/api/v1/delivery/zones"
+  },
+  {
+    "endpoint": "email_inbox.receive_brevo_events",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/email/brevo-events"
+  },
+  {
+    "endpoint": "email_inbox.receive_email",
+    "methods": [
+      "POST"
+    ],
+    "rule": "/api/v1/email/inbound"
   },
   {
     "endpoint": "loyalty.get_loyalty_account",

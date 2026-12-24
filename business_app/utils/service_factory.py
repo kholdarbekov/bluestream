@@ -160,6 +160,12 @@ def get_support_conversation_service():
     return ServiceFactory.get_service(SupportConversationService, "support_conversation_service")
 
 
+def get_email_inbox_service():
+    from business_app.services.email_inbox.service import EmailInboxService
+
+    return ServiceFactory.get_service(EmailInboxService, "email_inbox_service")
+
+
 def get_support_attachment_service():
     from business_app.services.support_attachment_service import SupportAttachmentService
 

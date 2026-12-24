@@ -360,14 +360,28 @@ SETTINGS = {
     "ALLOWED_EXTENSIONS": {
         "uz": {
             "label": "Ruxsat etilgan fayl turlari",
-            "description": "Yuklashlar va xodimlar qo'llab-quvvatlash qutisidan mijozlarga yuboradigan ilovalar uchun "
-            "qabul qilinadigan fayl turlari, kengaytma bo'yicha. Faqat rasm va hujjat turlarini tanlash mumkin.",
+            "description": "Yuklashlar va xodimlar qo'llab-quvvatlash qutisining Telegram bo'limidan mijozlarga "
+            "yuboradigan ilovalar uchun qabul qilinadigan fayl turlari, kengaytma bo'yicha. Faqat rasm va hujjat "
+            "turlarini tanlash mumkin.",
         },
         "ru": {
             "label": "Разрешённые типы файлов",
             "description": "Типы файлов по расширению, которые принимаются при загрузке и во вложениях, которые "
-            "сотрудники отправляют клиентам из входящих поддержки. Можно выбрать только типы изображений и "
-            "документов.",
+            "сотрудники отправляют клиентам с вкладки Telegram во входящих поддержки. Можно выбрать только типы "
+            "изображений и документов.",
+        },
+    },
+    "SUPPORT_EMAIL_ATTACHMENT_EXTENSIONS": {
+        "uz": {
+            "label": "Email javoblaridagi fayl turlari",
+            "description": "Xodimlar qo'llab-quvvatlash qutisining Email bo'limida javobga ilova qila oladigan fayl "
+            "turlari, kengaytma bo'yicha. Boshqa barcha yuklashlar yuqoridagi ruxsat etilgan fayl turlariga amal "
+            "qiladi.",
+        },
+        "ru": {
+            "label": "Типы файлов в ответах по email",
+            "description": "Типы файлов по расширению, которые сотрудники могут приложить к ответу на вкладке Email "
+            "во входящих поддержки. Для всех остальных загрузок действуют разрешённые типы файлов выше.",
         },
     },
     "REGISTER_RATE_LIMIT": {

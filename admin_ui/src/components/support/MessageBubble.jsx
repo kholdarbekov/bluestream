@@ -26,7 +26,7 @@ const ForwardedHeader = ({ message }) => {
   );
 };
 
-const MessageBubble = ({ message, children }) => {
+const MessageBubble = ({ message, children, footer }) => {
   const { t } = useTranslation('common');
   const outbound = message.direction === 'outbound';
 
@@ -59,6 +59,7 @@ const MessageBubble = ({ message, children }) => {
             {t('ui.support.delivery_failed', { defaultValue: 'Not delivered' })}
           </Tag>
         )}
+        {footer}
       </div>
     </div>
   );

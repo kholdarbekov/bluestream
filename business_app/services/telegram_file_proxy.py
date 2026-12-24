@@ -12,16 +12,14 @@ caller-supplied file_id would turn a bot token into an open Telegram download pr
 import logging
 import mimetypes
 import os
-import re
 from typing import Optional
-from urllib.parse import quote
 
 import requests
 from flask import Response, stream_with_context
-from werkzeug.http import dump_options_header
 
 from business_app import redis_client
 from business_app.utils.exceptions import AttachmentUnavailableError
+from business_app.utils.file_response import safe_file_response
 from business_app.utils.helpers import scrub_bot_token
 from shared.settings import get_setting
 
@@ -29,12 +27,6 @@ logger = logging.getLogger(__name__)
 
 # Telegram's own file_path lifetime is ~3600s; stay comfortably inside it.
 FILE_PATH_TTL_SECONDS = 2700
-
-# What a browser may open from our own address: these image types, and any one video or audio type. The type is the
-# sender's word, so everything else is only downloaded: an SVG or an HTML page would run its script as the admin who
-# opened it. The whole value must match, because a browser reads "video/mp4, text/html" as its last type.
-_INLINE_TYPE = re.compile(r"image/(?:jpeg|png|gif|webp)|(?:video|audio)/[a-z0-9][a-z0-9.+-]*")
-_DOWNLOAD_TYPE = "application/octet-stream"
 
 
 class TelegramFileProxy:
@@ -98,16 +90,11 @@ class TelegramFileProxy:
         if upstream.status_code >= 400:
             raise AttachmentUnavailableError(f"Telegram download returned {upstream.status_code}")
 
-        declared = (mime or mimetypes.guess_type(file_path)[0] or "").split(";")[0].strip().lower()
-        inline = _INLINE_TYPE.fullmatch(declared) is not None
-        filename = filename or os.path.basename(file_path)
-        disposition = "inline" if inline else "attachment"
-
-        response = Response(
-            stream_with_context(upstream.iter_content(chunk_size=8192)), mimetype=declared if inline else _DOWNLOAD_TYPE
+        response = safe_file_response(
+            stream_with_context(upstream.iter_content(chunk_size=8192)),
+            mime=mime or mimetypes.guess_type(file_path)[0],
+            filename=filename or os.path.basename(file_path),
         )
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Disposition"] = self._content_disposition_header(disposition, filename)
         response.headers["Cache-Control"] = f"private, max-age={get_setting('ATTACHMENT_BROWSER_CACHE_SECONDS')}"
         content_length = upstream.headers.get("Content-Length")
         if content_length:
@@ -116,19 +103,3 @@ class TelegramFileProxy:
         # and the pooled upstream connection is only released at GC.
         response.call_on_close(upstream.close)
         return response
-
-    @staticmethod
-    def _content_disposition_header(disposition: str, filename: str) -> str:
-        """Build a `Content-Disposition` header that survives Werkzeug's
-        `latin-1` header encoding even for a non-ASCII filename or one containing
-        a double quote. Uses the RFC 5987 two-form `filename` / `filename*` pair,
-        the same approach Werkzeug's own `send_file` uses."""
-        opts = {"filename": filename}
-        try:
-            filename.encode("ascii")
-        except UnicodeEncodeError:
-            opts = {
-                "filename": filename.encode("ascii", "replace").decode(),
-                "filename*": f"UTF-8''{quote(filename, safe='')}",
-            }
-        return dump_options_header(disposition, opts)

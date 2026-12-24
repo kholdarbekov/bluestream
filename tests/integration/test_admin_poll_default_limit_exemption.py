@@ -34,6 +34,8 @@ pytestmark = pytest.mark.integration
 ADMIN_UI_POLLS = [
     ("/api/v1/admin/support/conversations", "SupportInbox: ADMIN_SUPPORT_INBOX_POLL_SECONDS"),
     ("/api/v1/admin/support/conversations/7/messages", "SupportInbox: ADMIN_SUPPORT_THREAD_POLL_SECONDS"),
+    ("/api/v1/admin/support/email/conversations", "SupportInbox: ADMIN_SUPPORT_INBOX_POLL_SECONDS"),
+    ("/api/v1/admin/support/email/conversations/7/messages", "SupportInbox: ADMIN_SUPPORT_THREAD_POLL_SECONDS"),
     ("/api/v1/admin/dispatch/snapshot", "Dispatch: ADMIN_DISPATCH_POLL_SECONDS"),
     ("/api/v1/admin/dispatch/routes/7/geometry", "Dispatch: the geometry's retry_after_seconds"),
     ("/api/v1/admin/staff/delivery-persons", "DeliveryMap: ADMIN_DELIVERY_MAP_POLL_SECONDS"),

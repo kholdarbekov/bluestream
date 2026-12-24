@@ -191,6 +191,51 @@ class TestBackupDatabaseTaskWiring:
 
 
 @pytest.mark.unit
+class TestUploadsBackupContents:
+    """One archive holds the public uploads and the private mail files."""
+
+    def _tar_argv(self, app, tmp_path, monkeypatch, *, mail_folder_exists):
+        uploads_dir = tmp_path / "data" / "uploads"
+        uploads_dir.mkdir(parents=True)
+        mail_dir = tmp_path / "private" / "mail_files"
+        if mail_folder_exists:
+            mail_dir.mkdir(parents=True)
+        monkeypatch.setitem(app.config, "BACKUP_LOCAL_DIR", str(tmp_path))
+        monkeypatch.setitem(app.config, "BACKUP_RCLONE_REMOTE", None)
+        monkeypatch.setitem(app.config, "UPLOAD_FOLDER", str(uploads_dir))
+        monkeypatch.setitem(app.config, "MAIL_FILES_FOLDER", str(mail_dir))
+
+        def fake_run(cmd, *args, **kwargs):
+            Path(cmd[2]).write_bytes(b"fake-tar-gz")
+            return MagicMock(returncode=0, stderr="")
+
+        with (
+            app.app_context(),
+            patch("business_app.tasks.backup_tasks.subprocess.run", side_effect=fake_run) as run,
+            patch("business_app.tasks.backup_tasks.audit_logger"),
+        ):
+            result = backup_tasks.backup_uploads_task.run()
+
+        assert result["success"] is True
+        run.assert_called_once()
+        return run.call_args.args[0], result["local"], uploads_dir.resolve(), mail_dir.resolve()
+
+    def test_backup_covers_both_folders(self, app, tmp_path, monkeypatch):
+        argv, target, uploads_dir, mail_dir = self._tar_argv(app, tmp_path, monkeypatch, mail_folder_exists=True)
+
+        assert argv == [
+            "tar", "-czf", target,
+            "-C", str(uploads_dir.parent), "uploads",
+            "-C", str(mail_dir.parent), "mail_files",
+        ]
+
+    def test_backup_without_a_mail_folder_still_runs(self, app, tmp_path, monkeypatch):
+        argv, target, uploads_dir, _ = self._tar_argv(app, tmp_path, monkeypatch, mail_folder_exists=False)
+
+        assert argv == ["tar", "-czf", target, "-C", str(uploads_dir.parent), "uploads"]
+
+
+@pytest.mark.unit
 class TestBackupDatabaseTaskDoesNotHang:
     def test_stderr_larger_than_a_pipe_buffer_does_not_deadlock(self, app, tmp_path):
         app.config["BACKUP_LOCAL_DIR"] = str(tmp_path)

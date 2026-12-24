@@ -1,0 +1,29 @@
+From: Dilnoza Karimova <Dilnoza@Example.com>
+To: info@aqua-element.uz
+Date: Wed, 23 Dec 2026 10:42:00 +0500
+Message-ID: <forwarded_as_attachment@example.com>
+MIME-Version: 1.0
+Subject: Fwd: Lab report
+Content-Type: multipart/mixed; boundary="sep"
+
+--sep
+Content-Type: text/plain; charset=utf-8
+
+Please see the forwarded email.
+--sep
+Content-Type: message/rfc822
+
+From: Akmal <akmal@example.com>
+Subject: Original
+Content-Type: multipart/mixed; boundary="inner"
+
+--inner
+Content-Type: text/plain; charset=utf-8
+
+Inner text.
+--inner
+Content-Type: application/pdf; name="inner.pdf"
+
+x
+--inner--
+--sep--

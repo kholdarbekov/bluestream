@@ -1,0 +1,22 @@
+From: =?utf-8?B?0JTQuNC70YzQvdC+0LfQsCDQmtCw0YDQuNC80L7QstCw?= <dilnoza@example.com>
+To: info@aqua-element.uz
+Date: Wed, 23 Dec 2026 10:42:00 +0500
+Message-ID: <cyrillic@example.com>
+MIME-Version: 1.0
+Subject: =?utf-8?B?0JLQvtC/0YDQvtGBINC/0L4g?=
+ =?utf-8?B?0LTQvtCz0L7QstC+0YDRgw==?=
+Content-Type: multipart/mixed; boundary="sep"
+
+--sep
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+0JTQvtCx0YDRi9C5INC00LXQvdGMISDQntGC0YfRkdGCINCy0L4g0LLQu9C+0LbQtdC90LjQuC4=
+--sep
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment;
+ filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf
+
+JVBERi0xLjQgZXhhbXBsZQ==
+--sep--

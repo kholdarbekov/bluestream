@@ -8,6 +8,7 @@ from shared.settings.types import FLASK_CONFIG, SettingDef
 from shared.settings.validators import celery_rate_string, rate_limit_at_least, rate_limit_string
 
 _SECURITY = "security"
+_EMAIL_ATTACHMENT_TYPES = ("png", "jpg", "jpeg", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
 
 
 def _code_fits_its_windows(value: Any, effective: Mapping[str, Any]) -> Optional[str]:
@@ -576,8 +577,22 @@ DEFS: List[SettingDef] = [
         default=FLASK_CONFIG,
         label="Allowed file types",
         description="File types, by extension, accepted for uploads and for the attachments staff send to "
-        "customers from the support inbox. Only image and document types can be chosen.",
+        "customers from the support inbox's Telegram tab. Only image and document types can be chosen.",
         choices=("png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx"),
+        services=("business_app", "admin_ui"),
+        validate=_not_empty,
+        client=True,
+    ),
+    SettingDef(
+        key="SUPPORT_EMAIL_ATTACHMENT_EXTENSIONS",
+        group=_SECURITY,
+        section="uploads",
+        type="str_list",
+        default=lambda: list(_EMAIL_ATTACHMENT_TYPES),
+        label="File types in email replies",
+        description="File types, by extension, that staff may attach to a reply in the support inbox's Email tab. "
+        "Every other upload follows the allowed file types above.",
+        choices=_EMAIL_ATTACHMENT_TYPES,
         services=("business_app", "admin_ui"),
         validate=_not_empty,
         client=True,

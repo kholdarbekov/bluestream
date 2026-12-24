@@ -58,7 +58,9 @@ def exempt_from_default_limit(func):
       need an admin login, and every admin in one office shares one address, so at today's refresh speeds the
       support inbox alone would spend most of the hourly fallback limit (owner decision 4, 2026-12-14);
     * the payment providers' webhook, whose own two limits answer 503 + Retry-After: a 429 would make Click or Payme
-      stop retrying a payment confirmation (owner decision 1, 2026-12-14).
+      stop retrying a payment confirmation (owner decision 1, 2026-12-14);
+    * the inbound email endpoint, where every call comes from Cloudflare; its own limit answers 503 + Retry-After, so
+      that the sender's mail server tries again.
     """
     from flask_limiter import ExemptionScope
 

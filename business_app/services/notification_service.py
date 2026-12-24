@@ -59,10 +59,10 @@ from business_app.utils.helpers import scrub_bot_token
 from business_app.utils.timezone_utils import get_utc_now
 from shared import eta_copy
 from shared.i18n_rendering import plural_key
-from shared.secret_scrub import hide_named
 from shared.settings import get_setting
 from shared.website_links import LOYALTY_GUIDE_BUTTON_KEY, loyalty_guide_button
 from shared.validators import is_deliverable_email, mask_phone_number
+from business_app.services.brevo_client import send_brevo_email
 from business_app.services.customer_link_service import CustomerLinkService
 from business_app.services.customer_links import tracking_url
 from business_app.services.delivery_eta_service import DeliveryEtaService
@@ -4011,9 +4011,6 @@ class NotificationService:
         if skip:
             return skip
 
-        # Build Brevo API request
-        url = "https://api.brevo.com/v3/smtp/email"
-        headers = {"accept": "application/json", "api-key": self.brevo_api_key, "content-type": "application/json"}
         payload = {
             "sender": {"name": self.default_sender_name, "email": self.default_sender_email},
             "to": [{"email": user.email, "name": user_name}],
@@ -4023,33 +4020,7 @@ class NotificationService:
         if email_headers:
             payload["headers"] = dict(email_headers)
 
-        try:
-            response = requests.post(
-                url, headers=headers, json=payload, timeout=get_setting("EMAIL_API_TIMEOUT_SECONDS")
-            )
-            response.raise_for_status()
-
-            result = response.json()
-            return {"success": True, "message_id": result.get("messageId"), "status_code": response.status_code}
-        except requests.exceptions.HTTPError as e:
-            error_detail = ""
-            try:
-                # `is not None`: a requests Response is falsy for a 4xx/5xx, the very statuses here.
-                error_detail = e.response.json() if e.response is not None else str(e)
-            except:  # noqa: E722
-                error_detail = str(e)
-            logger.error(f"Brevo API error: {hide_named(error_detail)}")
-            # Brevo's HTTP status lets a caller tell a provider outage (429/5xx) from a refusal
-            # (4xx); the reorder reminder records it as `email_<status>` (spec 2026-10-09 §12).
-            # `getattr`, never `if e.response`: a requests Response is falsy for an error status.
-            return {
-                "success": False,
-                "error": f"Email API error: {error_detail}",
-                "status_code": getattr(e.response, "status_code", None),
-            }
-        except Exception as e:
-            logger.exception("Email sending failed")
-            return {"success": False, "error": str(e)}
+        return send_brevo_email(payload, api_key=self.brevo_api_key)
 
     def send_sms_to_phone(
         self,

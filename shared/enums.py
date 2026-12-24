@@ -466,3 +466,11 @@ STOCK_CASE_DECISIONS: Mapping[str, Tuple[str, ...]] = {
         StockCaseDecision.COUNTING_ERROR.value,
     ),
 }
+
+
+class EmailContentState:
+    """How much of an incoming email could be read. Plain strings, because the column is a plain string."""
+    FULL = "full"
+    CUT = "cut"
+    HEADERS_ONLY = "headers_only"
+    UNREADABLE = "unreadable"

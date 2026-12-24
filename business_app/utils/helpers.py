@@ -7,6 +7,7 @@ import secrets
 import string
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional, List
 from flask import g, current_app
 from geopy.distance import geodesic
@@ -16,6 +17,11 @@ from transliterate import translit
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_project_path(folder: str) -> Path:
+    """A configured folder as an absolute path. A relative one is anchored at the project root, above business_app/."""
+    return (Path(current_app.root_path).parent / folder).resolve()
 
 
 def generate_random_string(length: int = 32) -> str:

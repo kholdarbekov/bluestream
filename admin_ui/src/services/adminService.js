@@ -1830,6 +1830,56 @@ class AdminService {
     );
     return response.data;
   }
+
+  // Support inbox: email
+  async getEmailConversations(params = {}) {
+    const response = await api.get('/admin/support/email/conversations', { params });
+    return response.data;
+  }
+
+  async getEmailThread(conversationId, params = {}) {
+    const response = await api.get(`/admin/support/email/conversations/${conversationId}/messages`, { params });
+    return response.data;
+  }
+
+  async markEmailRead(conversationId) {
+    const response = await api.post(`/admin/support/email/conversations/${conversationId}/read`);
+    return response.data;
+  }
+
+  async setEmailSpam(conversationId, isSpam) {
+    const response = await api.post(`/admin/support/email/conversations/${conversationId}/spam`, { is_spam: isSpam });
+    return response.data;
+  }
+
+  // The same `replyKey` again sends nothing: the server answers with the reply it saved.
+  async replyEmail(conversationId, { content, files = [], replyToMessageId, replyKey }) {
+    const formData = new FormData();
+    formData.append('content', content);
+    formData.append('reply_to_message_id', replyToMessageId);
+    formData.append('reply_key', replyKey);
+    files.forEach((file) => formData.append('files', file));
+    const response = await api.post(
+      `/admin/support/email/conversations/${conversationId}/reply`,
+      formData,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: UPLOAD_TIMEOUT_MS,
+        withCredentials: true,
+        callerShowsFailure: true,
+      },
+    );
+    return response.data;
+  }
+
+  async getEmailAttachmentBlob(attachmentId, { signal } = {}) {
+    const response = await api.get(`/admin/support/email/attachments/${attachmentId}`, {
+      responseType: 'blob',
+      timeout: SUPPORT_ATTACHMENT_TIMEOUT_MS,
+      signal,
+    });
+    return response.data;
+  }
 }
 
 const adminService = new AdminService();

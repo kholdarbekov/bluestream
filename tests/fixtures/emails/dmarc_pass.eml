@@ -1,0 +1,10 @@
+From: Dilnoza Karimova <Dilnoza@Example.com>
+To: info@aqua-element.uz
+Date: Wed, 23 Dec 2026 10:42:00 +0500
+Message-ID: <dmarc_pass@example.com>
+MIME-Version: 1.0
+Authentication-Results: mx.cloudflare.net; dkim=pass header.d=example.com; dmarc=pass header.from=example.com policy.dmarc=none; spf=pass smtp.mailfrom=dilnoza@example.com; arc=none
+Subject: Contract
+Content-Type: text/plain; charset=utf-8
+
+Hello.

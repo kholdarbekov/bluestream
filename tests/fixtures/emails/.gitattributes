@@ -1,0 +1,2 @@
+# Byte-exact emails: never convert their line endings.
+*.eml -text

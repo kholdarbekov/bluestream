@@ -1,0 +1,18 @@
+name = "aqua-email-inbox"
+main = "src/index.js"
+compatibility_date = "2026-12-23"
+workers_dev = false
+
+# No `addresses` field, on purpose: `wrangler deploy` would rewrite the live info@ and support@ routing rules.
+# Pointing them at this Worker is a separate, deliberate step in the Cloudflare dashboard.
+
+# INBOUND_SECRET and BACKUP_ADDRESS are not listed here. Set each as a Secret (never a plain variable, which a deploy
+# removes): `wrangler secret put <name>`, or in the dashboard.
+[vars]
+INBOUND_URL = "https://aqua-element.uz/api/v1/email/inbound"
+
+# Keeps the Worker's own error lines: an email accepted despite a fault shows up nowhere else. Invocation logs stay off:
+# Cloudflare writes one for every email, and it would likely hold the sender's address.
+[observability.logs]
+enabled = true
+invocation_logs = false

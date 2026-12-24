@@ -80,6 +80,8 @@ def register_blueprints(app: Flask):
     from business_app.api.staff_tryouts import staff_tryouts_bp
     from business_app.api.staff_sales import staff_sales_bp
     from business_app.api.support import support_bp
+    from business_app.api.email_inbox import email_inbox_bp
+    from business_app.api.admin_support_email import admin_support_email_bp
     from business_app.api.reorder_reminders import reorder_reminders_bp
     from business_app.api.onboarding import onboarding_bp
     from business_app.api.admin_reorder_reminders import admin_reorder_reminders_bp
@@ -120,6 +122,8 @@ def register_blueprints(app: Flask):
     app.register_blueprint(staff_tryouts_bp, url_prefix=f"{api_prefix}/staff")
     app.register_blueprint(staff_sales_bp, url_prefix=f"{api_prefix}/staff")
     app.register_blueprint(support_bp, url_prefix=f"{api_prefix}/support")
+    app.register_blueprint(email_inbox_bp, url_prefix=f"{api_prefix}/email")
+    app.register_blueprint(admin_support_email_bp, url_prefix=f"{api_prefix}/admin")
     app.register_blueprint(reorder_reminders_bp, url_prefix=f"{api_prefix}/reorder-reminders")
     app.register_blueprint(onboarding_bp, url_prefix=f"{api_prefix}/onboarding")
     app.register_blueprint(admin_reorder_reminders_bp, url_prefix=f"{api_prefix}/admin")

@@ -170,6 +170,7 @@ services:
       - ./business_app:/app/business_app
       - ./shared:/app/shared
       - uploads_data:/app/uploads
+      - mail_files:/app/mail_files
       - ./logs:/app/logs
     ports:
       - "127.0.0.1:5000:80"
@@ -350,6 +351,7 @@ services:
       - ./business_app:/app/business_app
       - ./shared:/app/shared
       - uploads_data:/app/uploads
+      - mail_files:/app/mail_files
       - ./logs:/app/logs
       # INF-008: backup output dir. Mounted as a named volume so backups
       # survive container restarts/rebuilds. In production, replace this with
@@ -740,6 +742,8 @@ volumes:
   postgres_data_new:
   redis_data:
   uploads_data:
+  # Emailed files. Private: never mount this in nginx.
+  mail_files:
   # INF-008: backup output. In production, replace with a host-mount onto a
   # separately-managed disk (and snapshot it independently of the main app
   # volume). Keeping it as a named volume in dev so `docker compose down -v`

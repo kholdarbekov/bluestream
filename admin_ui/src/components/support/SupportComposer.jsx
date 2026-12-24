@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Input, Popover, Space, Tag, message as antdMessage } from 'antd';
 import { EnvironmentOutlined, PaperClipOutlined, SendOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +7,7 @@ import { useClientSetting } from '../../hooks/useClientSettings';
 import adminService from '../../services/adminService';
 import { extractApiErrorMessages } from '../../utils/apiError';
 import parseCoordinates from '../../utils/parseCoordinates';
+import useWhenAway from '../../hooks/useWhenAway';
 
 const { TextArea } = Input;
 
@@ -14,25 +15,41 @@ const { TextArea } = Input;
 // GET /admin/settings/client answers with the Settings-page value (Security).
 export const DEFAULT_ALLOWED_EXTENSIONS = ['png', 'jpg', 'jpeg', 'pdf'];
 
-const SupportComposer = ({ conversationId, onSent }) => {
+/**
+ * The reply box of one chat. It stays mounted, hidden, while the admin is elsewhere, so that a draft and a send in
+ * progress stay with the `person` they are for.
+ */
+const SupportComposer = ({ conversationId, person, visible = true, onSent }) => {
   const { t } = useTranslation('common');
+  const whenAway = useWhenAway(visible);
+  const lastPerson = useRef(person);
+  if (person) lastPerson.current = person;
   const [text, setText] = useState('');
   const [file, setFile] = useState(null);
   const [coords, setCoords] = useState('');
   const [pinOpen, setPinOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const fileInput = useRef();
+  // The pin form floats above the page: leaving the box closes it, and the typed coordinates stay.
+  useEffect(() => {
+    if (!visible) setPinOpen(false);
+  }, [visible]);
   const allowedExtensions = useClientSetting('ALLOWED_EXTENSIONS', DEFAULT_ALLOWED_EXTENSIONS);
 
   // Shared with sendPin below, which must NOT clear text/file: a pin is a
   // side send, not a replacement for a draft reply or a staged attachment.
   const notifyDelivery = (response) => {
-    if (response?.data?.delivery?.success) {
-      antdMessage.success(t('ui.support.sent', { defaultValue: 'Message sent' }));
-    } else {
-      antdMessage.warning(t('ui.support.delivery_failed', { defaultValue: 'Not delivered' }));
-    }
+    const delivered = response?.data?.delivery?.success;
+    const text = delivered
+      ? t('ui.support.sent', { defaultValue: 'Message sent' })
+      : t('ui.support.delivery_failed', { defaultValue: 'Not delivered' });
+    antdMessage[delivered ? 'success' : 'warning'](whenAway(lastPerson.current, text) || text);
     onSent();
+  };
+
+  const notifyError = (error) => {
+    const text = extractApiErrorMessages(error, t('ui.support.send_failed', { defaultValue: 'Failed to send message' }))[0];
+    antdMessage.error(whenAway(lastPerson.current, text) || text);
   };
 
   const resetFile = () => {
@@ -55,7 +72,7 @@ const SupportComposer = ({ conversationId, onSent }) => {
         : await adminService.replySupportMessage(conversationId, text.trim());
       finish(response);
     } catch (error) {
-      antdMessage.error(extractApiErrorMessages(error, t('ui.support.send_failed', { defaultValue: 'Failed to send message' }))[0]);
+      notifyError(error);
     } finally {
       setSending(false);
     }
@@ -75,7 +92,7 @@ const SupportComposer = ({ conversationId, onSent }) => {
       setCoords('');
       notifyDelivery(response);
     } catch (error) {
-      antdMessage.error(extractApiErrorMessages(error, t('ui.support.send_failed', { defaultValue: 'Failed to send message' }))[0]);
+      notifyError(error);
     } finally {
       setSending(false);
     }

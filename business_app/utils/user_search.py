@@ -7,7 +7,7 @@ admin API and the staff COD search, so both surfaces resolve a typed query the
 same way.
 """
 
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy import and_, or_
 
@@ -15,13 +15,19 @@ from business_app.models.user import User
 from shared.user_search import detect_search_type, normalize_phone_query, tokenize_name_variants
 
 
-def build_name_match_clause(query: str):
+def _contains(column, token: str):
+    return column.ilike(f"%{token}%")
+
+
+def build_name_match_clause(query: str, *, contains: Callable = _contains):
     """Match a name query across ``first_name``/``last_name``.
 
     Every transliteration variant is tried, and within a variant EVERY token
     must appear in one of the two columns -- so ``Umar Xoldarbekov`` and
     ``Xoldarbekov Umar`` both match a customer whose name is split across the
     two columns, while someone sharing only one token does not.
+
+    ``contains(column, token)`` builds the test of one column; the default leaves ``%`` and ``_`` as wildcards.
 
     Returns ``None`` when the query tokenizes to nothing.
     """
@@ -31,8 +37,8 @@ def build_name_match_clause(query: str):
             and_(
                 *[
                     or_(
-                        User.first_name.ilike(f"%{token}%"),
-                        User.last_name.ilike(f"%{token}%"),
+                        contains(User.first_name, token),
+                        contains(User.last_name, token),
                     )
                     for token in tokens
                 ]

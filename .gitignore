@@ -40,6 +40,10 @@ admin_credentials.txt
 telegram_bot/.env
 logs/
 uploads/
+mail_files/
+# Local files of the Cloudflare Email Worker's tool (wrangler); .dev.vars holds secrets
+.dev.vars
+.wrangler/
 docs/audit/
 docs/operations/
 backups/

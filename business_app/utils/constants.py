@@ -4,6 +4,9 @@ Application constants for the Water Business Platform
 
 from enum import Enum
 
+# The largest id an Integer column holds.
+MAX_DB_INT = 2**31 - 1
+
 
 class PaymentMethodType(Enum):
     """Payment method type enumeration"""

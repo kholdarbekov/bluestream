@@ -158,6 +158,8 @@ class TestingConfig(BaseConfig):
         # Use temporary directory for uploads
         temp_dir = tempfile.mkdtemp(prefix="bluestream_test_")
         cls.UPLOAD_FOLDER = temp_dir
+        # Set on the app: its config is already copied from the class, and the runner's .env must not choose the folder.
+        app.config["MAIL_FILES_FOLDER"] = tempfile.mkdtemp(prefix="bluestream_test_mail_")
 
         # Configure test database
         if cls.SQLALCHEMY_DATABASE_URI == "sqlite:///:memory:":

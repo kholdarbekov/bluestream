@@ -1,10 +1,11 @@
-"""The Support Inbox attachment copy is seeded, in three languages, and says what the page says.
+"""The Support Inbox's copy is seeded, in three languages, and says what the page says.
 
 Every admin-UI call passes an inline English fallback, so an unseeded key degrades silently to
 English for a ru/uz admin and nothing fails. The seeded `en` value must be the call site's
-`defaultValue` byte for byte, or the page changes wording the moment the seed runs.
+fallback byte for byte, or the page changes wording the moment the seed runs.
 
-The owner is `TRANSLATIONS` in scripts/seed_support_inbox_translations.py (category `ui`).
+The owner is `TRANSLATIONS` in scripts/seed_support_inbox_translations.py (category `ui`); the
+Telegram tab's older keys are in scripts/seed_backend_translations.py.
 Data only: nothing here opens an app context or touches a database.
 """
 import re
@@ -21,7 +22,9 @@ from tests.unit.test_place_group_translation_seeds import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SEED = REPO_ROOT / "scripts" / "seed_support_inbox_translations.py"
-ATTACHMENT_JSX = REPO_ROOT / "admin_ui" / "src" / "components" / "support" / "SupportAttachment.jsx"
+BACKEND_SEED = REPO_ROOT / "scripts" / "seed_backend_translations.py"
+UI_SRC = REPO_ROOT / "admin_ui" / "src"
+SOURCES = sorted((UI_SRC / "components" / "support").glob("*.js*")) + [UI_SRC / "pages" / "SupportInbox.js"]
 
 # The strings the video-on-demand player and the distinct failure states render.
 PLAYER_KEYS = {
@@ -32,18 +35,35 @@ PLAYER_KEYS = {
     "ui.support.media_cant_play",
 }
 
-_DEFAULT = re.compile(
-    r"""t\(\s*(['"])(ui\.support\.[a-z_]+)\1\s*,\s*\{\s*defaultValue:\s*(%s)""" % _JS_STRING,
+EMAIL_TAB_KEYS = {
+    f"ui.support.{name}"
+    for name in (
+        "tab_telegram tab_email email_search_placeholder unknown_sender matches_customer sender_not_verified cc "
+        "show_quoted hide_quoted delivery_pending email_cut email_cut_see_gmail email_see_gmail email_ask_resend "
+        "attachment_not_saved reply_placeholder reply_goes_to no_reply_address reply_file_limit "
+        "reply_file_limit_count reply_unknown reply_unknown_hint reply_new_email reply_new_email_hint "
+        "reply_to_address reply_send_again "
+        "mark_spam mark_spam_confirm not_spam show_spam"
+    ).split()
+}
+
+_KEY = re.compile(r"""['"](ui\.support\.[a-z_]+)['"]""")
+# t('key', 'English'), t('key', { defaultValue: 'English' }) and ['key', 'English'].
+_FALLBACK = re.compile(
+    r"""['"](ui\.support\.[a-z_]+)['"]\s*,\s*(?:\{[^{}]*?defaultValue:\s*)?(%s)""" % _JS_STRING,
     re.S,
 )
 
 
-def _attachment_defaults():
-    """key -> every `defaultValue` SupportAttachment.jsx passes for it. A set, so drift shows up."""
-    found = {}
-    for _, key, literal in _DEFAULT.findall(ATTACHMENT_JSX.read_text(encoding="utf-8")):
-        found.setdefault(key, set()).add(_unquote_js(literal))
-    return found
+def _rendered():
+    """(every key the page names, key -> every fallback it passes for it). A set, so drift shows up."""
+    keys, fallbacks = set(), {}
+    for path in SOURCES:
+        source = path.read_text(encoding="utf-8")
+        keys.update(_KEY.findall(source))
+        for key, literal in _FALLBACK.findall(source):
+            fallbacks.setdefault(key, set()).add(_unquote_js(literal))
+    return keys, fallbacks
 
 
 @pytest.mark.unit
@@ -52,16 +72,23 @@ def test_importing_the_seed_does_not_write():
 
 
 @pytest.mark.unit
-def test_the_component_renders_every_player_key():
-    assert PLAYER_KEYS <= set(_attachment_defaults())
+def test_the_page_renders_every_player_and_email_tab_key():
+    assert PLAYER_KEYS | EMAIL_TAB_KEYS <= _rendered()[0]
 
 
 @pytest.mark.unit
-def test_every_key_the_component_renders_is_seeded_with_its_fallback_as_english():
-    defaults = _attachment_defaults()
-    assert defaults
-    for key, fallbacks in defaults.items():
-        assert fallbacks == {TRANSLATIONS["en"].get(key)}, key
+def test_every_key_the_page_renders_is_seeded():
+    backend = BACKEND_SEED.read_text(encoding="utf-8")
+    missing = {key for key in _rendered()[0] - set(TRANSLATIONS["en"]) if f"'{key}': _ui_tr(" not in backend}
+    assert not missing
+    assert EMAIL_TAB_KEYS <= set(TRANSLATIONS["en"])
+
+
+@pytest.mark.unit
+def test_every_seeded_key_has_its_fallback_as_english():
+    keys, fallbacks = _rendered()
+    for key in keys & set(TRANSLATIONS["en"]):
+        assert fallbacks.get(key) == {TRANSLATIONS["en"][key]}, key
 
 
 @pytest.mark.unit

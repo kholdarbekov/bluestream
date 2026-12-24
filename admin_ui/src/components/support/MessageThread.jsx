@@ -22,7 +22,7 @@ export const groupMessagesByDay = (messages = []) => {
   return groups;
 };
 
-const MessageThread = ({ messages = [], renderBody }) => {
+const MessageThread = ({ messages = [], renderBody, Bubble = MessageBubble, bubbleProps }) => {
   const { t } = useTranslation('common');
 
   if (messages.length === 0) {
@@ -48,9 +48,9 @@ const MessageThread = ({ messages = [], renderBody }) => {
         <div key={group.dayKey}>
           <Divider plain style={{ fontSize: 12, margin: '8px 0' }}>{dayLabel(group)}</Divider>
           {group.messages.map((message) => (
-            <MessageBubble key={message.id} message={message}>
+            <Bubble key={message.id} message={message} {...bubbleProps}>
               {renderBody ? renderBody(message) : null}
-            </MessageBubble>
+            </Bubble>
           ))}
         </div>
       ))}

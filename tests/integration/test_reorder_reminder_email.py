@@ -33,6 +33,7 @@ from business_app.services.reorder_reminders.tokens import make_unsubscribe_toke
 from business_app.utils.constants import NotificationChannel, NotificationType
 from shared.i18n_rendering import humanise_key
 from shared.redis_keyspace import KEYSPACE_TIERS, REORDER_REMINDER_CLAIM_TTL_SECONDS, RedisKeyspace, RedisUsageTier
+from shared.settings import get_setting
 # `email_claims_fixture` is the `email_claims` FakeRedis behind `messaging.redis_client`.
 from tests.integration.reorder_reminder_builders import (  # noqa: F401
     add_order_lines,
@@ -285,6 +286,30 @@ def test_the_sent_email_has_no_phone_and_exactly_one_unsubscribe_link(app, db, s
     assert "Hi Alice! Your last water delivery was 35 days ago. Running low?" in text
     assert "Order on our website or in our Telegram bot and we'll bring your usual 2 × Pure Water 19L." in text
     assert Notification.query.filter_by(notification_type="reorder_reminder").count() == 1
+
+
+def test_the_brevo_request_is_exactly_this(app, db, seeded_copy, email_customer, live_send):
+    assert _send(email_customer) == ChannelResult(ok=True)
+
+    html = live_send.call_args.kwargs["json"]["htmlContent"]
+    assert html.lstrip().startswith("<!DOCTYPE html>")
+    website = app.config["COMPANY_WEBSITE"].rstrip("/")
+    token = make_unsubscribe_token(email_customer.user.id)
+    live_send.assert_called_once_with(
+        BREVO_URL,
+        headers={"accept": "application/json", "api-key": "brevo-test-key", "content-type": "application/json"},
+        json={
+            "sender": {"name": "Aqua Element", "email": "noreply@aqua-element.uz"},
+            "to": [{"email": "test@example.com", "name": "Alice User"}],
+            "subject": "Hi Alice! Time for fresh water?",
+            "htmlContent": html,
+            "headers": {
+                "List-Unsubscribe": f"<{website}/reminders/unsubscribe/{token}?lang=en>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
+        },
+        timeout=get_setting("EMAIL_API_TIMEOUT_SECONDS"),
+    )
 
 
 def test_a_leftover_placeholder_skips_the_send(db, seeded_copy, email_customer, live_send, monkeypatch):

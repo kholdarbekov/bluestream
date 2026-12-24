@@ -31,4 +31,22 @@ describe('file uploads outlast the 10 s request timeout', () => {
     expect(body.get('file')).toBeInstanceOf(File);
     expect(config.timeout).toBe(120000);
   });
+
+  it('an email reply with its files', async () => {
+    const second = new File(['y'], 'act.pdf', { type: 'application/pdf' });
+
+    await adminService.replyEmail(7, {
+      content: 'Here it is', files: [file, second], replyToMessageId: 31, replyKey: '3f2b8c1e-9a4d-4b7e-8f10-2c6d5e7a9b01',
+    });
+
+    const [calledUrl, body, config] = api.post.mock.calls[0];
+    expect(calledUrl).toBe('/admin/support/email/conversations/7/reply');
+    expect([...body.keys()]).toEqual(['content', 'reply_to_message_id', 'reply_key', 'files', 'files']);
+    expect([body.get('content'), body.get('reply_to_message_id'), body.get('reply_key')])
+      .toEqual(['Here it is', '31', '3f2b8c1e-9a4d-4b7e-8f10-2c6d5e7a9b01']);
+    expect(body.getAll('files').map((sent) => sent.name)).toEqual(['pump.jpg', 'act.pdf']);
+    expect(config.timeout).toBe(120000);
+    // The composer says every failure itself, so no toast beside it.
+    expect(config.callerShowsFailure).toBe(true);
+  });
 });
